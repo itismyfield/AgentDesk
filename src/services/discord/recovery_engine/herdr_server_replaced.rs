@@ -16,6 +16,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
 use crate::services::discord::herdr_terminate::root_replaced::{
     self, Recovery, RootReplacedCandidate,
 };
+use crate::services::discord::session_transition::SessionTransitionLease;
 use crate::services::herdr_launch::HerdrLaunchEndpoint;
 use crate::services::herdr_launch::unplaced::{
     Resolution, UNPLACED_QUIET, Unplaced, resolve_unplaced,
@@ -25,7 +26,10 @@ use crate::services::session_host::{GrantedServer, PaneProvider, PaneReading, he
 use adk_failure_policy::{Disposition, Failure, RetryBudget, resolve};
 
 /// The channel's user_default endpoint, only when this node executes it.
-pub fn local_endpoint(shared: &SharedData, channel: u64) -> Option<HerdrLaunchEndpoint> {
+pub(in crate::services::discord) fn local_endpoint(
+    shared: &SharedData,
+    channel: u64,
+) -> Option<HerdrLaunchEndpoint> {
     let launch = (shared.runtime_ports.consent_endpoint)(channel)?;
     let local = crate::config::session_hosts::local_node();
     (local.as_deref() == Some(launch.execution_node.as_str())).then_some(launch)
@@ -111,7 +115,7 @@ pub(in crate::services::discord) async fn granted_server(
 
 /// The endpoint's socket has no server, nothing else may start one, and this host may.
 pub(in crate::services::discord) async fn absent(launch: &HerdrLaunchEndpoint) -> bool {
-    use crate::services::session_host::autostart::presence::{self, Presence};
+    use adk_runtime::services::session_host::autostart::presence::{self, Presence};
     let socket = std::path::PathBuf::from(&launch.socket_addr);
     if !autostart::supported(&socket) {
         return false;
@@ -236,21 +240,90 @@ fn recovery_failed(shared: &SharedData, provider: &ProviderKind, channel: Channe
     ) == Disposition::Halt;
 }
 
+async fn prepare_server(launch: &HerdrLaunchEndpoint) -> Result<(), String> {
+    if let Ensured::Refused(why) = autostart::ensure(launch).await {
+        return Err(format!("server_unavailable: {why}"));
+    }
+    herdr_endpoints()
+        .launch_host()
+        .ok_or("launch host unavailable")?
+        .observe_policy(launch)
+        .await
+        .map_err(|why| format!("policy: {why}"))?;
+    Ok(())
+}
+
+pub async fn recover_expiry(
+    shared: &Arc<SharedData>,
+    row: &HostedObservation,
+    transition: Option<&tokio::sync::OwnedMutexGuard<()>>,
+    claimed: bool,
+) -> Option<Result<(), &'static str>> {
+    let pool = shared.pg_pool.as_ref()?;
+    let (candidate, provider, channel) = expiry_candidate(shared, row).await?;
+    if claimed {
+        root_replaced::remember_candidate(&candidate);
+        request(shared, &provider, channel);
+        return Some(Err("expired_herdr_recovery_held"));
+    }
+    let transition = match transition
+        .map(|guard| SessionTransitionLease::borrow(shared.as_ref(), channel, guard))
+        .transpose()
+    {
+        Ok(transition) => transition,
+        Err(_) => return Some(Err("expired_session_transition_changed")),
+    };
+    let recovery = root_replaced::recover(shared, pool, &candidate, transition.as_ref()).await;
+    Some(
+        (recovery == root_replaced::Recovery::Retired)
+            .then_some(())
+            .ok_or("expired_herdr_recovery_held"),
+    )
+}
+
+async fn expiry_candidate(
+    shared: &SharedData,
+    row: &HostedObservation,
+) -> Option<(RootReplacedCandidate, ProviderKind, ChannelId)> {
+    let HostedRecord::Known(record) = &row.record else {
+        return None;
+    };
+    let (provider, channel) = root_replaced::local(shared, record).ok()?;
+    if record.state != HostedState::Bound {
+        return None;
+    }
+    let pool = shared.pg_pool.as_ref()?;
+    root_replaced::current(pool, row).await.ok()?;
+    if let Some(candidate) = root_replaced::candidate_for(row) {
+        return Some((candidate, provider, channel));
+    }
+    let launch = local_endpoint(shared, channel.get())?;
+    let nonce = on_endpoint(row, &launch)?;
+    prepare_server(&launch).await.ok()?;
+    if canonical_row(pool, &shared.token_hash, &provider, channel)
+        .await
+        .as_ref()
+        != Some(row)
+    {
+        return None;
+    }
+    let GrantedServer::Replaced(server) = granted_server(&launch, &nonce).await? else {
+        return None;
+    };
+    Some((
+        RootReplacedCandidate::from_replaced_server(row, &server)?,
+        provider,
+        channel,
+    ))
+}
+
 async fn recover(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,
 ) -> Result<(), String> {
     let launch = local_endpoint(shared, channel.get()).ok_or("not a local user_default channel")?;
-    if let Ensured::Refused(why) = autostart::ensure(&launch).await {
-        return Err(format!("server_unavailable: {why}"));
-    }
-    let host = herdr_endpoints()
-        .launch_host()
-        .ok_or("launch host unavailable")?;
-    host.observe_policy(&launch)
-        .await
-        .map_err(|why| format!("policy: {why}"))?;
+    prepare_server(&launch).await?;
     let pool = shared.pg_pool.as_ref().ok_or("pool unavailable")?;
     let row = canonical_row(pool, &shared.token_hash, provider, channel)
         .await
@@ -312,7 +385,7 @@ async fn rebooted_pending(
     row: &HostedObservation,
     record: &HostedExecution,
 ) -> Result<(), String> {
-    use crate::services::session_host::{StartIdentity, boot_time};
+    use adk_runtime::services::session_host::{StartIdentity, boot_time};
     let context = crate::services::tui_prompt_dedupe::binding_context::execution_context(
         &record.owner.provider,
         &record.execution_nonce,

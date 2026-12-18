@@ -1,3 +1,4 @@
+import { routineDefaults } from "./routineDefaults";
 // @vitest-environment happy-dom
 
 import { act, createRef, useState, type ReactNode } from "react";
@@ -586,17 +587,15 @@ describe("Round 2B viewport, overlay, focus & light theme regressions", () => {
           routine={{
             id: "r-1",
             agent_id: "ada",
-            script_ref: "daily.sh",
+            ...routineDefaults, script_ref: "daily.sh",
             name: "daily-sync",
             status: "enabled",
-            execution_strategy: "fresh",
             schedule: "0 9 * * *",
             next_due_at: null,
             last_run_at: null,
             last_result: null,
             checkpoint: null,
             discord_thread_id: null,
-            timeout_secs: 300,
             in_flight_run_id: null,
             created_at: "2026-11-26T00:00:00Z",
             updated_at: "2026-11-26T00:00:00Z",

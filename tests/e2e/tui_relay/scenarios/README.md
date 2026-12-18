@@ -30,7 +30,7 @@ the selected run's evidence; it does not arrange a run.
 The `rust_tests` workers run
 `services::discord::tui_prompt_relay::tests::scenario_census_e2e` in the single nextest run, and
 `rust_build` requires it on that run's list
-([`.github/workflows/ci-pr.yml:718`](../../../../.github/workflows/ci-pr.yml#L718)).
+([`.github/workflows/ci-pr.yml:898`](../../../../.github/workflows/ci-pr.yml#L898)).
 Its independent pins remain `CENSUS_FIXTURE=2`, `CENSUS_LIVE=39`, and
 `CENSUS_UNSUPPORTED=3`
 ([`scenario_census_e2e.rs:30`](../../../../src/services/discord/tui_prompt_relay/tests/scenario_census_e2e.rs#L30)).
@@ -147,7 +147,7 @@ provision:
 6. A separate wall-clock budget. The original audit counted about 3.3 hours of
    declared waits, not measured elapsed time. The census runs inside the
    `rust_tests` workers' 75-minute timeout
-   (`ci-pr.yml:741`); it is not a live-matrix time budget.
+   (`ci-pr.yml:1113`); it is not a live-matrix time budget.
 7. A disposable environment for destructive cases, including pane termination
    and dcserver restart. These require explicit destructive opt-in.
 
@@ -283,7 +283,7 @@ A foreign driver lease skips that cell; reset failure blocks only that cell's sc
 The `smoke-disposition region` is fail-open after a healthy deploy;
 `_run_post_deploy_functional_smoke` results need their own evidence.
 [`post_deploy_turn_smoke.py`](../../../../scripts/e2e/post_deploy_turn_smoke.py)'s
-`main` registers `cell-guard`, `cell-reset`, `cell-path`, `gateway-ready`, `reset-status`, `preflight` and `judge`,
+`main` registers `cell-guard`, `cell-reset`, `reset-status`, `cell-path`, `quota`, `gateway-ready`, `preflight` and `judge`,
 while the deploy script invokes the scenario runner. The judge evaluates its report
 and run-scoped dcserver log excerpt; it is not an additional live execution lane.
 

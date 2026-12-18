@@ -3,8 +3,8 @@ use super::{
     read_host_kind_marker,
 };
 use crate::db::dispatched_sessions::hosted_execution::{
-    CleanupRow, HostedExecution, HostedLookup, HostedLookupKey, HostedRecord, load_cleanup_row_pg,
-    load_hosted_execution_pg,
+    CleanupRow, HostedExecution, HostedLookup, HostedLookupKey, HostedRecord,
+    idle_cleanup_channel_scope, load_cleanup_row_pg, load_hosted_execution_pg,
 };
 use crate::domain::session_identity::{SessionIdentity, tmux_name_from_session_key};
 use crate::services::session_host::{TmuxSourceAuthority, with_tmux_source_authority};
@@ -197,11 +197,11 @@ pub async fn eligible_hosted_pg(pool: &PgPool, ids: &[i64], minutes: u64) -> Vec
     if ids.is_empty() {
         return Vec::new();
     }
-    sqlx::query_scalar(
+    let query = format!(
         "SELECT s.id FROM sessions s
          WHERE s.id = ANY($1) AND s.closed_at IS NULL AND s.status = 'idle'
            AND s.provider IN ('claude', 'codex') AND s.hosted_execution->>'state' = 'bound'
-           AND s.thread_channel_id IS NULL AND BTRIM(s.session_key) !~ '-t[0-9]{15,}(-dev)?$'
+           AND {}
            AND s.active_dispatch_id IS NULL AND COALESCE(s.active_children, 0) = 0
            AND NOT EXISTS (SELECT 1 FROM sessions child
                            WHERE child.parent_session_id = s.id AND child.closed_at IS NULL)
@@ -210,17 +210,19 @@ pub async fn eligible_hosted_pg(pool: &PgPool, ids: &[i64], minutes: u64) -> Vec
            AND (NULLIF(BTRIM(s.instance_id), '') IS NULL
                 OR BTRIM(s.instance_id) = s.hosted_execution->'owner'->>'owner_node'
                 OR (BTRIM(s.instance_id) = 'single-node' AND $3))",
-    )
-    .bind(ids)
-    .bind(minutes.to_string())
-    .bind(
-        crate::services::platform::SELF_INSTANCE_ID
-            .get()
-            .is_some_and(|id| id == "single-node"),
-    )
-    .fetch_all(pool)
-    .await
-    .unwrap_or_default()
+        idle_cleanup_channel_scope(),
+    );
+    sqlx::query_scalar(sqlx::AssertSqlSafe(query))
+        .bind(ids)
+        .bind(minutes.to_string())
+        .bind(
+            crate::services::platform::SELF_INSTANCE_ID
+                .get()
+                .is_some_and(|id| id == "single-node"),
+        )
+        .fetch_all(pool)
+        .await
+        .unwrap_or_default()
 }
 
 pub async fn confirm_idle_cleanup_key_pg(

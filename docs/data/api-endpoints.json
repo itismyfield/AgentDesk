@@ -3007,34 +3007,42 @@
   },
   {
     "category": "admin",
-    "description": "Get runtime tuning as `current` merged over YAML-or-hardcoded `defaults`. Each supported key has a `key_metadata` entry with a display-only `label_ko`. Legacy keys in `current` may lack metadata.",
+    "description": "Get supported runtime tuning keys as `current` merged over YAML-or-hardcoded `defaults`. Unknown keys and invalid saved values are not returned. Each key has display-only `key_metadata.label_ko`.",
     "example": {
       "request": {},
       "response": {
         "current": {
-          "maxEntryRetries": 4,
-          "maxRetries": 7,
-          "rateLimitStaleSec": 300
+          "dispatchRateLimitGateDangerPct": 100,
+          "dispatchRateLimitGateEnabled": true,
+          "rateLimitDangerPct": 95,
+          "rateLimitStaleSec": 300,
+          "rateLimitWarningPct": 80
         },
         "defaults": {
-          "maxEntryRetries": 3,
-          "maxRetries": 3,
-          "rateLimitStaleSec": 600
+          "dispatchRateLimitGateDangerPct": 100,
+          "dispatchRateLimitGateEnabled": true,
+          "rateLimitDangerPct": 95,
+          "rateLimitStaleSec": 600,
+          "rateLimitWarningPct": 80
         },
         "explicit_keys": [
-          "maxEntryRetries",
-          "maxRetries",
           "rateLimitStaleSec"
         ],
         "key_metadata": {
-          "maxEntryRetries": {
-            "label_ko": "자동 대기열 재시도 횟수"
+          "dispatchRateLimitGateDangerPct": {
+            "label_ko": "자동 진행을 멈출 사용량 (%)"
           },
-          "maxRetries": {
-            "label_ko": "작업 재시도 횟수"
+          "dispatchRateLimitGateEnabled": {
+            "label_ko": "사용량이 많으면 자동 진행 멈추기"
+          },
+          "rateLimitDangerPct": {
+            "label_ko": "사용량 위험 표시 (%)"
           },
           "rateLimitStaleSec": {
             "label_ko": "사용량 정보 유효 시간 (초)"
+          },
+          "rateLimitWarningPct": {
+            "label_ko": "사용량 주의 표시 (%)"
           }
         }
       },
@@ -3090,11 +3098,10 @@
   },
   {
     "category": "admin",
-    "description": "Update runtime-config: metadata-less PUT preserves omitted explicit overrides and promotes submitted known keys; reserved metadata is an exact replacement",
+    "description": "Update runtime config: without metadata, PUT preserves omitted valid explicit overrides and marks submitted valid keys as explicit. Reserved metadata is an explicit replacement list. Unsupported keys and invalid types reject the entire request with HTTP 400 without echoing the raw input.",
     "example": {
       "request": {
-        "maxEntryRetries": 4,
-        "maxRetries": 7,
+        "dispatchRateLimitGateEnabled": false,
         "rateLimitStaleSec": 300
       },
       "response": {
@@ -3104,6 +3111,57 @@
       "status": 200
     },
     "method": "PUT",
+    "path": "/api/settings/runtime-config",
+    "subcategory": "settings"
+  },
+  {
+    "category": "admin",
+    "description": "Atomically merge supported runtime config keys without changing omitted keys. A typed value sets an override; null removes it and restores its baseline. Returns the same projection as GET. Unsupported keys, invalid types, and reserved metadata reject the entire request with HTTP 400 without echoing the raw input.",
+    "example": {
+      "request": {
+        "dispatchRateLimitGateEnabled": false,
+        "rateLimitStaleSec": null
+      },
+      "response": {
+        "current": {
+          "dispatchRateLimitGateDangerPct": 100,
+          "dispatchRateLimitGateEnabled": false,
+          "rateLimitDangerPct": 95,
+          "rateLimitStaleSec": 600,
+          "rateLimitWarningPct": 80
+        },
+        "defaults": {
+          "dispatchRateLimitGateDangerPct": 100,
+          "dispatchRateLimitGateEnabled": true,
+          "rateLimitDangerPct": 95,
+          "rateLimitStaleSec": 600,
+          "rateLimitWarningPct": 80
+        },
+        "explicit_keys": [
+          "dispatchRateLimitGateEnabled"
+        ],
+        "key_metadata": {
+          "dispatchRateLimitGateDangerPct": {
+            "label_ko": "자동 진행을 멈출 사용량 (%)"
+          },
+          "dispatchRateLimitGateEnabled": {
+            "label_ko": "사용량이 많으면 자동 진행 멈추기"
+          },
+          "rateLimitDangerPct": {
+            "label_ko": "사용량 위험 표시 (%)"
+          },
+          "rateLimitStaleSec": {
+            "label_ko": "사용량 정보 유효 시간 (초)"
+          },
+          "rateLimitWarningPct": {
+            "label_ko": "사용량 주의 표시 (%)"
+          }
+        }
+      },
+      "scenario": "happy",
+      "status": 200
+    },
+    "method": "PATCH",
     "path": "/api/settings/runtime-config",
     "subcategory": "settings"
   },
@@ -3962,10 +4020,8 @@
         }
       },
       "response": {
-        "default_timeout_secs": 1800,
         "routines": [
           {
-            "fallback_agent_id": "claude",
             "id": "routine-1",
             "last_run": {
               "finished_at": "2026-10-31T03:00:04Z",
@@ -3974,7 +4030,6 @@
               "started_at": "2026-10-31T03:00:00Z",
               "status": "succeeded"
             },
-            "max_retries": 1,
             "script_ref": "daily-summary.js",
             "status": "enabled"
           }
@@ -4204,14 +4259,11 @@
   },
   {
     "category": "routines",
-    "description": "Attach a file-backed routine. With hook:true, the 201 response includes hook.path once and uses Cache-Control: no-store.",
+    "description": "Attach a QuickJS or command routine. Agent actions queue one input to the primary channel or a new thread. With hook:true, the 201 response includes hook.path once and uses Cache-Control: no-store.",
     "example": {
       "request": {
         "body": {
           "agent_id": "codex",
-          "execution_strategy": "fresh",
-          "fallback_agent_id": "claude",
-          "max_retries": 1,
           "name": "Daily Summary",
           "script_ref": "daily-summary.js"
         }
@@ -4224,7 +4276,6 @@
           "effective_execution_mode": "thread",
           "execution_compatibility": "legacy_fresh",
           "execution_mode": null,
-          "headless_failure_notice_limit": 3,
           "id": "routine-1",
           "runner": {
             "kind": "quickjs",
@@ -4246,52 +4297,22 @@
         "type": "string"
       },
       "discord_thread_id": {
-        "description": "Optional existing Discord thread id",
+        "description": "Optional Discord log thread id, not the input target for agent actions",
         "location": "body",
         "required": false,
         "type": "string"
       },
       "execution_mode": {
-        "description": "Explicit mode (only thread is available yet; headless/channel/script return 422). Omitted keeps the legacy null-mode contract",
+        "description": "thread, channel, or script; an omitted mode uses a new thread for agent actions. headless returns 422",
         "location": "body",
         "required": false,
         "type": "string"
-      },
-      "execution_strategy": {
-        "description": "fresh or persistent",
-        "location": "body",
-        "required": false,
-        "type": "string"
-      },
-      "fallback_agent_id": {
-        "description": "Optional fallback agent id used after primary retry exhaustion",
-        "location": "body",
-        "required": false,
-        "type": "string"
-      },
-      "headless_failure_notice_limit": {
-        "description": "Headless failure notices before escalation, 1..100; default 3",
-        "location": "body",
-        "required": false,
-        "type": "integer"
       },
       "hook": {
         "description": "Issue a webhook token and return its relative URL as hook.path",
         "location": "body",
         "required": false,
         "type": "boolean"
-      },
-      "max_retries": {
-        "description": "Maximum primary-agent retries before fallback/failure; default 0",
-        "location": "body",
-        "required": false,
-        "type": "integer"
-      },
-      "model": {
-        "description": "Model passed to the provider turn ahead of the channel model setting; requires provider",
-        "location": "body",
-        "required": false,
-        "type": "string"
       },
       "name": {
         "description": "Human-readable routine name",
@@ -4305,14 +4326,8 @@
         "required": false,
         "type": "string"
       },
-      "provider": {
-        "description": "Provider channel the agent turn runs on (claude, codex, antigravity, ...); requires agent_id; omitted inherits the agent primary. 422 when the agent or fallback agent has no channel for it",
-        "location": "body",
-        "required": false,
-        "type": "string"
-      },
       "runner": {
-        "description": "{\"kind\":\"quickjs\",\"script_ref\":...} matching script_ref; requires execution_mode; command runners return 422",
+        "description": "QuickJS matching script_ref, or a command runner with an absolute program and working directory in script mode; requires execution_mode",
         "location": "body",
         "required": false,
         "type": "object"
@@ -4324,23 +4339,17 @@
         "type": "string"
       },
       "script_ref": {
-        "description": "Routine script path relative to routines.dir or routines.additional_dirs",
-        "location": "body",
-        "required": true,
-        "type": "string"
-      },
-      "timeout_secs": {
-        "description": "Optional per-routine agent timeout in seconds",
+        "description": "Script path relative to a configured routine directory; required unless runner is a command",
         "location": "body",
         "required": false,
-        "type": "integer"
+        "type": "string"
       }
     },
     "path": "/api/routines"
   },
   {
     "category": "routines",
-    "description": "Get one durable routine row with its explicit/effective execution mode, compatibility state (explicit, legacy_fresh, legacy_persistent), runner, headless_failure_notice_limit, and provider/model with effective_provider and provider_source/model_source (explicit or inherited from the agent primary and its channel model setting).",
+    "description": "Get one durable routine row with its stored and effective execution modes, execution compatibility, and runner. Agent actions inherit the primary channel and its settings.",
     "example": {
       "request": {
         "path": {
@@ -4348,11 +4357,8 @@
         }
       },
       "response": {
-        "default_timeout_secs": 1800,
         "routine": {
-          "fallback_agent_id": "claude",
           "id": "routine-1",
-          "max_retries": 1,
           "script_ref": "daily-summary.js"
         }
       },
@@ -4372,7 +4378,7 @@
   },
   {
     "category": "routines",
-    "description": "Patch routine metadata, scheduling fields, checkpoint, execution definition, agent, provider or model. Definition changes apply from the next claim; an in-flight run keeps its claim-time run_spec. A new agent or provider drops the saved routine thread.",
+    "description": "Patch routine metadata, schedule, checkpoint, execution definition, or attached agent. Definition changes apply from the next claim; an in-flight run keeps its claim-time run_spec.",
     "method": "PATCH",
     "params": {
       "agent_id": {
@@ -4388,52 +4394,22 @@
         "type": "object|null"
       },
       "discord_thread_id": {
-        "description": "Saved Discord thread id or null to clear it",
+        "description": "Discord log thread id or null to clear it; agent input target is controlled by execution_mode",
         "location": "body",
         "required": false,
         "type": "string|null"
       },
       "execution_mode": {
-        "description": "Explicit mode (thread only for now); forces execution_strategy fresh. null or a conflicting execution_strategy returns 422",
+        "description": "thread, channel, or script; null and headless return 422",
         "location": "body",
         "required": false,
         "type": "string"
-      },
-      "execution_strategy": {
-        "description": "fresh or persistent",
-        "location": "body",
-        "required": false,
-        "type": "string"
-      },
-      "fallback_agent_id": {
-        "description": "Fallback agent id or null to clear it",
-        "location": "body",
-        "required": false,
-        "type": "string|null"
-      },
-      "headless_failure_notice_limit": {
-        "description": "1..100; omitted keeps the value, null or out of range returns 422",
-        "location": "body",
-        "required": false,
-        "type": "integer"
       },
       "id": {
         "description": "Routine id",
         "location": "path",
         "required": true,
         "type": "string"
-      },
-      "max_retries": {
-        "description": "Maximum primary-agent retries before fallback/failure",
-        "location": "body",
-        "required": false,
-        "type": "integer"
-      },
-      "model": {
-        "description": "Model for the provider turn, or null to use the channel setting; requires provider. For persistent routines, model changes take effect when the next new conversation starts.",
-        "location": "body",
-        "required": false,
-        "type": "string|null"
       },
       "name": {
         "description": "New routine name",
@@ -4447,14 +4423,8 @@
         "required": false,
         "type": "string|null"
       },
-      "provider": {
-        "description": "Provider channel for the agent turn, or null to inherit the agent primary; 422 when the agent or fallback agent has no channel for it",
-        "location": "body",
-        "required": false,
-        "type": "string|null"
-      },
       "runner": {
-        "description": "quickjs runner matching script_ref; null returns 422",
+        "description": "QuickJS matching script_ref, or a command runner in script mode; null returns 422",
         "location": "body",
         "required": false,
         "type": "object"
@@ -4464,12 +4434,6 @@
         "location": "body",
         "required": false,
         "type": "string|null"
-      },
-      "timeout_secs": {
-        "description": "Per-routine agent timeout in seconds or null for config default",
-        "location": "body",
-        "required": false,
-        "type": "integer|null"
       }
     },
     "path": "/api/routines/{id}"
@@ -4587,7 +4551,7 @@
   },
   {
     "category": "routines",
-    "description": "Claim and execute one routine. Script actions close immediately; agent actions store turn_id and remain running until session_transcripts completion evidence is found.",
+    "description": "Claim and execute one routine. Agent success means one Announce input was queued with its checkpoint and run outcome committed, not a Discord post or provider response.",
     "example": {
       "request": {
         "path": {
@@ -4601,12 +4565,12 @@
         "outcome": {
           "action": "agent",
           "result_json": {
-            "fresh_context_guaranteed": false,
-            "turn_id": "discord:example-id-19d-03:example-id-19d-17"
+            "completion_evidence": "input_enqueued",
+            "reason": "input_enqueued"
           },
           "routine_id": "routine-1",
           "run_id": "run-1",
-          "status": "running"
+          "status": "succeeded"
         }
       },
       "scenario": "happy",
@@ -4669,72 +4633,6 @@
       }
     },
     "path": "/api/routines/{id}/hook/{token}"
-  },
-  {
-    "category": "routines",
-    "description": "Reset the provider session for a persistent agent-backed routine. Fresh routines return 409 Conflict because session control requires execution_strategy=persistent. `session.queue_preserved` is nullable: null means unmeasured, including Reset and remote-owned teardown; it does not assert preservation. Claude sends /clear; managed tmux providers reset the process session; providers without managed tmux clear runtime mailbox state only.",
-    "example": {
-      "request": {
-        "path": {
-          "id": "routine-1"
-        }
-      },
-      "response": {
-        "interrupted_run_id": null,
-        "ok": true,
-        "session": {
-          "action": "reset",
-          "provider": "codex",
-          "provider_clear_behavior": "runtime clear plus managed process session reset for the provider tmux session",
-          "runtime_cleared": true
-        }
-      },
-      "scenario": "happy",
-      "status": 200
-    },
-    "method": "POST",
-    "params": {
-      "id": {
-        "description": "Routine id",
-        "location": "path",
-        "required": true,
-        "type": "string"
-      }
-    },
-    "path": "/api/routines/{id}/session/reset"
-  },
-  {
-    "category": "routines",
-    "description": "Force-kill the provider session for a persistent agent-backed routine. Fresh routines return 409 Conflict because session control requires execution_strategy=persistent. `session.queue_preserved` is true/false only when measured, otherwise null. Disconnect matching session rows and interrupt the routine's in-flight run when the session actually changes.",
-    "example": {
-      "request": {
-        "path": {
-          "id": "routine-1"
-        }
-      },
-      "response": {
-        "interrupted_run_id": "run-1",
-        "ok": true,
-        "session": {
-          "action": "kill",
-          "lifecycle_path": "mailbox_canonical",
-          "provider": "codex",
-          "tmux_killed": true
-        }
-      },
-      "scenario": "happy",
-      "status": 200
-    },
-    "method": "POST",
-    "params": {
-      "id": {
-        "description": "Routine id",
-        "location": "path",
-        "required": true,
-        "type": "string"
-      }
-    },
-    "path": "/api/routines/{id}/session/kill"
   },
   {
     "category": "queue",

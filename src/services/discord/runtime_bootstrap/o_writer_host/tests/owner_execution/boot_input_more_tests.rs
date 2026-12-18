@@ -249,6 +249,19 @@ async fn scenario(
     scenario_with_lock_timeout(test, channel, owner, None, run).await;
 }
 
+fn enforce_intake_routing_on(instance: &str) -> [crate::config::TestEnvVarGuard; 2] {
+    [
+        crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
+            "ADK_INTAKE_ROUTING_MODE",
+            std::ffi::OsStr::new("enforce"),
+        ),
+        crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
+            "AGENTDESK_INSTANCE_ID",
+            std::ffi::OsStr::new(instance),
+        ),
+    ]
+}
+
 async fn scenario_with_lock_timeout(
     test: &'static str,
     channel: u64,

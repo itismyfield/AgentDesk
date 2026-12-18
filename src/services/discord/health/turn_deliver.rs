@@ -486,7 +486,6 @@ impl LivePorts {
             metadata,
             request.channel_name_hint.clone(),
             None,
-            None,
             reservation,
         )
         .await;

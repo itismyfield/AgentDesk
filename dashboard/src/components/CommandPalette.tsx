@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState, type CSSProperties, type For
 import { CalendarClock, Hash, Layers, Play, Settings, Terminal } from "lucide-react";
 import { getCampaigns, type Campaign } from "../api/campaigns";
 import { request } from "../api/httpClient";
-import type { RoutineRecord } from "../api/routines";
+import { runNowResponse, type RoutineRecord } from "../api/routines";
 import { getSettingsConfig } from "../api/settingsRuntime";
 import type { Agent, DispatchedSession } from "../types";
 import { localeName } from "../i18n";
@@ -105,7 +105,7 @@ export default function CommandPalette({
         .catch(() => {});
     }
     if (!suppliedRoutines) {
-      request<{ routines?: RoutineRecord[] }>("/api/routines", { suppressErrorToast: true })
+      request("/api/routines", { suppressErrorToast: true }, "RoutineListResponse")
         .then((res) => { if (active) setFetchedRoutines(res.routines ?? []); })
         .catch(() => {});
     }
@@ -132,7 +132,7 @@ export default function CommandPalette({
       method: "POST",
       maxRetries: 0,
       suppressErrorToast: true,
-    })
+    }, runNowResponse)
       .then(() => {
         onNotify?.(tr(`${routine.name} 루틴을 지금 실행했어요.`, `Started routine ${routine.name}.`), "success");
       })

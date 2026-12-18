@@ -664,7 +664,13 @@ async fn session_catalog_fixture(network: Network, slow: bool) {
             "{\"type\":\"ai-title\",\"aiTitle\":\"older target\"}\n",
         )
         .unwrap();
-        filetime::set_file_mtime(&transcript, filetime::FileTime::from_unix_time(1, 0)).unwrap();
+        filetime::set_file_mtime(
+            &transcript,
+            filetime::FileTime::from_system_time(
+                std::time::SystemTime::now() - std::time::Duration::from_secs(86_400),
+            ),
+        )
+        .unwrap();
         let preferred = rig
             .invoke(&data, "resume", Some(("session_id", "fed")))
             .await;
@@ -673,6 +679,23 @@ async fn session_catalog_fixture(network: Network, slow: bool) {
             "an older matching ID must outrank 30 matching titles before truncation"
         );
         assert_eq!(preferred["choices"].as_array().unwrap().len(), 25);
+        filetime::set_file_mtime(
+            &transcript,
+            filetime::FileTime::from_system_time(
+                std::time::SystemTime::now() - std::time::Duration::from_secs(8 * 86_400),
+            ),
+        )
+        .unwrap();
+        let expired = rig
+            .invoke(&data, "resume", Some(("session_id", "fed")))
+            .await;
+        assert!(
+            expired["choices"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|choice| choice["value"] != target)
+        );
     })
     .await;
     drop(data);
@@ -694,11 +717,12 @@ fn wrong_provider_autocomplete_answers_empty_without_running_the_handler() {
 #[test]
 fn registered_choices_cover_every_fixed_slash_parameter() {
     let commands = run_bot_build_slash_commands();
-    assert_eq!(commands.len(), 24);
+    assert_eq!(commands.len(), 25);
     let inspect = commands.iter().find(|c| c.name == "adk").unwrap();
     assert_eq!(inspect.subcommands.len(), 1);
     for (command, parameter, expected) in [
         ("tool-call", "action", vec!["on", "off", "status"]),
+        ("thinking", "action", vec!["on", "off", "status"]),
         ("allowall", "action", vec!["on", "off", "status"]),
         ("usage", "period", vec!["ratelimit", "month"]),
         (

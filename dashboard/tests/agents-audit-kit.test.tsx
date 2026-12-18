@@ -20,7 +20,7 @@ import type { Agent, DispatchedSession } from "../src/types";
 
 vi.mock("../src/api/httpClient", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../src/api/httpClient")>();
-  return { ...actual, request: vi.fn() };
+  return { ...actual, request: vi.fn(actual.request) };
 });
 
 vi.mock("../src/api", () => ({
@@ -123,6 +123,7 @@ afterEach(() => {
   act(() => root.unmount());
   container.remove();
   document.body.innerHTML = "";
+  vi.mocked(request).mockReset();
   vi.clearAllMocks();
   vi.unstubAllGlobals();
 });
@@ -317,10 +318,9 @@ describe("Slice 2 — Agents summary, unlinked sessions, live turn control, prom
       .mockRejectedValueOnce(new Error("transient network error"))
       .mockResolvedValueOnce([{ id: "c1", name: "Nightly check", enabled: true, schedule: { kind: "every", everyMs: 3_600_000 } }] as never);
 
-    vi.mocked(request).mockImplementation(async (url: string) => {
-      if (url === "/api/agents/agent-ada/turn/stop") return { ok: true };
-      throw new Error(`Unexpected: ${url}`);
-    });
+    const send = vi.fn(async () => Response.json({ ok: true }));
+    vi.stubGlobal("fetch", send);
+    const stopPath = "/api/agents/agent-ada/turn/stop";
 
     confirmMock.mockClear().mockReturnValueOnce(false).mockReturnValueOnce(true);
     const onUpdated = vi.fn();
@@ -356,7 +356,7 @@ describe("Slice 2 — Agents summary, unlinked sessions, live turn control, prom
       stopDialog.querySelector<HTMLButtonElement>(".aui-dialog-clean__btn:not([data-tone])")!.click();
     });
     await flush();
-    expect(vi.mocked(request)).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalledWith(stopPath, expect.anything());
 
     // Accepting AlertDialog calls POST /api/agents/agent-ada/turn/stop
     await act(async () => { cancelBtn.click(); });
@@ -366,10 +366,7 @@ describe("Slice 2 — Agents summary, unlinked sessions, live turn control, prom
       stopDialog2.querySelector<HTMLButtonElement>('.aui-dialog-clean__btn[data-tone="danger"]')!.click();
     });
     await flush();
-    expect(vi.mocked(request)).toHaveBeenCalledWith(
-      "/api/agents/agent-ada/turn/stop",
-      expect.objectContaining({ method: "POST" }),
-    );
+    expect(send).toHaveBeenCalledWith(stopPath, expect.objectContaining({ method: "POST" }));
     expect(container.querySelector('[data-testid="agent-stop-feedback"]')?.textContent).toContain("턴 중단 요청을 보냈어요");
     expect(onUpdated).toHaveBeenCalled();
 

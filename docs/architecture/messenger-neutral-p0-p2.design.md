@@ -602,3 +602,5 @@ main에서 이미 충족된 부분은 다시 만들지 않는다. **d40c06eb47**
 - **옛 형식 복원:** ChannelId/u64 및 snowflake serde/SQL·inflight wire를 그대로 둔다. MessageRef.raw만 추가하며 옛 u64 메시지 저장의 Slack 지원은 아직 미해결이다.
 - **문서 선언만 있는 가드:** 새 backedge 0, cap, 선택 수, cfg/test 쌍은 구현 조각의 실제 gate 결과로 확인한다. 디자인 레그에서 그 gate의 실행을 대신한 것으로 선언하지 않았다.
 - **잘못된 0/PASS:** cargo 미실행·선택 0·source-reader 없음은 N/A로 보고한다. 현재 HTTP 전수의 test-only 함수와 보류 C2/D를 P2 완료 수에 합산하지 않는다.
+
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/restore_inflight/replay_hold_tests/routine_presentation_tests.rs src/services/discord/router/message_handler/headless_turn/process_mailbox/bridge_tests.rs src/services/discord/turn_bridge/stream_tick/routine_stream_tests.rs -->

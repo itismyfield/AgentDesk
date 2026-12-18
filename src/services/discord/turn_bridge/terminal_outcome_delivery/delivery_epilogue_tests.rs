@@ -258,5 +258,3 @@ async fn a_stopped_turn_on_another_host_keeps_its_inflight_row() {
         assert_eq!(row.is_some(), host == "herdr", "{host}");
     }
 }
-
-mod routine_presentation_tests;

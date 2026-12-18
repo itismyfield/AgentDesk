@@ -2,7 +2,7 @@ use chrono::{DateTime, Utc};
 use sqlx::{Row, postgres::PgRow};
 
 use crate::services::agents::serialization::{
-    agent_skill_json, build_channel_deeplinks, dedup_dispatched_sessions, dispatched_session_json,
+    agent_skill, build_channel_deeplinks, dedup_dispatched_sessions, dispatched_session_json,
     timeline_event_json,
 };
 use crate::services::session_activity::SessionActivityResolver;
@@ -146,10 +146,10 @@ pub async fn find_diag_session_pg(
     .transpose()
 }
 
-pub async fn list_agent_skills_pg_json(
+pub async fn list_agent_skills_pg(
     pool: &sqlx::PgPool,
     agent_id: &str,
-) -> Result<Vec<serde_json::Value>, sqlx::Error> {
+) -> Result<Vec<super::serialization::AgentSkillView>, sqlx::Error> {
     let rows = sqlx::query(
         "SELECT DISTINCT s.id, s.name, s.description, s.source_path, s.trigger_patterns, s.updated_at
          FROM skills s
@@ -164,7 +164,7 @@ pub async fn list_agent_skills_pg_json(
     Ok(rows
         .iter()
         .map(|row| {
-            agent_skill_json(
+            agent_skill(
                 row.try_get::<String, _>("id").unwrap_or_default(),
                 row.try_get::<Option<String>, _>("name").ok().flatten(),
                 row.try_get::<Option<String>, _>("description")

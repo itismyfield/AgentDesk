@@ -1,13 +1,9 @@
-//! Per-routine provider and model choice: request checks, the route a run starts on, and the
-//! API view of explicit versus inherited values.
 use anyhow::{Result, anyhow};
-use serde_json::{Value, json};
+use serde_json::Value;
 use sqlx::PgPool;
 
 use crate::db::agents::{AgentChannelBindings, load_agent_channel_bindings_pg};
 use crate::domain::provider::ProviderKind;
-
-const MODEL_MAX_CHARS: usize = 128;
 
 pub use super::execution_mode::ProviderChoice;
 
@@ -134,10 +130,6 @@ impl AgentProviderChannels {
     }
 
     /// More than one provider owns a channel here, so one bot's refusal proves no owner.
-    pub(super) fn splits_providers(&self) -> bool {
-        self.owner_providers().len() > 1
-    }
-
     pub(super) fn owner_providers(&self) -> Vec<ProviderKind> {
         let configured = self
             .configured
@@ -230,147 +222,10 @@ pub fn parse_provider(raw: &str) -> Result<ProviderKind, String> {
         .ok_or_else(|| format!("unknown provider '{}'", raw.trim()))
 }
 
-fn normalize_model(raw: &str) -> Result<String, String> {
-    let model = raw.trim();
-    if model.is_empty() || model.chars().count() > MODEL_MAX_CHARS {
-        return Err(format!("model must be 1 to {MODEL_MAX_CHARS} characters"));
-    }
-    if model
-        .chars()
-        .any(|ch| ch.is_whitespace() || ch.is_control())
-    {
-        return Err("model must not contain whitespace".into());
-    }
-    Ok(model.to_string())
-}
-
-/// Canonical provider id and trimmed model; a model always names the provider it belongs to.
-pub fn choice_for_request(
-    provider: Option<&str>,
-    model: Option<&str>,
-) -> Result<ProviderChoice, String> {
-    let provider = provider
-        .map(|raw| parse_provider(raw).map(|kind| kind.as_str().to_string()))
-        .transpose()?;
-    let model = model.map(normalize_model).transpose()?;
-    if model.is_some() && provider.is_none() {
-        return Err("model requires provider".into());
-    }
-    Ok(ProviderChoice { provider, model })
-}
-
-/// PATCH: omitted fields keep `current`; an explicit null clears the field.
-pub fn choice_for_patch(
-    provider: Option<Option<&str>>,
-    model: Option<Option<&str>>,
-    current: &ProviderChoice,
-) -> Result<ProviderChoice, String> {
-    choice_for_request(
-        provider.unwrap_or(current.provider.as_deref()),
-        model.unwrap_or(current.model.as_deref()),
-    )
-}
-
-/// The primary agent is required for a choice; primary and fallback must each own its channel.
-pub async fn refusal_for_agents(
-    pool: &PgPool,
-    choice: &ProviderChoice,
-    agents: &[Option<&str>],
-) -> Result<Option<String>> {
-    if choice.provider.is_none() {
-        return Ok(None);
-    }
-    if agents.first().copied().flatten().is_none() {
-        return Ok(Some("provider requires agent_id".into()));
-    }
-    for agent_id in agents.iter().flatten() {
-        let channels = AgentProviderChannels::load(pool, agent_id).await?;
-        if let Err(error) = channels.route(agent_id, choice) {
-            return Ok(Some(error.to_string()));
-        }
-    }
-    Ok(None)
-}
-
-/// API view: explicit values plus the provider a run would inherit from the agent today.
-pub fn projection(choice: &ProviderChoice, inherited: Option<&ProviderKind>) -> Value {
-    let source = |explicit: bool| if explicit { "explicit" } else { "inherited" };
-    json!({
-        "provider": choice.provider,
-        "model": choice.model,
-        "effective_provider": choice
-            .provider
-            .clone()
-            .or_else(|| inherited.map(|provider| provider.as_str().to_string())),
-        "provider_source": source(choice.provider.is_some()),
-        "model_source": source(choice.model.is_some()),
-    })
-}
-
-/// The provider a routine session runs on: the started attempt's, else the routine's choice.
-pub async fn session_route(
-    pool: &PgPool,
-    bindings: AgentChannelBindings,
-    agent_id: &str,
-    routine_id: &str,
-    started: Option<&Value>,
-) -> Result<ProviderRoute> {
-    let started = started
-        .and_then(|result| result.get("provider"))
-        .and_then(Value::as_str)
-        .map(str::to_string);
-    let provider = match started {
-        Some(provider) => Some(provider),
-        None => {
-            sqlx::query_scalar::<_, Option<String>>("SELECT provider FROM routines WHERE id = $1")
-                .bind(routine_id)
-                .fetch_optional(pool)
-                .await
-                .map_err(|error| anyhow!("load routine {routine_id} provider: {error}"))?
-                .flatten()
-        }
-    };
-    AgentProviderChannels::with_bindings(pool, agent_id, bindings)
-        .await?
-        .route(
-            agent_id,
-            &ProviderChoice {
-                provider,
-                model: None,
-            },
-        )
-}
-
-/// Recovery keeps the started attempt's provider, including an inherited choice pinned as null.
-pub async fn owned_session_route(
-    pool: &PgPool,
-    bindings: AgentChannelBindings,
-    agent_id: &str,
-    routine_id: &str,
-    ownership_token: &str,
-) -> Result<ProviderRoute> {
-    let choice: Option<ProviderChoice> = sqlx::query_as(
-        "SELECT COALESCE(result_json ->> 'provider', run_spec ->> 'provider') AS provider,
-                NULL::text AS model
-         FROM routine_runs WHERE routine_id = $1 AND owned_tmux_session = $2
-         ORDER BY started_at DESC, id DESC LIMIT 1",
-    )
-    .bind(routine_id)
-    .bind(ownership_token)
-    .fetch_optional(pool)
-    .await
-    .map_err(|error| anyhow!("load routine {routine_id} owned provider: {error}"))?;
-    match choice {
-        Some(choice) => AgentProviderChannels::with_bindings(pool, agent_id, bindings)
-            .await?
-            .route(agent_id, &choice),
-        None => session_route(pool, bindings, agent_id, routine_id, None).await,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     fn channels(
         provider: &str,

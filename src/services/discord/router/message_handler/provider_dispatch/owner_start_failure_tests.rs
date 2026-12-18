@@ -293,7 +293,7 @@ async fn fixture(failure: &'static str, held: bool, live: bool, recover: bool, c
             let original: PendingQueueItem = serde_json::from_value(json!({"author_id":A,"message_id":A,"channel_id":channel.get(),"queued_generation":1,"text":"입력 A — 원문 보존","has_reply_boundary":true})).unwrap();
             let admitted = crate::services::discord::queue_io::input_owner::admission::admit_with_context(
                 &mailbox, &original, crate::services::discord::queue_io::input_owner::admission::AdmissionTicket::new(),
-                json!({"origin":"headless","request_owner":A,"request_owner_name":"fixture","source":"fixture","is_dm":false,"synthetic_label":"fixture-headless"})
+                json!({"origin":"headless","request_owner":A,"request_owner_name":"fixture","source":"fixture","is_dm":false})
             ).await;
             assert!(matches!(
                 admitted,

@@ -1,5 +1,4 @@
 use std::collections::{HashMap, HashSet};
-use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -75,7 +74,7 @@ impl Drop for Handle {
 pub(super) fn spawn(record_dir: Option<PathBuf>, cancel_grace: Duration) -> Handle {
     let (tx, rx) = channel();
     let mut actor = Actor {
-        record: record_dir.map(|dir| dir.join(child::RECORD)),
+        record: record_dir.map(|dir| dir.join(super::child_record::RECORD)),
         cancel_grace,
         tx: tx.clone(),
         incarnation: 0,
@@ -103,7 +102,7 @@ struct Resident {
     child: Owned,
     next_id: u64,
     session: Option<String>,
-    system_hash: Option<u64>,
+    system_hash: Option<blake3::Hash>,
     executing: HashSet<String>,
     model_options: ModelOptions,
 }
@@ -238,12 +237,11 @@ impl Actor {
         ) {
             Ok(child) => {
                 self.recorded = self.incarnation;
-                let (next_id, session, system_hash) = (0, None, None);
                 self.resident = Some(Resident {
                     child,
-                    next_id,
-                    session,
-                    system_hash,
+                    next_id: 0,
+                    session: None,
+                    system_hash: None,
                     executing: HashSet::new(),
                     model_options: ModelOptions::default(),
                 });
@@ -329,19 +327,19 @@ impl Actor {
                 Ok(agent) => {
                     let capabilities = result.get("agentCapabilities").cloned().unwrap_or_default();
                     tracing::info!(version = ?agent.version, %capabilities, "agy acp initialized");
-                    let system = self
-                        .turn
-                        .as_ref()
-                        .and_then(|open| open.request.system.clone());
-                    let append = system.filter(|_| agent.system_prompt_append);
-                    let Some(resident) = &mut self.resident else {
+                    let (Some(open), Some(resident)) = (&self.turn, &mut self.resident) else {
                         return;
                     };
-                    resident.system_hash = append.as_deref().map(hash);
-                    let cwd = self.turn.as_ref().map_or_else(String::new, |open| {
-                        open.request.launch.cwd.to_string_lossy().into_owned()
-                    });
-                    let params = wire::new_session_params(&cwd, append.as_deref());
+                    let append = open
+                        .request
+                        .system
+                        .as_deref()
+                        .filter(|_| agent.system_prompt_append);
+                    resident.system_hash = append.map(wire::system_hash);
+                    let params = wire::new_session_params(
+                        &open.request.launch.cwd.to_string_lossy(),
+                        append,
+                    );
                     self.request(Step::NewSession, "session/new", params);
                 }
                 Err(error) => {
@@ -351,6 +349,12 @@ impl Actor {
             },
             (Step::NewSession, Ok(result)) => match wire::parse_session_id(&result) {
                 Ok(session) => {
+                    if let Some(path) = &self.record
+                        && let Ok(conversation) = uuid::Uuid::parse_str(&session)
+                        && let Err(error) = child::record_session(path, conversation)
+                    {
+                        tracing::warn!(%error, "agy retention conversation not recorded");
+                    }
                     if let Some(resident) = &mut self.resident {
                         resident.session = Some(session);
                         resident.model_options.update(&result);
@@ -450,24 +454,21 @@ impl Actor {
         let _ = open.request.events.send(TurnEvent::Attached {
             session: session.clone(),
         });
-        let mut text = open.request.text.clone();
-        if let Some(system) = &open.request.system
-            && resident.system_hash != Some(hash(system))
-        {
-            text = crate::services::stream_json_cli::dialects::agy::compose_envelope(system, &text);
-            resident.system_hash = Some(hash(system));
-        }
+        let (params, changed) = wire::foreground_prompt(
+            &session,
+            &open.request.text,
+            open.request.system.as_deref(),
+            resident.system_hash,
+            crate::services::stream_json_cli::dialects::agy::compose_envelope,
+        );
+        resident.system_hash = changed.or(resident.system_hash);
         open.prompts += 1;
         let baseline = resident
             .child
             .transcript_profile
             .as_deref()
             .and_then(|profile| turn_outcome::prompt_baseline(profile, &session));
-        self.request(
-            Step::Prompt(baseline),
-            "session/prompt",
-            wire::prompt_params(&session, &text),
-        );
+        self.request(Step::Prompt(baseline), "session/prompt", params);
     }
 
     fn cancel(&mut self) {
@@ -513,11 +514,9 @@ impl Actor {
 
 fn prompt_result(result: Value, baseline: Option<&PromptBaseline>) -> Result<StopReason, Failure> {
     let stop = wire::parse_stop_reason(&result);
-    if matches!(
-        stop,
-        StopReason::EndTurn | StopReason::MaxTokens | StopReason::MaxTurnRequests
-    ) && let Some(step) =
-        baseline.and_then(|baseline| turn_outcome::read_prompt_step(baseline, None))
+    if stop.completed()
+        && let Some(step) =
+            baseline.and_then(|baseline| turn_outcome::read_prompt_step(baseline, None))
         && let Some(Outcome::Failed(failure)) = turn_outcome::prompt_outcome(
             result["stopReason"].as_str().unwrap_or_default(),
             Some(&step),
@@ -528,12 +527,6 @@ fn prompt_result(result: Value, baseline: Option<&PromptBaseline>) -> Result<Sto
         return Err(Failure::Native(failure.message));
     }
     Ok(stop)
-}
-
-fn hash(text: &str) -> u64 {
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    text.hash(&mut hasher);
-    hasher.finish()
 }
 
 #[cfg(unix)]

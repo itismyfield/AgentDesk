@@ -712,8 +712,10 @@ async fn custody_authority(
     if intake_route::unread_writer(provider, channel).is_some() {
         return Ok(Custody::Foreign);
     }
-    if matches!(reason, Some(TransientIntake::Postgres(_)))
-        && intake_route::route(provider, channel) == IntakeRoute::Unselected
+    if matches!(
+        reason,
+        Some(TransientIntake::Postgres(_) | TransientIntake::ExecutionRead)
+    ) && intake_route::route(provider, channel) == IntakeRoute::Unselected
     {
         return Ok(Custody::Ordinary);
     }

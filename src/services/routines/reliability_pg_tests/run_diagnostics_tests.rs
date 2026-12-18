@@ -1,7 +1,5 @@
 use super::*;
-use crate::services::discord::health::routine_ports::{
-    build_routine_agent_executor, build_routine_discord_logger,
-};
+use crate::services::discord::health::routine_ports::build_routine_discord_logger;
 use crate::services::routines::DueTickOptions;
 use serde_json::json;
 
@@ -76,6 +74,7 @@ async fn manual_run_history_records_processing_node_pg() {
     db.drop().await;
 
     assert_eq!(response["outcome"]["status"], "succeeded");
+    let history = serde_json::json!(history);
     let runs = history["runs"].as_array().unwrap();
     assert_eq!(runs.len(), 1);
     let run = &runs[0];
@@ -114,7 +113,6 @@ async fn i8117_attention_survives_expiry_and_concurrent_loggers_pg() {
             status: "failed".into(),
             result_json: None,
             error: Some("failure fixture".into()),
-            fresh_context_guaranteed: false,
         };
         logger.log_run_outcome(&store, &outcome).await;
         sqlx::query("UPDATE message_outbox SET created_at=NOW()-INTERVAL '10 minutes', dedupe_expires_at=CASE WHEN dedupe_expires_at IS NULL THEN NULL ELSE NOW()-INTERVAL '1 second' END WHERE source='routine-runtime'")
@@ -247,7 +245,6 @@ async fn i8117_failed_paused_notices_are_safe_and_nonturn_pg() {
             status: status.into(),
             result_json: Some(json!({"assistant_message_preview":"raw-preview-fixture"})),
             error: Some("raw-error-fixture".into()),
-            fresh_context_guaranteed: false,
         };
         logger.log_run_outcome(&store, &outcome).await;
         logger.log_run_outcome(&store, &outcome).await;
@@ -280,7 +277,7 @@ async fn i8117_failed_paused_notices_are_safe_and_nonturn_pg() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn i8117_due_manual_and_poll_store_without_diagnostic_wire_pg() {
+async fn i8117_due_and_manual_store_without_diagnostic_wire_pg() {
     crate::services::discord::outbound::install_engine_ports();
     use std::sync::atomic::{AtomicUsize, Ordering};
     let root = tempfile::tempdir().unwrap();
@@ -377,52 +374,6 @@ async fn i8117_due_manual_and_poll_store_without_diagnostic_wire_pg() {
             .unwrap();
         assert_eq!(outbox, 0, "successful diagnostics must enqueue no notice");
     }
-    insert_boot_agent(&pool).await;
-    let mut definition = new_routine("deferred-diagnostics", Some("boot-agent"), None);
-    let path = root.path().join(definition.script_ref.as_deref().unwrap());
-    std::fs::write(
-        &path,
-        "agentdesk.routines.register({name:'deferred',tick(){return {action:'agent',prompt:'fixture'};}});",
-    )
-    .unwrap();
-    definition.script_ref = Some(loader.load_script(root.path(), &path).unwrap());
-    let routine = store.attach_routine(definition).await.unwrap();
-    let executor = build_routine_agent_executor(
-        Arc::new(pool.clone()),
-        Some(Arc::new(HealthRegistry::new())),
-        60,
-    );
-    let (_, deferred) = run_due_tick(&store, &loader, Some(&executor), Some(&logger), 1, false)
-        .await
-        .unwrap();
-    assert_eq!(deferred.len(), 1);
-    assert_eq!(deferred[0].status, "deferred");
-    let runs = store.list_runs(&routine.id, 10).await.unwrap();
-    let outcome = runs[0].discord_log_sections["outcome"].as_str().unwrap();
-    assert!(
-        outcome
-            .lines()
-            .any(|line| line == "deferred_reason: provider_not_ready"),
-        "{outcome}"
-    );
-    retry_deferred_start(
-        &pool,
-        &deferred[0].run_id,
-        Utc::now() - Duration::minutes(11),
-    )
-    .await;
-    let outcomes = crate::services::routines::poll_agent_turns(&store, &executor, 10, false)
-        .await
-        .unwrap();
-    assert_eq!(outcomes.len(), 1);
-    assert_eq!(outcomes[0].status, "failed");
-    let runs = store.list_runs(&routine.id, 10).await.unwrap();
-    assert!(
-        runs[0].discord_log_sections["outcome"]
-            .as_str()
-            .is_some_and(|s| s.contains("failed")),
-        "poll must persist its outcome"
-    );
     assert_eq!(
         requests.load(Ordering::SeqCst),
         0,
@@ -543,6 +494,7 @@ async fn routine_archive_kst_date_boundary_pg() {
     pool.close().await;
     db.drop().await;
 
+    let body = serde_json::json!(body);
     let counts: Vec<_> = body["days"]
         .as_array()
         .unwrap()

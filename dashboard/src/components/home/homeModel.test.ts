@@ -246,7 +246,7 @@ describe("home routines and usage", () => {
       ["Claude", "7일", 83, false, 1_795_033_577_000], ["Claude", "5시간", 0, false, 1_795_033_577_000], ["Gemini", "rpm", null, true, null],
     ]);
     expect(rows[0].stale).toBe(true);
-    expect(autoPauseRule({ current: { dispatchRateLimitGateEnabled: true, dispatchRateLimitGateDangerPct: 90 }, defaults: {} })).toEqual({ enabled: true, pct: 90 });
+    expect(autoPauseRule({ current: { dispatchRateLimitGateEnabled: true, dispatchRateLimitGateDangerPct: 90 }, defaults: {}, explicit_keys: [], key_metadata: {} })).toEqual({ enabled: true, pct: 90 });
     expect(autoPauseRule(null)).toBeNull();
   });
 

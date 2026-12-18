@@ -48,7 +48,7 @@ pub(in crate::services::routines) fn settled_checkpoint(
     };
     let evidence = agent_completion.and_then(|result| result["completion_evidence"].as_str());
     match evidence {
-        Some("session_transcripts" | "session_transcripts_no_reply") => {
+        Some("session_transcripts" | "session_transcripts_no_reply" | "input_enqueued") => {
             (checkpoint.and_then(script_checkpoint), Some(until))
         }
         Some("agent_quality_event_terminal") => (checkpoint.and_then(script_checkpoint), None),

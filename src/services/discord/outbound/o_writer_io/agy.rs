@@ -4,20 +4,19 @@ use super::{DiscordPort, GatewayPort, PostOutcome, confirm, serenity};
 use crate::services::provider::ProviderKind;
 use crate::services::tui_o::writer::agy_delivery::{Evidence, Piece, Post, Transport, hash};
 use serenity::{
-    Channel, ChannelId, ChannelType, CreateEmbed, CreateEmbedFooter, CreateMessage, GetMessages,
-    Nonce, Permissions, UserId,
+    Channel, ChannelId, ChannelType, CreateMessage, GetMessages, Nonce, Permissions, UserId,
 };
 
 #[derive(Clone)]
 pub(super) struct Correlation {
-    token: String,
+    nonce: String,
     echo_hash: [u8; 32],
 }
 
 impl From<&Piece> for Correlation {
     fn from(piece: &Piece) -> Self {
         Self {
-            token: piece.correlation.clone(),
+            nonce: piece.nonce.clone(),
             echo_hash: piece.echo_hash(),
         }
     }
@@ -26,16 +25,36 @@ impl From<&Piece> for Correlation {
 impl Correlation {
     pub(super) fn attach(&self, message: CreateMessage) -> CreateMessage {
         message
-            .embed(CreateEmbed::new().footer(CreateEmbedFooter::new(&self.token)))
-            .nonce(Nonce::String(self.token.chars().take(25).collect()))
+            .nonce(Nonce::String(self.nonce.clone()))
             .enforce_nonce(true)
     }
 
     pub(super) fn matches(&self, message: &serenity::Message, channel: u64, bot: u64) -> bool {
+        message
+            .nonce
+            .as_ref()
+            .is_none_or(|nonce| matches!(nonce, Nonce::String(sent) if *sent == self.nonce))
+            && Self::matches_content(message, channel, bot, self.echo_hash)
+    }
+
+    fn matches_content(
+        message: &serenity::Message,
+        channel: u64,
+        bot: u64,
+        echo_hash: [u8; 32],
+    ) -> bool {
         message.channel_id.get() == channel
             && message.author.id.get() == bot
-            && correlation(message) == Some(self.token.as_str())
-            && hash(message.content.trim_end()) == self.echo_hash
+            && hash(message.content.trim_end()) == echo_hash
+    }
+}
+
+fn evidence(message: serenity::Message) -> Evidence {
+    Evidence {
+        id: message.id.into(),
+        channel: message.channel_id.get(),
+        bot: message.author.id.get(),
+        content: message.content,
     }
 }
 
@@ -91,19 +110,7 @@ impl Transport for GatewayPort {
             .messages(&*self.http, page)
             .await
             .map_err(|error| error.to_string())?;
-        Ok(messages
-            .into_iter()
-            .map(|message| {
-                let correlation = correlation(&message).map(str::to_owned);
-                Evidence {
-                    id: NonZeroU64::from(message.id),
-                    channel: message.channel_id.get(),
-                    bot: message.author.id.get(),
-                    content: message.content,
-                    correlation,
-                }
-            })
-            .collect())
+        Ok(messages.into_iter().map(evidence).collect())
     }
 
     async fn check_history_access(&self, channel: u64) -> Result<(), String> {
@@ -153,16 +160,7 @@ impl crate::services::tui_o::writer::agy_delivery::LiveTransport for GatewayPort
             .get_message(ChannelId::new(channel), id.into())
             .await
         {
-            Ok(message) => {
-                let correlation = correlation(&message).map(str::to_owned);
-                Ok(Some(Evidence {
-                    id: message.id.into(),
-                    channel: message.channel_id.get(),
-                    bot: message.author.id.get(),
-                    content: message.content,
-                    correlation,
-                }))
-            }
+            Ok(message) => Ok(Some(evidence(message))),
             Err(error) if http_status(&error) == Some(404) => Ok(None),
             Err(error) => Err(error.to_string()),
         }
@@ -180,12 +178,12 @@ impl crate::services::tui_o::writer::agy_delivery::LiveTransport for GatewayPort
             .owner
             .as_ref()
             .is_some_and(|scope| scope.provider != ProviderKind::Antigravity.as_str())
-            || next.correlation != previous.correlation
+            || next.nonce != previous.nonce
             || hash(&next.payload) != next.payload_hash
         {
-            return Post::NotSent("agy activity scope or correlation changed".into());
+            return Post::NotSent("agy activity scope or nonce changed".into());
         }
-        let correlation = Correlation::from(next);
+        let echo_hash = next.echo_hash();
         let http = self.http.clone();
         let payload = next.payload.clone();
         let bot = self.bot_id;
@@ -203,7 +201,7 @@ impl crate::services::tui_o::writer::agy_delivery::LiveTransport for GatewayPort
             {
                 Ok(message)
                     if NonZeroU64::from(message.id) == id
-                        && correlation.matches(&message, channel, bot) =>
+                        && Correlation::matches_content(&message, channel, bot, echo_hash) =>
                 {
                     PostOutcome::Created(seen(message))
                 }
@@ -226,11 +224,6 @@ impl crate::services::tui_o::writer::agy_delivery::LiveTransport for GatewayPort
     }
 }
 
-fn correlation(message: &serenity::Message) -> Option<&str> {
-    let footer = message.embeds.first()?.footer.as_ref()?;
-    Some(&footer.text)
-}
-
 #[cfg(any(unix, test, feature = "test-support"))]
 pub use projection::AgyProjection;
 
@@ -249,7 +242,39 @@ pub mod projection {
 
     pub struct AgyProjection(pub Arc<SharedData>);
 
+    impl AgyProjection {
+        pub async fn note_released(&self, lease: TurnLease) {
+            let shared = &self.0;
+            let channel = ChannelId::from(lease.key.destination);
+            let id = lease.key.id.get();
+            let nonce = lease.key.nonce.to_string();
+            let key = discord::turn_finalizer::TurnKey::new(
+                channel,
+                id,
+                shared.restart.current_generation,
+            )
+            .with_episode_nonce(Some(&nonce));
+            shared
+                .turn_finalizer
+                .note_mailbox_released(key, shared.clone());
+            if discord::reaction_lifecycle::is_real_discord_message_id_value(id) {
+                discord::turn_view_reconciler::note_intake_turn_cleared_via_shared(
+                    shared,
+                    channel,
+                    lease.key.id.into(),
+                    key.generation,
+                    "agy_recorded_release",
+                )
+                .await;
+            }
+        }
+    }
+
     impl Projection for AgyProjection {
+        fn recorded_prompt_ended(&self, lease: TurnLease) {
+            self.0.signal_recorded_prompt_ended(lease.key);
+        }
+
         #[cfg(unix)]
         async fn steering_members(
             &self,
@@ -385,23 +410,9 @@ pub mod projection {
                         .pg_pool
                         .as_ref()
                         .ok_or("agy completion pool is missing")?;
-                    sqlx::query(
-                        "UPDATE sessions SET status='idle', active_turn_nonce=NULL, last_heartbeat=NOW()
-                         WHERE provider='antigravity' AND identity_kind='discord_channel'
-                           AND channel_id=$1 AND discord_token_hash=$2 AND active_dispatch_id IS NULL
-                           AND ((active_turn_nonce=$3 AND hosted_execution->>'execution_nonce'=$4)
-                             OR (active_turn_nonce IS NULL AND (hosted_execution IS NULL
-                                 OR hosted_execution->>'state'='retired'
-                                 OR hosted_execution->>'execution_nonce'=$4)))",
-                    )
-                    .bind(channel.to_string())
-                    .bind(&shared.token_hash)
-                    .bind(&nonce)
-                    .bind(execution.map(|execution| execution.simple().to_string()))
-                    .execute(pool)
-                    .await
-                    .map_err(|error| error.to_string())?;
-                    Ok(())
+                    lease
+                        .settle_session(pool, &shared.token_hash, execution)
+                        .await
                 }
                 Effect::ReleaseLease => {
                     let cutoff = Instant::now();
@@ -423,25 +434,7 @@ pub mod projection {
                         return Err("agy mailbox release did not confirm the turn".into());
                     }
                     discord::saturating_decrement_global_active(shared);
-                    let key = discord::turn_finalizer::TurnKey::new(
-                        channel,
-                        id,
-                        shared.restart.current_generation,
-                    )
-                    .with_episode_nonce(Some(&nonce));
-                    shared
-                        .turn_finalizer
-                        .note_mailbox_released(key, shared.clone());
-                    if discord::reaction_lifecycle::is_real_discord_message_id_value(id) {
-                        discord::turn_view_reconciler::note_intake_turn_cleared_via_shared(
-                            shared,
-                            channel,
-                            lease.key.id.into(),
-                            key.generation,
-                            "agy_recorded_release",
-                        )
-                        .await;
-                    }
+                    self.note_released(lease).await;
                     Ok(())
                 }
             }
@@ -570,17 +563,13 @@ mod tests {
             source: 0..payload.len(),
             payload: payload.into(),
             payload_hash: hash(payload),
-            correlation: "agy:echo".into(),
+            nonce: "agy:echo".into(),
             output_origin: None,
         };
         let expected = Correlation::from(&piece);
         let mut message = serenity::Message::default();
         message.channel_id = ChannelId::new(7);
         message.author.id = UserId::new(9);
-        message.embeds.push(
-            serde_json::from_value(serde_json::json!({"footer":{"text":piece.correlation}}))
-                .unwrap(),
-        );
         message.content = payload.into();
         assert!(expected.matches(&message, 7, 9));
         message.content = payload.trim_end().into();
@@ -592,7 +581,10 @@ mod tests {
             assert!(!expected.matches(&message, 7, 9));
         }
         message.content = payload.trim_end().into();
-        message.embeds.clear();
+        assert!(message.embeds.is_empty());
+        message.nonce = Some(Nonce::String(piece.nonce.clone()));
+        assert!(expected.matches(&message, 7, 9));
+        message.nonce = Some(Nonce::String("agy:other".into()));
         assert!(!expected.matches(&message, 7, 9));
     }
 

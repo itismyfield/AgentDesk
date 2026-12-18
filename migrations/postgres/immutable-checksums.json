@@ -1167,6 +1167,11 @@
       "version": 242
     },
     {
+      "path": "migrations/postgres/0243_routine_input_transport.sql",
+      "sha256": "64b8c85322fac1f2ba1b487c168c39a27a59dcab6369aeca561bb7a1a83be2ff",
+      "version": 243
+    },
+    {
       "path": "migrations/postgres/0244_agy_session_prompt.sql",
       "sha256": "3547a967c95f87d7e19a065258090c8317cea6b2ebde5b7d4fb749e5de97bec7",
       "version": 244

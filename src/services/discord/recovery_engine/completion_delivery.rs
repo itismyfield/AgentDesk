@@ -15,7 +15,6 @@ use crate::services::tui_o::cutover::{
     BodyClaim, BodySend, BodySite, IdentityError, claim_then_send_at,
 };
 use crate::services::tui_o::store::restart_notice::INCOMPLETE_RESPONSE_NOTICE;
-use futures::future::BoxFuture;
 
 #[path = "completion_delivery/commit.rs"]
 mod commit;
@@ -39,7 +38,6 @@ pub struct CapturedReadyDeliveryCommit {
     pub(super) shared: Arc<SharedData>,
     pub(super) state: inflight::InflightTurnState,
     pub(super) actor: Option<Arc<CancelToken>>,
-    pub(super) quiet_restart_generation: Option<u64>,
     pub(super) delivery: CapturedRecoveryDelivery,
 }
 
@@ -103,9 +101,6 @@ async fn relay_captured(
     gateway: &dyn super::super::gateway::TurnGateway,
     hold: UnadoptedAnswer,
 ) -> CapturedRecoveryDelivery {
-    if let Some(outcome) = relay_process_thread_body(shared, state, state.channel_id, text).await {
-        return outcome.into();
-    }
     match o_owns_recovery_body(state, state.channel_id) {
         Ok(false) => {}
         Ok(true) => return delegate_captured_recovery_body(shared, state).await,
@@ -269,56 +264,11 @@ pub(super) fn o_owns_recovery_body(
 }
 
 pub(super) fn captured_o_body(state: &inflight::InflightTurnState) -> Result<bool, IdentityError> {
-    if state.routine_presentation.process_thread.is_some() {
-        return Ok(false);
-    }
     o_owns_recovery_body(state, state.channel_id)
 }
 
 pub(in crate::services::discord) fn carries_body(text: &str) -> bool {
     !text.trim().is_empty() && text != INCOMPLETE_RESPONSE_NOTICE
-}
-
-async fn relay_process_thread_body(
-    shared: &Arc<SharedData>,
-    state: &super::inflight::InflightTurnState,
-    channel: u64,
-    text: &str,
-) -> Option<RecoveryRelayOutcome> {
-    state.routine_presentation.process_thread.as_ref()?;
-    relay_pinned_process_thread_body(shared, state, channel, text).await
-}
-
-#[inline(never)]
-fn relay_pinned_process_thread_body<'a>(
-    shared: &'a Arc<SharedData>,
-    state: &'a super::inflight::InflightTurnState,
-    channel: u64,
-    text: &'a str,
-) -> BoxFuture<'a, Option<RecoveryRelayOutcome>> {
-    Box::pin(async move {
-        if !carries_body(text) {
-            return state
-                .restore_process_thread_scope(channel)
-                .await
-                .err()
-                .map(|_| RecoveryRelayOutcome::TransientFailure);
-        }
-        let delivered = match super::inflight::opt_channel_id(channel) {
-            Some(channel) => {
-                super::super::turn_bridge::recover_routine_process_body(
-                    shared, state, channel, text,
-                )
-                .await
-            }
-            None => false,
-        };
-        Some(if delivered {
-            RecoveryRelayOutcome::Delivered
-        } else {
-            RecoveryRelayOutcome::TransientFailure
-        })
-    })
 }
 
 pub(super) async fn relay_recovery_body_to_placeholder<'a>(
@@ -332,9 +282,6 @@ pub(super) async fn relay_recovery_body_to_placeholder<'a>(
 ) -> RecoveryRelayOutcome {
     let payload = payload.into();
     let text = payload.text();
-    if let Some(outcome) = relay_process_thread_body(shared, state, channel_id.get(), text).await {
-        return outcome;
-    }
     let Ok(owned) = o_owns_recovery_body(state, channel_id.get()) else {
         return RecoveryRelayOutcome::TransientFailure;
     };
@@ -386,9 +333,6 @@ pub(super) async fn relay_recovery_body_notice(
 ) -> RecoveryRelayOutcome {
     if state.terminal_delivery_completed() {
         return RecoveryRelayOutcome::NoticeOnly;
-    }
-    if let Some(outcome) = relay_process_thread_body(shared, state, state.channel_id, text).await {
-        return outcome;
     }
     let channel_id = super::inflight::opt_channel_id(state.channel_id);
     let owned = channel_id.map_or(Ok(false), |channel_id| {

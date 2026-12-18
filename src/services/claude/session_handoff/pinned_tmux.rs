@@ -224,18 +224,22 @@ impl Pin {
 /// Persist and recheck this exact pane before its only destructive command. Reconnects do not
 /// inherit a previous connection's authority, even if the numeric pane id is the same.
 pub async fn end<F, Fut>(
+    provider: &str,
     logical: &str,
     channel: u64,
     expected: Option<&Pin>,
     authorize: F,
 ) -> Result<(), String>
 where
-    F: FnMut(Pin) -> Fut,
+    F: FnMut(Pin, String) -> Fut,
     Fut: std::future::Future<Output = Result<bool, String>>,
 {
+    if !matches!(provider, "claude" | "codex") {
+        return Err("unsupported expiry provider".into());
+    }
     let command = crate::services::platform::binary_resolver::runtime_command("tmux")
         .map_err(|e| e.to_string())?;
-    end_with(command, logical, channel, expected, authorize).await
+    end_with(command, provider, logical, channel, expected, authorize).await
 }
 
 /// The pinned end against an injected tmux command, for tests outside this module.
@@ -245,24 +249,28 @@ pub async fn end_with_for_test<F, Fut>(
     logical: &str,
     channel: u64,
     expected: Option<&Pin>,
-    authorize: F,
+    mut authorize: F,
 ) -> Result<(), String>
 where
     F: FnMut(Pin) -> Fut,
     Fut: std::future::Future<Output = Result<bool, String>>,
 {
-    end_with(command, logical, channel, expected, authorize).await
+    end_with(command, "claude", logical, channel, expected, |pin, _| {
+        authorize(pin)
+    })
+    .await
 }
 
 async fn end_with<F, Fut>(
     command: std::process::Command,
+    provider: &str,
     logical: &str,
     channel: u64,
     expected: Option<&Pin>,
     mut authorize: F,
 ) -> Result<(), String>
 where
-    F: FnMut(Pin) -> Fut,
+    F: FnMut(Pin, String) -> Fut,
     Fut: std::future::Future<Output = Result<bool, String>>,
 {
     // The name is spliced into control-mode command text. Letters and digits of any script, as
@@ -285,7 +293,7 @@ where
             SpawnNonceMarker::Unreadable => return Err("legacy marker unreadable".into()),
             _ => (),
         }
-        return if authorize(pin.clone()).await? {
+        return if authorize(pin.clone(), pin.nonce.clone()).await? {
             Ok(())
         } else {
             Err("handoff generation revoked".into())
@@ -301,7 +309,7 @@ where
             _ => return Err("legacy execution nonce unobserved".into()),
         };
     let context =
-        crate::services::tui_prompt_dedupe::binding_context::execution_context("claude", &nonce)?;
+        crate::services::tui_prompt_dedupe::binding_context::execution_context(provider, &nonce)?;
     if context.tmux_session != logical || context.channel_id != Some(channel) {
         return Err("legacy execution context changed".into());
     }
@@ -321,7 +329,7 @@ where
     if expected.is_some_and(|old| old != &pin) {
         return Err("legacy pane replaced; no close authority".into());
     }
-    if !authorize(pin.clone()).await? {
+    if !authorize(pin.clone(), pin.nonce.clone()).await? {
         return Err("handoff generation revoked".into());
     }
     let same = fields(
@@ -344,7 +352,7 @@ where
     {
         return Err("legacy identity changed before close".into());
     }
-    if !authorize(pin.clone()).await? {
+    if !authorize(pin.clone(), pin.nonce.clone()).await? {
         return Err("handoff generation revoked before close".into());
     }
     control
@@ -599,12 +607,19 @@ pub mod tests {
         std::fs::write(&marker, nonce).unwrap();
         let pins = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let observed = pins.clone();
-        let result = end_with(server.command(), logical, 8077, None, move |pin| {
-            let mut seen = observed.lock().unwrap();
-            seen.push(pin);
-            let allowed = seen.len() == 1;
-            async move { Ok(allowed) }
-        })
+        let result = end_with(
+            server.command(),
+            "claude",
+            logical,
+            8077,
+            None,
+            move |pin, _| {
+                let mut seen = observed.lock().unwrap();
+                seen.push(pin);
+                let allowed = seen.len() == 1;
+                async move { Ok(allowed) }
+            },
+        )
         .await;
         assert!(result.is_err());
         assert_eq!(pins.lock().unwrap().len(), 2);
@@ -646,9 +661,14 @@ except ProcessLookupError:
         std::fs::remove_file(&marker).unwrap();
         assert!(pin.gone());
         assert!(
-            end_with(server.command(), logical, 8077, Some(&pin), |_| async {
-                Ok(true)
-            })
+            end_with(
+                server.command(),
+                "claude",
+                logical,
+                8077,
+                Some(&pin),
+                |_, _| async { Ok(true) }
+            )
             .await
             .is_ok()
         );

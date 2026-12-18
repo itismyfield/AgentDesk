@@ -16,7 +16,6 @@ pub const FIELDS: &[FieldReload] = &[
     row("server.peer_filter", Restart, "`src/server/web_surface.rs` router (PeerFilter::new(state.config.server.peer_filter))"),
     row("server.browser_guard", Restart, "`src/server/web_surface.rs` router (BrowserGuard::new copies the mode into the HTTP layer and DashboardAccess)"),
     custom("discord.bots.*.token", Restart, Detect::Custom(detect::discord_bot_tokens), "`src/cli/dcserver.rs` handle_dcserver (load_discord_bot_launch_configs -> one run_bot per token)"),
-    row("discord.bots.*.description", Live, "`src/services/discord/agentdesk_config.rs` load_discord_bot_configs (no daemon reader)"),
     row("discord.bots.*.provider", Restart, "`src/services/discord/settings/read.rs` load_bot_settings (run_bot -> SharedData.settings)"),
     row("discord.bots.*.agent", Restart, "`src/services/discord/settings/read.rs` load_bot_settings (run_bot -> SharedData.settings)"),
     row("discord.bots.*.auth", Restart, "`src/services/discord/settings/read.rs` load_bot_settings (SharedData.settings at run_bot)"),
@@ -56,10 +55,8 @@ pub const FIELDS: &[FieldReload] = &[
     row("agents.*.channels.*.peer_agents", Live, "`src/services/discord/agentdesk_config.rs` role_binding_from_channel"),
     row("agents.*.channels.*.dispatch_profile", Live, "`src/services/discord/agentdesk_config.rs` resolve_dispatch_profile"),
     row("agents.*.channels.*.isolate_override", Live, "`src/services/discord/agentdesk_config.rs` resolve_worktree_isolation_policy"),
-    row("agents.*.keywords", Live, "`src/config/agent_memory.rs` AgentDef (still parsed; nothing reads it since voice aliases and meetings were removed)"),
     row("agents.*.peer_keywords", Live, "`src/services/discord/agentdesk_config.rs` load_peer_agents (directory only; validated snapshot per prompt)"),
     row("agents.*.peer_directory", Live, "`src/services/discord/agentdesk_config.rs` load_peer_agents (validated snapshot per prompt)"),
-    row("agents.*.department", Live, "`src/config/agent_memory.rs` AgentDef (parsed for compatibility only)"),
     row("agents.*.avatar_emoji", SeededAtBoot, "`src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (agents.avatar_emoji)"),
     row("agents.*.preferred_intake_node_labels", SeededAtBoot, "`src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (COALESCE: absent key keeps DB value)"),
     row("github.repo_aliases", Restart, "`src/server/routes/github.rs` issue create resolves aliases from boot config"),
@@ -88,11 +85,7 @@ pub const FIELDS: &[FieldReload] = &[
     row("cluster.capabilities", Restart, "`src/services/cluster/node_registry.rs` bootstrap (base_capabilities captured into heartbeat)"),
     row("cluster.nodes", Restart, "`src/services/cluster/node_registry.rs` bootstrap and forwarding trust from boot AppState"),
     row("cluster.blackout_windows", Restart, "`src/services/cluster/routing_constraint.rs` BlackoutWindowConstraint::from_config"),
-    row("cluster.dispatch_routing.default_preferred_labels", Restart, "`src/config/cluster_types.rs` ClusterDispatchRoutingConfig (parsed only)"),
-    row("cluster.dispatch_routing.opt_out_dispatch_types", Live, "`src/config/cluster_types.rs` ClusterDispatchRoutingConfig (parsed only)"),
     row("cluster.dispatch_routing.constraints", Restart, "`src/services/cluster/routing_constraint.rs` constraints_from_cluster_config"),
-    row("cluster.dispatch_routing.wait_timeout_secs", Restart, "`src/config/cluster_types.rs` ClusterDispatchRoutingConfig (parsed only)"),
-    row("cluster.dispatch_routing.wake_interval_secs", Restart, "`src/config/cluster_types.rs` ClusterDispatchRoutingConfig (parsed only)"),
     row("cluster.intake_routing.capacity_aware", Live, "`src/services/cluster/execution_capacity.rs` automatic_enabled (config::snapshot)"),
     row("cluster.intake_routing.enabled", Restart, "`src/services/discord/runtime_bootstrap/intake.rs` run_bot_maybe_spawn_intake_worker (worker consumer spawned only if effective mode != disabled at bot boot)"),
     row("cluster.intake_routing.mode", Restart, "`src/services/discord/runtime_bootstrap/intake.rs` run_bot_maybe_spawn_intake_worker"),
@@ -142,10 +135,7 @@ pub const FIELDS: &[FieldReload] = &[
     row("routines.additional_dirs", Restart, "`src/server/routine_runtime.rs` routine_runtime_loop (script_dirs captured)"),
     row("routines.tick_interval_secs", Restart, "`src/server/worker_registry/registry.rs` start_worker (validate_routine_runtime_config -> interval)"),
     row("routines.max_due_per_tick", Live, "`src/server/routine_runtime.rs` routine_runtime_loop (per-tick current())"),
-    row("routines.max_agent_polls_per_tick", Live, "`src/server/routine_runtime.rs` routine_runtime_loop (per-tick current())"),
     row("routines.default_timezone", Restart, "`src/server/routine_runtime.rs` routine_runtime_loop (RoutineStore::new_with_timezone_and_checkpoint_limit)"),
-    row("routines.agent_timeout_secs", Restart, "`src/server/routine_runtime.rs` routine_runtime_loop (build_routine_agent_executor)"),
-    row("routines.headless_fresh_agents", Restart, "`src/server/routine_runtime.rs` routine_runtime_loop (RoutineAgentExecutor::with_headless_fresh_agents)"),
     row("routines.max_checkpoint_bytes", Restart, "`src/server/routine_runtime.rs` routine_runtime_loop (RoutineStore)"),
     row("routines.hot_reload", Live, "`src/server/routine_runtime.rs` routine_runtime_loop (per-tick current())"),
     row("routines.stale_paused_alert_secs", Live, "`src/server/routine_runtime.rs` routine_runtime_loop (per-tick current())"),
@@ -162,7 +152,6 @@ pub const FIELDS: &[FieldReload] = &[
     row("memory.file.sak_path", Live, "`src/runtime_layout/mod.rs` load_memory_backend (validated snapshot for the runtime root; disk only before publication or for another root) via runtime_layout/mod.rs:shared_agent_knowledge_path"),
     row("memory.file.sam_path", Live, "`src/runtime_layout/mod.rs` memory_backend_from_config (no daemon reader)"),
     row("memory.file.ltm_root", Live, "`src/runtime_layout/mod.rs` ensure_layout_dirs (load_memory_backend reads the validated snapshot for the runtime root; disk only before publication or for another root)"),
-    row("memory.file.auto_memory_root", Live, "`src/runtime_layout/mod.rs` memory_backend_from_config (no daemon reader)"),
     row("memory.mcp.endpoint", Live, "`src/runtime_layout/mod.rs` load_memory_backend (validated snapshot for the runtime root; disk only before publication or for another root) via services/memory/memento.rs:runtime_config"),
     row("memory.mcp.access_key_env", Live, "`src/runtime_layout/mod.rs` load_memory_backend (validated snapshot for the runtime root; disk only before publication or for another root) via services/memory/memento.rs:runtime_config"),
     row("memory.shared_knowledge_injection", Live, "`src/services/discord/shared_memory.rs` load_shared_knowledge (per-call runtime_config_optional())"),
@@ -177,9 +166,4 @@ pub const FIELDS: &[FieldReload] = &[
     row("agy_acp", Restart, "`src/services/agy_acp/mod.rs` install (boot latch; bootstrap::install_boot_snapshots)"),
     row("session_hosts", Restart, "`src/config/session_hosts.rs` install_selected (BOOT OnceLock; bootstrap::install_boot_snapshots)"),
     row("config_hot_reload", Restart, "`src/bootstrap.rs` prepare_dcserver_boot + `src/launch.rs` after_database_ready (watcher guard owned by bot/server lifetime)"),
-];
-
-/// Files outside `agentdesk.yaml` with the same rule.
-#[rustfmt::skip]
-pub const FILES: &[FieldReload] = &[
 ];

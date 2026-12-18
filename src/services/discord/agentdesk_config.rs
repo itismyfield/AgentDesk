@@ -78,8 +78,6 @@ pub fn ensure_agent_setup_config(
         channels,
         peer_keywords: Vec::new(),
         peer_directory: true,
-        keywords: Vec::new(),
-        department: None,
         avatar_emoji: None,
         preferred_intake_node_labels: None,
         o_home: None,
@@ -129,7 +127,6 @@ pub struct ResolvedDiscordBotConfig {
     pub provider: Option<ProviderKind>,
     pub agent: Option<String>,
     pub auth: crate::config::DiscordBotAuthConfig,
-    pub description: Option<String>,
     pub owner_id: Option<u64>,
 }
 
@@ -255,7 +252,6 @@ pub(super) fn resolve_discord_bot_configs(config: &Config) -> Vec<ResolvedDiscor
                     .and_then(crate::services::provider::ProviderKind::from_str),
                 agent: bot.agent.clone(),
                 auth: bot.auth.clone(),
-                description: bot.description.clone(),
                 owner_id,
             })
         })

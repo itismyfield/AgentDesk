@@ -9,18 +9,19 @@ use uuid::Uuid;
 use super::plan::{FAILED_FOOTER, STEERING_NOTICE};
 use super::{
     Error, Evidence, Piece, Plan, Post, Progress, Replay, Transport, confirm_piece, guarded, hash,
-    history_floor, snowflake_millisecond_start,
+    history_floor,
 };
 use crate::services::agy_acp::relay::output::{
-    RecordedPrompt, RecordedTerminal, RenderedActivity, StopReason,
+    Activity, RecordedPrompt, RecordedTerminal, RenderedActivity, StopReason, TurnOutput,
 };
 use crate::services::cluster::intake_router_hook::owner_record::output::Origin;
 use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::store::agy_delivery::{
-    Attempt, Card, CardWrite, HistoryFloor, Journal, Receipt, Seal, State, Terminal,
-    TranscriptSource, TurnLease,
+    Attempt, Card, CardWrite, Journal, Receipt, Seal, State, Terminal, TranscriptSource, TurnLease,
 };
 use crate::services::tui_o::store::damage;
+use crate::services::tui_o::store::tool_card_switch::{self, ToolCardSwitch as Display};
+use crate::services::turn_summary_line::quota::Quota;
 
 pub trait LiveTransport: Transport + Sync {
     fn activity(
@@ -109,34 +110,87 @@ impl<'a> LiveReplay<'a> {
         })
     }
 
-    pub(crate) fn queue(&mut self, activity: RenderedActivity) -> Result<Progress, Error> {
+    pub(super) fn capture(
+        &mut self,
+        root: &Path,
+        output: &TurnOutput,
+        terminal: Option<&(u64, RecordedTerminal)>,
+    ) -> Result<(), Error> {
+        let finished = matches!(
+            terminal,
+            Some((
+                _,
+                RecordedTerminal::Stop(
+                    StopReason::EndTurn | StopReason::MaxTokens | StopReason::MaxTurnRequests
+                )
+            ))
+        );
+        let cards = output.render_activity(finished);
+        if cards.is_empty() {
+            return Ok(());
+        }
+        let visible = |display: Display| {
+            tool_card_switch::effective(
+                display.global_enabled(),
+                &display.status(root, self.lease.key.destination.get()),
+            )
+        };
+        let tools = visible(Display::Tool);
+        let thoughts = visible(Display::Thinking);
+        for card in cards {
+            let show = match &output.activity[card.ordinal].1 {
+                Activity::Thought(_) => thoughts,
+                Activity::Tool(_) => tools,
+            };
+            self.queue(card, show)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn queue(
+        &mut self,
+        activity: RenderedActivity,
+        show: bool,
+    ) -> Result<Progress, Error> {
         if self.journal.state().sealed() {
             return Err(damage("agy activity cannot change a sealed turn").into());
         }
         if activity.payload.trim().is_empty() || activity.payload.encode_utf16().count() > 2000 {
             return Err(damage("invalid agy activity payload").into());
         }
-        let card = self
+        let live = self
             .journal
             .state()
             .live
             .as_ref()
-            .expect("open live journal")
+            .expect("open live journal");
+        let card = live
             .cards
             .iter()
             .position(|card| card.ordinal == activity.ordinal && card.piece == activity.piece);
+        if card.is_none() {
+            if live
+                .hidden_through
+                .is_some_and(|end| activity.ordinal <= end)
+            {
+                return Ok(Progress::Complete);
+            }
+            if !show {
+                return self.commit(|state| {
+                    state
+                        .live
+                        .as_mut()
+                        .expect("open live journal")
+                        .hidden_through = Some(activity.ordinal);
+                });
+            }
+        }
         let write = CardWrite {
             payload: activity.payload,
             attempt: Attempt::Prepared,
         };
         if let Some(index) = card {
-            let old = &self
-                .journal
-                .state()
-                .live
-                .as_ref()
-                .expect("open live journal")
-                .cards[index];
+            let old = &live.cards[index];
             if old.body_offset != activity.body_offset {
                 return Err(damage("agy activity moved within its turn").into());
             }
@@ -175,6 +229,7 @@ impl<'a> LiveReplay<'a> {
         prompt: &RecordedPrompt,
         times: Option<(DateTime<Utc>, DateTime<Utc>)>,
         members: &[String],
+        quota: Option<Quota>,
     ) -> Result<Plan, Error> {
         if self.journal.state().sealed() {
             return self.journal.state().restore_plan().map_err(Into::into);
@@ -216,13 +271,6 @@ impl<'a> LiveReplay<'a> {
             StopReason::EndTurn | StopReason::MaxTokens | StopReason::MaxTurnRequests
                 if !body.trim().is_empty() =>
             {
-                let quota = times.and_then(|(_, ended)| {
-                    crate::services::turn_summary_line::quota::antigravity::for_prompt(
-                        None,
-                        prompt.output.model.as_ref().map(|model| model.id.as_str()),
-                        ended,
-                    )
-                });
                 let footer = prompt.output.completed_footer_with_quota(
                     times.and_then(|(started, ended)| {
                         (ended - started).num_milliseconds().try_into().ok()
@@ -247,6 +295,14 @@ impl<'a> LiveReplay<'a> {
             _ => (Terminal::Failed, FAILED_FOOTER.into()),
         };
         self.save_seal(*last_seq, terminal, with_notice(footer))
+    }
+
+    pub(super) fn discard_unsent(self) -> Result<(), Error> {
+        self.gate
+            .admit(|now| (now == self.epoch).then(|| self.journal.discard_unsealed()))
+            .flatten()
+            .ok_or(Error::Authority)??;
+        Ok(())
     }
 
     pub(super) fn seal_unsent(&mut self) -> Result<Plan, Error> {
@@ -423,7 +479,14 @@ impl<'a> LiveReplay<'a> {
                     .await
                     .unwrap_or_else(|error| Ok(Post::Unknown(error.to_string())))?
                     {
-                        Post::Created(message) => message,
+                        Post::Created(message) if !self.journal.state().has_receipt(message) => {
+                            message
+                        }
+                        Post::Created(_) => {
+                            return Ok(Progress::Held(
+                                "agy receipt belongs to an earlier piece".into(),
+                            ));
+                        }
                         Post::NotSent(reason) => {
                             self.commit(|state| {
                                 activity_write(state, index).attempt = Attempt::Prepared
@@ -438,18 +501,13 @@ impl<'a> LiveReplay<'a> {
                     }
                 }
                 Attempt::HandedOffWithHistory { floor, bot: saved } if saved == bot => {
-                    let from = match floor {
-                        HistoryFloor::Empty => 0,
-                        HistoryFloor::After(id) => snowflake_millisecond_start(id.get()),
-                    };
                     match confirm_piece(
                         (self.gate, self.epoch),
                         port,
-                        channel,
                         &next,
                         bot,
-                        from,
-                        true,
+                        (floor, true),
+                        self.journal.state(),
                     )
                     .await
                     {
@@ -498,11 +556,7 @@ impl<'a> LiveReplay<'a> {
         else {
             return Ok(None);
         };
-        if evidence.id != message
-            || evidence.channel != channel
-            || evidence.bot != bot.get()
-            || evidence.correlation.as_deref() != Some(next.correlation.as_str())
-        {
+        if evidence.id != message || evidence.channel != channel || evidence.bot != bot.get() {
             return Ok(None);
         }
         let current = hash(evidence.content.trim_end());
