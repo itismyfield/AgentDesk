@@ -3,6 +3,12 @@ mod antigravity;
 
 pub use antigravity::sync as sync_antigravity_mcp_servers;
 
+#[cfg(unix)]
+#[path = "mcp_config/stdio.rs"]
+mod stdio;
+#[cfg(unix)]
+pub(crate) use stdio::profile_stdio_commands;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};

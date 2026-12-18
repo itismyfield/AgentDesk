@@ -166,3 +166,23 @@ async fn startup_requires_config_and_live_socket_to_share_directory() {
         "startup_socket_directory_contract"
     );
 }
+
+struct ClockSteppedBackDuringCheck<'a>(&'a Source);
+#[async_trait::async_trait]
+impl ConfigChecker for ClockSteppedBackDuringCheck<'_> {
+    async fn check(&self, _: &peer::PeerSnapshot) -> Result<(), Unverified> {
+        self.0.0.lock().unwrap().started -= Duration::from_secs(70);
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn a_clock_step_back_during_check_cannot_mint_startup_proof() {
+    let (_dir, source) = fixture();
+    let cache = ProofCache::default();
+    let next = cache
+        .next_restart(source.clone(), &ClockSteppedBackDuringCheck(&source))
+        .await
+        .unwrap();
+    assert!(cache.startup_for(next.witness()).unwrap().is_none());
+}

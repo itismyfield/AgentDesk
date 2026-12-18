@@ -57,12 +57,12 @@ pub use relay_signal_alert::{
 };
 
 pub fn record_campaign_node_limit_near(campaign_id: &str, node_count: usize) {
-    use crate::db::campaigns::{NODE_LIMIT, NODE_WARN_THRESHOLD};
+    use crate::db::campaigns::{MAX_CAMPAIGN_NODES, NODE_WARN_THRESHOLD};
 
     tracing::warn!(
         campaign_id,
         node_count,
-        node_limit = NODE_LIMIT,
+        node_limit = MAX_CAMPAIGN_NODES,
         warn_threshold = NODE_WARN_THRESHOLD,
         "campaign_node_limit_near"
     );
@@ -78,7 +78,7 @@ pub fn record_campaign_node_limit_near(campaign_id: &str, node_count: usize) {
         serde_json::json!({
             "campaign_id": campaign_id,
             "node_count": node_count,
-            "node_limit": NODE_LIMIT,
+            "node_limit": MAX_CAMPAIGN_NODES,
             "warn_threshold": NODE_WARN_THRESHOLD,
         }),
     );

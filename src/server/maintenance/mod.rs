@@ -124,6 +124,7 @@ impl MaintenanceJobRegistry {
             Arc::new(FrameEvidencePruneJob),
             Arc::new(TuiONightlyReplayJob::configured()),
             Arc::new(CodexFooterQuotaJob),
+            Arc::new(CampaignLandNodePruneJob),
         ])
     }
 
@@ -140,6 +141,26 @@ impl MaintenanceJobRegistry {
             .iter()
             .enumerate()
             .filter(move |(_, job)| job.scope() == scope)
+    }
+}
+
+struct CampaignLandNodePruneJob;
+
+impl MaintenanceJob for CampaignLandNodePruneJob {
+    fn name(&self) -> &'static str {
+        "campaign.land_node_prune"
+    }
+
+    fn schedule(&self) -> MaintenanceSchedule {
+        MaintenanceSchedule::every(Duration::from_secs(60 * 60), Duration::ZERO)
+    }
+
+    fn run<'a>(&'a self, pool: &'a PgPool) -> MaintenanceFuture<'a> {
+        Box::pin(async move {
+            crate::db::campaigns::land_prune::sweep(pool)
+                .await
+                .map_err(Into::into)
+        })
     }
 }
 
@@ -835,6 +856,16 @@ mod registry_membership_tests {
         let job = RelaySignalAlerterJob;
         assert_eq!(job.name(), "relay_signal_alerter");
         assert_eq!(job.schedule().every_ms(), 60 * 60 * 1_000);
+    }
+
+    #[test]
+    fn land_pruning_runs_hourly_on_the_leader() {
+        let registry = MaintenanceJobRegistry::static_registry();
+        let (_, job) = registry
+            .jobs_in(LeaderOnly)
+            .find(|(_, job)| job.name() == "campaign.land_node_prune")
+            .unwrap();
+        assert_eq!(job.schedule().every, Duration::from_secs(3600));
     }
 
     const DAY: Duration = Duration::from_secs(24 * 60 * 60);

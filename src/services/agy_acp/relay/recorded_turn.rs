@@ -107,6 +107,7 @@ async fn drive(
         .map_err(|_| recorded_setup::unavailable(launch, request.resume))?;
     let mut driver = Driver {
         controller,
+        prompt_reader: None,
         prefix: Prefix::open(launch.dir(), launch.header()).map_err(error)?,
         next_id: 0,
         session: None,
@@ -203,7 +204,8 @@ async fn drive(
             .await
             .map_err(error)?;
     }
-    let prompt_id = driver.next_id + 1;
+    driver.next_id += 1;
+    let prompt_id = driver.next_id;
     let message = rpc::request(prompt_id, "session/prompt", wire::prompt_params(&id, &text));
     let admitted = driver
         .controller
@@ -238,19 +240,8 @@ async fn drive(
             )
         });
         loop {
-            if let Some(mut prompt) = driver.next_prompt(relay).await? {
-                if prompt.terminal.is_some()
-                    && let Some(seat) = &seat
-                {
-                    let mut open = seat.closing().await;
-                    prompt = read_prompt(relay)
-                        .await?
-                        .ok_or("agy foreground receipt changed")?;
-                    if prompt.terminal.is_some() {
-                        *open = false;
-                    }
-                }
-                observer.observed(&prompt).await?;
+            if let Some(prompt) = driver.next_prompt(relay, seat.as_ref()).await? {
+                observer.observed(prompt).await?;
                 if prompt.terminal.is_some() {
                     return Ok(());
                 }
@@ -264,13 +255,16 @@ type Source<'a> = (&'a Path, &'a Header, TurnKey);
 type Authority<'a> = (&'a OwnershipGate, u64);
 
 async fn read_prompt(
+    reader: Option<output::PromptReader>,
     (dir, header, key): Source<'_>,
-) -> Result<Option<output::RecordedPrompt>, String> {
+) -> Result<output::PromptReader, String> {
     let (dir, header) = (dir.to_owned(), header.clone());
-    tokio::task::spawn_blocking(move || output::recorded_prompt(&dir, &header, key))
-        .await
-        .map_err(|error| error.to_string())?
-        .map_err(|error| error.to_string())
+    tokio::task::spawn_blocking(move || {
+        output::PromptReader::read(reader, &dir, &header, key, false)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+    .map_err(|error| error.to_string())
 }
 
 fn cancel_kind(token: &CancelToken) -> Option<bool> {
@@ -403,29 +397,17 @@ async fn reattach_prompt(
     else {
         return Ok(None);
     };
-    let end = controller.barrier().end;
-    let (dir, header, start, id, session) = (
-        dir.to_owned(),
-        header.clone(),
-        prompt.start,
-        prompt.rpc_id,
-        prompt.session.clone(),
-    );
-    let (prefix, pending, cancelling, ended) = tokio::task::spawn_blocking(move || {
-        let mut prefix = Prefix::open(&dir, &header)?;
-        let (pending, cancelling, ended) =
-            pending_replies(&mut prefix, end, start, id, &session, key)?;
-        Ok::<_, std::io::Error>((prefix, pending, cancelling, ended))
-    })
-    .await
-    .map_err(|error| error.to_string())?
-    .map_err(|error| error.to_string())?;
+    let (prefix, pending, cancelling, ended) =
+        restore_control(relay, controller.barrier().end, Some(prompt))
+            .await
+            .map_err(|error| error.to_string())?;
     if ended {
-        return read_prompt(relay).await;
+        return Ok(read_prompt(None, relay).await?.into_result().0);
     }
     let control = controller.prompt_control(relay.1, prompt.rpc_id, output::prompt_action(key));
     let mut driver = Driver {
         controller,
+        prompt_reader: None,
         prefix,
         next_id: prompt.rpc_id,
         session: Some(prompt.session.clone()),
@@ -434,9 +416,7 @@ async fn reattach_prompt(
         authority,
     };
     let forward = async {
-        for (cause, (id, method, params)) in pending {
-            driver.reply(cause, &id, &method, &params).await?;
-        }
+        driver.reply_pending(pending).await?;
         let seat = driver.controller.steering_epoch().map(|epoch| {
             SteeringSeat::register(
                 relay.0,
@@ -448,24 +428,39 @@ async fn reattach_prompt(
             )
         });
         loop {
-            if let Some(mut output) = driver.next_prompt(relay).await?
-                && output.terminal.is_some()
+            if driver
+                .next_prompt(relay, seat.as_ref())
+                .await?
+                .is_some_and(|prompt| prompt.terminal.is_some())
             {
-                if let Some(seat) = &seat {
-                    let mut open = seat.closing().await;
-                    output = read_prompt(relay)
-                        .await?
-                        .ok_or("agy recovered foreground receipt changed")?;
-                    if output.terminal.is_none() {
-                        continue;
-                    }
-                    *open = false;
-                }
-                return Ok(Some(output));
+                return Ok(driver
+                    .prompt_reader
+                    .take()
+                    .and_then(|reader| reader.into_result().0));
             }
         }
     };
     drive_with_cancel(relay, &control, cancel.map(Arc::as_ref), authority, forward).await
+}
+
+async fn restore_control(
+    (dir, header, key): Source<'_>,
+    end: u64,
+    prompt: Option<&output::RecordedPrompt>,
+) -> std::io::Result<(Prefix, PermissionFrames, bool, bool)> {
+    let (dir, header) = (dir.to_owned(), header.clone());
+    let target = prompt.map(|p| (p.start, p.rpc_id, p.session.clone()));
+    tokio::task::spawn_blocking(move || {
+        let mut prefix = Prefix::open(&dir, &header)?;
+        let Some((start, id, session)) = target else {
+            while prefix.next_until(end)?.is_some() {}
+            return Ok((prefix, BTreeMap::new(), false, false));
+        };
+        let (pending, cancelling, ended) =
+            pending_replies(&mut prefix, end, start, id, &session, key)?;
+        Ok((prefix, pending, cancelling, ended))
+    })
+    .await?
 }
 
 fn pending_replies(
@@ -532,6 +527,7 @@ mod recorded_setup;
 struct Driver<'a> {
     controller: Controller,
     prefix: Prefix,
+    prompt_reader: Option<output::PromptReader>,
     next_id: u64,
     session: Option<String>,
     cancelling: bool,
@@ -633,19 +629,75 @@ impl Driver<'_> {
         }
     }
 
+    async fn read_prompt(
+        &mut self,
+        relay: Source<'_>,
+    ) -> Result<Option<&output::RecordedPrompt>, String> {
+        self.prompt_reader = Some(read_prompt(self.prompt_reader.take(), relay).await?);
+        Ok(self
+            .prompt_reader
+            .as_ref()
+            .and_then(output::PromptReader::prompt))
+    }
+
     async fn next_prompt(
         &mut self,
         relay: Source<'_>,
-    ) -> Result<Option<output::RecordedPrompt>, String> {
-        let progress = self.next().await;
-        let snapshot = read_prompt(relay).await?;
-        if !snapshot
-            .as_ref()
+        seat: Option<&SteeringSeat>,
+    ) -> Result<Option<&output::RecordedPrompt>, String> {
+        let error = |error: std::io::Error| error.to_string();
+        let progress = if self.prefix.changed(relay.0).map_err(error)? {
+            let reader = read_prompt(None, relay).await?;
+            let prompt = reader.admitted();
+            if prompt.is_some_and(|p| {
+                p.rpc_id != self.next_id || Some(p.session.as_str()) != self.session.as_deref()
+            }) {
+                return Err("agy recovery prompt differs from the relay".into());
+            }
+            let (prefix, pending, cancelling, ended) = restore_control(relay, reader.end(), prompt)
+                .await
+                .map_err(error)?;
+            self.cancelling |= cancelling;
+            if !ended && !prompt.is_some_and(|p| p.terminal.is_some()) {
+                self.reply_pending(pending).await?;
+            }
+            self.prefix = prefix;
+            self.prompt_reader = Some(reader);
+            Ok(())
+        } else {
+            self.next().await.map(drop)
+        };
+        if self
+            .read_prompt(relay)
+            .await?
             .is_some_and(|prompt| prompt.terminal.is_some())
         {
-            progress.map(drop)?;
+            if let Some(seat) = seat {
+                let mut open = seat.closing().await;
+                if self
+                    .read_prompt(relay)
+                    .await?
+                    .ok_or("agy foreground receipt changed")?
+                    .terminal
+                    .is_some()
+                {
+                    *open = false;
+                }
+            }
+        } else {
+            progress?;
         }
-        Ok(snapshot)
+        Ok(self
+            .prompt_reader
+            .as_ref()
+            .and_then(output::PromptReader::prompt))
+    }
+
+    async fn reply_pending(&mut self, pending: PermissionFrames) -> Result<(), String> {
+        for (cause, (id, method, params)) in pending {
+            self.reply(cause, &id, &method, &params).await?;
+        }
+        Ok(())
     }
 
     async fn reply(
@@ -1136,6 +1188,58 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn recorded_prompt_reads_bytes_proportional_to_the_growing_log() {
+        use crate::services::agy_acp::relay::{LOG, normalization_tests::READ_BYTES};
+
+        let root = tempfile::tempdir_in("/tmp").unwrap();
+        let events = 24;
+        let relay = TestRelay::scripted(
+            root.path(),
+            r#"
+while IFS= read -r frame; do
+  case "$frame" in
+    *'"method":"initialize"'*) printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{}}}' ;;
+    *'"method":"session/new"'*) printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"7c9e6679-7425-40de-944b-e07fc1f90ae7"}}' ;;
+    *'"method":"session/prompt"'*)
+      i=0
+      while [ "$i" -lt "$1" ]; do
+        printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"7c9e6679-7425-40de-944b-e07fc1f90ae7","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"x"}}}}'
+        printf '{"jsonrpc":"2.0","id":"p%s","method":"session/request_permission","params":{"sessionId":"7c9e6679-7425-40de-944b-e07fc1f90ae7","options":[{"kind":"allow_once","optionId":"once"}]}}\n' "$i"
+        IFS= read -r reply || exit 1
+        i=$((i + 1))
+      done
+      printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}' ;;
+  esac
+done"#,
+            [events.to_string()],
+        );
+        let id = relay.launch.header().log_id;
+        READ_BYTES.lock().unwrap().insert(id, 0);
+        let gate = OwnershipGate::default();
+        let mut seen = Observation::default();
+        await_within(
+            prompt_recorded(
+                &relay.launch,
+                relay.request(None),
+                (&gate, gate.acquired()),
+                &mut seen,
+            ),
+            WAIT_CAP,
+        )
+        .await
+        .unwrap();
+        let read = READ_BYTES.lock().unwrap().remove(&id).unwrap();
+        let size = std::fs::metadata(relay.launch.dir().join(LOG))
+            .unwrap()
+            .len();
+        assert_eq!(seen.terminal.unwrap(), "x".repeat(events));
+        assert!(
+            read >= size / 2 && read <= 8 * size,
+            "read={read}, log={size}"
+        );
+    }
+
+    #[tokio::test]
     async fn setup_refusal_or_pre_cancel_never_hands_off_a_recorded_prompt() {
         await_within(
             async {
@@ -1412,7 +1516,12 @@ done"#,
 
         cancel.publish_cancel("explicit_stop");
         let source = (relay.launch.dir(), relay.launch.header(), relay.key);
-        let open = read_prompt(source).await.unwrap().unwrap();
+        let open = read_prompt(None, source)
+            .await
+            .unwrap()
+            .into_result()
+            .0
+            .unwrap();
         assert!(open.terminal.is_none());
         let done = await_within(
             async {
@@ -1530,7 +1639,7 @@ done"#, [trace.to_string_lossy().into_owned()]);
             let gate = OwnershipGate::default();
             let gateway = gate.acquired();
             let prompt = loop {
-                if let Some(prompt) = read_prompt((dir, header, key)).await.unwrap() {
+                if let Some(prompt) = read_prompt(None, (dir, header, key)).await.unwrap().into_result().0 {
                     break prompt;
                 }
                 tokio::task::yield_now().await;
@@ -1577,7 +1686,7 @@ done"#, [trace.to_string_lossy().into_owned()]);
             assert!(crate::services::agy_acp::relay::submit_steering(dir, request, &std::sync::atomic::AtomicBool::new(false)).await.unwrap());
             let mut end = accepted.end;
             let finished = loop {
-                if let Some(prompt) = read_prompt((dir, header, key)).await.unwrap()
+                if let Some(prompt) = read_prompt(None, (dir, header, key)).await.unwrap().into_result().0
                     && prompt.terminal.is_some()
                 {
                     break prompt;
