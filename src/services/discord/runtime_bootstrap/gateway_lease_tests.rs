@@ -741,6 +741,7 @@ async fn gateway_self_fence_keeps_the_execution_owner_and_native_session_pg() {
     let session = crate::services::discord::DiscordSession {
         session_id: Some("native-session".into()),
         memento_context_loaded: false,
+        selector_generation: 0,
         memento_reflected: false,
         current_path: None,
         history: Vec::new(),

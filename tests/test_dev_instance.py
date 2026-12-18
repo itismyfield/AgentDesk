@@ -124,6 +124,30 @@ class InstanceDeclarationTests(unittest.TestCase):
         self.assertEqual(settings(), {**default, "enabled": True})
         self.assertEqual(settings()["dir"], str(root / "routines"))
 
+    def test_herdr_claude_test_profile_binds_only_declared_claude_channel(self):
+        from scripts.dev_instance.config import build_config
+
+        selected = profile()
+        root = self.base / self.instance_id
+        config = lambda: build_config(root, selected, 18080, 25432, self.instance_id)
+        self.assertEqual(config()["session_hosts"]["herdr"]["channels"], {})
+        self.assertNotIn("runtime", config())
+        selected["features"]["herdr_claude"] = True
+        validate_profile(selected)
+        declared = config()
+        self.assertEqual(declared["session_hosts"]["herdr"]["channels"],
+                         {selected["channels"][0]: "test-" + self.instance_id})
+        self.assertEqual(declared["runtime"], {"herdr_turn_enabled": True})
+        for wrong in ("true", [selected["channels"][0]]):
+            with self.subTest(wrong=wrong), self.assertRaises(InstanceError):
+                validate_profile({**selected, "features": {**selected["features"], "herdr_claude": wrong}})
+        with self.assertRaises(InstanceError):
+            validate_profile({**selected, "features": {**selected["features"], "tui_writer": False}})
+        other = agy_profile()
+        other["features"]["herdr_claude"] = True
+        with self.assertRaises(InstanceError):
+            validate_profile(other)
+
     def test_prepare_places_worktree_pipeline_policy_and_requires_it(self):
         fixture = InstanceDeclarationTests()
         self.addCleanup(fixture.doCleanups)

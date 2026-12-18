@@ -1740,6 +1740,7 @@ mod stall_watchdog_auto_heal_tests {
             super::super::super::DiscordSession {
                 session_id: Some("runtime-provider-session".to_string()),
                 memento_context_loaded: true,
+                selector_generation: 0,
                 memento_reflected: false,
                 current_path: None,
                 history: Vec::new(),
