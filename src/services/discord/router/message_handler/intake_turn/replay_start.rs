@@ -140,3 +140,107 @@ pub(super) async fn stop(
     )
     .into())
 }
+
+#[cfg(unix)]
+pub(in crate::services::discord::router::message_handler) async fn defer_unsettled_setup(
+    http: &Arc<serenity::Http>,
+    shared: &Arc<SharedData>,
+    state: &InflightTurnState,
+    cancel: &Arc<CancelToken>,
+    elapsed: std::time::Duration,
+    error: String,
+) -> Result<IntakeExecution, Error> {
+    use crate::services::discord::gateway::{DiscordGateway, TurnGateway};
+    let gateway = DiscordGateway::new(
+        http.clone(),
+        shared.clone(),
+        ProviderKind::Antigravity,
+        None,
+    );
+    hand_back_setup(
+        shared,
+        state,
+        cancel,
+        elapsed,
+        error,
+        |destination, existing, text| async move {
+            if let Some(message) = existing {
+                gateway.edit_message(destination, message, &text).await?;
+                Ok(message)
+            } else {
+                let id = state.effective_busy_followup_retry_user_msg_id();
+                gateway
+                    .send_notice_with_nonce(destination, &text, &format!("agy-{id}"))
+                    .await
+                    .map_err(|_| "agy preservation notice failed".to_string())
+            }
+        },
+    )
+    .await
+}
+
+#[cfg(unix)]
+pub(in crate::services::discord::router::message_handler) async fn hand_back_setup<
+    F: std::future::Future<Output = Result<MessageId, String>>,
+>(
+    shared: &Arc<SharedData>,
+    state: &InflightTurnState,
+    cancel: &Arc<CancelToken>,
+    elapsed: std::time::Duration,
+    error: String,
+    notify: impl FnOnce(ChannelId, Option<MessageId>, String) -> F,
+) -> Result<IntakeExecution, Error> {
+    use crate::services::discord::busy_followup_retry_store as retry;
+    let provider = ProviderKind::Antigravity;
+    let channel = state.channel_id;
+    let id = state.effective_busy_followup_retry_user_msg_id();
+    let decision = retry::record_attempt(
+        &provider,
+        (channel, id, 0),
+        &state.source_message_ids,
+        elapsed,
+        None,
+    );
+    let reason = match error.as_str() {
+        "session_mismatch" => "세션 불일치(상주 릴레이 전환 대기)",
+        "pending_rpc" | "activity_not_quiet" => "직전 작업 정리 중",
+        "relay_ended" | "socket_unavailable" => "릴레이 프로세스 종료 또는 미응답",
+        "cli_launch_failed" => "CLI 실행 실패/미발견",
+        _ => "세션 초기화 미완료",
+    };
+    tracing::warn!(channel, %error, "agy setup unsettled; input returns to mailbox retry");
+    let defer = crate::services::discord::live_bridge::defer_unstarted_turn;
+    if !defer(
+        shared,
+        &provider,
+        state,
+        cancel,
+        true,
+        "agy_setup_unsettled",
+    )
+    .await
+    {
+        return Err(format!("agy setup handback; channel {channel} refused the requeue").into());
+    }
+    let outcome = match state.intake_outbox_id() {
+        Some(_) => IntakeExecution::Executed,
+        None => IntakeExecution::Deferred,
+    };
+    match decision {
+        Err(error) => tracing::warn!(channel,%error,"agy retry budget unavailable"),
+        Ok(decision) if decision.capped => {
+            let text = format!(
+                "⚠ Antigravity 세션 정착 대기 재시도 한도({}회)에 도달해 자동 재시도를 중단했습니다. 사유: {reason}. 입력은 큐에 보존되었으며 유실되지 않습니다.",
+                retry::MAX_BUSY_RETRY_COUNT
+            );
+            let existing = decision
+                .state
+                .notice_bound
+                .then(|| MessageId::new(decision.state.notice_message_id));
+            let notice = notify(ChannelId::new(channel), existing, text).await?;
+            retry::bind_notice_if_absent(&provider, channel, id, notice.get())?;
+        }
+        _ => {}
+    }
+    Ok(outcome)
+}

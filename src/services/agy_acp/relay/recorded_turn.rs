@@ -36,6 +36,7 @@ pub struct RecordedRequest<'a> {
 }
 
 pub trait RecordedObserver: Send {
+    fn on_handed_off(&mut self) {}
     fn steering_enabled(&self) -> bool {
         false
     }
@@ -103,7 +104,7 @@ async fn drive(
     let controller = launch
         .attach_for_turn(Duration::from_secs(10), observer.steering_enabled())
         .await
-        .map_err(error)?;
+        .map_err(|_| recorded_setup::unavailable(launch, request.resume))?;
     let mut driver = Driver {
         controller,
         prompt_reader: None,
@@ -120,13 +121,9 @@ async fn drive(
         .ok_or("agy working directory is not UTF-8")?;
     let system = request.system.filter(|system| !system.is_empty());
     let setup = if launch.reattached() {
-        recorded_setup(
-            &mut driver.prefix,
-            driver.controller.barrier().end,
-            request.resume,
-        )?
+        recorded_setup::settle(launch, &mut driver, request.resume).await?
     } else {
-        ResidentSetup::default()
+        recorded_setup::ResidentSetup::default()
     };
     driver.next_id = setup.last_id;
     let (id, append, mut models, context_lost) = if let Some(id) = setup.session {
@@ -231,6 +228,7 @@ async fn drive(
                 Some(handed_off),
             )
             .await?;
+        observer.on_handed_off();
         let seat = driver.controller.steering_epoch().map(|epoch| {
             SteeringSeat::register(
                 relay.0,
@@ -523,104 +521,8 @@ fn pending_replies(
     Ok((pending, cancelling, ended))
 }
 
-#[derive(Default)]
-struct ResidentSetup {
-    last_id: u64,
-    initialized: Option<Value>,
-    session: Option<String>,
-    models: ModelOptions,
-}
-
-fn recorded_setup(
-    prefix: &mut Prefix,
-    end: u64,
-    expected: Option<&str>,
-) -> Result<ResidentSetup, String> {
-    use super::super::idle::Activity;
-    let now = std::time::Instant::now();
-    let mut activity = Activity::new(now);
-    let mut pending = BTreeMap::new();
-    let mut setup = ResidentSetup::default();
-    while let Some(entry) = prefix.next_until(end).map_err(|error| error.to_string())? {
-        activity.record(&entry.record, entry.span.start, now);
-        match entry.record {
-            Record::Accepted { action, .. } if action.direction == Direction::Request => {
-                let Some(Inbound::Request { id, method, params }) = rpc::parse(&action.raw) else {
-                    return Err("agy resident request is unreadable".into());
-                };
-                let id = id
-                    .as_u64()
-                    .filter(|id| *id > setup.last_id && *id < (1_u64 << 53) - 32)
-                    .ok_or("agy resident request ids changed")?;
-                if expected.is_none() && method == "session/prompt" {
-                    return Err("agy setup recovery found an admitted prompt".into());
-                }
-                pending.insert(id, (method, params));
-                setup.last_id = id;
-            }
-            Record::Inbound { raw } => match rpc::parse(&raw) {
-                Some(Inbound::Response { id, outcome }) => {
-                    let Some((method, params)) = pending.remove(&id) else {
-                        continue;
-                    };
-                    let Ok(reply) = outcome else { continue };
-                    match method.as_str() {
-                        "initialize" => {
-                            wire::parse_initialize(&reply)?;
-                            setup.initialized = Some(reply);
-                        }
-                        "session/new" | "session/resume" => {
-                            let session = if method == "session/new" {
-                                wire::parse_session_id(&reply)?
-                            } else {
-                                protocol::parse_resume(&reply)?;
-                                wire::parse_session_id(&params)?
-                            };
-                            if !session_files::is_native_session_id(&session) {
-                                return Err("agy resident selector is invalid".into());
-                            }
-                            if setup.session.as_ref() != Some(&session) {
-                                setup.models = ModelOptions::default();
-                            }
-                            setup.session = Some(session);
-                            setup.models.update(&reply);
-                        }
-                        "session/set_config_option"
-                            if setup
-                                .session
-                                .as_deref()
-                                .is_some_and(|session| params["sessionId"] == session) =>
-                        {
-                            setup.models.update(&reply);
-                        }
-                        _ => {}
-                    }
-                }
-                Some(Inbound::Notification { method, params }) if method == "session/update" => {
-                    if let Some(session) = setup.session.as_deref()
-                        && let Some(wire::SessionUpdate::Config(data)) =
-                            wire::session_update(&params, session)
-                    {
-                        setup.models.update(data);
-                    }
-                }
-                _ => {}
-            },
-            Record::Seal | Record::Exit { .. } => {
-                return Err("agy resident relay already ended".into());
-            }
-            _ => {}
-        }
-    }
-    let selected = setup.session.as_deref().is_none_or(|session| {
-        setup.initialized.is_some() && expected.is_none_or(|id| session == id)
-    });
-    if selected && pending.is_empty() && activity.quiet() {
-        Ok(setup)
-    } else {
-        Err("agy resident relay has no settled matching setup".into())
-    }
-}
+#[path = "recorded_setup.rs"]
+mod recorded_setup;
 
 struct Driver<'a> {
     controller: Controller,
@@ -1895,5 +1797,78 @@ done"#, [trace.to_string_lossy().into_owned()]);
             WAIT_CAP,
         )
         .await;
+    }
+
+    #[tokio::test]
+    async fn unsettled_setup_after_previous_turn_activity_preserves_and_retries_without_loss() {
+        await_within(async {
+            let root = tempfile::tempdir_in("/tmp").unwrap();
+            let release = tokio::net::UnixListener::bind(root.path().join("release")).unwrap();
+            let mut relay = TestRelay::scripted(root.path(), r#"
+exec python3 -u -c '
+import json, socket, sys
+session = "11111111-1111-4111-8111-111111111111"
+def send(**fields):
+    print(json.dumps(dict(jsonrpc="2.0", **fields)))
+def update(kind, **fields):
+    send(method="session/update", params=dict(sessionId=session, update=dict(sessionUpdate=kind, **fields)))
+for line in sys.stdin:
+    frame = json.loads(line)
+    method = frame["method"]
+    if method == "initialize":
+        send(id=frame["id"], result=dict(protocolVersion=1, agentCapabilities={}))
+    elif method == "session/new":
+        send(id=frame["id"], result=dict(sessionId=session))
+    elif method == "session/prompt":
+        if "followup" in line:
+            update("agent_message_chunk", content=dict(type="text", text="delivered"))
+        send(id=frame["id"], result=dict(stopReason="end_turn"))
+        if "followup" not in line:
+            update("tool_call_update", toolCallId="late", status="in_progress")
+            gate = socket.socket(socket.AF_UNIX)
+            gate.connect("release")
+            gate.recv(1)
+            update("tool_call_update", toolCallId="late", status="completed")
+'
+"#, []);
+            let gate = OwnershipGate::default();
+            let authority = (&gate, gate.acquired());
+            let mut first = Observation::default();
+            prompt_recorded(&relay.launch, relay.request(None), authority, &mut first).await.unwrap();
+            let (signal, _) = release.accept().await.unwrap();
+            relay.launch.command.clear();
+            let mut prefix = Prefix::open(relay.launch.dir(), relay.launch.header()).unwrap();
+            let mut next_record = async || loop {
+                let end = prefix.durable_end().unwrap();
+                if let Some(entry) = prefix.next_until(end).unwrap() {
+                    break entry.record;
+                }
+                tokio::task::yield_now().await;
+            };
+            loop {
+                if let Record::Inbound {raw} = next_record().await
+                    && String::from_utf8_lossy(&raw).contains("in_progress") {
+                    break;
+                }
+            }
+            assert_eq!(relay.launch.inspect_resident_setup(first.bound.as_deref()).await.unwrap_err(), "activity_not_quiet");
+            let next = || RecordedRequest {
+                key: TurnKey {id: NonZeroU64::new(20).unwrap(), nonce: Uuid::new_v4(), ..relay.key},
+                prompt: "followup",
+                resume: first.bound.as_deref(),
+                ..relay.request(None)
+            };
+            let mut seen = Observation::default();
+            assert!(matches!(prompt_recorded(&relay.launch, next(), authority, &mut seen).await,
+                Err(PromptFailure::Unsent(reason)) if reason == "activity_not_quiet"));
+            assert!(seen.terminal.is_none());
+            let settle = async {
+                while !matches!(next_record().await, Record::Barrier { .. }) {}
+                drop(signal);
+            };
+            let (result, ()) = tokio::join!(prompt_recorded(&relay.launch, next(), authority, &mut seen), settle);
+            result.unwrap();
+            assert_eq!(seen.terminal.as_deref(), Some("delivered"));
+        }, WAIT_CAP).await;
     }
 }
