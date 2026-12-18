@@ -47,50 +47,11 @@ A temporal run must report temporal checking and a clean finish or exit 13 with 
 Constant or state-only PROPERTY formulas that TLC optimizes away from temporal checking are refused; use INVARIANT for state predicates.
 ExecutionAuthorityMain expects `AdmissionResumes` to break, while ExecutionAuthority expects it to hold.
 
-Add a new model only with small constants that finish within the CI limits (5 minutes per config, 30 minutes per PR job).
-The 300-second config budget includes the fairness precheck, every safety rerun and every property; timeout always fails.
+Add a new model only with small constants that finish within the CI limits (300 seconds default per config, 45 minutes per shard across the 8-shard matrix in `.github/workflows/statecharts-tlc.yml` with `--timeout 300 --jobs 2`).
+The per-config budget includes the fairness precheck, every safety rerun and every property; timeout always fails.
 The precheck uses a Java 11+ source-file launcher and adds one JVM per config that declares PROPERTY.
 Measure the full checker and its per-config times before and after adding liveness.
-If a config exceeds that budget or the suite approaches 30 minutes, reduce its PR bounds and move the larger cfg
-to a separate nightly-only root with its own `expected/` directory and explicit timeout/job budget.
-Wire that root into the scheduled workflow before moving it; do not omit a config from the current manifest to hide a timeout.
-
-## One-time expectation cutover
-
-Land the split by itself. Hold every outstanding statechart branch whose head
-still contains `docs/statecharts/expected.tsv` (removed) until its expectation
-changes have been carried into the model TSVs. Audit each original head before
-landing its updated candidate. Keep the original head SHA for this comparison.
-Include edited rows and deletions as well as added configs. Resolve divergent
-edits to the same cfg with the model author before landing.
-
-Use Bash in the repository root. Set `legacy` to the removed path above,
-`base` to the original lane's merge-base with pre-split main, `lane` to the
-original head, and `candidate` to the commit prepared on post-split main.
-
-```bash
-set -euo pipefail
-export LC_ALL=C
-audit=$(mktemp -d)
-rows() { awk -F '\t' 'NF >= 3 && $0 !~ /^#/' | sort; }
-git show "$base:$legacy" | rows > "$audit/base"
-git show "$lane:$legacy" | rows > "$audit/lane"
-git grep -h -e $'\t' "$candidate" -- docs/statecharts/expected/ | rows > "$audit/candidate"
-comm -13 "$audit/base" "$audit/lane" > "$audit/added"
-comm -23 "$audit/base" "$audit/lane" > "$audit/removed"
-comm -23 "$audit/added" "$audit/candidate" > "$audit/missing"
-comm -12 "$audit/removed" "$audit/candidate" > "$audit/retained"
-if [[ -s "$audit/missing" || -s "$audit/retained" || -n $(git ls-tree "$candidate" -- "$legacy") ]]; then
-    printf 'Expectation cutover failed. Missing new rows, then retained old rows:\n' >&2
-    cat "$audit/missing" "$audit/retained" >&2
-    exit 1
-fi
-printf 'Expectation cutover passed for %s against %s (%s)\n' "$lane" "$candidate" "$audit"
-```
-
-Keep the audit output with the landing evidence and run the normal list merge
-guard on the candidate. Release the hold after all pre-split statechart lanes
-have been audited or withdrawn.
+If a config still exceeds the default 300-second budget after bounding its constants, declare an explicit per-config override in `CONFIG_TIMEOUTS` in `scripts/ci/statecharts_tlc.py` (for example, the 600-second override applied by `config_timeout`) with justification; do not omit a config from `expected/` to hide a timeout.
 
 ## Index
 
@@ -135,7 +96,7 @@ The [Claude Herdr watcher completion row](index.d/690-input-single-path-herdr-wa
 The Claude readiness refinement also checks terminal-free self-compact completion: [before](input-single-path/InputPathReadyCompactNoCompletion.cfg) breaks next-input liveness; [after](input-single-path/InputPathReadyCompactCompletion.cfg) satisfies it. Source, generation, reservation and Unknown-transfer guards remain caller obligations documented in [the readiness report](input-single-path/transcript-readiness.report.md).
 
 AwaitingClear's authenticated, one-use source retirement is refined in
-[input readiness](input-single-path/transcript-readiness.design.md#awaitingclear-adoption),
+[input readiness](input-single-path/transcript-readiness.design.md#awaitingclear-pre-source-certificate),
 including restart, forged proof, cursor loss and split-publication counterexamples.
 
 The #8080/#8114 readiness merge keeps clear retirement/consumption and pre-source Pending/modal-watch as separate Mode projections. The bounded integration check preserves both parent result sets (42 and 40 cfg) in 49 merged ReadinessSpec cfg: 27 GREEN and 22 expected RED, with no expected-rule changes. This check does not replace the wider changed-model CI selection; the separate 83 Herdr busy/source/reobserve/cold-Idle cfg and their expected rows remain byte-identical.
