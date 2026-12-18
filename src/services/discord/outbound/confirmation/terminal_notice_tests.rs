@@ -47,6 +47,9 @@ impl Recorder {
             move |method: Method, uri: Uri, body: Bytes| {
                 let recorded = recorded.clone();
                 async move {
+                    if method == Method::GET && uri == "/" && body.is_empty() {
+                        return StatusCode::NOT_FOUND.into_response();
+                    }
                     let first = {
                         let mut calls = recorded.lock().unwrap();
                         calls.push((
@@ -286,14 +289,16 @@ impl EgressTrap {
         let seen = Arc::<Mutex<Vec<String>>>::default();
         let recorded = seen.clone();
         let server = tokio::spawn(async move {
-            while let Ok((mut stream, _)) = listener.accept().await {
-                let mut head = [0u8; 512];
-                let read = tokio::io::AsyncReadExt::read(&mut stream, &mut head).await;
-                let line = String::from_utf8_lossy(&head[..read.unwrap_or(0)]);
-                recorded
-                    .lock()
-                    .unwrap()
-                    .push(line.lines().next().unwrap_or_default().to_string());
+            while let Ok((stream, _)) = listener.accept().await {
+                let mut head =
+                    tokio::io::BufReader::new(tokio::io::AsyncReadExt::take(stream, 512));
+                let mut line = String::new();
+                let _ = tokio::io::AsyncBufReadExt::read_line(&mut head, &mut line).await;
+                let line = line.trim_end();
+                if line == "GET / HTTP/1.1" {
+                    continue;
+                }
+                recorded.lock().unwrap().push(line.to_string());
             }
         });
         let set = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock;

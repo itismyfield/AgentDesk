@@ -2,7 +2,6 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { CalendarDays, MessageSquare, Play, RefreshCw, Repeat2 } from "lucide-react";
 import { getDiscordChannelInfo, getRoutineRuns, getRoutines, pauseRoutine, resumeRoutine, type RoutineRecord, type RoutineRunRecord } from "../../api";
 import { request } from "../../api/httpClient";
-import { patchRoutineExecutionNode } from "../../api/routines";
 import { useWorkspaceAgents } from "../../contexts/WorkspaceContext";
 import { localeName } from "../../i18n";
 import { Button } from "../../kit/free/button-clean";
@@ -347,7 +346,6 @@ export function RoutinesTimelineWidget({ t, localeTag, language, archive = false
   const [error, setError] = useState(false);
   const [refreshFailed, setRefreshFailed] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
-  const [nodeReloadKey, setNodeReloadKey] = useState(0);
   const [selection, setSelection] = useState<{ id: string; archive: boolean } | null>(null);
   const selectedRoutineId = selection?.archive === archive ? selection.id : null;
   const [selectedRuns, setSelectedRuns] = useState<RoutineRunRecord[]>([]);
@@ -355,8 +353,6 @@ export function RoutinesTimelineWidget({ t, localeTag, language, archive = false
   const [runsError, setRunsError] = useState(false);
   const [pendingIds, setPendingIds] = useState<ReadonlySet<string>>(() => new Set());
   const [runningIds, setRunningIds] = useState<ReadonlySet<string>>(() => new Set());
-  const [savingNodes, setSavingNodes] = useState<ReadonlySet<string>>(() => new Set());
-  const nodeWrites = useRef(new Set<string>());
   const listGeneration = useRef(0);
   const now = useNow(30_000);
   const optimistic = useRef(new Map<string, string>());
@@ -402,7 +398,7 @@ export function RoutinesTimelineWidget({ t, localeTag, language, archive = false
     void load(false);
     const stop = pollWhileVisible(() => void load(true), 60_000);
     return () => { mounted = false; stop(); };
-  }, [filter, reloadKey, nodeReloadKey]);
+  }, [filter, reloadKey]);
 
   const workspaceAgents = useWorkspaceAgents();
   const sortedRoutines = useMemo(() => sortRoutinesChronologically(routines), [routines]);
@@ -555,27 +551,6 @@ export function RoutinesTimelineWidget({ t, localeTag, language, archive = false
     } finally { setPendingIds((cur) => { const c = new Set(cur); c.delete(routineId); return c; }); }
   };
 
-  const saveNode = async (id: string, node: string | null) => {
-    const writes = nodeWrites.current;
-    if (writes.has(id)) return;
-    writes.add(id);
-    setSavingNodes(new Set(writes));
-    try {
-      const { execution_node } = await patchRoutineExecutionNode(id, node);
-      listGeneration.current += 1;
-      setRoutines((list) => list.map((item) => item.id === id ? { ...item, execution_node } : item));
-      setNodeReloadKey((key) => key + 1);
-      toast.show({ variant: "success", message: execution_node === null
-        ? m("실행 노드 지정을 해제했어요.", "Execution node cleared.", "実行ノードの指定を解除しました。", "已取消执行节点指定。")
-        : m("실행 노드를 저장했어요.", "Execution node saved.", "実行ノードを保存しました。", "已保存执行节点。") });
-    } catch {
-      toast.show({ variant: "error", message: m("실행 노드를 저장하지 못했어요.", "Could not save the execution node.", "実行ノードを保存できませんでした。", "无法保存执行节点。") });
-    } finally {
-      writes.delete(id);
-      setSavingNodes(new Set(writes));
-    }
-  };
-
   const runNow = async (routine: RoutineRecord) => {
     if (runningIds.has(routine.id) || routine.status !== "enabled" || Boolean(routine.in_flight_run_id)) return;
     setRunningIds((cur) => new Set(cur).add(routine.id));
@@ -596,7 +571,6 @@ export function RoutinesTimelineWidget({ t, localeTag, language, archive = false
   const routineBody = selectedRoutine ? (
     <RoutineDetailBody routine={selectedRoutine} threadUrl={threadUrlFor(selectedRoutine)}
       runs={selectedRuns.filter((run) => run.routine_id === selectedRoutine.id)} runsLoading={runsLoading} runsError={runsError}
-      savingNode={savingNodes.has(selectedRoutine.id)} onSaveNode={(node) => void saveNode(selectedRoutine.id, node)}
       t={t} localeTag={localeTag} language={language} now={now} />
   ) : null;
 

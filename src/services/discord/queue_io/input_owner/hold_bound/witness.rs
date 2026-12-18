@@ -247,7 +247,7 @@ fn read_herdr(
     let Some(binding) = source(provider, session, row) else {
         return Unknown("binding_unavailable");
     };
-    match pane.hold_bound_foreground_idle(false) {
+    match pane.hold_bound_foreground_idle() {
         Some(true) => (),
         Some(false) => return NotIdle("running"),
         None => return Unknown("pane_unavailable"),

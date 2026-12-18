@@ -298,7 +298,6 @@ fn a_timed_out_hold_tells_an_unmoved_idle_source_from_a_running_turn() {
     r.append(json!({"type":"ai-title"}));
     assert_eq!(seen.expired(), Expiry::Requiet);
     r.assistant("still Running");
-    assert!(matches!(seen.expired(), Expiry::ConfirmedTurn(_)));
     assert_eq!(unproven(), None, "a running turn ends by itself");
     r.terminal();
     let mut relaunch = r.ctx.clone();

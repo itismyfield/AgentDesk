@@ -1016,7 +1016,7 @@ impl StoredExpiry {
                 &provider,
                 &self,
                 (&logical, channel.get(), &nonce),
-                ExpiryForeground::Herdr(&|| target.hold_bound_foreground_idle(true)),
+                ExpiryForeground::Herdr(&|| target.foreground_idle(true)),
             )
         })
         .await

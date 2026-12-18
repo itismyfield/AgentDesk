@@ -831,8 +831,9 @@ async fn start_reserved_headless_turn_admitted(
     let discord_context = build_system_discord_context(
         channel_name.as_deref(),
         category_name.as_deref(),
-        channel_id,
-        true,
+        &provider,
+        is_dm,
+        early_thread_parent.is_some(),
     );
 
     let sak_for_system = memory_injection_plan.sak_for_system_prompt();
@@ -846,7 +847,7 @@ async fn start_reserved_headless_turn_admitted(
                 audit_record: context.audit_record.as_ref(),
             });
     let built_system_prompt = build_system_prompt_with_manifest(
-        &discord_context,
+        discord_context,
         &channel_participants,
         &current_path,
         channel_id,

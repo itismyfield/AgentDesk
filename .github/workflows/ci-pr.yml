@@ -307,7 +307,6 @@ jobs:
               - 'src/services/analytics/**'
               - 'src/services/api_friction/**'
               # The campaign phase runner signals its process group behind cfg(unix) with a Windows fallback.
-              - 'src/services/campaign_execution/**'
               - 'src/services/claude/**'
               - 'src/services/claude_e/**'
               - 'src/services/claude_tui/**'

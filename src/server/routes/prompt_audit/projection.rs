@@ -2,8 +2,12 @@ use std::ops::Range;
 
 use chrono::{DateTime, Utc};
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 
-use crate::db::{prompt_manifests::PromptManifest, provider_session_prompts::SessionPrompt};
+use crate::db::{
+    prompt_manifests::{PromptContentVisibility, PromptManifest, PromptManifestLayer},
+    provider_session_prompts::SessionPrompt,
+};
 use crate::domain::memory::{ANCHOR_CONTEXT_END, ANCHOR_CONTEXT_POLICY, ANCHOR_CONTEXT_START};
 use crate::services::discord::prompt_builder::{audit::CanonPrompt, system_prompt_audit::redact};
 use crate::services::provider::ProviderKind;
@@ -94,6 +98,7 @@ fn classify(name: &str, source: Option<&str>) -> Option<(Source, Option<&'static
         "shared_agent_rules" if source == Some("settings.load_shared_prompt_for_profile") => {
             (Source::CanonFile, Some("agents/_shared.prompt.md"))
         }
+        "agentdesk_runtime_guide" => (Source::Runtime, Some("prompts/agentdesk-runtime-guide.md")),
         "shared_agent_rules"
         | "shared_knowledge"
         | "tool_output_efficiency"
@@ -123,6 +128,29 @@ fn locate(input: &str, content: &str) -> Option<Range<usize>> {
         .next()
         .is_none()
         .then_some(start..start + content.len())
+}
+
+fn locate_runtime_guide(input: &str, layer: &PromptManifestLayer) -> Option<Range<usize>> {
+    const HEADER: &str = "[AgentDesk Runtime Guide]\n";
+    let chars = usize::try_from(layer.chars).ok()?;
+    let mut matches = input.match_indices(HEADER);
+    let (start, _) = matches.next()?;
+    if chars < HEADER.len()
+        || matches.next().is_some()
+        || (start != 0 && !input[..start].ends_with('\n'))
+    {
+        return None;
+    }
+    let tail = &input[start..];
+    let mut indices = tail.char_indices();
+    indices.nth(chars - 1)?;
+    let len = indices.next().map_or(tail.len(), |(offset, _)| offset);
+    let end = start + len;
+    if end < input.len() && !tail[..len].ends_with('\n') && !input[end..].starts_with('\n') {
+        return None;
+    }
+    (hex::encode(Sha256::digest(&tail.as_bytes()[..len])) == layer.content_sha256)
+        .then_some(start..end)
 }
 
 pub(super) fn anchor_context(input: &str) -> Option<Range<usize>> {
@@ -158,18 +186,23 @@ fn saved_sections(
     }
     if let Some(manifest) = manifest {
         for layer in &manifest.layers {
-            if !layer.enabled || layer.is_truncated {
+            if !layer.enabled {
                 continue;
             }
             let name = layer.layer_name.as_str();
             let Some((source, path)) = classify(name, layer.source.as_deref()) else {
                 continue;
             };
-            if let Some(range) = layer
-                .full_content
-                .as_deref()
-                .and_then(|text| locate(input, text))
-            {
+            let range = match layer.full_content.as_deref() {
+                Some(text) if !layer.is_truncated => locate(input, text),
+                None if name == "agentdesk_runtime_guide"
+                    && layer.content_visibility == PromptContentVisibility::UserDerived =>
+                {
+                    locate_runtime_guide(input, layer)
+                }
+                _ => None,
+            };
+            if let Some(range) = range {
                 segments.push(Segment {
                     range,
                     name,

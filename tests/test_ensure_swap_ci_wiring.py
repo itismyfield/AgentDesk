@@ -17,6 +17,7 @@ from unittest import mock
 
 import yaml
 from scripts.ci.check_action_pins import action_pin
+from scripts.ci.comment_only_gate import RUNTIME_GUIDES
 from scripts.ci.script_check_registry import CHECKS_DIR, RUNNER, check_files, registry_text
 from tests.test_fast_check_ci_wiring import eval_expression, eval_step_if
 
@@ -140,7 +141,9 @@ class SwapStepWiring(unittest.TestCase):
         path = REPO_ROOT / ".github/workflows/ci-main.yml"
         workflow = yaml.load(workflow_text(path), Loader=yaml.BaseLoader)
         ignored_paths = workflow["on"]["push"].get("paths-ignore", [])
-        self.assertEqual(["prompts/agentdesk-runtime-guide.md", "prompts/tool-output-efficiency.md"], ignored_paths)
+        assets = (REPO_ROOT / "scripts/runtime-assets.txt").read_text(encoding="utf-8").splitlines()
+        self.assertCountEqual(RUNTIME_GUIDES, ignored_paths)
+        self.assertCountEqual(RUNTIME_GUIDES, [path for path in assets if path.split("/")[0] == "prompts"])
 
     def test_rust_jobs_route_only_trusted_events_to_self_hosted_runners(self):
         hosted = ["ubuntu-24.04"]

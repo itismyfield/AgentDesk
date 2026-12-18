@@ -2251,9 +2251,9 @@ need not match ordinary LoC churn.
 - `src/services/settings.rs` (giant review surface) — settings domain service extracted from
   the route layer in #1519. Keep follow-up changes bugfix-only unless the file
   is split further.
-- `src/services/routines/{store.rs (1377), migrated.rs (1286),
+- `src/services/routines/{store.rs (1377),
   discord_log.rs (1344), agent_executor.rs (1044)}` — durable routine storage,
-  migrated launchd validation, Discord notification plumbing, and agent
+  Discord notification plumbing, and agent
   execution are the canonical scheduled JS routine surfaces. Split focused
   helper modules before growing these files again.
 - `src/services/platform/binary_resolver.rs` (giant review surface) — provider CLI resolver
@@ -2453,7 +2453,6 @@ Measured giant paths (planning metadata remains manual):
 - `src/cli/provider_cli/mod.rs`
 - `src/config/test_instance/environment.rs`
 - `src/db/postgres.rs`
-- `src/domain/campaign/verification_run.rs`
 - `src/receipt.rs`
 - `src/services/claude.rs`
 - `src/services/claude/herdr_turn.rs`

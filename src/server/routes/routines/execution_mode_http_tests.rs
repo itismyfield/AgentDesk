@@ -201,58 +201,46 @@ fn conditional_router(state: AppState) -> Router {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn routine_placement_survives_definition_edits_in_run_history_pg() {
+async fn routine_claim_omits_inactive_placement_and_follows_channel_policy_pg() {
+    use crate::services::cluster::intake_router_hook::{
+        IntakeRouterDecision, IntakeRoutingMode, ObservedIntakeOutcome, pg_tests::ctx_for_channel,
+        try_route_intake,
+    };
+
     let scripts = tempfile::tempdir().unwrap();
     std::fs::write(
-        scripts.path().join("placement.js"),
-        "agentdesk.routines.register({name:'placement',tick(){return {action:'complete'};}});",
+        scripts.path().join("daily.js"),
+        "agentdesk.routines.register({name:'daily',tick(){return {action:'complete'};}});",
     )
     .unwrap();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
+    sqlx::raw_sql(r#"
+        INSERT INTO agents (id, name, provider, discord_channel_cc, preferred_intake_node_labels)
+            VALUES ('routine-agent', 'Routine Agent', 'claude', '8484001', '["routine-worker"]');
+        INSERT INTO worker_nodes (instance_id, labels, capabilities, last_heartbeat_at)
+            VALUES ('worker-a', '["routine-worker"]', '{"intake_worker":{"enabled":true,"providers":["claude"]}}', NOW());
+        "#)
+        .execute(&pool).await.unwrap();
     let state = conditional_state(pool.clone(), scripts.path());
     let store = super::helpers::routine_store(&state).unwrap();
     let app = conditional_router(state);
     let peer = "100.64.0.1:1";
     let (status, _, created) = conditional_request(
-        &app,
-        "POST",
-        "/api/routines",
-        peer,
-        r#"{"script_ref":"placement.js","next_due_at":"2000-01-01T00:00:00Z","execution_node":"worker-label"}"#,
+        &app, "POST", "/api/routines", peer,
+        r#"{"agent_id":"routine-agent","script_ref":"daily.js","next_due_at":"2000-01-01T00:00:00Z"}"#,
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);
-    assert_eq!(created["routine"]["execution_node"], "worker-label");
-
-    // A registry fixture supplies observations for the scheduled claim.
-    sqlx::query(
-        "INSERT INTO worker_nodes (instance_id, labels, last_heartbeat_at)
-         VALUES ('worker-instance', '[\"worker-label\"]', NOW())",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
     let id = created["routine"]["id"].as_str().unwrap();
     let path = format!("/api/routines/{id}");
     let manual_path = format!("{path}/run-now");
     let claimed = store.claim_due_runs(1).await.unwrap().pop().unwrap();
     assert_eq!(claimed.routine_id, id);
-
     let (status, _, renamed) =
         conditional_request(&app, "PATCH", &path, peer, r#"{"name":"renamed"}"#).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(renamed["routine"]["execution_node"], "worker-label");
-    let (status, _, updated) = conditional_request(
-        &app,
-        "PATCH",
-        &path,
-        peer,
-        r#"{"execution_node":"routine-instance"}"#,
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(updated["routine"]["execution_node"], "routine-instance");
+    assert_eq!(renamed["routine"]["name"], "renamed");
     let (status, _, _) = conditional_request(&app, "POST", &manual_path, peer, "").await;
     assert_eq!(status, StatusCode::CONFLICT);
     assert!(
@@ -261,204 +249,35 @@ async fn routine_placement_survives_definition_edits_in_run_history_pg() {
             .await
             .unwrap()
     );
-
     let (status, _, manual) = conditional_request(&app, "POST", &manual_path, peer, "").await;
     assert_eq!(status, StatusCode::OK, "{manual}");
     assert_eq!(manual["outcome"]["status"], "succeeded");
-    let (status, _, cleared) =
-        conditional_request(&app, "PATCH", &path, peer, r#"{"execution_node":null}"#).await;
+    let (status, _, history) =
+        conditional_request(&app, "GET", &format!("{path}/runs"), peer, "").await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(cleared["routine"].get("execution_node"), Some(&Value::Null));
-    let (status, _, unassigned) = conditional_request(&app, "POST", &manual_path, peer, "").await;
-    assert_eq!(status, StatusCode::OK, "{unassigned}");
-
-    let (_, _, history) = conditional_request(&app, "GET", &format!("{path}/runs"), peer, "").await;
     let runs = history["runs"].as_array().unwrap();
-    assert_eq!(runs.len(), 3);
-    let placement = |run_id: &str| {
-        &runs.iter().find(|run| run["id"] == run_id).unwrap()["run_spec"]["placement"]
-    };
-    assert_eq!(
-        placement(&claimed.run_id),
-        &json!({
-            "requested_node": "worker-label",
-            "requested_instance_id": "worker-instance",
-            "requested_node_status": "online",
-            "requested_node_ready": null,
-            "execution_instance_id": "routine-instance",
-            "execution_node_ready": true,
-            "fallback_reason": "placement_inactive",
-        })
-    );
-    assert_eq!(
-        placement(manual["outcome"]["run_id"].as_str().unwrap()),
-        &json!({
-            "requested_node": "routine-instance",
-            "requested_instance_id": "routine-instance",
-            "requested_node_status": "local",
-            "requested_node_ready": true,
-            "execution_instance_id": "routine-instance",
-            "execution_node_ready": true,
-            "fallback_reason": null,
-        })
-    );
-    let unassigned = placement(unassigned["outcome"]["run_id"].as_str().unwrap());
-    assert_eq!(unassigned.get("requested_node"), Some(&Value::Null));
-    assert_eq!(unassigned.get("fallback_reason"), Some(&Value::Null));
-    pool.close().await;
-    db.drop().await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn routine_placement_label_ignores_stale_offline_node_pg() {
-    let scripts = tempfile::tempdir().unwrap();
-    std::fs::write(
-        scripts.path().join("placement.js"),
-        "agentdesk.routines.register({name:'placement',tick(){return {action:'complete'};}});",
-    )
-    .unwrap();
-    let db = TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
-    let app = conditional_router(conditional_state(pool.clone(), scripts.path()));
-    let peer = "100.64.0.1:1";
-
-    sqlx::query(
-        "INSERT INTO worker_nodes (instance_id, status, labels, last_heartbeat_at) VALUES
-         ('worker-old', 'offline', '[\"worker-label\"]', NOW() - INTERVAL '1 hour'),
-         ('worker-new', 'online', '[\"worker-label\"]', NOW()),
-         ('routine-instance-old', 'offline', '[\"local-label\"]', NOW() - INTERVAL '1 hour'),
-         ('routine-instance', 'online', '[\"local-label\"]', NOW()),
-         ('worker-only-offline', 'offline', '[\"offline-label\"]', NOW() - INTERVAL '1 hour')",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
-
-    let (status, _, created) = conditional_request(
-        &app,
-        "POST",
-        "/api/routines",
-        peer,
-        r#"{"script_ref":"placement.js","execution_node":"worker-label"}"#,
-    )
-    .await;
-    assert_eq!(status, StatusCode::CREATED);
-    let id = created["routine"]["id"].as_str().unwrap();
-    let path = format!("/api/routines/{id}");
-    let manual_path = format!("{path}/run-now");
-
-    let run_selector = |selector: &str| {
-        let app = app.clone();
-        let path = path.clone();
-        let manual_path = manual_path.clone();
-        let body = json!({"execution_node": selector}).to_string();
-        async move {
-            let (status, _, patched) = conditional_request(&app, "PATCH", &path, peer, &body).await;
-            assert_eq!(status, StatusCode::OK, "{patched}");
-            let (status, _, manual) =
-                conditional_request(&app, "POST", &manual_path, peer, "").await;
-            assert_eq!(status, StatusCode::OK, "{manual}");
-            (
-                patched,
-                manual["outcome"]["run_id"].as_str().unwrap().to_owned(),
-            )
-        }
-    };
-
-    let (_, remote_run) = run_selector("worker-label").await;
-    let (_, local_run) = run_selector("local-label").await;
-    sqlx::query(
-        "INSERT INTO worker_nodes (instance_id, status, labels, last_heartbeat_at)
-         VALUES ('worker-peer', 'online', '[\"worker-label\"]', NOW())",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
-    let (_, ambiguous_run) = run_selector("worker-label").await;
-    let (_, offline_run) = run_selector("offline-label").await;
-    let (_, missing_run) = run_selector("no-such-node").await;
-    let (blank_patch, blank_run) = run_selector("   ").await;
-    assert_eq!(
-        blank_patch["routine"].get("execution_node"),
-        Some(&Value::Null)
-    );
-
-    let (_, _, history) = conditional_request(&app, "GET", &format!("{path}/runs"), peer, "").await;
-    let runs = history["runs"].as_array().unwrap();
-    let placement = |run_id: &str| {
-        &runs.iter().find(|run| run["id"] == run_id).unwrap()["run_spec"]["placement"]
-    };
-    let expect = |node: Option<&str>,
-                  instance: Option<&str>,
-                  status: Option<&str>,
-                  ready: Option<bool>,
-                  fallback: Option<&str>| {
-        json!({
-            "requested_node": node,
-            "requested_instance_id": instance,
-            "requested_node_status": status,
-            "requested_node_ready": ready,
-            "execution_instance_id": "routine-instance",
-            "execution_node_ready": true,
-            "fallback_reason": fallback,
-        })
-    };
-    for (run_id, expected) in [
-        (
-            &remote_run,
-            expect(
-                Some("worker-label"),
-                Some("worker-new"),
-                Some("online"),
-                None,
-                Some("placement_inactive"),
-            ),
-        ),
-        (
-            &local_run,
-            expect(
-                Some("local-label"),
-                Some("routine-instance"),
-                Some("local"),
-                Some(true),
-                None,
-            ),
-        ),
-        (
-            &ambiguous_run,
-            expect(
-                Some("worker-label"),
-                None,
-                Some("ambiguous"),
-                None,
-                Some("placement_inactive"),
-            ),
-        ),
-        (
-            &offline_run,
-            expect(
-                Some("offline-label"),
-                Some("worker-only-offline"),
-                Some("offline"),
-                None,
-                Some("placement_inactive"),
-            ),
-        ),
-        (
-            &missing_run,
-            expect(
-                Some("no-such-node"),
-                None,
-                Some("missing"),
-                None,
-                Some("placement_inactive"),
-            ),
-        ),
-        (&blank_run, expect(None, None, None, None, None)),
+    assert_eq!(runs.len(), 2);
+    for id in [
+        claimed.run_id.as_str(),
+        manual["outcome"]["run_id"].as_str().unwrap(),
     ] {
-        assert_eq!(placement(run_id), &expected, "{run_id}");
+        let spec = &runs.iter().find(|run| run["id"] == id).unwrap()["run_spec"];
+        assert_eq!(spec["agent_id"], "routine-agent");
+        assert_eq!(spec["runner"]["script_ref"], "daily.js");
+        assert!(spec.get("placement").is_none(), "{spec}");
     }
-
+    assert!(created["routine"].get("execution_node").is_none());
+    assert!(renamed["routine"].get("execution_node").is_none());
+    let mut ctx = ctx_for_channel(IntakeRoutingMode::Observe, "routine-child");
+    ctx.policy_channel_id = "8484001";
+    assert_eq!(
+        try_route_intake(&pool, &ctx).await,
+        IntakeRouterDecision::Observed {
+            outcome: ObservedIntakeOutcome::WouldAssignNoOwnerToTarget {
+                target_instance_id: "worker-a".into(),
+            },
+        }
+    );
     pool.close().await;
     db.drop().await;
 }
@@ -548,9 +367,9 @@ async fn conditional_routine_check_drives_actions_with_bounded_output_and_time_p
         .await;
         assert_eq!(status, StatusCode::CREATED);
         let start = std::time::Instant::now();
-        let roots = [root.path().into()];
+
         let (_, runs) = await_within(
-            run_due_tick(&store, &loader, &roots, None, None, 1, false),
+            run_due_tick(&store, &loader, None, None, 1, false),
             WAIT_CAP,
         )
         .await
@@ -659,11 +478,11 @@ async fn check_window_settlement(empty_response: bool) {
     };
     let loader = RoutineScriptLoader::new().unwrap();
     loader.load_dir(root.path()).unwrap();
-    let roots = [root.path().into()];
+
     let (_, runs) = CHECK_NOW
         .scope(
             "2025-01-05T00:00:00Z".parse().unwrap(),
-            run_due_tick(&store, &loader, &roots, None, None, 1, false),
+            run_due_tick(&store, &loader, None, None, 1, false),
         )
         .await
         .unwrap();
@@ -848,7 +667,7 @@ async fn conditional_routine_hook_replays_once_and_leaves_the_due_check_availabl
         "POST",
         "/api/routines",
         "100.64.0.1:1",
-        &json!({"script_ref":"event.js", "hook":true, "schedule":"@every 3600s", "execution_node":"routine-instance",
+        &json!({"script_ref":"event.js", "hook":true, "schedule":"@every 3600s",
                 "agent_id":"hook-agent", "execution_strategy":"persistent", "next_due_at":"2000-01-01T00:00:00Z", "checkpoint":{"$adk":"ignored"}})
         .to_string(),
     )
@@ -856,7 +675,6 @@ async fn conditional_routine_hook_replays_once_and_leaves_the_due_check_availabl
     assert_eq!(status, StatusCode::CREATED);
     let hook = attached["hook"]["path"].as_str().expect("hook path");
     assert_eq!(headers[header::CACHE_CONTROL], "no-store");
-    assert_eq!(attached["routine"]["execution_node"], "routine-instance");
     let id = attached["routine"]["id"].as_str().unwrap();
     let due_at = &attached["routine"]["next_due_at"];
     let send = || conditional_request(&app, "POST", hook, "100.64.0.1:1", r#"{"value":42}"#);
@@ -911,7 +729,7 @@ async fn conditional_routine_hook_replays_once_and_leaves_the_due_check_availabl
     assert_eq!(routine["routine"]["checkpoint"], json!({"accepted":true}));
     let loader = RoutineScriptLoader::new().unwrap();
     loader.load_dir(root.path()).unwrap();
-    let (_, runs) = run_due_tick(&store, &loader, &[root.path().into()], None, None, 1, false)
+    let (_, runs) = run_due_tick(&store, &loader, None, None, 1, false)
         .await
         .unwrap();
     assert_eq!(runs[0].result_json, Some(json!({"checkRan":true})));
@@ -920,11 +738,11 @@ async fn conditional_routine_hook_replays_once_and_leaves_the_due_check_availabl
         "PATCH",
         &routine_path,
         "100.64.0.1:1",
-        r#"{"execution_node":"another-instance"}"#,
+        r#"{"name":"renamed-hook"}"#,
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(updated["routine"]["execution_node"], "another-instance");
+    assert_eq!(updated["routine"]["name"], "renamed-hook");
     assert_eq!(send().await.2, duplicate);
     let (_, _, history) = conditional_request(
         &app,
@@ -938,10 +756,7 @@ async fn conditional_routine_hook_replays_once_and_leaves_the_due_check_availabl
     assert_eq!(runs.len(), 2);
     let hook_run = runs.iter().find(|run| run["id"] == run_id).unwrap();
     assert_eq!(hook_run["run_spec"]["source"], "hook");
-    let placement = &hook_run["run_spec"]["placement"];
-    assert_eq!(placement["requested_node"], "routine-instance");
-    assert_eq!(placement["execution_instance_id"], "routine-instance");
-    assert_eq!(placement.get("execution_node_ready"), Some(&Value::Null));
+    assert!(hook_run["run_spec"].get("placement").is_none());
     let started = hook_run["discord_log_sections"]["started"]
         .as_str()
         .unwrap();
@@ -1040,7 +855,7 @@ async fn routine_controls_answer_missing_conflict_success_and_missing_pool_pg() 
     let state = pg_route_state(pool.clone(), None);
     let (_, _, Json(created)) = attach_routine(
         State(state.clone()),
-        Json(serde_json::from_value(json!({"script_ref": "daily.js"})).unwrap()),
+        Json(serde_json::from_value(json!({"script_ref": "migrated-launchd/daily.js"})).unwrap()),
     )
     .await
     .expect("attach");
@@ -1238,7 +1053,7 @@ async fn quickjs_routine_view_bytes_are_unchanged_pg() {
         "agent_id": null, "checkpoint": null, "created_at": "2026-01-01T00:00:00Z",
         "discord_thread_id": null, "effective_execution_mode": "thread",
         "effective_provider": null, "execution_compatibility": "legacy_fresh",
-        "execution_mode": null, "execution_node": null, "execution_strategy": "fresh",
+        "execution_mode": null, "execution_strategy": "fresh",
         "fallback_agent_id": null, "headless_failure_notice_limit": 3, "id": "golden",
         "in_flight_run_id": null, "last_result": null, "last_run_at": null, "max_retries": 0,
         "model": null, "model_source": "inherited", "name": "daily", "next_due_at": null,
