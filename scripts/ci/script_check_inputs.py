@@ -102,6 +102,7 @@ SOURCE_SCAN_INPUTS: dict[str, tuple[str, ...]] = {
     ),
     "Destructive call-site per-file ratchet (#5071 T3-A4)": (
         "scripts/check_destructive_call_site_ratchet.py",
+        "scripts/ci/tmux_boundary.py",
         "scripts/destructive_call_site_baseline.json",
         "tests/test_destructive_call_site_ratchet.py",
         *RUST_SCAN_INPUTS,

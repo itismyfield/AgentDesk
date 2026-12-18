@@ -364,12 +364,22 @@ fn replacement_projection_preserves_full_checkpoint_proof(old: &SourceId, new: &
     let rejection = |seq, closes| {
         event(
             seq,
-            BindingRecord::Rejected { detail: "not a bind".into(), closes },
+            BindingRecord::Rejected {
+                detail: "not a bind".into(),
+                closes,
+            },
             Utc::now(),
         )
     };
     let resolution = |seq, resolves_seq, source: &SourceId| {
-        event(seq, BindingRecord::Resolved { resolves_seq, source: source.clone() }, Utc::now())
+        event(
+            seq,
+            BindingRecord::Resolved {
+                resolves_seq,
+                source: source.clone(),
+            },
+            Utc::now(),
+        )
     };
     let first = hop(1, old, old);
     let next = scope(hop(2, old, new), "tmux", "new");
@@ -389,11 +399,31 @@ fn replacement_projection_preserves_full_checkpoint_proof(old: &SourceId, new: &
     type Case<'a> = (&'a str, u64, &'a [&'a BindingEvent], Option<u64>);
     let cases: &[Case<'_>] = &[
         ("future pending", 2, &[&first, &next, &waiting], Some(2)),
-        ("unrelated pending", 3, &[&first, &next, &waiting, &settled], None),
-        ("matching resolution", 4, &[&first, &next, &waiting, &settled], Some(2)),
-        ("cross-pane rejection", 4, &[&first, &next, &waiting, &closed], Some(4)),
+        (
+            "unrelated pending",
+            3,
+            &[&first, &next, &waiting, &settled],
+            None,
+        ),
+        (
+            "matching resolution",
+            4,
+            &[&first, &next, &waiting, &settled],
+            Some(2),
+        ),
+        (
+            "cross-pane rejection",
+            4,
+            &[&first, &next, &waiting, &closed],
+            Some(4),
+        ),
         ("wrong nonce", 4, &[&first, &next, &waiting, &wrong], None),
-        ("duplicate settlement", 5, &[&first, &next, &waiting, &settled, &duplicate], None),
+        (
+            "duplicate settlement",
+            5,
+            &[&first, &next, &waiting, &settled, &duplicate],
+            None,
+        ),
         ("multiple panes", 3, &[&first, &next, &other], None),
         ("revisit after hop", 3, &[&first, &next, &revisit], None),
         ("same execution", 2, &[&first, &same], None),

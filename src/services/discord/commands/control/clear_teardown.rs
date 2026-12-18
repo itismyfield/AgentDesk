@@ -73,7 +73,11 @@ pub(super) async fn end_session(
         drop(transition.take());
         clear_epoch.wait_idle().await;
         let mut evidence_transition = if matches!(provider, ProviderKind::Claude) {
-            shared.session_transition_locks.lock(channel_id).try_lock_owned().ok()
+            shared
+                .session_transition_locks
+                .lock(channel_id)
+                .try_lock_owned()
+                .ok()
         } else {
             None
         };
@@ -230,9 +234,7 @@ async fn end_herdr(
                 Some((id, record.execution_nonce))
             }
             (id, HostedRecord::Known(record)) => {
-                if transition.is_some()
-                    || record.owner.provider != "claude"
-                {
+                if transition.is_some() || record.owner.provider != "claude" {
                     if let Err(reason) = record_herdr_end(channel, &record) {
                         report.fail("codex_retirement_capture", &reason);
                     }
