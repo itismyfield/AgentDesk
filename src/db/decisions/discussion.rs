@@ -15,7 +15,13 @@ pub async fn live_requests(pool: &PgPool, bot: u64, app: u64) -> Result<Vec<Uuid
                 OR EXISTS (SELECT 1 FROM decision_input_events e
                            JOIN decision_delivery_attempts a USING (event_id)
                            WHERE e.request_id = r.request_id
-                             AND a.state NOT IN ('delivered', 'failed', 'unknown_closed'))
+                             AND (a.state NOT IN ('delivered', 'failed', 'unknown_closed')
+                                  OR (e.kind = 'opinion'
+                                      AND a.detail IS DISTINCT FROM 'request_closed'
+                                      AND NOT EXISTS (SELECT 1 FROM decision_followups f
+                                                      WHERE f.request_id = r.request_id
+                                                        AND f.kind = 'notice'
+                                                        AND f.idempotency_key = e.source_message_id))))
                 OR EXISTS (SELECT 1 FROM decision_followups f
                            JOIN message_outbox o ON o.id = f.outbox_id
                            WHERE f.request_id = r.request_id

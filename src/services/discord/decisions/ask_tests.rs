@@ -76,6 +76,10 @@ async fn decision_publication_journal_keeps_one_post_authority_and_receipt_pg() 
     let (same, created, posting) = store(&pool, &ask, scope, capability).await.unwrap();
     assert_eq!((same, created), (id, false));
     assert_eq!(posting.publication, PublicationState::Posting);
+    assert!(matches!(
+        followup::reply(&pool, (id, capability), None, "추가 정보").await,
+        Err(followup::Refused::Conflict("decision_not_published"))
+    ));
     assert_eq!(posting.forum_id.as_deref(), Some("11"));
     assert!(
         requests::settle_publication(
@@ -695,6 +699,54 @@ mod forum {
         .unwrap();
         assert_eq!(state, "acked");
         assert!(rig.drain().await.is_empty());
+        assert!(rig.mock.lock().unwrap().archived);
+        rig.close().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn decision_opinion_settled_after_the_thread_closed_still_gets_its_notice_pg() {
+        use AttemptState::{Delivered, MayHaveSent};
+        let rig = Rig::new().await;
+        let id = rig.ask().await;
+        rig.sweep().await;
+        let opinion = rig.says(OWNER, "의견 하나");
+        rig.sweep().await;
+        let event = store::pending(&rig.pool, id).await.unwrap()[0].0;
+        assert!(
+            decisions::reserve_first_attempt(&rig.pool, event, "t")
+                .await
+                .unwrap()
+        );
+        assert!(decisions::begin_write(&rig.pool, event).await.unwrap());
+        assert!(
+            followup::close(&rig.pool, (id, CAPABILITY), "진행한다")
+                .await
+                .unwrap()
+        );
+        rig.sweep().await;
+        assert_eq!(rig.drain().await.len(), 1);
+        rig.sweep().await;
+        assert!(rig.read(id).await.moderated_at.is_some());
+        assert!(rig.mock.lock().unwrap().archived);
+
+        let delivered = (MayHaveSent, Delivered);
+        assert!(
+            decisions::advance(&rig.pool, event, delivered, None, None)
+                .await
+                .unwrap()
+        );
+        rig.sweep().await;
+        let sent = rig.drain().await;
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert_eq!(sent[0].0, "200 OK", "{sent:?}");
+        let (last, reference) = {
+            let forum = rig.mock.lock().unwrap();
+            let last = forum.messages.last().unwrap().2.clone();
+            (last, forum.references.last().unwrap().1.clone())
+        };
+        assert!(last.starts_with("의견 전달됨"), "{last}");
+        assert_eq!(reference, opinion.to_string());
+        rig.sweep().await;
         assert!(rig.mock.lock().unwrap().archived);
         rig.close().await;
     }

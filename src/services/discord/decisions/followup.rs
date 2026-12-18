@@ -97,7 +97,7 @@ async fn lock_owned(
     tx: &mut Transaction<'_, Postgres>,
     id: Uuid,
     capability_sha256: &str,
-) -> Result<(Option<String>, bool), Refused> {
+) -> Result<(Option<String>, Option<String>), Refused> {
     let held: Option<Option<String>> = sqlx::query_scalar(
         "SELECT conclusion FROM decision_requests
          WHERE request_id = $1 AND capability_sha256 = $2 FOR UPDATE",
@@ -113,7 +113,7 @@ async fn lock_owned(
     .bind(id)
     .fetch_optional(&mut **tx)
     .await?;
-    Ok((conclusion, posted.is_some()))
+    Ok((conclusion, posted))
 }
 
 pub(crate) async fn reply(
@@ -125,7 +125,7 @@ pub(crate) async fn reply(
     let mut tx = pool.begin().await?;
     let (_, posted) = lock_owned(&mut tx, id, capability_sha256).await?;
     let body = checked(body)?;
-    if !posted {
+    if posted.as_deref() != Some("disabled") {
         return Err(Refused::Conflict("decision_not_published"));
     }
     let digest = digest(body);
@@ -174,7 +174,7 @@ pub(crate) async fn close(
     .bind(id)
     .execute(&mut *tx)
     .await?;
-    if posted {
+    if posted.is_some() {
         let body = format!("결론: {conclusion}");
         queue(&mut tx, id, ("conclusion", "close"), &body, None).await?;
     }
