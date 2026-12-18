@@ -95,7 +95,16 @@ new-session)
     : > "$d/launched"
   fi ;;
 -V) [ ! -f "$d/cold_launch" ] || echo "tmux 3.5a" ;;
-display-message) for last do :; done
+display-message)
+  if [ -f "$d/guarded" ]; then
+    case "$*" in
+      *'#{window-size} #{window_panes}'*)
+        printf '%s\n' '$1 @1 %1 160 40 manual 1 0 101 102 0 0 0 0'
+        case "$*" in *' ; capture-pane '*) cat "$d/screen" ;; esac
+        exit 0 ;;
+    esac
+  fi
+  for last do :; done
   case "$last" in
     '#{pane_dead}'|'#{pane_in_mode}') echo 0 ;;
     '#{pid} #{session_id} #{window_id} #{pane_id} #{pane_pid}')
@@ -146,6 +155,10 @@ exit 0
 
     pub fn enable_pinned_input(&self) {
         fs::write(self.dir.path().join("pinned"), "").unwrap();
+    }
+
+    pub fn enable_guarded_input(&self) {
+        fs::write(self.dir.path().join("guarded"), "").unwrap();
     }
 
     pub fn show(&self, screen: &str) {
