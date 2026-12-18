@@ -845,6 +845,15 @@ pub mod probe {
     //! Reads a live reader's rotation start, which no store row or alarm shows.
     use super::{Instant, SourceId, Sources};
 
+    #[cfg(test)]
+    pub(in crate::services::tui_o::writer) fn project_replacements(
+        rotation: &mut super::Rotation,
+        history: &[super::BindingEvent],
+        checkpoint: u64,
+    ) {
+        super::reader_count::project_replacements(rotation, history, checkpoint);
+    }
+
     pub(crate) fn rotated_at<B>(
         sources: &Sources<B>,
         source: &SourceId,
