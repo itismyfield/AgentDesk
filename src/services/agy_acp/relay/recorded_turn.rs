@@ -656,7 +656,7 @@ impl RelayLaunch {
         };
         if condition == "session_mismatch" && scan.setup.pending.is_empty() && scan.activity.quiet()
         {
-            let _ = transport::retire_quiet(self.dir(), self.header().clone(), end).await;
+            let _ = super::super::retire_quiet(self.dir(), self.header().clone(), end).await;
         }
         Err(scan.report(self.dir(), self.header(), expected, condition))
     }
