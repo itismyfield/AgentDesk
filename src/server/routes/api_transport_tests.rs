@@ -318,6 +318,113 @@ fn request(method: &str, path: &str, peer: &str, body: &str) -> Request<Body> {
     req
 }
 
+#[tokio::test]
+async fn runtime_config_patch_merges_and_clears_overrides_without_leaking_pg() {
+    use serde_json::Value;
+
+    const PATH: &str = "/api/settings/runtime-config";
+    const WARNING: &str = "rateLimitWarningPct";
+    const GATE: &str = "dispatchRateLimitGateEnabled";
+    const EXPLICIT: &str = "__runtimeConfigExplicitKeys";
+    const MARKER: &str = "private-value-marker";
+    const UNSUPPORTED: &str = "private-key-marker";
+
+    async fn call(app: &Router, method: &str, body: Value) -> (StatusCode, String) {
+        let response = app
+            .clone()
+            .oneshot(request(method, PATH, "127.0.0.1:12345", &body.to_string()))
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
+        (status, String::from_utf8(bytes.to_vec()).unwrap())
+    }
+
+    async fn stored_blob(pool: &sqlx::PgPool) -> Option<Value> {
+        sqlx::query_scalar::<_, String>("SELECT value FROM kv_meta WHERE key = 'runtime-config'")
+            .fetch_optional(pool)
+            .await
+            .unwrap()
+            .map(|value| serde_json::from_str(&value).unwrap())
+    }
+
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let app = app(root.path(), pool.clone(), None, "127.0.0.1");
+    assert!(stored_blob(&pool).await.is_none());
+
+    let (warning, gate) = tokio::join!(
+        call(&app, "PATCH", json!({(WARNING): 71})),
+        call(&app, "PATCH", json!({(GATE): false})),
+    );
+    let mut snapshots = Vec::new();
+    for ((status, raw), (key, value)) in [
+        (warning, (WARNING, json!(71))),
+        (gate, (GATE, json!(false))),
+    ] {
+        assert_eq!(status, StatusCode::OK, "{raw}");
+        let snapshot: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(snapshot["current"][key], value);
+        assert!(snapshot["defaults"][key].is_boolean() || snapshot["defaults"][key].is_number());
+        assert!(snapshot["key_metadata"][key]["label_ko"].is_string());
+        snapshots.push(snapshot);
+    }
+    assert!(snapshots.iter().any(|snapshot| {
+        snapshot["current"][WARNING] == 71
+            && snapshot["current"][GATE] == false
+            && snapshot["explicit_keys"] == json!([GATE, WARNING])
+    }));
+
+    let merged = json!({(WARNING): 71, (GATE): false, (EXPLICIT): [GATE, WARNING]});
+    assert_eq!(stored_blob(&pool).await, Some(merged.clone()));
+    for invalid in [
+        json!({(WARNING): 12, (UNSUPPORTED): MARKER}),
+        json!({(WARNING): 12, (GATE): MARKER}),
+        json!({(WARNING): 12, (EXPLICIT): [MARKER]}),
+        json!([MARKER]),
+    ] {
+        let (status, raw) = call(&app, "PATCH", invalid).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(!raw.contains(MARKER) && !raw.contains(UNSUPPORTED));
+        assert_eq!(stored_blob(&pool).await, Some(merged.clone()));
+    }
+
+    for invalid in [
+        json!({(WARNING): 12, (UNSUPPORTED): MARKER}),
+        json!({(GATE): MARKER}),
+    ] {
+        let (status, raw) = call(&app, "PUT", invalid).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(!raw.contains(MARKER) && !raw.contains(UNSUPPORTED));
+        assert_eq!(stored_blob(&pool).await, Some(merged.clone()));
+    }
+
+    let (status, raw) = call(&app, "PATCH", json!({(WARNING): null})).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        stored_blob(&pool).await,
+        Some(json!({(GATE): false, (EXPLICIT): [GATE]}))
+    );
+    let patched: Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(patched["current"][WARNING], patched["defaults"][WARNING]);
+    assert_eq!(patched["current"][GATE], false);
+    assert_eq!(patched["explicit_keys"], json!([GATE]));
+    let (status, raw) = call(&app, "GET", Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(serde_json::from_str::<Value>(&raw).unwrap(), patched);
+
+    let (status, _) = call(&app, "PUT", json!({(WARNING): 73, (EXPLICIT): []})).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        stored_blob(&pool).await,
+        Some(json!({(WARNING): 73, (EXPLICIT): []}))
+    );
+
+    pool.close().await;
+    db.drop().await;
+}
+
 #[test]
 fn claude_accounts_public_response_omits_raw_identity() {
     use super::claude_accounts_api::{list_response, switch_response};

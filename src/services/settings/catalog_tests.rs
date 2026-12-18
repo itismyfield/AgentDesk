@@ -81,7 +81,7 @@ async fn dashboard_v3_config_catalog_exposes_metadata_separately_from_values_pg(
     upsert_test_kv(
         &pool,
         "runtime-config",
-        r#"{"rateLimitWarningPct":77,"legacyKey":true,"__runtimeConfigExplicitKeys":["rateLimitWarningPct"]}"#,
+        r#"{"rateLimitWarningPct":77,"legacyKey":"hidden-runtime-marker","rateLimitDangerPct":"hidden-runtime-marker","__runtimeConfigExplicitKeys":["rateLimitDangerPct","rateLimitWarningPct","legacyKey"]}"#,
     )
     .await;
 
@@ -101,7 +101,9 @@ async fn dashboard_v3_config_catalog_exposes_metadata_separately_from_values_pg(
     assert!(!runtime.to_string().contains("catalog-test-secret"));
     assert_eq!(runtime["current"]["rateLimitWarningPct"], 77);
     assert_eq!(runtime["defaults"]["rateLimitWarningPct"], 80);
-    assert_eq!(runtime["current"]["legacyKey"], true);
+    assert!(runtime["current"].get("legacyKey").is_none());
+    assert!(!runtime.to_string().contains("hidden-runtime-marker"));
+    assert_eq!(runtime["current"]["rateLimitDangerPct"], runtime["defaults"]["rateLimitDangerPct"]);
     assert_eq!(runtime["explicit_keys"], json!(["rateLimitWarningPct"]));
     let metadata = runtime["key_metadata"].as_object().unwrap();
     let defaults = runtime["defaults"].as_object().unwrap();
