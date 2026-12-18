@@ -42,10 +42,50 @@ use crate::services::routines::{
 };
 use std::collections::HashMap;
 
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(serde::Serialize)]
+pub struct RoutineListResponse {
+    routines: Vec<RoutineListItem>,
+    default_timeout_secs: u64,
+}
+
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(serde::Serialize)]
+pub struct RoutineMetricsResponse {
+    metrics: crate::services::routines::store::RoutineMetrics,
+    filters: RoutineMetricsQuery,
+}
+
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(serde::Serialize)]
+pub struct RoutineRunsResponse {
+    runs: Vec<RoutineRunRecord>,
+}
+
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(serde::Serialize)]
+pub struct RoutineLifecycleResult {
+    ok: bool,
+    routine_id: String,
+    discord_log: RoutineDiscordLogStatus,
+}
+
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(serde::Serialize)]
+pub struct RoutineRunArchive {
+    timezone: &'static str,
+    from: chrono::NaiveDate,
+    to: chrono::NaiveDate,
+    days: Vec<RoutineRunDayCounts>,
+    date: Option<chrono::NaiveDate>,
+    limit: i64,
+    runs: Vec<crate::services::routines::store::RoutineRunSearchRecord>,
+}
+
 pub async fn list_routines(
     State(state): State<AppState>,
     Query(query): Query<ListRoutinesQuery>,
-) -> AppResult<Json<Value>> {
+) -> AppResult<Json<RoutineListResponse>> {
     let store = routine_store(&state)?;
     let routines = store
         .list_routines(query.agent_id.as_deref(), query.status.as_deref())
@@ -87,10 +127,10 @@ pub async fn list_routines(
             routine,
         })
         .collect();
-    Ok(Json(json!({
-        "routines": routines,
-        "default_timeout_secs": state.config.routines.agent_timeout_secs,
-    })))
+    Ok(Json(RoutineListResponse {
+        routines,
+        default_timeout_secs: state.config.routines.agent_timeout_secs,
+    }))
 }
 
 /// A provider choice is stored only when every agent the run may start on owns that channel.
@@ -106,33 +146,32 @@ async fn refuse_unrunnable_choice(
 }
 
 /// A listed routine with its newest run (`null` before the first run).
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(serde::Serialize)]
-struct RoutineListItem {
+pub(crate) struct RoutineListItem {
     #[serde(flatten)]
     routine: RoutineRecord,
+    #[cfg_attr(test, ts(skip))]
     #[serde(flatten)]
     execution: Option<ExecutionProjection>,
     #[serde(flatten)]
-    provider: Value,
+    provider: provider_choice::RoutineProviderProjection,
     last_run: Option<RoutineRunRecord>,
 }
 
 pub async fn routine_metrics(
     State(state): State<AppState>,
     Query(query): Query<RoutineMetricsQuery>,
-) -> AppResult<Json<Value>> {
+) -> AppResult<Json<RoutineMetricsResponse>> {
     let store = routine_store(&state)?;
     let metrics = store
         .metrics(query.agent_id.as_deref(), query.since)
         .await
         .map_err(store_error)?;
-    Ok(Json(json!({
-        "metrics": metrics,
-        "filters": {
-            "agent_id": query.agent_id,
-            "since": query.since,
-        },
-    })))
+    Ok(Json(RoutineMetricsResponse {
+        metrics,
+        filters: query,
+    }))
 }
 
 const ROUTINE_RUN_ARCHIVE_MAX_DAYS: usize = 31;
@@ -144,7 +183,7 @@ fn kst_day_start(date: chrono::NaiveDate) -> chrono::DateTime<chrono::Utc> {
 pub async fn routine_run_archive(
     State(state): State<AppState>,
     Query(query): Query<RoutineRunArchiveQuery>,
-) -> AppResult<Json<Value>> {
+) -> AppResult<Json<RoutineRunArchive>> {
     let days: Vec<_> = query
         .from
         .iter_days()
@@ -188,15 +227,15 @@ pub async fn routine_run_archive(
             .map_err(store_error)?,
         None => Vec::new(),
     };
-    Ok(Json(json!({
-        "timezone": "Asia/Seoul",
-        "from": query.from,
-        "to": query.to,
-        "days": days,
-        "date": query.date,
-        "limit": limit,
-        "runs": runs,
-    })))
+    Ok(Json(RoutineRunArchive {
+        timezone: "Asia/Seoul",
+        from: query.from,
+        to: query.to,
+        days,
+        date: query.date,
+        limit,
+        runs,
+    }))
 }
 
 pub async fn search_routine_run_results(
@@ -251,7 +290,7 @@ pub async fn list_routine_runs(
     State(state): State<AppState>,
     Path(routine_id): Path<String>,
     Query(query): Query<ListRunsQuery>,
-) -> AppResult<Json<Value>> {
+) -> AppResult<Json<RoutineRunsResponse>> {
     let store = routine_store(&state)?;
     require_routine(&store, &routine_id).await?;
     let limit = normalize_routine_run_limit(query.limit);
@@ -259,7 +298,7 @@ pub async fn list_routine_runs(
         .list_runs(&routine_id, limit)
         .await
         .map_err(store_error)?;
-    Ok(Json(json!({ "runs": runs })))
+    Ok(Json(RoutineRunsResponse { runs }))
 }
 
 pub async fn attach_routine(
@@ -429,7 +468,7 @@ pub async fn patch_routine(
 pub async fn pause_routine(
     State(state): State<AppState>,
     Path(routine_id): Path<String>,
-) -> AppResult<Json<Value>> {
+) -> AppResult<Json<RoutineLifecycleResult>> {
     let store = routine_store(&state)?;
     if !store
         .pause_routine(&routine_id)
@@ -445,7 +484,7 @@ pub async fn resume_routine(
     State(state): State<AppState>,
     Path(routine_id): Path<String>,
     Json(body): Json<ResumeRoutineBody>,
-) -> AppResult<Json<Value>> {
+) -> AppResult<Json<RoutineLifecycleResult>> {
     let store = routine_store(&state)?;
     let changed = store
         .resume_routine(&routine_id, body.next_due_at_update())
@@ -460,7 +499,7 @@ pub async fn resume_routine(
 pub async fn detach_routine(
     State(state): State<AppState>,
     Path(routine_id): Path<String>,
-) -> AppResult<Json<Value>> {
+) -> AppResult<Json<RoutineLifecycleResult>> {
     let store = routine_store(&state)?;
     if !store
         .detach_routine(&routine_id)
@@ -491,13 +530,15 @@ async fn lifecycle_reply(
     store: &RoutineStore,
     routine_id: String,
     event: RoutineLifecycleEvent,
-) -> AppResult<Json<Value>> {
+) -> AppResult<Json<RoutineLifecycleResult>> {
     let discord_log = routine_discord_logger(state)?
         .log_routine_event_by_id(store, &routine_id, event)
         .await;
-    Ok(Json(
-        json!({ "ok": true, "routine_id": routine_id, "discord_log": discord_log }),
-    ))
+    Ok(Json(RoutineLifecycleResult {
+        ok: true,
+        routine_id,
+        discord_log,
+    }))
 }
 
 pub async fn delete_routine(

@@ -413,15 +413,41 @@ pub fn predicted_launch_home(
     channel_id: Option<u64>,
     session_name: &str,
 ) -> Result<Option<std::path::PathBuf>, String> {
+    let name = provider.as_str();
+    let (homes, routed) = launch_accounts(&provider, channel_id, session_name)?;
+    if routed {
+        return Err(format!("{name} auth fallback picks the launch account"));
+    }
+    match homes.as_slice() {
+        [home] => Ok(home.clone()),
+        many => Err(format!(
+            "the next {name} account depends on which agent the channel resolves to ({} homes)",
+            many.len()
+        )),
+    }
+}
+
+pub fn launch_homes(
+    provider: ProviderKind,
+    channel_id: Option<u64>,
+    session_name: &str,
+) -> Result<Vec<Option<std::path::PathBuf>>, String> {
+    launch_accounts(&provider, channel_id, session_name).map(|(homes, _)| homes)
+}
+
+fn launch_accounts(
+    provider: &ProviderKind,
+    channel_id: Option<u64>,
+    session_name: &str,
+) -> Result<(Vec<Option<std::path::PathBuf>>, bool), String> {
     let channel_id = channel_id.or_else(|| {
         crate::services::provider::parse_provider_and_channel_from_tmux_name(session_name)
             .and_then(|(_, channel)| channel.parse().ok())
     });
-    let (loaded, name) = (load_org_schema_for_auth()?, provider.as_str());
+    let loaded = load_org_schema_for_auth()?;
     let schema = loaded.as_ref();
-    let catalog = schema
-        .map(|schema| schema.profiles.clone())
-        .unwrap_or_default();
+    let empty = HashMap::new();
+    let catalog = schema.map_or(&empty, |schema| &schema.profiles);
     // No agent, an agent outside the schema, and each schema agent cover every launch context.
     let agents = [None, Some("\0unbound")]
         .into_iter()
@@ -433,40 +459,41 @@ pub fn predicted_launch_home(
                 .map(|input| Some(input.agent_id.as_str()))
         }));
     let mut homes = Vec::new();
+    let mut routed = false;
     for agent in agents {
         // An agent whose account cannot resolve for this provider never launches it, so it adds no home.
         let (primary, route) =
-            match launch_overlay_parts(schema, &provider, channel_id, agent, &catalog) {
+            match launch_overlay_parts(schema, provider, channel_id, agent, catalog) {
                 Ok(resolved) => resolved,
                 Err(_) if agent.is_some() => continue,
                 Err(error) => return Err(error),
             };
-        // Launch-time routing can only move off the primary when it has another candidate.
-        let routed = route.is_some_and(|(_, policy)| {
-            fallback_selects(&provider, &policy)
-                && crate::services::org_catalog::fallback_candidates(
-                    &policy,
-                    &provider,
-                    &primary.profile_id,
-                    &catalog,
-                )
-                .len()
-                    > 1
-        });
-        if routed {
-            return Err(format!("{name} auth fallback picks the launch account"));
-        }
         homes.push(primary.home);
+        if let Some((_, policy)) = route {
+            for id in crate::services::org_catalog::fallback_candidates(
+                &policy,
+                provider,
+                &primary.profile_id,
+                catalog,
+            )
+            .into_iter()
+            .skip(1)
+            {
+                routed = true;
+                if let Ok(overlay) = crate::services::provider_auth_profile::resolve(
+                    provider.clone(),
+                    Some(&id),
+                    None,
+                    catalog,
+                ) {
+                    homes.push(overlay.home);
+                }
+            }
+        }
     }
     homes.sort();
     homes.dedup();
-    match homes.as_slice() {
-        [home] => Ok(home.clone()),
-        many => Err(format!(
-            "the next {name} account depends on which agent the channel resolves to ({} homes)",
-            many.len()
-        )),
-    }
+    Ok((homes, routed))
 }
 
 pub fn api_agent_identity(

@@ -817,6 +817,7 @@ pub(in crate::services::discord) struct OwnerTurn {
 pub(in crate::services::discord) struct LateRead {
     own_turn: bool,
     clear_binding: bool,
+    expired_start: bool,
 }
 
 impl OwnerTurn {
@@ -835,6 +836,10 @@ impl OwnerTurn {
 
     pub(in crate::services::discord) fn read_late(&mut self, clear_binding: bool) {
         self.late.clear_binding = clear_binding;
+    }
+
+    pub(in crate::services::discord) fn guard_expired_start(&mut self) {
+        self.late.expired_start = true;
     }
 
     pub(in crate::services::discord) fn front(&self) -> &Front {
@@ -1264,9 +1269,15 @@ pub(super) fn execute_owned(
         shared: turn.shared.or(runtime.as_ref()),
         ..turn
     };
+    if late.expired_start && !super::permits_cold_dispatch(turn.host, turn.tmux_session_name) {
+        let error = Failure::before_key("expired_session_host_changed");
+        let _ = settled.send(Err(error.clone()));
+        return Err(error);
+    }
     let session = turn.tmux_session_name.unwrap_or_default();
     let may_join = !late.own_turn && !late.clear_binding && !turn.force_fresh;
     if late.clear_binding
+        && !late.expired_start
         && let Some(tmux) = turn.tmux_session_name
     {
         crate::services::tui_prompt_dedupe::clear_tmux_runtime_binding(tmux);

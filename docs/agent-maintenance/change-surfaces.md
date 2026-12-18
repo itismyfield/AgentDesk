@@ -2452,6 +2452,7 @@ Measured giant paths (planning metadata remains manual):
 - `src/cli/init.rs`
 - `src/cli/provider_cli/mod.rs`
 - `src/config/test_instance/environment.rs`
+- `src/db/campaigns.rs`
 - `src/db/postgres.rs`
 - `src/receipt.rs`
 - `src/services/claude.rs`
@@ -2464,10 +2465,12 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/discord/commands/restart/herdr.rs`
 - `src/services/discord/health/snapshot.rs`
 - `src/services/discord/herdr_terminate.rs`
+- `src/services/discord/previous_provider_session.rs`
 - `src/services/discord/recovery_engine/restore_inflight.rs`
 - `src/services/discord/router/intake_gate.rs`
 - `src/services/discord/router/message_handler/headless_turn.rs`
 - `src/services/discord/router/message_handler/intake_turn.rs`
+- `src/services/discord/router/message_handler/intake_turn/agy_recorded.rs`
 - `src/services/discord/router/message_handler/provider_dispatch/owner_input.rs`
 - `src/services/discord/runtime_bootstrap/gateway_lease.rs`
 - `src/services/discord/task_notification_delivery/store/response_fence.rs`

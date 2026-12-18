@@ -254,6 +254,14 @@ impl<'a> LiveReplay<'a> {
         self.save_seal(*last_seq, terminal, with_notice(footer), steered)
     }
 
+    pub(super) fn discard_unsent(self) -> Result<(), Error> {
+        self.gate
+            .admit(|now| (now == self.epoch).then(|| self.journal.discard_unsealed()))
+            .flatten()
+            .ok_or(Error::Authority)??;
+        Ok(())
+    }
+
     pub(super) fn seal_unsent(&mut self) -> Result<Plan, Error> {
         if self.journal.state().sealed() {
             let plan = self.journal.state().restore_plan()?;

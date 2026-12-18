@@ -19,6 +19,8 @@ pub(crate) const UNSET_CONTEXT: &str = "unset AGENTDESK_BINDING_CONTEXT\n";
 pub(crate) mod herdr_resume;
 mod inventory;
 pub use herdr_resume::ResumeStart;
+#[cfg(unix)]
+pub use herdr_resume::current_transcript_pin;
 use inventory::read_hook_context;
 pub use inventory::{inventory, verified_codex_execution_root};
 

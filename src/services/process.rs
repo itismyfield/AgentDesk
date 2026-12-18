@@ -56,7 +56,7 @@ impl Drop for SimpleCancelWatcher {
 ///
 /// If `cancel_token` is `None`, no thread is spawned and the returned handle
 /// is a no-op.
-pub fn spawn_simple_cancel_watcher(
+pub(crate) fn spawn_simple_cancel_watcher(
     cancel_token: Option<Arc<CancelToken>>,
     child_pid: u32,
 ) -> SimpleCancelWatcher {
@@ -292,6 +292,21 @@ impl ProcessIdentity {
             macos_lstart_hash: None,
         }
     }
+}
+
+#[cfg(unix)]
+pub fn recorded_group_gone(
+    pid: u32,
+    pgid: u32,
+    starttime: Option<u128>,
+    macos_lstart_hash: Option<u128>,
+) -> bool {
+    if pid == 0 || pid > i32::MAX as u32 || pgid == 0 || pgid > i32::MAX as u32 {
+        return false;
+    }
+    ProcessIdentity::from_persisted(starttime, macos_lstart_hash).probe(pid)
+        == ProcessIdentityProbe::GoneOrReused
+        && process_group_probe(pgid) == ProcessGroupProbe::Gone
 }
 
 /// Cross-platform starttime reader returning a stable monotonic-ish value

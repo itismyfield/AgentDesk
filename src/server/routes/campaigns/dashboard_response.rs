@@ -9,8 +9,9 @@ use crate::db::campaigns::priority::{LaunchEntry, StallEntry};
 use crate::db::campaigns::stale::{OpenIssueWithoutNode, StaleNode};
 use crate::db::campaigns::{Campaign, NodeLiveStatus};
 
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Serialize)]
-pub(super) struct CampaignListResponse {
+pub(crate) struct CampaignListResponse {
     pub(super) campaigns: Vec<Campaign>,
     pub(super) live: HashMap<String, HashMap<String, NodeLiveStatus>>,
     pub(super) issue_drift: HashMap<String, Vec<DriftEntry>>,
@@ -19,13 +20,15 @@ pub(super) struct CampaignListResponse {
     pub(super) offset: i64,
 }
 
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Serialize)]
-pub(super) struct CampaignDigestListResponse {
+pub(crate) struct CampaignDigestListResponse {
     pub(super) campaigns: Vec<Value>,
     pub(super) limit: i64,
     pub(super) offset: i64,
 }
 
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Serialize)]
 pub(super) struct CampaignStaleResponse {
     pub(super) nodes: HashMap<String, Vec<StaleNode>>,
@@ -33,8 +36,9 @@ pub(super) struct CampaignStaleResponse {
     pub(super) open_issues_refreshed_at: BTreeMap<String, DateTime<Utc>>,
 }
 
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Serialize)]
-pub(super) struct CampaignDetailResponse<'a> {
+pub(crate) struct CampaignDetailResponse<'a> {
     pub(super) campaign: &'a Campaign,
     pub(super) live: HashMap<String, NodeLiveStatus>,
     pub(super) issue_drift: Vec<DriftEntry>,

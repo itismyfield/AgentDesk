@@ -10,10 +10,13 @@ use super::{HealthStatus, ProviderEntry, ProviderRuntimeRole};
 use crate::services::tui_o::{channel_policy::BootChannels, cutover};
 use crate::services::turn_orchestrator::{ChannelMailboxSnapshot, MailboxObservationFailure};
 
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Serialize)]
 pub(super) struct ProviderHealthSnapshot {
+    #[cfg_attr(test, ts(skip))]
     gateway_lease: crate::services::discord::shared_state::gateway_lease_diagnostics::Projection,
     name: String,
+    #[cfg_attr(test, ts(skip))]
     runtime_role: ProviderRuntimeRole,
     connected: bool,
     active_turns: usize,
@@ -28,9 +31,11 @@ pub(super) struct ProviderHealthSnapshot {
     /// Boot writer channels this node leaves to the gateway; present only when there are some, since
     /// readiness reads it as proof the restriction is all.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     tui_output_gateway_channels: Option<usize>,
     /// Standby reasons this node's configured role makes normal; they do not move `status`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(test, ts(as = "Option<Vec<String>>", optional))]
     role_expected_reasons: Vec<String>,
 }
 

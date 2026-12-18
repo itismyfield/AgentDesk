@@ -1877,7 +1877,7 @@ mod pending {
             if let Some(gate) = &self.revoke_during_bind {
                 gate.acquired();
             }
-            let mut evidence = test_support::expected(&probe.execution_nonce, 100);
+            let mut evidence = test_support::expected(&probe.execution_nonce, 123);
             evidence.binding_provider = probe.provider.clone();
             Ok(evidence)
         }
@@ -2095,6 +2095,349 @@ mod pending {
         pending_recovery_cases(&[3], None);
     }
 
+    #[test]
+    fn restart_bound_record_without_live_relay_process_preserves_and_recovers_input_pg() {
+        pending_recovery_cases(&[5], None);
+    }
+
+    #[test]
+    fn session_mismatch_retires_quiet_stale_relay_and_delivers_preserved_input_pg() {
+        pending_recovery_cases(&[6], None);
+    }
+
+    #[test]
+    fn unsettled_stage_two_live_bound_retries_first_input_pg() {
+        pending_recovery_cases(&[7], None);
+    }
+
+    #[test]
+    fn unsettled_stage_two_unsealed_crash_retries_first_input_pg() {
+        pending_recovery_cases(&[8], None);
+    }
+
+    async fn successor_input(
+        pool: &sqlx::PgPool,
+        root: &Path,
+        owner: &HostedOwner,
+        endpoint: &HerdrLaunchEndpoint,
+        host: Arc<Host>,
+        placed: &PlacedShell,
+        case: u64,
+    ) {
+        use super::*;
+        let mismatch = case == 6;
+        use crate::services::agy_acp::relay::{Prefix, launch::serve, retire_quiet};
+        use crate::services::provider::ProviderKind;
+        use crate::services::stream_json_cli::{ConfiguredToolPolicy, ProviderTurnRequest};
+        let channel = owner.channel_id.parse::<u64>().unwrap();
+        let gate = OwnershipGate::default();
+        let epoch = gate.acquired();
+        let identity = SessionIdentityKind::DiscordChannel;
+        let wire = Wire::default();
+        let provider=agy_acp::Launch {
+            program:"/bin/sh".into(),resolution:None,cwd:root.to_owned(),env:vec![],unset_env:vec![],
+            args:vec!["-c".into(),r#"
+IFS= read -r init || exit 1
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"resume":{}}}}}'
+IFS= read -r request || exit 2
+case "$request" in
+  *session/resume*) sid=$(printf '%s' "$request" | sed -n 's/.*"sessionId":"\([^"]*\)".*/\1/p') ;;
+  *) sid=7c9e6679-7425-40de-944b-e07fc1f90ae7 ;;
+esac
+printf '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"%s"}}\n' "$sid"
+IFS= read -r prompt || exit 3
+case "$prompt" in *followup*) body=delivered ;; *) body=initial ;; esac
+printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"%s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"%s"}}}}\n' "$sid" "$body"
+printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}'
+IFS= read -r stop
+"#.into()]
+        };
+        let prepare = || {
+            let plan = RecordedStdio {
+                logical_channel: channel,
+                endpoint: endpoint.clone(),
+                owner: owner.clone(),
+                identity,
+                execution_nonce: Uuid::new_v4(),
+                witness: ServerWitness::for_test(1),
+            };
+            let launch = Arc::new(
+                RelayLaunch::prepare(
+                    &root.join("ar"),
+                    plan,
+                    &provider,
+                    "cfg".into(),
+                    Path::new("/bin/false"),
+                )
+                .unwrap(),
+            );
+            launch
+        };
+        let start = |launch: Arc<RelayLaunch>| {
+            let spec = launch.dir().parent().unwrap().join("spec.json");
+            (launch, tokio::spawn(async move { serve(&spec).await }))
+        };
+        let end = async |launch: &RelayLaunch| {
+            let mut prefix = Prefix::open(launch.dir(), launch.header()).unwrap();
+            retire_quiet(
+                launch.dir(),
+                launch.header().clone(),
+                prefix.durable_end().unwrap(),
+            )
+            .await
+            .unwrap();
+        };
+        let deliver = async |launch: Arc<RelayLaunch>,
+                             lease: TurnLease,
+                             selector: Option<String>,
+                             reattach: bool,
+                             budget: Duration| {
+            let request = ProviderTurnRequest::for_discord_turn(
+                ProviderKind::Antigravity,
+                if selector.is_some() {
+                    "followup"
+                } else {
+                    "initial"
+                }
+                .into(),
+                None,
+                ConfiguredToolPolicy::from_legacy_allowed_tools(&[]),
+                None,
+                root.into(),
+                None,
+                false,
+                budget,
+                None,
+                Some(channel),
+            )
+            .unwrap();
+            let transcript = TranscriptSource {
+                session_key: format!(
+                    "antigravity/{}/{}:{}",
+                    owner.discord_token_hash, owner.owner_node, owner.logical_key
+                ),
+                logical_channel: channel,
+                channel_name: None,
+                dispatch_id: None,
+                user_text: request.prompt.clone(),
+                started_at: chrono::Utc::now().to_rfc3339(),
+                channel_context: true,
+            };
+            let placement = Placement {
+                execution: agy_acp::plan::ExecutionPlan::select(
+                    true,
+                    true,
+                    Some(launch.plan().clone()),
+                ),
+                launch,
+                host: host.clone(),
+                selector,
+                reattach,
+            };
+            Box::pin(produce_recorded(
+                ApprovedTurn {
+                    handoff: None,
+                    placement,
+                    request: &request,
+                    pool,
+                    root,
+                    gate: &gate,
+                    epoch: id(epoch),
+                    lease,
+                    origin: None,
+                    inputs: &[],
+                    transcript: &transcript,
+                },
+                &wire,
+                &Delivery,
+            ))
+            .await
+        };
+        let key = |message| TurnLease {
+            key: TurnKey {
+                destination: id(channel),
+                id: id(message),
+                nonce: Uuid::new_v4(),
+            },
+            revision: id(1),
+        };
+        let first = key(channel + 10);
+        let next = key(channel + 11);
+        if case >= 7 {
+            let old = prepare();
+            let nonce = old.header().execution_nonce;
+            record_custody_scan(root, [channel]);
+            assert!(matches!(
+                deliver(old.clone(), first, None, false, Duration::from_millis(20)).await,
+                Err(ProduceFailure::SetupUnsettled(_))
+            ));
+            first
+                .settle_session(pool, &owner.discord_token_hash, Some(nonce))
+                .await
+                .unwrap();
+            assert!(
+                !crate::services::tui_o::store::agy_delivery::holds_recorded(
+                    root, first.key, nonce
+                )
+                .unwrap()
+            );
+            let bound = stored(pool, owner).await;
+            assert_eq!(bound.state, HostedState::Bound);
+            let live = if case == 7 {
+                let (_, running) = start(old.clone());
+                drop(old.attach(WAIT_CAP).await.unwrap());
+                Some(running)
+            } else {
+                drop(agy_acp::relay::Relay::create(old.dir(), old.header().clone()).unwrap());
+                placed.root.store(false, SeqCst);
+                None
+            };
+            assert!(can_reattach(root, channel, nonce, true, &bound));
+            let reopen = Arc::new(
+                RelayLaunch::reopen(
+                    &root.join("ar"),
+                    old.plan().clone(),
+                    &old.cancel_source().unwrap(),
+                    &provider,
+                )
+                .unwrap(),
+            );
+            let HostedLookup::Found(row) =
+                load_hosted_execution_pg(pool, lookup(owner, identity)).await
+            else {
+                panic!("missing bound session")
+            };
+            let retired = producer::inspect_bound(pool, &row, &reopen, None)
+                .await
+                .unwrap();
+            let (launch, running) = if let Some(running) = live {
+                assert!(retired.is_none());
+                (reopen, running)
+            } else {
+                assert!(retired.is_some());
+                start(prepare())
+            };
+            let retry = key(first.key.id.get());
+            let plan = deliver(launch.clone(), retry, None, case == 7, WAIT_CAP)
+                .await
+                .unwrap();
+            assert_eq!(plan.done_body(), Some("initial"));
+            assert!(
+                finish_recorded(
+                    root,
+                    &gate,
+                    epoch,
+                    &plan,
+                    &wire,
+                    &Delivery,
+                    &Effects::default()
+                )
+                .await
+                .unwrap()
+            );
+            end(&launch).await;
+            await_within(running, WAIT_CAP).await.unwrap().unwrap();
+            return;
+        }
+        let (old, running) = start(prepare());
+        let plan = deliver(old.clone(), first, None, false, WAIT_CAP)
+            .await
+            .unwrap();
+        let nonce = old.header().execution_nonce;
+        first
+            .settle_session(pool, &owner.discord_token_hash, Some(nonce))
+            .await
+            .unwrap();
+        finish_recorded(
+            root,
+            &gate,
+            epoch,
+            &plan,
+            &wire,
+            &Delivery,
+            &Effects::default(),
+        )
+        .await
+        .unwrap();
+        record_custody_scan(root, [channel]);
+        if mismatch {
+            sqlx::query("UPDATE sessions SET raw_provider_session_id=$1 WHERE channel_id=$2")
+                .bind("01234567-1234-4123-8123-0123456789ab")
+                .bind(&owner.channel_id)
+                .execute(pool)
+                .await
+                .unwrap();
+        } else {
+            end(&old).await;
+        }
+        let HostedLookup::Found(row) =
+            load_hosted_execution_pg(pool, lookup(owner, identity)).await
+        else {
+            panic!("missing bound session")
+        };
+        let selector = row
+            .provider_session_ids(pool)
+            .await
+            .unwrap()
+            .unwrap()
+            .raw_provider_session_id
+            .unwrap();
+        let reopen = Arc::new(
+            RelayLaunch::reopen(
+                &root.join("ar"),
+                old.plan().clone(),
+                &old.cancel_source().unwrap(),
+                &provider,
+            )
+            .unwrap(),
+        );
+        if mismatch {
+            assert!(matches!(
+                deliver(reopen.clone(), next, Some(selector.clone()), true, WAIT_CAP).await,
+                Err(ProduceFailure::SetupUnsettled(_))
+            ));
+            assert!(
+                matches!(producer::inspect_bound(pool,&row,&reopen,Some(&selector)).await,Err(reason) if reason=="session_mismatch")
+            );
+        }
+        await_within(running, WAIT_CAP).await.unwrap().unwrap();
+        assert!(
+            !crate::services::tui_o::store::agy_delivery::holds_recorded(root, next.key, nonce)
+                .unwrap()
+        );
+        placed.root.store(false, SeqCst);
+        assert!(
+            producer::inspect_bound(pool, &row, &reopen, Some(&selector))
+                .await
+                .unwrap()
+                .is_some()
+        );
+        let (new, running) = start(prepare());
+        let plan = deliver(new.clone(), next, Some(selector), false, WAIT_CAP)
+            .await
+            .unwrap();
+        assert_eq!(plan.done_body(), Some("delivered"));
+        assert!(
+            finish_recorded(
+                root,
+                &gate,
+                epoch,
+                &plan,
+                &wire,
+                &Delivery,
+                &Effects::default()
+            )
+            .await
+            .unwrap()
+        );
+        let bound = stored(pool, owner).await;
+        assert_eq!(bound.state, HostedState::Bound);
+        assert_eq!(bound.execution_nonce, new.plan().nonce());
+        assert_ne!(new.header().execution_nonce, nonce);
+        end(&new).await;
+        await_within(running, WAIT_CAP).await.unwrap().unwrap();
+    }
+
     fn pending_recovery_cases(indices: &[u64], terminate_enabled: Option<bool>) {
         let runtime_root = crate::config::TestRuntimeRootGuard::new();
         let root = crate::config::runtime_root().unwrap();
@@ -2152,6 +2495,11 @@ mod pending {
             let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
             let pool = db.connect_and_migrate().await;
             for (index, create, stale) in [
+                (5_u64, HerdrCreateOutcome::Created {pane_id:"w1:p1".into()},false),
+                (6, HerdrCreateOutcome::Created {pane_id:"w1:p1".into()},false),
+                (7, HerdrCreateOutcome::Created {pane_id:"w1:p1".into()},false),
+                (8, HerdrCreateOutcome::Created {pane_id:"w1:p1".into()},false),
+
                 (0_u64, HerdrCreateOutcome::CreatedUnconfirmed {
                     pane_id: "w1:p1".into(), detail: "send reply lost".into(),
                 }, false),
@@ -2180,6 +2528,10 @@ mod pending {
                 let epoch = gate.acquired();
                 let host = Arc::new(Host { first: create, revoke_during_bind: stale.then(|| gate.clone()),
                     creates: AtomicUsize::new(0), reads: AtomicUsize::new(0) });
+                if index>=5 {
+                    Box::pin(successor_input(&pool,&root,&owner,&endpoint,host,&placed,index)).await;
+                    continue;
+                }
                 let identity = SessionIdentityKind::DiscordChannel;
                 let launch = async |execution_nonce, epoch| {
                     let plan = RecordedStdio {
