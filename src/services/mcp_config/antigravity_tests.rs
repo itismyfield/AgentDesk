@@ -33,7 +33,7 @@ impl Server {
         let (tool_list, fail, stop) = (tools.clone(), failed.clone(), stopped.clone());
         let protocol = if sse { "2025-11-25" } else { "2025-06-18" };
         let worker = std::thread::spawn(move || {
-            while !stop.load(Ordering::SeqCst) {
+            'accept: while !stop.load(Ordering::SeqCst) {
                 let (mut stream, _) = match listener.accept() {
                     Ok(value) => value,
                     Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
@@ -56,6 +56,9 @@ impl Server {
                         let headers = String::from_utf8(bytes[..end].to_vec())
                             .unwrap()
                             .to_ascii_lowercase();
+                        if !headers.starts_with("post /mcp ") {
+                            continue 'accept;
+                        }
                         let len: usize = headers
                             .lines()
                             .find_map(|line| line.strip_prefix("content-length:"))
