@@ -594,6 +594,57 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn discord_override_keeps_channel_reads_off_proxies_and_redirects() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+        if std::env::var_os("FAKE_DISCORD_READ_CHILD").is_some() {
+            let base = discord_api_base_url();
+            for id in [11, 22] {
+                assert!(read_status(&base, id, 3000).await.is_some());
+            }
+            return;
+        }
+        let trap = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target = format!("http://{}", trap.local_addr().unwrap());
+        let escaped = Arc::new(AtomicBool::new(false));
+        let hit = escaped.clone();
+        let sink = axum::Router::new().fallback(move || async move {
+            hit.store(true, Ordering::SeqCst);
+            StatusCode::FORBIDDEN
+        });
+        tokio::spawn(axum::serve(trap, sink).into_future());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/api/v10", listener.local_addr().unwrap());
+        let location = target.clone();
+        let api = axum::Router::new()
+            .fallback(move || async move { (StatusCode::FOUND, [("location", location)]) });
+        tokio::spawn(axum::serve(listener, api).into_future());
+        let mut leaks = Vec::new();
+        for proxy in [false, true] {
+            escaped.store(false, Ordering::SeqCst);
+            let mut cmd = tokio::process::Command::new(std::env::current_exe().unwrap());
+            cmd.args([
+                "discord_override_keeps_channel_reads_off_proxies_and_redirects",
+                "--test-threads=1",
+            ])
+            .env_clear()
+            .env("FAKE_DISCORD_READ_CHILD", "1")
+            .env("AGENTDESK_DISCORD_API_BASE_URL", &base);
+            if proxy {
+                cmd.env("HTTP_PROXY", &target);
+            }
+            let output = cmd.output().await.unwrap();
+            assert!(output.status.success(), "{output:?}");
+            if escaped.load(Ordering::SeqCst) {
+                leaks.push(if proxy { "proxy" } else { "redirect" });
+            }
+        }
+        assert!(leaks.is_empty(), "{leaks:?}");
+    }
+
+    #[tokio::test]
     async fn channel_messages_allows_only_configured_unbound_channels() {
         use crate::test_support::wait::{WAIT_CAP, await_within};
 

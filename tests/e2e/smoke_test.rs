@@ -608,6 +608,118 @@ mod fake_discord {
     use crate::scenario::{Scenario, executable};
     use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
 
+    #[tokio::test]
+    async fn fake_discord_boundary_deleted_reply_is_no_longer_visible() {
+        use crate::discord_mock::{self, CHANNEL_ID, DiscordMockState};
+        let mock = DiscordMockState::new();
+        *mock.events.lock().unwrap() = Some(tempfile::tempfile().unwrap());
+        let (origin, _, _server) = discord_mock::start(mock.clone()).await;
+        let url = format!("{origin}/api/v10/channels/{CHANNEL_ID}/messages");
+        let client = Client::builder().no_proxy().build().unwrap();
+        let post: Value = client
+            .post(&url)
+            .header("authorization", "Bot fake-claude")
+            .json(&json!({"content":"answer9379\n-# ✅ done"}))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(mock.delivered_texts(), ["answer9379\n-# ✅ done"]);
+        client
+            .delete(format!("{url}/{}", post["id"].as_str().unwrap()))
+            .header("authorization", "Bot fake-claude")
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        assert!(mock.delivered_texts().is_empty());
+    }
+
+    #[tokio::test]
+    async fn fake_discord_boundary_rejects_unregistered_requests_and_sessions() {
+        use crate::discord_mock::{self, CHANNEL_ID, DiscordMockState};
+        use futures::{SinkExt, StreamExt};
+        async fn exchange(url: &str, frame: String) -> Option<Value> {
+            let (mut ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+            let hello = ws.next().await.unwrap().unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(hello.to_text().unwrap()).unwrap()["op"],
+                10
+            );
+            ws.send(frame.into()).await.unwrap();
+            let reply = ws.next().await?.ok()?;
+            if reply.is_close() {
+                return None;
+            }
+            Some(serde_json::from_str(reply.to_text().unwrap()).unwrap())
+        }
+        await_within(
+            async {
+                let mock = DiscordMockState::new();
+                *mock.events.lock().unwrap() = Some(tempfile::tempfile().unwrap());
+                let (origin, gateway, _server) = discord_mock::start(mock.clone()).await;
+                let client = Client::builder().no_proxy().build().unwrap();
+                let post = client
+                    .post(format!("{origin}/api/v10/channels/{CHANNEL_ID}/messages"))
+                    .json(&json!({"content":"unauthorized"}))
+                    .send()
+                    .await
+                    .unwrap();
+                let bad_method = client
+                    .post(format!("{origin}/gateway"))
+                    .send()
+                    .await
+                    .unwrap();
+                let ready = exchange(
+                    &gateway,
+                    json!({"op":2,"d":{"token":"fake-claude"}}).to_string(),
+                )
+                .await
+                .unwrap();
+                let session = ready["d"]["session_id"].as_str().unwrap();
+                let mut accepted = Vec::new();
+                for frame in [
+                    json!({"op":2,"d":{"token":"unknown"}}).to_string(),
+                    json!({"op":2,"d":{}}).to_string(),
+                    json!({"op":6,"d":{"token":"fake-codex","session_id":session,"seq":1}})
+                        .to_string(),
+                    json!({"op":6,"d":{"token":"fake-claude","session_id":"unknown","seq":1}})
+                        .to_string(),
+                    "{".to_owned(),
+                ] {
+                    if exchange(&gateway, frame.clone()).await.is_some() {
+                        accepted.push(frame);
+                    }
+                }
+                let evidence = mock.unhandled.lock().unwrap().clone();
+                assert!(
+                    post.status() == StatusCode::UNAUTHORIZED
+                        && bad_method.status().is_client_error()
+                        && accepted.is_empty()
+                        && [
+                            "POST /api/v10/channels/",
+                            "POST /gateway",
+                            "IDENTIFY",
+                            "RESUME",
+                            "malformed"
+                        ]
+                        .iter()
+                        .all(|kind| evidence.iter().any(|event| event.contains(kind))),
+                    "POST {} /gateway {} accepted={accepted:?} evidence={evidence:?}",
+                    post.status(),
+                    bad_method.status()
+                );
+            },
+            WAIT_CAP,
+        )
+        .await;
+    }
+
     #[test]
     fn fake_discord_rejects_invalid_override_before_boot() {
         let root = tempfile::tempdir().unwrap();

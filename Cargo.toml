@@ -141,6 +141,7 @@ windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Secur
 plist = "1.8"
 
 [dev-dependencies]
+tokio-tungstenite = "0.29"
 adk-base = { path = "crates/adk-base", features = ["test-support"] }
 adk-discord = { path = "crates/adk-discord", features = ["test-support"] }
 adk-engine = { path = "crates/adk-engine", features = ["test-support"] }
