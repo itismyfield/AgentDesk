@@ -495,7 +495,7 @@ main `984d802d9f`에서 아래 4개 시험 파일이 삭제됐다. 이 파일의
 | `src/services/discord/inflight/watcher_state.rs:323` | `commit_watcher_terminal_delivery_locked_in_root` | ProjectionSave / ProjectionClear (공통 lock·identity 구현과 alias) |
 | `src/services/discord/inflight/watcher_state.rs:426` | `persist_watcher_relay_watermark_locked_in_root` | ProjectionSave / ProjectionClear (공통 lock·identity 구현과 alias) |
 | `src/services/discord/recovery_engine/herdr_admitted_restart.rs:178` | `settle_checked` | ProjectionSave / ProjectionClear (공통 lock·identity 구현과 alias) |
-| `src/services/discord/tui_direct_pending_start/turn_retirement.rs:115` | `retire_channel` | ProjectionSave / ProjectionClear (공통 lock·identity 구현과 alias) |
+| [기존 턴 정리](https://github.com/itismyfield/AgentDesk/blob/33d1f4b5a9dce7023e2d0014e45a05ed6c530bba/src/services/discord/tui_direct_pending_start/turn_retirement.rs#L115) | `retire_channel` | ProjectionSave / ProjectionClear (공통 lock·identity 구현과 alias) |
 | `src/services/discord/turn_finalizer/episode/row_retirement.rs:105` | `retire_drifted_row` | ProjectionSave / ProjectionClear (공통 lock·identity 구현과 alias) |
 
 ## kick: 173행 (시험·주석 제외 293행)
@@ -578,7 +578,7 @@ main `984d802d9f`에서 아래 4개 시험 파일이 삭제됐다. 이 파일의
 | `src/services/discord/router/intake_dispatch.rs` | `defer_live_submission` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/router/intake_dispatch/queued.rs:73` | `restore` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/router/intake_dispatch/queued.rs:196` | `admit_queued_intake` | Kick(wake/event/queue admission, 같은 head 재검증) |
-| `src/services/discord/router/intake_gate.rs:1066` | `handle_event` | Kick(wake/event/queue admission, 같은 head 재검증) |
+| [intake의 지연 kickoff](https://github.com/itismyfield/AgentDesk/blob/33d1f4b5a9dce7023e2d0014e45a05ed6c530bba/src/services/discord/router/intake_gate.rs#L1066) | `handle_event` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/router/intake_gate/queue_effects.rs:183` | `schedule_idle_kickoff` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/router/intake_gate/queue_effects.rs:184` | `schedule_idle_kickoff` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | [stale_turn.rs · L271](https://github.com/itismyfield/AgentDesk/blob/33d1f4b5a9dce7023e2d0014e45a05ed6c530bba/src/services/discord/router/intake_gate/stale_turn.rs#L271) | `release_queue_blocked_stale_active_turn` | Kick(wake/event/queue admission, 같은 head 재검증) |

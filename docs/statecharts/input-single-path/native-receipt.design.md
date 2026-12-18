@@ -179,7 +179,7 @@ flowchart LR
 | Terminate: 같은 파일 `:442` | token/row 삭제의 기존 admission 유지. receipt가 새 cleanup 권한을 만들지 않음 |
 | clear: `clear_channel.rs:141`와 V2 owner 위임 | Release의 native admission·read-only 거절/signal 보존, #8153 owner clear_all 의미를 함께 유지. Preserve는 receipt debt를 삭제하는 우회가 아님 |
 | stop: `episode_identity.rs`, `discord/commands/stop.rs:52,98` | 기존 native stop/control 증거와 first-result CAS가 결정. receipt는 stop 또는 closer가 아님 |
-| operator release: `discord/turn_lease.rs` → 기존 mailbox finish/control | 새 명령 없이 기존 경로만. successor가 정리 권한을 승계했으면 기존 debt 종결 규칙을 유지 |
+| operator release (#8705에서 외부 진입점 제거) | [기존 임대 해제 경로](https://github.com/itismyfield/AgentDesk/blob/f7730305c88e98c3e8879ed352bd9e93346e7056/src/services/discord/turn_lease/registry.rs#L30-L38)는 `turn_finalizer/operator_release.rs`의 `release_on`을 호출했다. successor가 정리 권한을 승계했으면 기존 debt 종결 규칙을 유지 |
 | 공통 소비: `[native_policy (묶음 A 기록 L132)](https://github.com/itismyfield/AgentDesk/blob/b6f5f0a28ba37156e77c5035eb7f0cba80b88ceb/src/services/discord/turn_finalizer/native_policy.rs#L132),155,225` | 같은 registry lock/CAS 직렬화. 결과 먼저/receipt 먼저 둘 다 원본 결과 1. 비소유자의 lease/row/counter/wake 변경 0 |
 
 모든 위 Orchestrator 좌표는 `src/services/turn_orchestrator/` 아래다. receipt write 자체는 row 삭제·GC를 하지 않는다.

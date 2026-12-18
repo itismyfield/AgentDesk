@@ -564,7 +564,7 @@ S1은 `execution_capacity`를 건드리지 않는다(§1.1). Codex 파일도 건
 ### S1-C — 귀속 대기 손잡이와 인접 경로 (w3 A2의 Claude 부분)
 - 파일(prod 11개):
   - 새 child: `src/services/turn_orchestrator/queued_head/v2/awaiting_echo.rs`(+180: `AwaitingAcceptance`·`AcceptedAwaitingNative`, 철회 증거), `src/services/discord/recovery_engine/awaiting_echo_boot.rs`(+45)
-  - 수정: `v2_types.rs`(+12), `v2.rs`(+20), `v2/clear.rs`(+8), `v2/attempt.rs`(+10, 수락 전이가 `confirmation_deadline_ms`를 끝냄), `herdr_terminate.rs`(+25), `judged_stop.rs`(+25), `turn_lease.rs`(+15), `turn_presence/supervisor.rs`(+15), `v2/retained.rs`(+30)
+  - 수정: `v2_types.rs`(+12), `v2.rs`(+20), `v2/clear.rs`(+8), `v2/attempt.rs`(+10, 수락 전이가 `confirmation_deadline_ms`를 끝냄), `herdr_terminate.rs`(+25), `judged_stop.rs`(+25), [당시 턴 임대 모듈](https://github.com/itismyfield/AgentDesk/blob/82702fe252aa8efe01f36d7d066d36a207a4a630/src/services/discord/turn_lease.rs)(+15), `turn_presence/supervisor.rs`(+15), `v2/retained.rs`(+30)
 - 예상: prod 11파일 / 순 +385.
 - RED 계획:
   1. clear protected, terminate 정산, boot 재결합.
@@ -719,7 +719,7 @@ S2 = Codex 항상 Tab + 채널 lease·slot 공유 표. S1 착지 뒤 별도 설�
 #### w3 A2 (Codex 부분만 S2: Hq 수락 표시, `destructive_cancel_gate.rs`, Codex 수락 시험)
 - 파일(prod 12개):
   - 새 child: `src/services/turn_orchestrator/queued_head/v2/awaiting_echo.rs`(+200: `AwaitingAcceptance`·`AcceptedAwaitingNative`, 철회 증거), `src/services/discord/recovery_engine/awaiting_echo_boot.rs`(+50)
-  - 수정: `v2_types.rs`(+12), `v2.rs`(+20), `v2/clear.rs`(+8), `v2/attempt.rs`(+10, 수락 전이가 `confirmation_deadline_ms`를 끝냄), `herdr_terminate.rs`(+25), `judged_stop.rs`(+35), `turn_lease.rs`(+15), `turn_presence/supervisor.rs`(+15), `v2/retained.rs`(+30), `destructive_cancel_gate.rs`(+10)
+  - 수정: `v2_types.rs`(+12), `v2.rs`(+20), `v2/clear.rs`(+8), `v2/attempt.rs`(+10, 수락 전이가 `confirmation_deadline_ms`를 끝냄), `herdr_terminate.rs`(+25), `judged_stop.rs`(+35), [당시 턴 임대 모듈](https://github.com/itismyfield/AgentDesk/blob/82702fe252aa8efe01f36d7d066d36a207a4a630/src/services/discord/turn_lease.rs)(+15), `turn_presence/supervisor.rs`(+15), `v2/retained.rs`(+30), `destructive_cancel_gate.rs`(+10)
 - 예상: prod 12파일 / 순 +430.
 - RED 계획:
   1. clear protected, terminate 정산, Hq 수락 표시, boot 재결합.

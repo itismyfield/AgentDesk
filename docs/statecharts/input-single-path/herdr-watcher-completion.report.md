@@ -21,7 +21,7 @@
 | 정상 watcher, 복원 watcher, 최종 release | `CanonicalRelease`, `lease`, `wake` | `tmux_watcher/terminal_commit_epilogue.rs:452–515`가 exact id·claim으로 canonical finalizer에 제출한다. `turn_finalizer/episode.rs:78–150`, `turn_finalizer/completion_admission_actor.rs:132–147`은 token 제거와 `QueueEligible`을 연결한다. bridge의 live Watcher 위임은 `turn_bridge/post_loop_finalize.rs:518–575`다. |
 | 다음 입력 owner drive | `front = Queued/Held/Delivered/Answered`, `nextPosts = 0/1` | 활성 mailbox의 Herdr Busy 소스 관측과 hold는 `router/message_handler/intake_turn/owned_busy.rs:33–95,144–184,533–578`이다. `QueueEligible` 뒤 owner가 동일 front를 다시 진행한다(`turn_finalizer/completion_admission.rs:66–87`, `router/message_handler/provider_dispatch/owner_input.rs:407–426,461–472`). |
 | 부팅과 같은 행 복원 | `runtime = Live/Restoring`, `restarted`, `Restart/RestoreInflight` | `inflight/model.rs:236–244`, `inflight.rs:624–645`이 같은 nonce의 `herdr_turn_start`를 보존한다. `recovery_engine/restore_inflight.rs`의 `restore_inflight_states`와 `restored_watcher_turn_from_inflight` 호출가 persisted watcher source와 nonce를 사용한다. 다음 프레임에서 current Bound 및 파일 증거를 다시 읽는다. |
-| operator inspect/release 및 purge | 별도 mailbox 관측 응답 | GET/POST는 `src/server/routes/turn_lease.rs:15–47`, `turn_finalizer/operator_release.rs`의 `active_lease`·`identity`, `release_on`, `OperatorRelease::claim`의 같은 node-local runtime/actor다. 미등록 및 actor 실패를 관측한 빈 token과 구분하고, purge의 권한은 `src/services/turn_orchestrator/registry_purge.rs:353–452`가 소유한다. |
+| operator inspect/release 및 purge | 별도 mailbox 관측 응답 | [당시 GET/POST](https://github.com/itismyfield/AgentDesk/blob/82702fe252aa8efe01f36d7d066d36a207a4a630/src/server/routes/turn_lease.rs#L15-L47)는 #8705에서 제거됐다. 당시에는 `turn_finalizer/operator_release.rs`의 `active_lease`·`identity`, `release_on`, `OperatorRelease::claim`와 같은 node-local runtime/actor를 사용했다. 미등록 및 actor 실패를 관측한 빈 token과 구분하고, purge의 권한은 `src/services/turn_orchestrator/registry_purge.rs:353–452`가 소유한다. |
 | HTTP Cancel 및 대기 입력 취소 | 인접 종료/취소 진입점 | `src/server/routes/domains/runtime.rs:123` → `src/server/routes/queue_api.rs:209–238` → `src/services/queue.rs:354–373,460–522`. Herdr stop 보존은 `src/services/queue/herdr_stop.rs:13–45`, scoped force는 `src/services/queue/http_force.rs:53–87`, `/cancel-queued`는 `commands/control.rs:772–828`이다. |
 | Herdr Terminate | 인접 host 종료 진입점 | `src/server/routes/herdr_terminate.rs:39–105`, `herdr_terminate.rs:147–185,346–406,490–510,588–627`. 현재 execution의 종료를 확인하고 `HostTerminated`를 제출한다. `herdr_terminate/retired_wake.rs:46-52`이 retired 이후 front를 깨운다. |
 | clear와 관리자 정리 | 인접 명시/자동 정리 진입점 | `commands/control.rs:548–620,835–859`, `commands/text_commands.rs:100–109`, `commands/control/herdr_recovery.rs:49–90,200–234`의 active/잔존행 보존. `mailbox_finish.rs:362–423`, `session_idle_cleanup.rs:151–183`, `admin_host_guard.rs:194–265`, `health/recovery.rs:240–296`의 기존 clear guard를 사용한다. |
@@ -108,7 +108,7 @@ suffix=After
 | 보류된 사람 입력(완료 대기) | `OwnerHoldsFront` → `OwnerDeliversFront` | `owned_busy.rs:48–56`, `owner_input.rs:313–330` |
 | busy 구간 owner 깨우기(별도 조각) | 이 모델 밖(`turn-presence/TurnPresenceOwnedBusy`). busy 구간마다 소유 front당 한 번 owner를 깨운다 | `turn_presence/supervisor.rs:690–700` |
 | 화면 판독 Held 보류(기존, 이번 범위 밖) | 이 모델 밖. `Held` 판독은 `hold`로 front를 잡고 watch가 다시 판독한다 | `claude_tui/host_input/busy/herdr/observation.rs:14–18`(`CaptureUnreadable`·`Modal`), `owned_busy.rs:73–99`(`source_hold` → `hold`), `owned_busy.rs:479–495`(`hold`의 `hold_start`·readiness). #8818·#8081로 인계한다 |
-| 보류 상한 해제 판독의 모달 유지(기존, 이번 범위 밖) | 이 모델 밖. 모달·draft·실행 중 화면은 `not_idle`로 30초 뒤 재시도한다 | `queue_io/input_owner/hold_bound/witness.rs:87–101`(Codex), `:105–119`(Claude), `hold_bound.rs:402–410`(`Retry("not_idle", …)`), `hold_bound.rs:208–221`(`RETRY` 재무장) |
+| 당시 보류 상한의 모달 유지 (#8705에서 제거) | 이 모델 밖. 모달·draft·실행 중 화면은 `not_idle`로 30초 뒤 재시도했다 | [Codex·Claude 판독](https://github.com/itismyfield/AgentDesk/blob/a320227d8aba032d8bcb4bd0bbb68ec6b2bf48d6/src/services/discord/queue_io/input_owner/hold_bound/witness.rs#L87-L119), [재시도 판정](https://github.com/itismyfield/AgentDesk/blob/a320227d8aba032d8bcb4bd0bbb68ec6b2bf48d6/src/services/discord/queue_io/input_owner/hold_bound.rs#L402-L410), [기한 재설정](https://github.com/itismyfield/AgentDesk/blob/a320227d8aba032d8bcb4bd0bbb68ec6b2bf48d6/src/services/discord/queue_io/input_owner/hold_bound.rs#L208-L221) |
 
 조각 B는 기존 화면 판독의 보류 결정을 아래 표에 기록한다.
 
@@ -130,7 +130,7 @@ GCP `i8691-fx2-verify`의 TLC 1.7.4가 11개 cfg 전수에서 기대 결과와 �
 
 ### 화면 판독 실패의 보류 유지
 
-| 화면 판독 분기 | `hold_bound/witness.rs` 반환 위치 | 판정 |
+| 화면 판독 분기 | [당시 보류 판독기](https://github.com/itismyfield/AgentDesk/blob/a320227d8aba032d8bcb4bd0bbb68ec6b2bf48d6/src/services/discord/queue_io/input_owner/hold_bound/witness.rs) 반환 위치 | 판정 |
 | --- | --- | --- |
 | 공통 캡처 없음·빈 문자열·공백 | `panes_and_transcript`, 69–70행 | `Unknown("capture_failed")` |
 | Herdr 캡처 호출 오류 | `read_herdr`, 325–328행의 `Err(())` | `Unknown("capture_failed")` |
@@ -138,7 +138,7 @@ GCP `i8691-fx2-verify`의 TLC 1.7.4가 11개 cfg 전수에서 기대 결과와 �
 | Claude 입력창 판독 실패 | `claude_screen`, 119행의 `HeldRead::Unread` | `Unknown("composer_unread")` |
 | Claude 빈 입력창의 준비 검증 실패 | `claude_screen`, 120–128행. Herdr는 `restored_screen_idle`, tmux는 `final_prompt_ready` | `Unknown("prompt_unready")` |
 
-각 `Unknown(reason)`은 `hold_bound.rs:410`에서 `Retry("observation_unknown", Some(reason))`으로 변환된다. 208–221행의 재시도 처리에서 해당 보류를 찾아 217행에서 30초 뒤 재시도를 예약한다. Herdr의 `Ok(None)`은 327행에서 `NotIdle("running")`으로 반환되어 `hold_bound.rs:409`의 `not_idle` 재시도를 따른다.
+당시 [관측 결과 처리](https://github.com/itismyfield/AgentDesk/blob/a320227d8aba032d8bcb4bd0bbb68ec6b2bf48d6/src/services/discord/queue_io/input_owner/hold_bound.rs#L409-L410)에서 `Unknown(reason)`은 `Retry("observation_unknown", Some(reason))`으로 변환됐다. Herdr의 `Ok(None)`은 327행에서 `NotIdle("running")`으로 반환돼 `not_idle` 재시도를 따랐다. 두 경우 모두 [해당 보류의 기한](https://github.com/itismyfield/AgentDesk/blob/a320227d8aba032d8bcb4bd0bbb68ec6b2bf48d6/src/services/discord/queue_io/input_owner/hold_bound.rs#L208-L221)을 30초 뒤로 정했다.
 
 ### 늦은 출력과 다음 reconcile
 
