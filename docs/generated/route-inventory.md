@@ -81,10 +81,10 @@
 | `POST` | `/api/decision` | `decision_api::decide` | `src/server/routes/decision_api.rs:17` | `src/server/routes/domains/runtime.rs:156` |
 | `POST` | `/api/decisions` | `decisions::ask` | `src/server/routes/decisions.rs:28` | `src/server/routes/domains/runtime.rs:157` |
 | `GET` | `/api/decisions/{id}` | `decisions::show` | `src/server/routes/decisions.rs:73` | `src/server/routes/domains/runtime.rs:158` |
-| `GET` | `/api/discord/bindings` | `discord::list_bindings` | `src/server/routes/discord.rs:21` | `src/server/routes/domains/integrations.rs:65` |
+| `GET` | `/api/discord/bindings` | `discord::list_bindings` | `src/server/routes/discord.rs:22` | `src/server/routes/domains/integrations.rs:65` |
 | `POST` | `/api/discord/bot-tokens/reload` | `health_api::reload_discord_bot_tokens_handler` | `src/server/routes/health_api.rs:711` | `src/server/routes/domains/ops.rs:21` |
-| `GET` | `/api/discord/channels/{id}` | `discord::channel_info` | `src/server/routes/discord.rs:473` | `src/server/routes/domains/integrations.rs:70` |
-| `GET` | `/api/discord/channels/{id}/messages` | `discord::channel_messages` | `src/server/routes/discord.rs:187` | `src/server/routes/domains/integrations.rs:66` |
+| `GET` | `/api/discord/channels/{id}` | `discord::channel_info` | `src/server/routes/discord.rs:476` | `src/server/routes/domains/integrations.rs:70` |
+| `GET` | `/api/discord/channels/{id}/messages` | `discord::channel_messages` | `src/server/routes/discord.rs:188` | `src/server/routes/domains/integrations.rs:66` |
 | `POST` | `/api/discord/send` | `health_api::send_handler` | `src/server/routes/health_api.rs:663` | `src/server/routes/domains/ops.rs:20` |
 | `POST` | `/api/discord/send-to-agent` | `health_api::send_to_agent_handler` | `src/server/routes/health_api/discord_control.rs:52` | `src/server/routes/domains/ops.rs:26` |
 | `GET` | `/api/dispatched-sessions` | `dispatched_sessions::list_dispatched_sessions` | `src/server/routes/dispatched_sessions.rs:17` | `src/server/routes/domains/runtime.rs:54` |
