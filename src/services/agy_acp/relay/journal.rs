@@ -333,11 +333,11 @@ impl Journal {
     }
 }
 
-/// Reads one execution. The header is checked on open and the first position is just after it.
 #[cfg(test)]
 pub(super) static READ_BYTES: std::sync::Mutex<std::collections::BTreeMap<Uuid, u64>> =
     std::sync::Mutex::new(std::collections::BTreeMap::new());
 
+/// Reads one execution. The header is checked on open and the first position is just after it.
 pub struct Prefix {
     file: File,
     frontier_path: PathBuf,
@@ -381,6 +381,24 @@ impl Prefix {
 
     pub(super) fn digest(&self) -> [u8; HASH] {
         self.cursor.digest
+    }
+
+    pub(super) fn changed(&self, dir: &Path) -> io::Result<bool> {
+        check_directory(dir)?;
+        let current = open_private(&dir.join(LOG))?.metadata()?;
+        let held = self.file.metadata()?;
+        Ok((current.dev(), current.ino()) != (held.dev(), held.ino())
+            || current.len() < self.limit.end)
+    }
+
+    pub(super) fn replay_before(&mut self, end: u64, mut observe: impl FnMut(Entry) -> io::Result<()>) -> io::Result<()> {
+        let saved = self.cursor;
+        self.cursor = Frontier::empty(saved.log_id);
+        while let Some(entry) = self.next_until(end)? {
+            observe(entry)?;
+        }
+        self.cursor = saved;
+        Ok(())
     }
 
     pub fn position(&self) -> u64 {

@@ -259,6 +259,8 @@ fn recorded_approval_replays_only_the_exact_written_prompt() {
             .unwrap()
             .is_none()
     );
+    let files = [log.relay.dir.join(super::journal::LOG), log.relay.dir.join("durable-end")];
+    let pending_bytes = files.each_ref().map(|path| std::fs::read(path).unwrap());
     log.relay
         .state
         .0
@@ -281,6 +283,33 @@ fn recorded_approval_replays_only_the_exact_written_prompt() {
         restored.terminal,
         Some((_, RecordedTerminal::Stop(StopReason::EndTurn)))
     ));
+    let refresh = |previous| super::output::PromptReader::read(previous, &log.relay.dir, &header, key, false).unwrap();
+    let reader = refresh(None);
+    let completed_bytes = files.each_ref().map(|path| std::fs::read(path).unwrap());
+    {
+        use std::io::Write;
+        std::fs::OpenOptions::new().append(true).open(&files[0]).unwrap().write_all(&[0; 4]).unwrap();
+    }
+    let reader = refresh(Some(reader));
+    assert_eq!(reader.prompt().unwrap().output.body, "answer");
+    for (path, bytes) in files.iter().zip(&pending_bytes) {
+        std::fs::write(path, bytes).unwrap();
+    }
+    let reader = refresh(Some(reader));
+    assert!(reader.prompt().is_none());
+    for (path, bytes) in files.iter().zip(&completed_bytes) {
+        std::fs::write(path, bytes).unwrap();
+    }
+    let reader = refresh(Some(reader));
+    assert_eq!(reader.prompt().unwrap().output.body, "answer");
+    let rotated = log.relay.dir.join("rotated");
+    std::fs::copy(&files[0], &rotated).unwrap();
+    std::fs::rename(rotated, &files[0]).unwrap();
+    super::journal::READ_BYTES.lock().unwrap().insert(header.log_id, 0);
+    let reader = refresh(Some(reader));
+    let read = super::journal::READ_BYTES.lock().unwrap().remove(&header.log_id).unwrap();
+    assert!(read >= completed_bytes[0].len() as u64);
+    assert_eq!(reader.prompt().unwrap().output.body, "answer");
     let foreign = TurnKey {
         nonce: Uuid::new_v4(),
         ..key
