@@ -17,7 +17,9 @@ pub async fn execute_claimed_script_run(
             })
         })
     } else {
-        Err(anyhow::anyhow!("unsupported routine runner or delivery target"))
+        Err(anyhow::anyhow!(
+            "unsupported routine runner or delivery target"
+        ))
     };
     let from_hook = hook_trigger.is_some();
     let mut trigger = hook_trigger;

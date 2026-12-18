@@ -664,13 +664,22 @@ async fn retired_command_row_remains_readable_without_poisoning_quickjs_pg() {
     assert!(list.get("default_timeout_secs").is_none());
     let items = list["routines"].as_array().unwrap();
     assert_eq!(items.len(), 2);
-    let old = items.iter().find(|item| item["id"] == "old-command").unwrap();
+    let old = items
+        .iter()
+        .find(|item| item["id"] == "old-command")
+        .unwrap();
     let mut expected = view;
     expected["last_run"] = Value::Null;
     assert_eq!(old, &expected);
-    let live = items.iter().find(|item| item["id"] == "valid-quickjs").unwrap();
+    let live = items
+        .iter()
+        .find(|item| item["id"] == "valid-quickjs")
+        .unwrap();
     assert_eq!(live["effective_execution_mode"], "script");
-    assert_eq!(live["runner"], json!({"kind": "quickjs", "script_ref": "daily.js"}));
+    assert_eq!(
+        live["runner"],
+        json!({"kind": "quickjs", "script_ref": "daily.js"})
+    );
 
     let (status, _, metrics) =
         conditional_request(&app, "GET", "/api/routines/metrics", peer, "").await;
@@ -694,7 +703,12 @@ async fn retired_command_row_remains_readable_without_poisoning_quickjs_pg() {
     let refusal = patch_routine(
         State(state.clone()),
         Path("old-command".to_string()),
-        Json(serde_json::from_value(json!({"execution_mode": "script", "runner": runner, "name": "replaced"})).unwrap()),
+        Json(
+            serde_json::from_value(
+                json!({"execution_mode": "script", "runner": runner, "name": "replaced"}),
+            )
+            .unwrap(),
+        ),
     )
     .await
     .expect_err("an explicit command cannot be registered again");

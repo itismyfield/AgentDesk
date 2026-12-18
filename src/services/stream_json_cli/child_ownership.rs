@@ -1,8 +1,4 @@
-use std::{
-    io,
-    process::Command,
-    sync::Arc,
-};
+use std::{io, process::Command, sync::Arc};
 
 use crate::services::process::{
     configure_child_process_group,

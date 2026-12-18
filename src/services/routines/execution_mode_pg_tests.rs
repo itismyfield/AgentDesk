@@ -449,9 +449,13 @@ async fn retired_stored_command_does_not_block_due_quickjs_pg() {
     let script_ref = loader.load_script(dir.path(), &path).unwrap();
     for (id, stored_script_ref, runner) in [
         ("retired-no-script", None, json!({"kind": "command"})),
-        ("retired-with-script", Some(script_ref.as_str()), json!({
-            "kind": "command", "program": dir.path().join("absent"), "args": [], "cwd": dir.path()
-        })),
+        (
+            "retired-with-script",
+            Some(script_ref.as_str()),
+            json!({
+                "kind": "command", "program": dir.path().join("absent"), "args": [], "cwd": dir.path()
+            }),
+        ),
     ] {
         sqlx::query(
             "INSERT INTO routines (
@@ -480,13 +484,12 @@ async fn retired_stored_command_does_not_block_due_quickjs_pg() {
         assert!(outcomes.iter().any(|row| {
             row.routine_id == id && row.action == "error" && row.status == "failed"
         }));
-        let recorded: (String, Option<String>) = sqlx::query_as(
-            "SELECT status, turn_id FROM routine_runs WHERE routine_id = $1",
-        )
-        .bind(id)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+        let recorded: (String, Option<String>) =
+            sqlx::query_as("SELECT status, turn_id FROM routine_runs WHERE routine_id = $1")
+                .bind(id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
         assert_eq!(recorded, ("failed".into(), None));
     }
 
@@ -536,18 +539,24 @@ async fn script_run_boot_recovery_interrupts_without_dispatch_or_notice_pg() {
     assert_eq!(status, "interrupted");
     logger.log_recovery(&store, &recovered[0]).await;
     let routine = store.get_routine(&stale).await.unwrap().unwrap();
-    logger.log_stale_paused(&store, &routine, 86_400, 3_600).await;
-    logger.log_routine_event_by_id(
-        &store,
-        &stale,
-        crate::services::routines::RoutineLifecycleEvent::Paused,
-    )
-    .await;
+    logger
+        .log_stale_paused(&store, &routine, 86_400, 3_600)
+        .await;
+    logger
+        .log_routine_event_by_id(
+            &store,
+            &stale,
+            crate::services::routines::RoutineLifecycleEvent::Paused,
+        )
+        .await;
     let posted: i64 = sqlx::query_scalar("SELECT count(*) FROM message_outbox")
         .fetch_one(&pool)
         .await
         .unwrap();
-    assert_eq!(posted, 0, "script failures and recoveries stay on the dashboard");
+    assert_eq!(
+        posted, 0,
+        "script failures and recoveries stay on the dashboard"
+    );
     let (claimed_count, outcomes) = run_due_tick(&store, &loader, None, None, 5, false)
         .await
         .unwrap();

@@ -17,7 +17,6 @@ impl RunnerSpec {
     pub fn to_value(&self) -> Value {
         serde_json::to_value(self).expect("runner spec serializes to JSON")
     }
-
 }
 
 pub(in crate::services::routines) fn validate_runner(

@@ -97,7 +97,11 @@ impl StoredExecutionDefinition {
     pub fn projection(&self) -> ExecutionProjection {
         let explicit = self.explicit_mode();
         let (effective, compatibility) = match explicit {
-            _ if self.runner.as_ref().is_some_and(|runner| runner["kind"] != "quickjs") => {
+            _ if self
+                .runner
+                .as_ref()
+                .is_some_and(|runner| runner["kind"] != "quickjs") =>
+            {
                 (None, "retired")
             }
             Some(RoutineExecutionMode::Headless) => (None, "retired"),
@@ -444,7 +448,10 @@ mod tests {
 
     #[test]
     fn only_quickjs_runners_can_be_registered() {
-        assert!(reason(validate_runner(&json!({"kind": "quickjs"}), None)).contains("requires script_ref"));
+        assert!(
+            reason(validate_runner(&json!({"kind": "quickjs"}), None))
+                .contains("requires script_ref")
+        );
         let command = json!({"kind": "command"});
         for mode in ["script", "channel", "thread"] {
             for source in [None, Some("daily.js")] {
