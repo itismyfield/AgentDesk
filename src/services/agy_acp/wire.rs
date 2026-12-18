@@ -181,15 +181,6 @@ pub(super) fn session_update<'a>(params: &'a Value, session: &str) -> Option<Ses
     })
 }
 
-#[cfg(test)]
-pub(super) fn parse_update(
-    params: &Value,
-    session: &str,
-    executing: &mut HashSet<String>,
-) -> Option<Update> {
-    stream_update(session_update(params, session)?, executing)
-}
-
 pub(super) fn stream_update(
     update: SessionUpdate<'_>,
     executing: &mut HashSet<String>,

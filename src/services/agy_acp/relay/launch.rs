@@ -685,7 +685,7 @@ for line in sys.stdin:
         }
         let dir = relay.launch.dir();
         let header = relay.launch.header();
-        crate::services::tui_o::writer::agy_delivery::check_recovered_delivery(
+        crate::services::tui_o::writer::agy_delivery::recovery_tests::check_recovered_delivery(
             root.path(),
             &relay.launch,
             request,
