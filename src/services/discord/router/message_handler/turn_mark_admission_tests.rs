@@ -24,7 +24,7 @@ fn reserved(channel: u64) -> BootChannels {
         .unwrap()
 }
 
-async fn intake_at_provider(resumed: bool, ending: &str) {
+async fn intake_at_provider(resumed: bool, ending: &str, user_text: &str) -> String {
     crate::services::discord::health::test_support::install_runtime_ports_for_tests();
     let _root = crate::config::TestRuntimeRootGuard::new();
     let root = crate::config::runtime_root().unwrap();
@@ -85,7 +85,7 @@ async fn intake_at_provider(resumed: bool, ending: &str) {
         busy_followup_retry_user_msg_id: message,
         request_owner: UserId::new(7),
         request_owner_name: "owner".into(),
-        user_text: "check the admission mark before Codex input".into(),
+        user_text: user_text.into(),
         reply_to_user_message: false,
         defer_watcher_resume: false,
         wait_for_completion: false,
@@ -220,7 +220,7 @@ async fn intake_at_provider(resumed: bool, ending: &str) {
                 release.send(()).unwrap();
                 await_within(bridge_completed, WAIT_CAP).await.unwrap();
                 shared.mailboxes.remove_fixture_for_test(channel);
-                return;
+                return submitted.prompt;
             }
             _ => unreachable!(),
         }
@@ -244,6 +244,7 @@ async fn intake_at_provider(resumed: bool, ending: &str) {
     );
     assert_eq!(candidate.peek(), Adoption::Deferred);
     shared.mailboxes.remove_fixture_for_test(channel);
+    submitted.prompt
 }
 
 #[tokio::test]
@@ -254,5 +255,25 @@ async fn fresh_codex_stop_resumes_the_retained_body() {
     )) {
         return;
     }
-    intake_at_provider(false, "stop").await;
+    intake_at_provider(false, "stop", "check the admission mark before Codex input").await;
+}
+
+#[tokio::test]
+async fn intake_turn_delivers_1900_korean_chars_without_truncation() {
+    if !crate::services::discord::admin_host_guard::tests::api_child(concat!(
+        "services::discord::router::message_handler::turn_mark_admission_tests::",
+        "intake_turn_delivers_1900_korean_chars_without_truncation"
+    )) {
+        return;
+    }
+    let expected_body = format!("{}__TAIL_MARKER__", "가".repeat(1885));
+    assert_eq!(expected_body.chars().count(), 1900);
+    let prompt = intake_at_provider(true, "", &expected_body).await;
+    assert!(
+        prompt.contains(&expected_body),
+        "{} bytes reached the provider",
+        prompt.len()
+    );
+    assert!(prompt.contains("__TAIL_MARKER__"));
+    assert!(!prompt.contains("... [truncated]"));
 }
