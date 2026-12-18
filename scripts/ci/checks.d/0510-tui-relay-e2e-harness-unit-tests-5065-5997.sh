@@ -2,6 +2,7 @@ if run_check e2e "TUI relay e2e harness unit tests (#5065/#5997)"; then
 # self-test-inputs: @script-tests docs/e2e-continuous/bundles.schema1.json src/services/discord/session_notice/injected_prompt_policy.rs src/services/discord/commands/**
 # #5997: only test_assertions was wired here, so eight sibling modules covering
 # the same scenario machinery compiled in review and executed nowhere.
+[[ ${GFP_EVENT_NAME:-} == pull_request ]] || "$PYTHON" scripts/e2e/generate_continuous_catalog.py --check
 "$PYTHON" -m unittest \
   scripts.e2e.tui_relay.test_assertions \
   scripts.e2e.tui_relay.test_bulk_assertions \
