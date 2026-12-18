@@ -2,7 +2,7 @@
 //! Extracted from mod.rs for #102.
 
 mod agent_read;
-mod dashboard_response;
+pub(super) mod dashboard_response;
 use agent_read::{list_agents_pg, load_agent_pg};
 use dashboard_response::{
     AgentListItem, AgentListResponse, SessionListItem, SessionListResponse, SessionRestartGate,
@@ -97,7 +97,8 @@ pub(super) struct DuplicateAgentBody {
     dry_run: bool,
 }
 
-#[derive(Clone, Debug, Default)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Clone, Debug, Default, serde::Serialize)]
 struct AgentManagementFields {
     prompt_path: Option<String>,
     prompt_content: Option<String>,
@@ -247,23 +248,6 @@ fn load_agent_management_fields(agent_id: &str, provider: Option<&str>) -> Agent
     }
 }
 
-fn attach_management_fields(mut agent: Value, fields: AgentManagementFields) -> serde_json::Value {
-    if let Some(object) = agent.as_object_mut() {
-        object.insert(
-            "prompt_path".to_string(),
-            fields.prompt_path.map(Value::String).unwrap_or(Value::Null),
-        );
-        object.insert(
-            "prompt_content".to_string(),
-            fields
-                .prompt_content
-                .map(Value::String)
-                .unwrap_or(Value::Null),
-        );
-    }
-    agent
-}
-
 #[allow(clippy::result_large_err)]
 async fn run_prompt_auto_commit(
     prompt_path: &FsPath,
@@ -392,10 +376,38 @@ pub(super) async fn list_agents(
     Ok((StatusCode::OK, Json(AgentListResponse { agents })))
 }
 
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(serde::Serialize)]
+struct ManagedAgent {
+    #[serde(flatten)]
+    item: AgentListItem,
+    #[serde(flatten)]
+    fields: AgentManagementFields,
+}
+
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(serde::Serialize)]
+pub(super) struct AgentResponse {
+    agent: ManagedAgent,
+}
+
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(serde::Serialize)]
+pub(super) struct AgentUpdateResponse {
+    agent: ManagedAgent,
+    prompt: Option<Value>,
+}
+
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(serde::Serialize)]
+pub(super) struct AgentDeleteResponse {
+    ok: bool,
+}
+
 pub(super) async fn get_agent(
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
+) -> AppResult<(StatusCode, Json<AgentResponse>)> {
     let pool = state.pg_pool_ref().ok_or_else(|| {
         AppError::new(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -407,13 +419,13 @@ pub(super) async fn get_agent(
         .await
         .map_err(|error| AppError::internal(error).with_code(ErrorCode::Database))?
         .ok_or_else(|| AppError::not_found("agent not found"))?;
-    Ok((StatusCode::OK, Json(json!({ "agent": agent }))))
+    Ok((StatusCode::OK, Json(AgentResponse { agent })))
 }
 
 pub(super) async fn create_agent(
     State(state): State<AppState>,
     Json(body): Json<CreateAgentBody>,
-) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
+) -> AppResult<(StatusCode, Json<AgentResponse>)> {
     let mut body = body;
     body.id = body.id.trim().to_string();
     validate_agent_id(&body.id).map_err(AppError::bad_request)?;
@@ -462,7 +474,7 @@ pub(super) async fn create_agent(
                     "agent_created",
                     json!({ "id": body.id, "agent": agent }),
                 );
-                Ok((StatusCode::CREATED, Json(json!({"agent": agent}))))
+                Ok((StatusCode::CREATED, Json(AgentResponse { agent })))
             }
             Ok(None) => Err(
                 AppError::internal("agent insert succeeded but readback failed")
@@ -484,7 +496,7 @@ pub(super) async fn update_agent(
     State(state): State<AppState>,
     Path(id): Path<String>,
     Json(body): Json<UpdateAgentBody>,
-) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
+) -> AppResult<(StatusCode, Json<AgentUpdateResponse>)> {
     if let Some(pool) = state.pg_pool_ref() {
         let mut updated_any = false;
         let channel_patch_requested = body.discord_channel_id.is_some()
@@ -658,7 +670,10 @@ pub(super) async fn update_agent(
         return match load_agent_pg(pool, &id).await {
             Ok(Some(agent)) => Ok((
                 StatusCode::OK,
-                Json(json!({"agent": agent, "prompt": prompt_result})),
+                Json(AgentUpdateResponse {
+                    agent,
+                    prompt: prompt_result,
+                }),
             )),
             Ok(None) => Err(
                 AppError::internal("agent update succeeded but readback failed")
@@ -728,20 +743,11 @@ pub(super) async fn duplicate_agent(
     };
 
     let provider = clean_optional_text(body.provider.clone())
-        .or_else(|| {
-            source
-                .get("provider")
-                .and_then(Value::as_str)
-                .map(str::to_string)
-        })
+        .or(source.item.provider)
         .unwrap_or_else(|| "claude".to_string());
-    let prompt_path = source
-        .get("prompt_path")
-        .and_then(Value::as_str)
-        .map(str::to_string)
-        .or_else(|| {
-            resolve_agent_prompt_path(&id, Some(&provider)).map(|path| path.display().to_string())
-        });
+    let prompt_path = source.fields.prompt_path.or_else(|| {
+        resolve_agent_prompt_path(&id, Some(&provider)).map(|path| path.display().to_string())
+    });
     let Some(prompt_template_path) = prompt_path else {
         return Err(
             AppError::internal("source prompt path could not be resolved")
@@ -772,26 +778,9 @@ pub(super) async fn duplicate_agent(
         ));
     }
 
-    let name = clean_optional_text(body.name.clone())
-        .or_else(|| {
-            source
-                .get("name")
-                .and_then(Value::as_str)
-                .map(str::to_string)
-        })
-        .unwrap_or_else(|| new_agent_id.clone());
-    let name_ko = clean_optional_text(body.name_ko.clone()).or_else(|| {
-        source
-            .get("name_ko")
-            .and_then(Value::as_str)
-            .map(str::to_string)
-    });
-    let avatar_emoji = clean_optional_text(body.avatar_emoji.clone()).or_else(|| {
-        source
-            .get("avatar_emoji")
-            .and_then(Value::as_str)
-            .map(str::to_string)
-    });
+    let name = clean_optional_text(body.name.clone()).unwrap_or(source.item.name);
+    let name_ko = clean_optional_text(body.name_ko.clone()).or(source.item.name_ko);
+    let avatar_emoji = clean_optional_text(body.avatar_emoji.clone()).or(source.item.avatar_emoji);
 
     let Some(pool) = state.pg_pool_ref() else {
         return Err(AppError::new(
@@ -831,6 +820,7 @@ pub(super) async fn duplicate_agent(
         .await
         .ok()
         .flatten()
+        .map(|agent| json!(agent))
         .unwrap_or_else(|| json!({"id": new_agent_id}));
 
     Ok((
@@ -849,7 +839,7 @@ pub(super) async fn duplicate_agent(
 pub(super) async fn delete_agent(
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
+) -> AppResult<(StatusCode, Json<AgentDeleteResponse>)> {
     if let Some(pool) = state.pg_pool_ref() {
         match sqlx::query("DELETE FROM agents WHERE id = $1")
             .bind(&id)
@@ -866,7 +856,7 @@ pub(super) async fn delete_agent(
                     "agent_deleted",
                     json!({ "id": id }),
                 );
-                return Ok((StatusCode::OK, Json(json!({"ok": true}))));
+                return Ok((StatusCode::OK, Json(AgentDeleteResponse { ok: true })));
             }
             Err(error) => {
                 return Err(AppError::internal(format!("{error}")).with_code(ErrorCode::Database));
@@ -889,7 +879,7 @@ pub(super) struct ListSessionsQuery {
 pub(super) async fn list_sessions(
     State(state): State<AppState>,
     Query(query): Query<ListSessionsQuery>,
-) -> AppResult<(StatusCode, Json<Value>)> {
+) -> AppResult<(StatusCode, Json<SessionListResponse>)> {
     let Some(pool) = state.pg_pool_ref() else {
         return Err(AppError::new(
             StatusCode::OK,
@@ -985,9 +975,7 @@ pub(super) async fn list_sessions(
         }
     }
 
-    let body = serde_json::to_value(SessionListResponse { sessions })
-        .map_err(|error| AppError::internal(error.to_string()))?;
-    Ok((StatusCode::OK, Json(body)))
+    Ok((StatusCode::OK, Json(SessionListResponse { sessions })))
 }
 
 #[cfg(all(test, unix))]

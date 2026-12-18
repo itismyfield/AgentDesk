@@ -222,7 +222,7 @@ export function AgentSkillsSection({ tr, fold, calls, skills, onRetryCalls, onRe
               <Cap className="mb-1.5 block">{tr("전용 스킬", "Agent-specific")}</Cap>
               <ul className="m-0 flex list-none flex-wrap gap-1.5 p-0">
                 {visibleOwn.map((skill) => (
-                  <li key={skill.name} title={skill.description} className="max-w-full rounded-(--r-sm) bg-(--accent-soft) px-2 py-0.5 text-xs leading-5 text-(--fg) [overflow-wrap:anywhere]">{skill.name}</li>
+                  <li key={skill.id} title={skill.description ?? undefined} className="max-w-full rounded-(--r-sm) bg-(--accent-soft) px-2 py-0.5 text-xs leading-5 text-(--fg) [overflow-wrap:anywhere]">{skill.name ?? skill.id}</li>
                 ))}
               </ul>
             </div>
@@ -235,7 +235,7 @@ export function AgentSkillsSection({ tr, fold, calls, skills, onRetryCalls, onRe
               {showShared && visibleShared.length > 0 ? (
                 <ul id={sharedId} className="m-0 flex list-none flex-wrap gap-1.5 p-0">
                   {visibleShared.map((skill) => (
-                    <li key={skill.name} title={skill.description} className="max-w-full rounded-(--r-sm) px-2 py-0.5 text-xs leading-5 text-(--fg-muted) shadow-[inset_0_0_0_1px_var(--line-soft)] [overflow-wrap:anywhere]">{skill.name}</li>
+                    <li key={skill.id} title={skill.description ?? undefined} className="max-w-full rounded-(--r-sm) px-2 py-0.5 text-xs leading-5 text-(--fg-muted) shadow-[inset_0_0_0_1px_var(--line-soft)] [overflow-wrap:anywhere]">{skill.name ?? skill.id}</li>
                   ))}
                 </ul>
               ) : null}

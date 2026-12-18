@@ -1,6 +1,5 @@
 import { z } from "zod";
-import { request } from "./httpClient";
-import { dispatchedSessionListResponseSchema } from "./generated/dashboardResponses";
+import { request, requestUnchecked } from "./httpClient";
 import { machineResourcesSchema } from "./machineResources";
 
 const providerCheck = z.strictObject({
@@ -88,14 +87,14 @@ const outputSchema = z.object({
   recent_output: z.string(), backend: z.string(), available: z.boolean(),
   unavailable_reason: z.string().nullish(), output_format: z.string(), captured_at_ms: z.number(),
 });
-export type ClusterJoinInstructions = z.infer<typeof joinInstructions>;
+export type ClusterJoinInstructions = import("./generated/dashboardResponses").JoinInstructions;
 export type ClusterNode = z.infer<typeof nodeSchema>;
 export type ClusterNodesResponse = z.infer<typeof nodesSchema>;
-export type NodeSession = z.infer<typeof dispatchedSessionListResponseSchema>["sessions"][number];
+export type NodeSession = import("./generated/dashboardResponses").DashboardDispatchedSession;
 export const getClusterNodes = (signal?: AbortSignal) => request("/api/cluster/nodes", {
   signal, cache: "no-store", suppressErrorToast: true, maxRetries: 0,
 }, nodesSchema);
-export const getClusterJoinInstructions = (signal?: AbortSignal) => request("/api/cluster/join-instructions", {
+export const getClusterJoinInstructions = (signal?: AbortSignal): Promise<ClusterJoinInstructions> => request("/api/cluster/join-instructions", {
   signal, cache: "no-store", suppressErrorToast: true, maxRetries: 0,
 }, joinInstructions);
 export const probeNodeBoot = (node: ClusterNode) =>
@@ -109,12 +108,12 @@ export const probeClusterNode = (node: ClusterNode, signal: AbortSignal) => {
 };
 export const getNodeSessions = (signal?: AbortSignal) => request("/api/dispatched-sessions", {
   signal, cache: "no-store", suppressErrorToast: true, maxRetries: 0,
-}, dispatchedSessionListResponseSchema);
+}, "DispatchedSessionListResponse");
 export const getNodeSessionOutput = (id: number | string, signal?: AbortSignal) => request(
   `/api/sessions/${encodeURIComponent(id)}/output?lines=100`,
   { signal, cache: "no-store", suppressErrorToast: true, maxRetries: 0 }, outputSchema,
 );
-export const stopNodeSession = (sessionKey: string) => request(
+export const stopNodeSession = (sessionKey: string) => requestUnchecked(
   `/api/sessions/${encodeURIComponent(sessionKey)}/force-kill`,
   { method: "POST", body: JSON.stringify({ retry: false, reason: "Stopped from cluster node panel" }), maxRetries: 0 },
 );

@@ -122,7 +122,6 @@ SPLIT_INVENTORY = (
     ('contracts', 'Config example top-level keys (#9111)'),
     ('e2e', 'Check generated documentation at PR head'),
     ('guards', 'Dashboard response parser ratchet (#9108)'),
-    ('contracts', 'Dashboard Rust response contracts (#9108)'),
     ('guards', 'dashboard build/test'),
     ('contracts3', 'Prompt correction evaluation runner tests'),
     ('contracts3', 'Remote agent mailbox sidecar contracts'),
