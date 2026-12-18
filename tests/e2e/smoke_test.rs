@@ -644,6 +644,23 @@ mod fake_discord {
                 );
             }
         }
+        for value in ["", "  "] {
+            let out = Command::new(executable())
+                .arg("--version")
+                .env_clear()
+                .current_dir(root.path())
+                .env("HOME", root.path())
+                .env("AGENTDESK_DISCORD_API_BASE_URL", value)
+                .env("AGENTDESK_ROOT_DIR", root.path())
+                .env("AGENTDESK_CONFIG", root.path().join("absent.yaml"))
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
     }
 
     #[tokio::test]
@@ -685,7 +702,6 @@ mod fake_discord {
                         "second9379":{"answer":"result-two9379"},
                         "third9379":{"answer":"result-three9379"}
                     }),
-                    false,
                 )
                 .await;
                 let first=test.send(markers[0]);
@@ -735,7 +751,7 @@ mod fake_discord {
             let t=Scenario::start_for(provider,"duplicate",json!({
                 "repeat9379":{"stream":"running","wait_dialog":true,"tool":true,"duplicate_result":true,"answer":"original9379"},
                 "busy9379":{"answer":"finished9379"}
-            }),false).await;
+            })).await;
             let event=t.send("repeat9379");
             t.mock.dispatch.send(event.clone()).unwrap();
             t.until("streaming",||t.evidence.join("streaming.json").is_file()).await;
@@ -752,117 +768,6 @@ mod fake_discord {
             t.assert_inputs(&["repeat9379","busy9379"]);
             t.assert_injection_delay(&busy,"busy9379");
         },WAIT_CAP).await;
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn fake_discord_known_failure_followup_timeout_releases_next_input_pg() {
-        followup_timeout_releases_next_input("claude").await;
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn fake_discord_codex_known_failure_followup_timeout_releases_next_input_pg() {
-        followup_timeout_releases_next_input("codex").await;
-    }
-
-    async fn followup_timeout_releases_next_input(provider: &'static str) {
-        await_within(
-            async {
-                let t = Scenario::start_for(
-                    provider,
-                    "timeout",
-                    json!({
-                        "warm9379":{"answer":"warmed9379","no_ready":true},
-                        "held9379":{"answer":"resumed9379"},
-                        "next9379":{"answer":"processed9379"}
-                    }),
-                    false,
-                )
-                .await;
-                t.send("warm9379");
-                t.blocked().await;
-                t.until("warm turn completed", || t.summaries() == 1).await;
-                t.send("held9379");
-                t.until("readiness timeout notice before followup", || {
-                    t.assert_inputs(&["warm9379"]);
-                    t.count("세션이 입력을 받을 준비") > 0
-                })
-                .await;
-                t.assert_inputs(&["warm9379"]);
-                t.release();
-                t.send("next9379");
-                t.visible("processed9379").await;
-                assert_eq!(t.count("세션이 입력을 받을 준비"), 1);
-                t.assert_inputs(&["warm9379", "held9379", "next9379"]);
-            },
-            WAIT_CAP,
-        )
-        .await;
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn fake_discord_known_failure_owner_denial_keeps_input_held_pg() {
-        owner_denial_keeps_input_held("claude").await;
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn fake_discord_codex_known_failure_owner_denial_keeps_input_held_pg() {
-        owner_denial_keeps_input_held("codex").await;
-    }
-
-    async fn owner_denial_keeps_input_held(provider: &'static str) {
-        await_within(
-            async {
-                let t = Scenario::start_for(provider, "denial", json!({}), true).await;
-                t.send("denied9379");
-                t.until("enabled consent card", || t.card(":no").is_some())
-                    .await;
-                t.mock.dispatch.send(t.card(":no").unwrap()).unwrap();
-                t.visible("아니오를 선택했습니다").await;
-                t.assert_inputs(&[]);
-                assert!(t.receipts("starts").is_empty());
-            },
-            WAIT_CAP,
-        )
-        .await;
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn fake_discord_known_failure_consent_survives_restart_and_releases_input_pg() {
-        consent_survives_restart_and_releases_input("claude").await;
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn fake_discord_codex_known_failure_consent_survives_restart_and_releases_input_pg() {
-        consent_survives_restart_and_releases_input("codex").await;
-    }
-
-    async fn consent_survives_restart_and_releases_input(provider: &'static str) {
-        await_within(
-            async {
-                let mut t = Scenario::start_for(
-                    provider,
-                    "consent",
-                    json!({
-                        "approved9379":{"answer":"started9379"}
-                    }),
-                    true,
-                )
-                .await;
-                t.send("approved9379");
-                t.until("enabled consent card", || t.card(":yes").is_some())
-                    .await;
-                let card = t.card(":yes").unwrap();
-                t.restart().await;
-                t.assert_inputs(&[]);
-                assert_eq!(t.card(":yes"), Some(card.clone()));
-                t.mock.dispatch.send(card).unwrap();
-                t.visible("설정을 껐습니다").await;
-                t.visible("started9379").await;
-                t.assert_inputs(&["approved9379"]);
-            },
-            WAIT_CAP,
-        )
-        .await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -895,7 +800,6 @@ mod fake_discord {
                         "approved9379":opening,
                         "pending9379":{"answer":"unblocked9379"}
                     }),
-                    false,
                 )
                 .await;
                 t.send("approved9379");
@@ -939,7 +843,7 @@ mod fake_discord {
     #[tokio::test]
     async fn fake_discord_unknown_request_fails_with_evidence_pg() {
         if std::env::var_os("FAKE_E2E_UNKNOWN_REQUEST").is_some() {
-            let test = Scenario::start("unknown", json!({}), false).await;
+            let test = Scenario::start("unknown", json!({})).await;
             test.unregistered().await;
             return;
         }

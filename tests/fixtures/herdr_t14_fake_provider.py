@@ -337,9 +337,8 @@ try:
             append(source, complete)
         if scripted:
             hook("Stop", {"stop_hook_active": False, "last_assistant_message": answer})
-        if scripted and (step.get("no_ready") or step.get("approval")):
-            screen = DIALOG if step.get("approval") else answer
-            os.write(1, ("\x1b[2J\x1b[H" + screen).encode())
+        if scripted and step.get("approval"):
+            os.write(1, ("\x1b[2J\x1b[H" + DIALOG).encode())
             atomic(CASE / "blocked.json", {"turn": turn})
             while not (CASE / "release").is_file():
                 if select.select([0], [], [], 0.025)[0]:

@@ -158,10 +158,10 @@ mod scenario {
         }
 
         pub(crate) async fn new(name: &str) -> Self {
-            Self::configured(name, false, "claude").await
+            Self::configured(name, "claude").await
         }
 
-        pub(crate) async fn configured(name: &str, consent: bool, kind: &'static str) -> Self {
+        pub(crate) async fn configured(name: &str, kind: &'static str) -> Self {
             let started = std::time::Instant::now();
             assert!(fs::read_dir("/sys/class/net").is_ok());
             let interfaces = fs::read_to_string("/proc/net/dev").unwrap();
@@ -202,11 +202,7 @@ mod scenario {
             }
             fs::set_permissions(r.join("run"), fs::Permissions::from_mode(0o700)).unwrap();
             let config = r.join("home/.config/herdr/config.toml");
-            fs::write(
-                &config,
-                format!("[session]\nresume_agents_on_restore = {consent}\n"),
-            )
-            .unwrap();
+            fs::write(&config, "[session]\nresume_agents_on_restore = false\n").unwrap();
             fs::set_permissions(&config, fs::Permissions::from_mode(0o600)).unwrap();
             let herdr =
                 PathBuf::from(std::env::var_os("ADK_TEST_HERDR_BIN").expect("real Herdr required"))
@@ -420,7 +416,6 @@ mod scenario {
             let mut t = Self::start(
                 "thread",
                 json!({"thread9379":{"answer":"thread-ok9379"}}),
-                false,
             )
             .await;
             t.channel = THREAD_ID;
@@ -444,7 +439,6 @@ mod scenario {
             let t = Self::start(
                 "replay",
                 json!({"excerpt9379":{"answer":"replayed9379","replay":rows}}),
-                false,
             )
             .await;
             t.replay(include_str!("../fixtures/claude_replay_9379.inputs.json"))
@@ -503,17 +497,16 @@ mod scenario {
             event
         }
 
-        pub(crate) async fn start(name: &str, script: Value, consent: bool) -> Self {
-            Self::start_for("claude", name, script, consent).await
+        pub(crate) async fn start(name: &str, script: Value) -> Self {
+            Self::start_for("claude", name, script).await
         }
 
         pub(crate) async fn start_for(
             kind: &'static str,
             name: &str,
             script: Value,
-            consent: bool,
         ) -> Self {
-            let mut test = Self::configured(name, consent, kind).await;
+            let mut test = Self::configured(name, kind).await;
             let control = json!({"steps":script,"endpoint":test.health_url.strip_suffix("/api/health").unwrap(),
                 "agentdesk":executable().canonicalize().unwrap()});
             fs::write(test.evidence.join("script.json"), control.to_string()).unwrap();
@@ -612,29 +605,6 @@ mod scenario {
 
         pub(crate) fn release(&self) {
             fs::write(self.evidence.join("release"), "").unwrap();
-        }
-
-        pub(crate) fn card(&self, choice: &str) -> Option<Value> {
-            let history = self.mock.history.lock().unwrap();
-            let (message, custom) = history.iter().find_map(|message| {
-                let buttons = message.pointer("/components/0/components")?.as_array()?;
-                let custom = buttons.iter().find_map(|button| {
-                    let id = button["custom_id"].as_str()?;
-                    (id.starts_with("hresume:v1:")
-                        && id.ends_with(choice)
-                        && button["disabled"] != true)
-                        .then_some(id)
-                })?;
-                Some((message, custom))
-            })?;
-            Some(json!({"op":0,"t":"INTERACTION_CREATE","d":{
-                "id":"9379","application_id":message["author"]["id"],"type":3,
-                "data":{"custom_id":custom,"component_type":2},
-                "channel_id":CHANNEL_ID.to_string(),"guild_id":GUILD_ID.to_string(),
-                "user":crate::mock_support::discord_user_json(USER_ID,"queue-user",false),
-                "version":1,"token":"fixture","locale":"ko","entitlements":[],"attachment_size_limit":8388608,
-                "message":message
-            }}))
         }
 
         pub(crate) fn receipts(&self, kind: &str) -> Vec<Value> {

@@ -41,6 +41,7 @@ fn loopback(value: &str, scheme: &str, allowed_path: &str) -> Result<String, &'s
 
 fn discord_proxy_origin() -> Result<Option<String>, &'static str> {
     std::env::var_os(OVERRIDE)
+        .filter(|raw| !raw.to_string_lossy().trim().is_empty())
         .map(|raw| {
             loopback(
                 raw.to_str().ok_or("invalid encoding")?,
