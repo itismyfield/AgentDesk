@@ -398,39 +398,36 @@ async fn inline_media_clear_during_headless_turn_keeps_transcript_without_resume
     let shared = &harness.shared;
     let pool = shared.pg_pool.as_ref().unwrap();
     let channel = harness.channel_id;
-    let key = adk_session::build_namespaced_session_key(
-        &shared.token_hash,
-        &harness.data.provider,
-        "AgentDesk-antigravity-media-inflight",
-    );
+    crate::services::discord::auto_restore_session_force(shared, channel, &harness.ctx).await;
+    let key = adk_session::turn_session_key(shared, channel, &harness.data.provider)
+        .await
+        .expect("named channel has a session key");
     insert_selector(&harness, &key, "discord_channel").await;
     harness.answer_placeholders_immediately();
     let listener =
         tokio::net::UnixListener::bind(harness.root.path().join("claude-stub.sock")).unwrap();
     let mut completed = harness.subscribe_completions();
-    let mut finished = async || {
+    let mut finished = async |text: &'static str| {
         loop {
             let event = completed.recv().await.unwrap();
             if event.channel_id == channel && event.queue_is_eligible() {
                 break;
             }
         }
+        super::wait_until(WAIT_CAP, || {
+            let pool = pool.clone();
+            Box::pin(async move {
+                sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM session_transcripts WHERE channel_id=$1 AND strpos(user_message,$2)>0 AND assistant_message LIKE '%ok%')")
+                    .bind(channel.get().to_string()).bind(text).fetch_one(&pool).await.unwrap()
+            })
+        }).await
     };
     let intake = harness.spawn_user_message(A_MESSAGE_ID, "inflight-9367");
     let (hold, _) = await_within(listener.accept(), WAIT_CAP).await.unwrap();
     clear_selector(&harness, &key).await;
     drop(hold);
     await_within(intake, WAIT_CAP).await.unwrap().unwrap();
-    let transcript = await_within(async {
-        finished().await;
-        super::wait_until(WAIT_CAP, || {
-            let pool = pool.clone();
-            Box::pin(async move {
-                sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM session_transcripts WHERE channel_id=$1 AND user_message LIKE '%inflight-9367%' AND assistant_message LIKE '%ok%')")
-                    .bind(channel.get().to_string()).fetch_one(&pool).await.unwrap()
-            })
-        }).await
-    }, WAIT_CAP).await;
+    let transcript = await_within(finished("inflight-9367"), WAIT_CAP).await;
     let memory = resume_launch_state_for_tests(shared, channel)
         .await
         .unwrap()
@@ -448,21 +445,23 @@ async fn inline_media_clear_during_headless_turn_keeps_transcript_without_resume
         .deliver_user_message(B_MESSAGE_ID, "next-9367")
         .await
         .unwrap();
-    await_within(async {
-        finished().await;
-        assert!(super::wait_until(WAIT_CAP, || {
-            let pool = pool.clone();
-            let key = key.clone();
-            Box::pin(async move {
-                sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM sessions WHERE session_key=$1 AND claude_session_id=$2 AND raw_provider_session_id=$2)")
-                    .bind(key).bind("48740000-0000-4000-8000-000000000002").fetch_one(&pool).await.unwrap()
-            })
-        }).await);
-    }, WAIT_CAP).await;
+    assert!(await_within(finished("next-9367"), WAIT_CAP).await);
     let inputs = harness.provider_inputs();
     assert!(
         inputs[1].contains("next-9367") && !inputs[1].contains("--conversation"),
         "{inputs:?}"
+    );
+    let stored = sqlx::query_as::<_, (Option<String>, Option<String>)>(
+        "SELECT claude_session_id, raw_provider_session_id FROM sessions WHERE session_key=$1",
+    )
+    .bind(&key)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let fresh = "48740000-0000-4000-8000-000000000002";
+    assert_eq!(
+        (stored.0.as_deref(), stored.1.as_deref()),
+        (Some(fresh), Some(fresh))
     );
     pool.close().await;
     drop(database);
