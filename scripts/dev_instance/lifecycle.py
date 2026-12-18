@@ -112,12 +112,17 @@ def cleanup_orphan(manifest, record, grace):
         raise InstanceError('recorded orphan identity is invalid')
     if _pid_alive(record['supervisor_pid']):
         raise InstanceError('a live supervisor cannot be treated as an orphan')
-    pid = record['pid']
+    terminate_owned_pid(manifest['root'], record['pid'], grace)
+
+
+def terminate_owned_pid(root, pid, grace, signals=(signal.SIGTERM, signal.SIGKILL)):
+    if type(pid) is not int or pid <= 1 or pid == os.getpid():
+        raise CleanupPending(None)
     if not _pid_alive(pid):
         return
-    if _process_root(pid) != manifest['root']:
+    if not Path(_process_root(pid)).is_relative_to(root):
         raise InstanceError('recorded PID belongs to a different instance')
-    for requested in (signal.SIGTERM, signal.SIGKILL):
+    for requested in signals:
         try:
             os.kill(pid, requested)
         except ProcessLookupError:

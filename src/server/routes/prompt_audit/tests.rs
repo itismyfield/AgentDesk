@@ -1,7 +1,7 @@
 use axum::{
     Router,
     body::{Body, to_bytes},
-    http::{Request, header},
+    http::{Request, StatusCode, header},
 };
 use serde_json::{Value, json, to_value};
 use tower::ServiceExt;
@@ -185,7 +185,7 @@ async fn prompt_audit_http_reuses_system_prompt_redaction_and_checks_binding_pg(
     let _live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    sqlx::query("INSERT INTO agents (id, name, provider, discord_channel_id) VALUES ('audit-fixture','Fixture','claude','400642'), ('canon-fixture','Canon','claude','400643')")
+    sqlx::query("INSERT INTO agents (id, name, provider, discord_channel_id) VALUES ('audit-fixture','Fixture','claude','400642'), ('canon-fixture','Canon','claude','400643'), ('agy-fixture','ACP','antigravity','400645')")
         .execute(&pool).await.unwrap();
     let mut saved = snapshot();
     let guide =
@@ -240,7 +240,28 @@ async fn prompt_audit_http_reuses_system_prompt_redaction_and_checks_binding_pg(
     config.shared_prompt = Some(canon_file.path().display().to_string());
     let router = app(pool.clone(), config.clone());
     let uri = "/api/agents/audit-fixture/prompt-audit";
+    let agy_uri = "/api/agents/agy-fixture/prompt-audit?provider=antigravity";
+    let agy = SessionPrompt {
+        provider: "antigravity".into(),
+        channel_id: "400645".into(),
+        ..snapshot()
+    };
+    provider_session_prompts::save(&pool, &agy).await.unwrap();
+    let (status, bytes) = get(&router, agy_uri, true).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_same_redaction(&bytes, &agy);
+    assert!(
+        !std::str::from_utf8(&bytes)
+            .unwrap()
+            .contains("fixture-command-value")
+    );
     for (path, authenticated, expected) in [
+        (agy_uri, false, StatusCode::UNAUTHORIZED),
+        (
+            "/api/agents/audit-fixture/prompt-audit?provider=antigravity",
+            true,
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
         (uri, false, StatusCode::UNAUTHORIZED),
         (
             "/api/agents/missing/prompt-audit",

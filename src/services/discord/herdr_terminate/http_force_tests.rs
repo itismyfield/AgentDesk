@@ -123,8 +123,21 @@ impl Node {
         state: Option<herdr::HostedState>,
         dispatch: Option<&str>,
     ) -> Self {
+        Self::bind_for(rig, state, dispatch, &ProviderKind::Claude).await
+    }
+
+    async fn bind_for(
+        rig: &herdr::P11TerminationRig,
+        state: Option<herdr::HostedState>,
+        dispatch: Option<&str>,
+        provider: &ProviderKind,
+    ) -> Self {
         let root = crate::config::runtime_root().unwrap();
-        let context = format!("runtime/binding_contexts/claude/{}.json", herdr::EXECUTION);
+        let context = format!(
+            "runtime/binding_contexts/{}/{}.json",
+            provider.as_str(),
+            herdr::EXECUTION
+        );
         let _ = std::fs::remove_file(root.join(context));
         let _ = std::fs::remove_dir_all(runtime_store::discord_pending_queue_root().unwrap());
         let db = TestPostgresDb::create().await;
@@ -133,15 +146,55 @@ impl Node {
             crate::services::discord::host_teardown_fixture_test_host::shared_on(&pool).await;
         let registry = Arc::new(HealthRegistry::new());
         Arc::get_mut(&mut shared).unwrap().health_registry = (&registry).into();
-        registry.register("claude".into(), shared.clone()).await;
+        registry
+            .register(provider.as_str().into(), shared.clone())
+            .await;
         let (key, _switches) = match state {
             Some(state) => {
+                let logical = if *provider == ProviderKind::Claude {
+                    "AgentDesk-claude-e07".to_string()
+                } else {
+                    provider.build_tmux_session_name("e07")
+                };
                 let key = format!(
-                    "claude/{}/{}:AgentDesk-claude-e07",
+                    "{}/{}/{}:{logical}",
+                    provider.as_str(),
                     shared.token_hash,
                     herdr::NODE
                 );
-                let switches = rig.bind(&pool, &shared.token_hash, &key, state).await;
+                let switches = if *provider == ProviderKind::Claude {
+                    rig.bind(&pool, &shared.token_hash, &key, state).await
+                } else {
+                    use crate::services::tui_prompt_dedupe::binding_context::{
+                        BindingContext, PreparedIncarnation,
+                    };
+                    let prepared = PreparedIncarnation::create(BindingContext {
+                        schema: 1,
+                        provider: provider.as_str().into(),
+                        created_at: chrono::Utc::now(),
+                        execution_nonce: herdr::EXECUTION.into(),
+                        tmux_session: logical,
+                        channel_id: Some(CHANNEL),
+                        owner_runtime_root:
+                            crate::services::session_host::current_tmux_owner_marker(),
+                        host: None,
+                        expected_native_session_id: None,
+                        launch_mode: "fresh".into(),
+                        provider_root: None,
+                        first_prompt_digest: None,
+                        source_policy: None,
+                        resume_start: None,
+                    })
+                    .unwrap();
+                    rig.bind_as(
+                        &pool,
+                        (&shared.token_hash, &key),
+                        state,
+                        provider.as_str(),
+                        &prepared.path,
+                    )
+                    .await
+                };
                 (key, switches)
             }
             None => {

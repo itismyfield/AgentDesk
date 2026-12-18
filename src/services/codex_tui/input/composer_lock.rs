@@ -3,7 +3,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 static CODEX_COMPOSER_MUTATION_LOCKS: LazyLock<dashmap::DashMap<String, Arc<Mutex<()>>>> =
     LazyLock::new(dashmap::DashMap::new);
 
-pub(super) fn with_composer_mutation_lock<R>(
+pub(crate) fn with_composer_mutation_lock<R>(
     session_name: &str,
     operation: impl FnOnce() -> R,
 ) -> R {
