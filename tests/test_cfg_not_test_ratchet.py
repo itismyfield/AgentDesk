@@ -35,10 +35,11 @@ class CfgNotTestRatchet(unittest.TestCase):
                      ("-c", "user.name=test", "-c", "user.email=test@example.invalid", "commit", "-qm", "base")):
             subprocess.run(["git", *args], cwd=self.root, check=True, capture_output=True, timeout=20)
 
-    def check(self, status, *args):
+    def check(self, status, *args, event="push"):
         run = subprocess.run(
             [sys.executable, CHECK, *args], cwd=self.root,
-            env={**clean_env(), "PYTHONPATH": str(ROOT / "scripts"), "TEST_LANE_BASELINE_REF": "HEAD"},
+            env={**clean_env(), "PYTHONPATH": str(ROOT / "scripts"), "TEST_LANE_BASELINE_REF": "HEAD",
+                 "GFP_EVENT_NAME": event},
             check=False, capture_output=True, text=True, timeout=20,
         )
         self.assertEqual(run.returncode, status, run.stdout + run.stderr)
@@ -108,6 +109,12 @@ fn real() {}
         self.commit()
         self.write("fn shared() {}")
         self.assertIn("stale production-only cfg baseline 1 -> 0", self.check(1))
+        self.assertIn("ratchet PASS: 0/1", self.check(0, event="pull_request"))
+        self.assertEqual(json.loads((self.root / BASELINE).read_text()), {SOURCE: 1})
+        self.write("fn shared() {}", {SOURCE: 2})
+        for mode in ((), ("--prune",)):
+            self.assertIn("baseline increased 1 -> 2", self.check(1, *mode, event="pull_request"))
+            self.assertEqual(json.loads((self.root / BASELINE).read_text()), {SOURCE: 2})
         self.write("fn shared() {}", {})
         self.assertIn("ratchet PASS: 0/0", self.check(0))
 
@@ -141,5 +148,6 @@ fn real() {}
         self.commit()
         self.write(GATE + "\n" + OTHER)
         self.assertIn("production-only cfg increased 1 -> 2", self.check(1))
+        self.assertIn("production-only cfg increased 1 -> 2", self.check(1, event="pull_request"))
         (self.root / BASELINE).write_text(f'{{"{SOURCE}": 1, "{SOURCE}": 2}}', encoding="utf-8")
         self.assertIn("duplicate path", self.check(1))
