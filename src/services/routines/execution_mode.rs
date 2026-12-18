@@ -231,11 +231,43 @@ fn checked_notice_limit(value: i32) -> Result<i32, String> {
     }
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("{0}: {1}")]
+struct DefinitionWriteError(String, #[source] sqlx::Error);
+
+#[derive(Debug, thiserror::Error)]
+#[error(transparent)]
+struct DefinitionConstraintViolation(DefinitionWriteError);
+
+fn is_definition_constraint_name(name: &str) -> bool {
+    DEFINITION_CONSTRAINTS.contains(&name)
+}
+
+fn has_definition_constraint(error: &sqlx::Error) -> bool {
+    error
+        .as_database_error()
+        .and_then(|db| db.constraint())
+        .is_some_and(is_definition_constraint_name)
+}
+
+pub(super) fn map_definition_write_error(
+    context: impl Into<String>,
+    source: sqlx::Error,
+) -> anyhow::Error {
+    let error = DefinitionWriteError(context.into(), source);
+    if has_definition_constraint(&error.1) {
+        DefinitionConstraintViolation(error).into()
+    } else {
+        error.into()
+    }
+}
+
 pub fn is_definition_constraint_violation(error: &anyhow::Error) -> bool {
-    let message = error.to_string();
-    DEFINITION_CONSTRAINTS
-        .iter()
-        .any(|name| message.contains(name))
+    error.is::<DefinitionConstraintViolation>()
+        || error
+            .chain()
+            .filter_map(|cause| cause.downcast_ref::<sqlx::Error>())
+            .any(has_definition_constraint)
 }
 
 /// Routine fields a run reads after claim; pinned so a later PATCH applies from the next claim.

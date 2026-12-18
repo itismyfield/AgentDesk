@@ -97,9 +97,6 @@
   "src/services/platform/tmux.rs": {
     "contains": 4
   },
-  "src/services/routines/execution_mode.rs": {
-    "contains": 1
-  },
   "src/services/session_host/herdr/policy/consent/settlement.rs": {
     "contains": 1
   },
