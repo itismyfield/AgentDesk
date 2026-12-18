@@ -1,3 +1,4 @@
+import { z } from "zod";
 import {
   useCallback,
   useEffect,
@@ -20,7 +21,6 @@ import {
   type OnboardingResumeState,
   type OnboardingStatusResponse,
   type ProviderStatus,
-  type ServerOnboardingDraftResponse,
 } from "../onboardingDraft";
 import { ApiRequestError, request, requestWithErrorBody } from "../../api/httpClient";
 import { BOT_PROVIDERS } from "./providerConfig";
@@ -87,6 +87,12 @@ interface UseOnboardingDraftLifecycleArgs {
   suppressNextServerDraftSyncRef: MutableRefObject<boolean>;
   tr: Tr;
 }
+
+const draftMutation = z.object({ ok: z.literal(true), available: z.boolean() });
+const draftResponse = z.object({
+  resume_state: z.enum(["none", "draft_available", "partial_apply"]).optional(),
+  draft: z.looseObject({ version: z.number().optional(), step: z.number().optional(), updated_at_ms: z.number().optional() }).nullish(),
+});
 
 export function useOnboardingDraftLifecycle({
   agents,
@@ -226,7 +232,7 @@ export function useOnboardingDraftLifecycle({
     void request("/api/onboarding/draft", {
       method: "DELETE",
       suppressErrorToast: true,
-    }).catch(() => {});
+    }, draftMutation).catch(() => {});
   }, [
     initialDraftRef,
     setAgents,
@@ -261,9 +267,9 @@ export function useOnboardingDraftLifecycle({
       try {
         const [statusData, draftData] = await Promise.all([
           requestWithErrorBody<OnboardingStatusResponse>("/api/onboarding/status", { maxRetries: 0, shareInflight: false }),
-          request<ServerOnboardingDraftResponse>("/api/onboarding/draft", {
+          request("/api/onboarding/draft", {
             maxRetries: 0, shareInflight: false, suppressErrorToast: true,
-          }).catch((error: unknown) => {
+          }, draftResponse).catch((error: unknown) => {
             if (error instanceof ApiRequestError) return null;
             throw error;
           }),
@@ -425,7 +431,7 @@ export function useOnboardingDraftLifecycle({
         method: "DELETE",
         signal: controller.signal,
         suppressErrorToast: true,
-      }).catch(() => {});
+      }, draftMutation).catch(() => {});
       return () => controller.abort();
     }
 
@@ -477,7 +483,7 @@ export function useOnboardingDraftLifecycle({
           confirm_rerun_overwrite: nextDraft.confirmRerunOverwrite,
         }),
         signal: controller.signal,
-      }).catch(() => {});
+      }, draftMutation).catch(() => {});
     }, 300);
 
     return () => {

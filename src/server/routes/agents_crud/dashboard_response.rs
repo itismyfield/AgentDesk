@@ -1,11 +1,13 @@
 use adk_runtime::services::dashboard_response::{AgentIdentityResponse, SessionOwnerResponse};
 use serde::Serialize;
 
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Serialize)]
 pub(crate) struct AgentListResponse {
     pub(super) agents: Vec<AgentListItem>,
 }
 
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Serialize)]
 pub(super) struct AgentListItem {
     pub(super) id: String,
@@ -35,31 +37,35 @@ pub(super) struct AgentListItem {
     pub(super) current_thread_channel_id: Option<String>,
 }
 
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Serialize)]
 pub(crate) struct SessionListResponse {
     pub(super) sessions: Vec<SessionListItem>,
 }
 
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Serialize)]
-pub(super) struct SessionListItem {
-    pub(super) id: i64,
-    pub(super) session_key: Option<String>,
-    pub(super) instance_id: Option<String>,
-    pub(super) agent_id: Option<String>,
-    pub(super) provider: Option<String>,
-    pub(super) status: Option<String>,
+pub(crate) struct SessionListItem {
     pub(super) active_dispatch_id: Option<String>,
-    pub(super) model: Option<String>,
-    pub(super) tokens: i64,
+    pub(super) agent_id: Option<String>,
     pub(super) cwd: Option<String>,
+    pub(super) id: i64,
+    pub(super) instance_id: Option<String>,
     pub(super) last_heartbeat: Option<String>,
+    pub(super) model: Option<String>,
     pub(super) owner: SessionOwnerResponse,
+    pub(super) provider: Option<String>,
+    pub(super) session_key: Option<String>,
+    pub(super) status: Option<String>,
+    pub(super) tokens: i64,
+    #[cfg_attr(test, ts(skip))]
     #[serde(flatten)]
     pub(super) restart: Option<SessionRestartGate>,
 }
 
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Serialize)]
-pub(super) struct SessionRestartGate {
+pub(crate) struct SessionRestartGate {
     pub(super) channel_id: Option<String>,
     pub(super) restart_gate_local_tmux: bool,
 }

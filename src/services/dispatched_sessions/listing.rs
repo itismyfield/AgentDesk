@@ -11,9 +11,8 @@ use crate::services::session_activity::SessionActivityResolver;
 use serde::Deserialize;
 
 mod dashboard_response;
-use dashboard_response::{
-    DashboardDispatchedSession, DashboardRecoveryIdentifiers, DispatchedSessionListResponse,
-};
+pub use dashboard_response::DispatchedSessionListResponse;
+use dashboard_response::{DashboardDispatchedSession, DashboardRecoveryIdentifiers};
 
 #[derive(Debug, Deserialize)]
 pub struct ListDispatchedSessionsQuery {
