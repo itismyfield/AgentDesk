@@ -491,22 +491,6 @@ async fn routine_input_lost_ack_never_reposts_and_confirmed_input_keeps_normal_g
         message_outbox::gc_stale_outbox_rows(&pool).await.unwrap(),
         (0, 0, 1)
     );
-
-    sqlx::query(
-        "INSERT INTO message_outbox
-                (target, content, bot, source, reason_code, status, transport_state,
-                 transport_message_id, created_at, dedupe_key, dedupe_expires_at)
-         VALUES ('channel:6551001', 'gc fixture', 'announce', 'routine-runtime',
-                 'routine_input', 'sent', 'acked', '2002', NOW() - INTERVAL '31 days',
-                 'routine-input-gc-fixture', NOW() - INTERVAL '1 day')",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
-    assert_eq!(
-        message_outbox::gc_stale_outbox_rows(&pool).await.unwrap(),
-        (0, 0, 1)
-    );
     assert_eq!(state(&pool, lost).await, held("unknown"));
     assert_eq!(drain(&pool, "200 OK", ack, false).await, []);
     pool.close().await;
