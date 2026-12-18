@@ -32,3 +32,15 @@ pub fn fixture(body: &str) -> (tempfile::TempDir, Arc<Source>) {
     })));
     (dir, source)
 }
+
+pub async fn prepare_socket(socket: &Path) -> Result<Prepared, String> {
+    prepare(
+        crate::services::session_host::herdr::launch_host::probe_source(socket)?,
+        1,
+    )
+    .await
+}
+
+pub fn pending_card(consent: &super::super::Consent) -> super::super::card::Card {
+    super::super::card::render(consent).unwrap()
+}
