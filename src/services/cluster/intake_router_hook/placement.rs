@@ -101,18 +101,8 @@ pub(super) async fn route_by_preference(
                 if reasons.is_empty() {
                     return true;
                 }
-                let caps = &node["capabilities"];
                 waiting_for_first_evidence |=
-                    crate::services::cluster::node_registry::registered_here(node)
-                        && reasons.iter().all(|reason| match reason.as_str() {
-                            "execution_evidence_missing" => caps
-                                .get("execution_readiness")
-                                .is_some_and(serde_json::Value::is_null),
-                            "intake_poller_stale" => caps["intake_poller"]
-                                .as_object()
-                                .is_some_and(|polls| !polls.contains_key(ctx.provider)),
-                            _ => false,
-                        });
+                    readiness::awaiting_first_evidence(node, ctx.provider, &reasons);
                 false
             });
             candidates_from_worker_nodes_json(&nodes)

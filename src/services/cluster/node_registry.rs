@@ -203,7 +203,7 @@ pub async fn bootstrap(config: &Config, pg_pool: Option<PgPool>) -> ClusterRunti
     {
         tracing::warn!("[cluster] worker node registration failed: {error}");
     }
-    super::readiness::spawn_probe(config.clone());
+    super::readiness::spawn_probe(config.clone(), pool.clone(), instance_id.clone());
     crate::services::resident_loops::spawn_resident(
         "cluster_db_probe",
         run_db_probe(
@@ -504,13 +504,6 @@ pub fn resolve_instance_id(config: &ClusterConfig) -> String {
     )
 }
 
-pub(super) fn registered_here(node: &serde_json::Value) -> bool {
-    node["status"] == "online"
-        && node["capabilities"]["running_build"]["boot_id"].as_str()
-            == Some(crate::services::process_boot::initialize().id.as_str())
-        && node["instance_id"] == resolve_self_instance_id_without_config()
-}
-
 pub async fn list_worker_nodes(
     pool: &PgPool,
     lease_ttl_secs: u64,
@@ -563,7 +556,7 @@ pub async fn list_worker_nodes(
                 .unwrap_or_else(|| serde_json::json!({}));
             let api_base_url = worker_api_base_url_from_capabilities(&capabilities);
             let session_api_routable = api_base_url.is_some();
-            let mut node = serde_json::json!({
+            serde_json::json!({
                 "instance_id": row.try_get::<String, _>("instance_id").ok(),
                 "hostname": row.try_get::<Option<String>, _>("hostname").ok().flatten(),
                 "process_id": row.try_get::<Option<i32>, _>("process_id").ok().flatten(),
@@ -589,13 +582,7 @@ pub async fn list_worker_nodes(
                 "last_heartbeat_at": row.try_get::<Option<chrono::DateTime<chrono::Utc>>, _>("last_heartbeat_at").ok().flatten(),
                 "started_at": row.try_get::<Option<chrono::DateTime<chrono::Utc>>, _>("started_at").ok().flatten(),
                 "updated_at": row.try_get::<Option<chrono::DateTime<chrono::Utc>>, _>("updated_at").ok().flatten(),
-            });
-            if registered_here(&node)
-                && let Some(capabilities) = node["capabilities"].as_object_mut()
-            {
-                super::intake_worker_capabilities::publish_intake_readiness(capabilities);
-            }
-            node
+            })
         })
         .collect())
 }
@@ -697,80 +684,52 @@ mod tests {
         (pid, started.timestamp_millis(), capabilities)
     }
 
-    #[tokio::test]
-    async fn first_worker_poll_allows_placement_before_periodic_heartbeat_pg() {
+    #[tokio::test(flavor = "current_thread")]
+    async fn first_worker_poll_publishes_readiness_for_peer_placement_pg() {
+        use crate::services::cluster::intake_worker::{TickOutcome, run_intake_worker_tick};
         use crate::services::cluster::readiness;
 
         let fixture = TestPostgresDb::create().await;
         let pool = fixture.connect_and_migrate().await;
-        let id = super::resolve_self_instance_id_without_config();
+        let worker = "boot-placement-node-b";
         let provider = "boot-placement";
         let _probe = readiness::ScopedExecutionProbe::install(&[(provider, true)]);
         let boot = super::BootRegistration::from_config(&Config::default());
-        boot.publish(&pool, &id, ClusterRole::Hub, ClusterRole::Hub)
+        boot.publish(&pool, worker, ClusterRole::Runner, ClusterRole::Runner)
             .await
             .unwrap();
-        let placement = async || {
+        let peer_reasons = async || {
             let nodes = super::list_worker_nodes(&pool, 60).await.unwrap();
-            let node = nodes.iter().find(|node| node["instance_id"] == id).unwrap();
-            readiness::evaluate_declared(node, provider, "default")
-        };
-        assert!(!placement().await.eligible);
-        let heartbeat = super::spawn_heartbeat_loop(
-            pool.clone(),
-            id.clone(),
-            boot.hostname,
-            boot.pid,
-            ClusterRole::Hub,
-            boot.labels,
-            boot.base_capabilities,
-            10,
-            30,
-            LeaderLease::new(None, false, Duration::from_secs(30)),
-        );
-        readiness::record_poller_progress(provider);
-        let result = crate::test_support::wait::poll_within(
-            async || {
-                let report = placement().await;
-                report
-                    .eligible
-                    .then_some(())
-                    .ok_or_else(|| format!("{:?}", report.reasons))
-            },
-            Duration::from_secs(3),
-            "first successful worker poll permits placement",
-        )
-        .await;
-        heartbeat.abort();
-        let peer = format!("{id}-other");
-        sqlx::query("INSERT INTO worker_nodes (instance_id, capabilities, last_heartbeat_at) SELECT $2, capabilities, last_heartbeat_at FROM worker_nodes WHERE instance_id=$1")
-            .bind(&id)
-            .bind(&peer)
-            .execute(&pool)
-            .await
-            .unwrap();
-        sqlx::query("UPDATE worker_nodes SET capabilities=jsonb_set(capabilities,'{running_build,boot_id}',to_jsonb('previous'::text)) WHERE instance_id=$1")
-            .bind(&id)
-            .execute(&pool)
-            .await
-            .unwrap();
-        let nodes = super::list_worker_nodes(&pool, 60).await.unwrap();
-        for instance in [id.as_str(), peer.as_str()] {
             let node = nodes
                 .iter()
-                .find(|node| node["instance_id"] == instance)
+                .find(|node| node["instance_id"] == worker)
                 .unwrap();
-            let report = readiness::evaluate_declared(node, provider, "default");
-            assert!(
-                report
-                    .reasons
-                    .iter()
-                    .any(|reason| reason == "intake_poller_stale")
-            );
-        }
+            readiness::evaluate(
+                node,
+                provider,
+                "default",
+                chrono::Utc::now().timestamp_millis(),
+            )
+            .reasons
+        };
+        assert_eq!(peer_reasons().await, ["intake_poller_stale"]);
+        let (_registry, shared) =
+            crate::services::discord::health::owner_runtime_for_tests::registered("claude").await;
+        let tick = run_intake_worker_tick(
+            &pool,
+            &shared,
+            worker,
+            provider,
+            "boot-placement-owner",
+            &|| false,
+            crate::krx_services_tests::intake_worker_executor_tests::PORT,
+        )
+        .await;
+        let after_first_poll = peer_reasons().await;
         pool.close().await;
         fixture.drop().await;
-        result.unwrap();
+        assert_eq!(tick.unwrap(), TickOutcome::QueueEmpty);
+        assert!(after_first_poll.is_empty(), "{after_first_poll:?}");
     }
 
     #[tokio::test]

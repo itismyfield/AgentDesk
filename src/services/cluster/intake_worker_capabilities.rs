@@ -222,24 +222,11 @@ pub fn node_awaits_gateway(node: &Value, provider: &str) -> bool {
         .unwrap_or(false)
 }
 
-pub(super) fn publish_intake_readiness(capabilities: &mut serde_json::Map<String, Value>) {
-    super::readiness::publish(capabilities);
-    let providers = active_intake_worker_providers();
-    capabilities.insert(
-        "intake_worker".to_string(),
-        json!({
-            "enabled": !providers.is_empty(),
-            "providers": providers,
-            "features": [PRESERVE_ON_CANCEL_V1, "execution_requirements_v1", super::attachment_transfer::CAPABILITY],
-        }),
-    );
-}
-
 pub fn capabilities_with_runtime_state(base: &Value) -> Value {
     let mut capabilities = base.as_object().cloned().unwrap_or_default();
     // Only the registration upsert writes this key; a copied config value must not stand in for it.
     capabilities.remove(RUNNING_BUILD_KEY);
-    publish_intake_readiness(&mut capabilities);
+    super::readiness::publish(&mut capabilities);
     let candidates = GATEWAY_CANDIDATES.read().unwrap_or_else(|e| e.into_inner());
     let token_hashes: BTreeMap<_, _> = candidates
         .iter()
@@ -249,6 +236,15 @@ pub fn capabilities_with_runtime_state(base: &Value) -> Value {
     drop(candidates);
     super::machine_resources::publish(&mut capabilities);
     super::execution_capacity::publish(&mut capabilities);
+    let providers = active_intake_worker_providers();
+    capabilities.insert(
+        "intake_worker".to_string(),
+        json!({
+            "enabled": !providers.is_empty(),
+            "providers": providers,
+            "features": [PRESERVE_ON_CANCEL_V1, "execution_requirements_v1", super::attachment_transfer::CAPABILITY],
+        }),
+    );
     let owner = ROUTING_OWNER.read().unwrap_or_else(|e| e.into_inner());
     if !owner[0].is_empty() {
         capabilities.insert(
@@ -388,6 +384,7 @@ pub async fn refresh_worker_node_runtime_capabilities(
                 || CASE WHEN worker_nodes.capabilities #>> '{running_build,boot_id}' <> $3
                     THEN jsonb_build_object(
                         'execution_readiness', worker_nodes.capabilities->'execution_readiness',
+                        'intake_poller', worker_nodes.capabilities->'intake_poller',
                         'discord_gateway_candidates', worker_nodes.capabilities->'discord_gateway_candidates'
                     )
                     ELSE '{}'::jsonb END,

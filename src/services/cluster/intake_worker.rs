@@ -331,7 +331,13 @@ pub async fn run_intake_worker_tick<S: IntakeHost>(
         crate::logging::intake_stage::Span::since(message, "worker_claim", claim_started)
             .finish("claimed");
     }
-    super::readiness::record_poller_progress(provider);
+    if super::readiness::record_poller_progress(provider)
+        && let Err(error) =
+            super::node_registry::refresh_worker_node_runtime_capabilities(pool, target_instance_id)
+                .await
+    {
+        tracing::warn!("[intake_worker] first poll readiness publish failed: {error}");
+    }
     let Some(row) = claimed else {
         return Ok(TickOutcome::QueueEmpty);
     };

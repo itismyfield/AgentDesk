@@ -180,9 +180,22 @@ async fn ready_writer_keeps_first_input_until_worker_placement_ready_pg() {
                     effects.fetch_add(1, Ordering::SeqCst);
                     Ok(crate::services::cluster::intake_turn::IntakeExecution::Executed)
                 });
-                let event = gateway_message(f);
+                let url = "https://boot-placement.invalid/first-input.txt";
+                crate::services::discord::router::message_handler::TEST_DOWNLOADS
+                    .with(|served| served.borrow_mut().insert(url.into(), b"first".to_vec()));
+                let mut event = gateway_message(f);
+                if let serenity::FullEvent::Message { new_message } = &mut event {
+                    new_message.attachments.push(
+                        serde_json::from_value(serde_json::json!({
+                            "id": "940632600000061", "filename": "first-input.txt",
+                            "size": 5, "url": url, "proxy_url": url
+                        }))
+                        .unwrap(),
+                    );
+                }
                 deliver_gateway(f, &event).await;
                 assert_one_custody(f);
+                assert_eq!(f.disk()[0].pending_uploads.len(), 1);
                 assert!(
                     f.gateway_posts
                         .written_texts()
