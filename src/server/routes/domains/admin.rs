@@ -76,7 +76,7 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
             )
             .route(
                 "/settings/runtime-config",
-                get(settings::get_runtime_config).put(settings::put_runtime_config),
+                get(settings::get_runtime_config).put(settings::put_runtime_config).patch(settings::patch_runtime_config),
             )
             .route(
                 "/settings/operator-connectors",
