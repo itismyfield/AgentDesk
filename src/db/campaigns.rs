@@ -264,15 +264,23 @@ pub fn validate_id(id: &str) -> Result<(), CampaignError> {
 }
 
 pub fn validate(input: &CampaignInput) -> Result<(), CampaignError> {
+    validate_with_limit(input, MAX_CAMPAIGN_NODES)
+}
+
+fn capacity_error() -> CampaignError {
+    invalid(format!(
+        "campaign exceeds {MAX_CAMPAIGN_NODES} nodes or 64000 description bytes"
+    ))
+}
+
+fn validate_with_limit(input: &CampaignInput, limit: usize) -> Result<(), CampaignError> {
     if input.title.trim().is_empty() || input.title.len() > 512 || input.round == 0 {
         return Err(invalid(
             "title must be 1..512 bytes and round must be positive",
         ));
     }
-    if input.nodes.len() > NODE_LIMIT || input.description.len() > 64_000 {
-        return Err(invalid(
-            "campaign exceeds 1000 nodes or 64000 description bytes",
-        ));
+    if input.nodes.len() > limit || input.description.len() > 64_000 {
+        return Err(capacity_error());
     }
     let mut ids = HashMap::new();
     for node in &input.nodes {
@@ -754,7 +762,7 @@ async fn prune_revisions(
     .rows_affected())
 }
 
-pub(crate) const NODE_LIMIT: usize = 1000;
+pub(crate) const MAX_CAMPAIGN_NODES: usize = 1000;
 pub(crate) const NODE_WARN_THRESHOLD: usize = 850;
 const NODE_REARM_THRESHOLD: usize = 750;
 
@@ -769,27 +777,6 @@ struct StoredCampaign {
 pub struct CampaignWrite {
     pub campaign: Campaign,
     pub warn_node_limit: bool,
-}
-
-impl StoredCampaign {
-    fn prepare(campaign: Campaign, previous: Option<DateTime<Utc>>) -> (Self, bool) {
-        let count = campaign.nodes.len();
-        let warn = count >= NODE_WARN_THRESHOLD && previous.is_none();
-        let node_limit_warned_at = if warn {
-            Some(campaign.updated_at)
-        } else if count < NODE_REARM_THRESHOLD {
-            None
-        } else {
-            previous
-        };
-        (
-            Self {
-                campaign,
-                node_limit_warned_at,
-            },
-            warn,
-        )
-    }
 }
 
 async fn load_locked(
@@ -897,7 +884,6 @@ pub async fn replace_with_warning(
     input: CampaignInput,
     targets: &deploy_checks::Targets,
 ) -> Result<CampaignWrite, CampaignError> {
-    validate(&input)?;
     if expected_revision < 1 || expected_revision == i64::MAX {
         return Err(invalid(
             "expected_revision must be a positive incrementable integer",
@@ -911,12 +897,25 @@ pub async fn replace_with_warning(
     if previous.revision != expected_revision {
         return Err(CampaignError::Conflict);
     }
+    let active =
+        previous.status == CampaignStatus::Active && input.status == CampaignStatus::Active;
+    let allowance = if active { previous.nodes.len() } else { 0 };
+    validate_with_limit(&input, MAX_CAMPAIGN_NODES + allowance)?;
     validate_transitions(&input, Some(&previous))?;
     let plan = deploy_checks::plan(&input, Some(&previous), targets, Utc::now())?;
-    let campaign = checkpoint_with_deploy_plan(id.to_owned(), input, Some(&previous), plan);
+    let mut campaign = checkpoint_with_deploy_plan(id.to_owned(), input, Some(&previous), plan);
+    let pruned = if active {
+        campaign.prune_land_nodes(campaign.updated_at)
+    } else {
+        Vec::new()
+    };
+    if campaign.nodes.len() > MAX_CAMPAIGN_NODES {
+        return Err(capacity_error());
+    }
     let (stored, warn_node_limit) = StoredCampaign::prepare(campaign, node_limit_warned_at);
-    store_revision(&mut tx, expected_revision, &stored).await?;
-    tx.commit().await?;
+    stored
+        .commit_with_pruned(tx, expected_revision, pruned)
+        .await?;
     Ok(CampaignWrite {
         campaign: stored.campaign,
         warn_node_limit,
@@ -981,6 +980,7 @@ pub mod deploy_checks;
 mod digest;
 pub use digest::list_digest;
 pub mod issue_sync;
+pub mod land_prune;
 pub mod priority;
 pub mod stale;
 
