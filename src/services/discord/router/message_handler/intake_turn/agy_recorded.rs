@@ -1236,15 +1236,13 @@ async fn unsettled_input(
 
 #[tokio::test(flavor = "current_thread")]
 async fn unsettled_stage_two_headless_returns_conflict_without_discord_requeue() {
-    use crate::services::discord::{mailbox_snapshot, routine_presentation::RoutinePresentation};
+    use crate::services::discord::mailbox_snapshot;
     let _root = crate::config::TestRuntimeRootGuard::new();
     let channel = ChannelId::new(9474201);
     let message = MessageId::new(9474202);
     let (shared, mut state, cancel) = unsettled_input(channel, message, None).await;
     state.input_origin_ids = vec!["routine-origin".into()];
     state.silent_turn = true;
-    state.routine_presentation =
-        RoutinePresentation::at_start(&ProviderKind::Antigravity, Some("routine"), true);
     let actor = shared.clone();
     let result = Start::headless(move |entry| async move {
         entry
