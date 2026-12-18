@@ -399,6 +399,53 @@ class InstanceDownTests(unittest.TestCase):
         self.assertEqual(self.down()[0],0)
         self.assertFalse(self.root.exists())
 
+    def test_down_reclaims_crashed_keeper_with_live_resources_and_sockets(self):
+        process, parent = self._fixture_keeper(r'''
+import os, socket, sys, uuid
+from pathlib import Path
+from scripts.dev_instance import keeper, resources
+from scripts.dev_instance.manifest import read_json
+SERVE = ("import os,socket,sys,time\n"
+         "s=socket.socket(socket.AF_UNIX);s.bind(sys.argv[1])\n"
+         "[os.link(sys.argv[1],alias) for alias in sys.argv[3:]]\n"
+         "os.chmod(sys.argv[1],int(sys.argv[2],8));s.listen(8);time.sleep(60)\n")
+class Owner(resources.ResourceOwner):
+    def start(self):
+        self._startup, self._started = self.deadline, True
+        pg, hosts = self.manifest['postgres'], self.manifest['hosts']
+        name = '.s.PGSQL.' + str(pg['port'])
+        herdr = Path(hosts['herdr']['socket'])
+        for kind, cwd, path, mode, aliases in (
+                ('postgres', Path(pg['data_dir']), Path(pg['socket_dir'])/name, '777', [self.root/name]),
+                ('tmux', self.root, Path(hosts['tmux']['socket']), '750', []),
+                ('herdr', herdr.parent, herdr, '755', [])):
+            child = self._spawn(kind, [sys.executable, '-c', SERVE, os.path.relpath(path, cwd), mode,
+                                       *map(str, aliases)], cwd=str(cwd))
+            for each in (path, *aliases):
+                self._listener(each, child)
+        return self
+resources.ResourceOwner = Owner
+with socket.socket(fileno=int(sys.argv[1])) as lifeline:
+    root = Path(sys.argv[2])
+    keeper.serve(lifeline, read_json(root/'manifest.json'), read_json(Path(sys.argv[3])), str(uuid.uuid4()))
+''')
+        ready = keeper.receive(parent)
+        self.assertEqual(ready['state'], 'RUNNING', ready)
+        pids = [child['pid'] for child in ready['resources']]
+        self.assertEqual(len(pids), 3, ready)
+        def reap():
+            for pid in pids:
+                with contextlib.suppress(ProcessLookupError): os.kill(pid, 9)
+        self.addCleanup(reap)
+        process.kill()
+        process.wait(timeout=5)
+        code, result = self.down()
+        self.assertEqual((code, result['status']), (0, 'REMOVED'), result)
+        for pid in pids:
+            with self.assertRaises(ProcessLookupError): os.kill(pid, 0)
+        self.assertFalse(self.root.exists())
+        self.assertFalse((self.root.parent / keeper.MARKER_NAME).exists())
+
     def test_stale_full_owner_is_removed_only_after_all_pids_and_lease_are_gone(self):
         import uuid
         dead = subprocess.Popen([sys.executable,'-c','pass'])
