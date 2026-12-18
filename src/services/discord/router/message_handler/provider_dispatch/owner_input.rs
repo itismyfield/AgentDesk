@@ -1073,7 +1073,7 @@ async fn start_granted_front(shared: Shared, channel: ChannelId, front: Front) -
         settled,
         origin,
         late: LateRead {
-            own_turn: !direct,
+            own_turn: !channel_input(origin, kept.as_ref()),
             ..LateRead::default()
         },
         recovery,
