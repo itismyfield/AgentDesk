@@ -392,7 +392,7 @@ mod forum {
             .execute(&self.pool)
             .await
             .unwrap();
-            worker::sweep(&self.pool, &self.registry, &self.shared)
+            worker::sweep(&self.pool, &*self.registry, &self.shared)
                 .await
                 .unwrap();
         }
@@ -425,7 +425,7 @@ mod forum {
             .unwrap();
             let mut sent = Vec::new();
             for (id, body) in rows {
-                sent.push(followup::send(&self.registry, &self.pool, id, &body).await);
+                sent.push(followup::send(&*self.registry, &self.pool, id, &body).await);
                 sqlx::query("UPDATE message_outbox SET status = 'sent' WHERE id = $1")
                     .bind(id)
                     .execute(&self.pool)
