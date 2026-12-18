@@ -331,20 +331,11 @@ class FastCheckCiWiringTests(unittest.TestCase):
 
     def test_fake_discord_runs_on_docs_only_pr_with_standalone_build(self) -> None:
         jobs = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
-        build_steps = jobs["pr_fake_build"]["steps"]
-
-        def outcome(non_lib: str) -> tuple[bool, bool, bool]:
-            context = {"github.event.pull_request.draft": False, "cancelled()": False,
-                       "needs.changes.result": "success", "needs.test_non_lib.result": non_lib}
-            built = eval_step_if(jobs["pr_fake_build"]["if"], context)
-            stopped = built and eval_step_if(build_steps[0]["if"], context)
-            standalone = built and not stopped and all(eval_step_if(step.get("if"), context) for step in build_steps[1:])
-            context["needs.pr_fake_build.result"] = "failure" if stopped else "success" if built else "skipped"
-            return standalone, stopped, eval_step_if(jobs["pr_fake_e2e"]["if"], context)
-
-        self.assertEqual(outcome("skipped"), (True, False, True))
-        self.assertEqual(outcome("success"), (False, False, True))
-        self.assertEqual(outcome("failure"), (False, True, False))
+        context = {"github.event.pull_request.draft": False, "needs.changes.outputs.rust_tests": "false"}
+        self.assertEqual(jobs["pr_fake_build"]["needs"], "changes")
+        self.assertIn("pr_fake_build", jobs["pr_fake_e2e"]["needs"])
+        self.assertTrue(eval_step_if(jobs["pr_fake_build"]["if"], context))
+        self.assertTrue(eval_step_if(jobs["pr_fake_e2e"]["if"], context))
 
     def test_pr_nextest_plan_upload_does_not_recompress_archive(self) -> None:
         steps = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["rust_build"]["steps"]

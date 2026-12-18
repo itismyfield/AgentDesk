@@ -127,29 +127,23 @@ module PrNextestWiring
   end
 
   def self.fake_uploads(action)
-    binaries = {"name" => "Upload fake E2E binaries", "uses" => action, "with" => {
-      "name" => "fake-e2e-bin", "path" => "${{ runner.temp }}/fake-e2e-bin",
-      "if-no-files-found" => "error", "retention-days" => 1, "compression-level" => 0, "overwrite" => true}}
     {
-      "test_non_lib" => [binaries.merge("continue-on-error" => true)],
-      "pr_fake_build" => [{"name" => binaries["name"], "if" => "needs.test_non_lib.result == 'skipped'", **binaries.except("name")}],
+      "pr_fake_build" => [{"name" => "Upload fake E2E binaries", "uses" => action, "with" => {
+        "name" => "fake-e2e-bin", "path" => "${{ runner.temp }}/fake-e2e-bin",
+        "if-no-files-found" => "error", "retention-days" => 1, "compression-level" => 0, "overwrite" => true}}],
       "pr_fake_e2e" => [{"name" => "Upload fake E2E evidence", "if" => "failure() || cancelled()", "uses" => action,
         "with" => {"name" => "fake-e2e-evidence-${{ github.run_attempt }}", "path" => "${{ runner.temp }}/fake-e2e-evidence",
           "if-no-files-found" => "error", "retention-days" => 7}}],
     }
   end
 
-  def self.with_fake_e2e(job, action, jobs, errors)
+  def self.check_fake_e2e(jobs, errors)
     {
-      "pr_fake_build" => "1ad0e6549956f7998e1f0fb5fab2da835204fefc54f6b743c65c2ce3e3e10b15",
-      "pr_fake_e2e" => "f36f8409c9d3604ffc0333673dbbf22cf0ee508f5973a1a2b3ace9e150b94096",
+      "pr_fake_build" => "815aa47b49956bc439618c43e338624a82c5cff5631d0b08883a319b081b3307",
+      "pr_fake_e2e" => "0af049876d920e0e4dc8d27cea9101e5d3f4ee42212d442f84efc1066688f056",
     }.each do |id, digest|
       errors << "#{id} must retain its advisory job contract" unless jobs[id] && job_fingerprint(jobs[id]) == digest
     end
-    steps = job.fetch("steps").dup
-    build = {"name" => "Prepare fake E2E binaries", "continue-on-error" => true, "run" => "bash scripts/ci/prepare-fake-e2e.sh reuse"}
-    index = steps.index { |step| step["name"] == "sccache stats" }
-    job.merge("steps" => steps.insert(index || steps.size, build, *fake_uploads(action).fetch("test_non_lib")))
   end
 
   def self.proof_upload(upload_action)
