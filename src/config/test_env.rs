@@ -302,7 +302,13 @@ pub struct PinnedRuntimeHost {
 #[cfg(any(test, feature = "test-support"))]
 #[track_caller]
 pub fn pin_runtime_host_for_test() -> PinnedRuntimeHost {
-    let env_lock = super::test_env_lock::acquire_shared_test_env_lock();
+    pin_runtime_host_with_lock(super::test_env_lock::acquire_shared_test_env_lock())
+}
+
+#[track_caller]
+pub fn pin_runtime_host_with_lock(
+    env_lock: test_env_lock::SharedTestEnvLockGuard,
+) -> PinnedRuntimeHost {
     let mut host = PinnedRuntimeHost {
         root: tempfile::tempdir().expect("tempdir"),
         claude_home: tempfile::tempdir().expect("tempdir"),

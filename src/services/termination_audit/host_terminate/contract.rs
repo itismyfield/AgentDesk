@@ -4,7 +4,8 @@ use std::borrow::Cow;
 
 #[cfg(unix)]
 use super::herdr_terminate::{
-    HerdrCloseProof, HerdrTerminateResult, OperatorTerminateWarrant, PlacedRecoveryWarrant,
+    ExpiredBound, HerdrCloseProof, HerdrTerminateResult, OperatorTerminateWarrant,
+    PlacedRecoveryWarrant,
 };
 #[cfg(unix)]
 use crate::services::codex::herdr_turn::ChangedOptions;
@@ -23,6 +24,8 @@ pub enum CloseAuthority {
     Operator,
     #[cfg(unix)]
     Replacement(ChangedOptions),
+    #[cfg(unix)]
+    Expired(ExpiredBound),
 }
 
 #[cfg(unix)]

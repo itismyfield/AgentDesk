@@ -1,3 +1,4 @@
+import { routineDefaults } from "../../../tests/routineDefaults";
 import { describe, expect, it } from "vitest";
 import type { RoutineRecord } from "../../api";
 import type { TFunction } from "./model";
@@ -19,7 +20,7 @@ const iso = (offset: number) => new Date(NOW + offset).toISOString();
 function routine(patch: Partial<RoutineRecord> & Pick<RoutineRecord, "id">): RoutineRecord {
   return {
     agent_id: null,
-    script_ref: `${patch.id}.js`,
+    ...routineDefaults, script_ref: `${patch.id}.js`,
     name: patch.id,
     status: "enabled",
     execution_strategy: "fresh",
@@ -44,6 +45,7 @@ const lastRun = (id: string, status: string, offset: number) => ({
   action: null,
   turn_id: null,
   lease_expires_at: null,
+  retry_count: 0, next_retry_at: null, attempts: [], run_spec: null, failure_incident: null,
   result_json: null,
   error: null,
   discord_log_status: null,

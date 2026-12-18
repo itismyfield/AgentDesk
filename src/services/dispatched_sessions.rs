@@ -29,6 +29,8 @@ pub use idle_candidates::{
 mod canonical_identity;
 pub mod hosted_cleanup;
 mod listing;
+#[cfg(feature = "dashboard-ts")]
+pub use listing::DispatchedSessionListResponse;
 pub use listing::list_dispatched_sessions_pg;
 pub use listing::{ListDispatchedSessionsQuery, list_dispatched_sessions};
 mod output;
