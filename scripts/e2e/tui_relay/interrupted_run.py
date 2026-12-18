@@ -195,11 +195,9 @@ class Run:
             report["unevaluable"].append("bound_interruption_tool")
             report["verdict"] = "UNEVALUABLE"
         self.record["interrupted_tool_result"] = report
-        self.record["assertions"].append({"spec": {"interrupted_tool_result": {}}, "status": report["verdict"]})
-        if report["verdict"] == "UNEVALUABLE":
-            raise self.driver.HarnessEvidenceError(", ".join(report["unevaluable"]))
-        if report["verdict"] != "PASS":
-            raise assertions.AssertionError(", ".join(report["failures"]))
+        spec, = self.scenario["assertions"]
+        self.record["assertions"].append({"spec": spec, "status": report["verdict"]})
+        self.driver.run_assertion(spec, window=assertions.Window(self.setup_id), record=self.record)
 
     def send(self, prompt):
         self.check()

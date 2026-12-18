@@ -4964,6 +4964,14 @@ def run_assertion(
             high=int(params.get("max", 999)),
             include_our_send=bool(params.get("include_our_send", False)),
         )
+    elif spec == {"interrupted_tool_result": {}}:
+        report = (record or {}).get("interrupted_tool_result")
+        if not report:
+            raise HarnessEvidenceError("missing interruption evidence")
+        if report["verdict"] == "UNEVALUABLE":
+            raise HarnessEvidenceError(", ".join(report.get("unevaluable") or [report.get("stage", "missing interruption evidence")]))
+        if report["verdict"] != "PASS":
+            raise assertions.AssertionError(", ".join(report["failures"]))
     elif "deliver_result" in spec:
         params = spec["deliver_result"]
         rows = (record or {}).get("deliver_results")
