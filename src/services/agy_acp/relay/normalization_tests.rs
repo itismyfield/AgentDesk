@@ -6,6 +6,17 @@ use super::{Action, Direction, Header, Prefix, Record, Relay};
 use crate::services::agy_acp::{rpc, wire};
 use crate::services::tui_o::writer::agy_delivery::hash;
 
+pub(super) static READ_BYTES: std::sync::Mutex<std::collections::BTreeMap<Uuid, u64>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+impl Drop for super::journal::Scan {
+    fn drop(&mut self) {
+        if let Some(bytes) = READ_BYTES.lock().unwrap().get_mut(&self.0.log_id) {
+            *bytes += self.0.end;
+        }
+    }
+}
+
 struct Recording {
     relay: Relay,
     epoch: u64,
@@ -259,6 +270,11 @@ fn recorded_approval_replays_only_the_exact_written_prompt() {
             .unwrap()
             .is_none()
     );
+    let files = [
+        log.relay.dir.join(super::journal::LOG),
+        log.relay.dir.join("durable-end"),
+    ];
+    let pending_bytes = files.each_ref().map(|path| std::fs::read(path).unwrap());
     log.relay
         .state
         .0
@@ -281,6 +297,37 @@ fn recorded_approval_replays_only_the_exact_written_prompt() {
         restored.terminal,
         Some((_, RecordedTerminal::Stop(StopReason::EndTurn)))
     ));
+    let refresh = |previous| {
+        super::output::PromptReader::read(previous, &log.relay.dir, &header, key, false).unwrap()
+    };
+    let reader = refresh(None);
+    let completed_bytes = files.each_ref().map(|path| std::fs::read(path).unwrap());
+    {
+        use std::io::Write;
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&files[0])
+            .unwrap()
+            .write_all(&[0; 4])
+            .unwrap();
+    }
+    let reader = refresh(Some(reader));
+    assert_eq!(reader.prompt().unwrap().output.body, "answer");
+    for (path, bytes) in files.iter().zip(&pending_bytes) {
+        std::fs::write(path, bytes).unwrap();
+    }
+    let reader = refresh(Some(reader));
+    assert!(reader.prompt().is_none());
+    for (path, bytes) in files.iter().zip(&completed_bytes) {
+        std::fs::write(path, bytes).unwrap();
+    }
+    let reader = refresh(Some(reader));
+    assert_eq!(reader.prompt().unwrap().output.body, "answer");
+    let rotated = log.relay.dir.join("rotated");
+    std::fs::copy(&files[0], &rotated).unwrap();
+    std::fs::rename(&rotated, &files[0]).unwrap();
+    let reader = refresh(Some(reader));
+    assert_eq!(reader.prompt().unwrap().output.body, "answer");
     let foreign = TurnKey {
         nonce: Uuid::new_v4(),
         ..key
@@ -290,6 +337,15 @@ fn recorded_approval_replays_only_the_exact_written_prompt() {
             .unwrap()
             .is_none()
     );
+    std::fs::copy(&files[0], &rotated).unwrap();
+    let mut damaged = completed_bytes[0].clone();
+    *damaged.last_mut().unwrap() ^= 1;
+    std::fs::write(&rotated, damaged).unwrap();
+    std::fs::rename(rotated, &files[0]).unwrap();
+    assert!(matches!(
+        super::output::PromptReader::read(Some(reader), &log.relay.dir, &header, key, false),
+        Err(error) if error.kind() == std::io::ErrorKind::InvalidData
+    ));
 }
 
 #[test]

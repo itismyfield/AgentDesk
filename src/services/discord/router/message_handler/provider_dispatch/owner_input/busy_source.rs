@@ -57,44 +57,68 @@ pub(super) fn bound_codex_herdr(
     Some((binding.output_path, Some(native)))
 }
 
+pub(super) enum ClaudeSource {
+    Unknown,
+    Idle,
+    Busy(PathBuf, Option<String>),
+}
+
+pub(super) fn claude(dir: Option<&str>, id: Option<&str>, session: &str) -> ClaudeSource {
+    let followup = super::super::super::tui_followup::claude_followup_transcript;
+    let path = followup(dir, id, Some(session));
+    let observe = crate::services::tui_turn_state::observe_claude_jsonl_turn_state;
+    match path {
+        Some(path) if observe(&path).is_busy() => ClaudeSource::Busy(path, None),
+        _ => match crate::services::claude_tui::readiness::running_turn(session) {
+            Some((path, native)) => ClaudeSource::Busy(path, Some(native)),
+            None if path.is_some() => ClaudeSource::Idle,
+            None => ClaudeSource::Unknown,
+        },
+    }
+}
+
+fn followup_native(target: &NativeTarget, path: &std::path::Path) -> Option<String> {
+    let binding =
+        crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(&target.tmux);
+    let native = match binding {
+        Some(binding)
+            if binding.runtime_kind == RuntimeHandoffKind::ClaudeTui
+                && std::path::Path::new(binding.output_path.trim()) == path =>
+        {
+            binding.session_id?
+        }
+        _ => {
+            let native = target.session_id.as_deref()?;
+            let cwd = crate::services::tmux_diagnostics::tmux_session_pane_cwd(&target.tmux)?;
+            let exact = crate::services::claude_tui::transcript_tail::claude_transcript_path(
+                std::path::Path::new(&cwd),
+                native,
+                None,
+            )
+            .ok()?;
+            if exact.as_path() != path {
+                return None;
+            }
+            native.to_owned()
+        }
+    };
+    Some(native)
+}
+
 pub(super) fn legacy(
     provider: &ProviderKind,
     target: &NativeTarget,
 ) -> Option<(String, Option<String>)> {
-    let followup = super::super::super::tui_followup::claude_followup_transcript;
     match provider {
         ProviderKind::Claude => {
-            let path = followup(
+            let ClaudeSource::Busy(path, native) = claude(
                 target.dir.as_deref(),
                 target.session_id.as_deref(),
-                Some(&target.tmux),
-            )?;
-            let binding =
-                crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(&target.tmux);
-            let native = match binding {
-                Some(binding)
-                    if binding.runtime_kind == RuntimeHandoffKind::ClaudeTui
-                        && std::path::Path::new(binding.output_path.trim()) == path.as_path() =>
-                {
-                    binding.session_id?
-                }
-                _ => {
-                    let native = target.session_id.as_deref()?;
-                    let cwd =
-                        crate::services::tmux_diagnostics::tmux_session_pane_cwd(&target.tmux)?;
-                    let exact =
-                        crate::services::claude_tui::transcript_tail::claude_transcript_path(
-                            std::path::Path::new(&cwd),
-                            native,
-                            None,
-                        )
-                        .ok()?;
-                    if exact != path {
-                        return None;
-                    }
-                    native.to_owned()
-                }
+                &target.tmux,
+            ) else {
+                return None;
             };
+            let native = native.or_else(|| followup_native(target, &path))?;
             Some((path.to_str()?.to_owned(), Some(native)))
         }
         ProviderKind::Codex => super::super::super::tui_followup::codex_native_source(
@@ -109,7 +133,6 @@ pub(super) struct Join {
     pub(super) session: String,
     pub(super) host: TurnHost,
     pub(super) live: Option<(String, Option<String>)>,
-    pub(super) row: Option<InflightTurnState>,
     pub(super) transition: tokio::sync::OwnedMutexGuard<()>,
 }
 
@@ -139,33 +162,11 @@ pub(super) async fn joinable(
         Some(&key),
     )
     .await;
-    let row = crate::services::discord::inflight::load_inflight_state_read_only_result(
-        provider,
-        channel.get(),
-    )
-    .ok()?;
-    if row.as_ref().is_some_and(|row| {
-        row.session_key.as_deref() != Some(key.as_str())
-            || row.tmux_session_name.as_deref() != Some(session.as_str())
-    }) {
-        return None;
-    }
     let live = match (&host, legacy) {
-        (TurnHost::Tmux, Some(target))
-            if target.tmux == session && native_read(provider, target) == Screen::ActiveTurn =>
-        {
+        (TurnHost::Tmux, Some(target)) if target.tmux == session => {
             Some(self::legacy(provider, target)?)
         }
-        (TurnHost::Herdr(_), None) if *provider == ProviderKind::Claude => {
-            let observed =
-                claude_handoff::observe_busy(channel.get(), &session, &host, &shared.token_hash);
-            if observed.state() != crate::services::claude_tui::host_input::busy::BusyState::Busy
-                || observed.transcript().is_none()
-            {
-                return None;
-            }
-            None
-        }
+        (TurnHost::Herdr(_), None) if *provider == ProviderKind::Claude => None,
         (TurnHost::Herdr(_), None) if *provider == ProviderKind::Codex => {
             bound_codex_herdr(provider, &host, &session).map(Some)?
         }
@@ -175,7 +176,6 @@ pub(super) async fn joinable(
         session,
         host,
         live,
-        row,
         transition,
     }))
 }
