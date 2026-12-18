@@ -50,7 +50,8 @@ impl<I: HostIo> Hosted<'_, I> {
                         break;
                     }
                 };
-            let Some((cause, ready)) = self.run(store, u32::from(retried), absent).await else {
+            let run = self.run(store, u32::from(retried), absent);
+            let Some((cause, ready)) = Box::pin(run).await else {
                 break;
             };
             let alarm = &cause.alarm;
