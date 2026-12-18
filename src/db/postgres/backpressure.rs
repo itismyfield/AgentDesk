@@ -1,6 +1,8 @@
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use sqlx::PgPool;
+
+pub(super) static FOREGROUND_RESERVE: AtomicU32 = AtomicU32::new(0);
 
 #[derive(Clone, Copy, Debug)]
 pub struct PressureSnapshot {
@@ -26,7 +28,7 @@ impl PressureSnapshot {
 
 pub fn pressure_snapshot(pool: &PgPool) -> PressureSnapshot {
     PressureSnapshot {
-        effective_reserve: super::FOREGROUND_RESERVE.load(Ordering::Acquire),
+        effective_reserve: FOREGROUND_RESERVE.load(Ordering::Acquire),
         pool_size: pool.size(),
         pool_idle: pool.num_idle() as u32,
         pool_max: pool.options().get_max_connections(),
