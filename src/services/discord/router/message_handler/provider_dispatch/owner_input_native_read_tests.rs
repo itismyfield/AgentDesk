@@ -277,19 +277,21 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
         use super::super::super::{
             RootRecoveryDriveEvent, claimed_root_recovery_launch, install_root_recovery_drive_probe,
         };
-        let (orphan, _session) = super::super::super::start_wait::tests::Orphan::install_bound(
-            &rig.shared,
-            rig.channel,
-            host,
-        )
-        .await;
+        use super::super::super::start_wait::tests::Orphan;
+        let (orphan, _session) = Orphan::install_bound(&rig.shared, rig.channel, host).await;
         let original = rig
             .mailbox
             .v2_request(|slot| slot.as_ref().unwrap().front().ok_or("missing front".into()))
             .await
             .unwrap();
-        let held = &rig.shared.turn_finalizer.native_boot_held;
-        assert!(held.lock().unwrap().insert(id));
+        let row = inflight::inflight_state_path(
+            &discord::runtime_store::discord_inflight_root().unwrap(),
+            &ProviderKind::Claude,
+            id,
+        );
+        fs::create_dir_all(&row).unwrap();
+        assert!(Orphan::restore_boot(&rig.shared).await.is_some());
+        fs::remove_dir(row).unwrap();
         let (_probe, launches) = install_root_recovery_drive_probe(rig.channel, true);
         let successor = if case == Read::CancelledBootFront {
             use discord::queue_io::input_owner::{ingress::Intake, routine, start};
@@ -363,7 +365,7 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
             }
         }
         orphan.exit_provider();
-        assert!(held.lock().unwrap().remove(&id));
+        assert!(Orphan::restore_boot(&rig.shared).await.is_none());
         assert!(native_prepare::boot_ready(&rig.shared, rig.channel).await);
         let transcript = rig.transcript.clone();
         let prompt = expected.1.text.clone();
