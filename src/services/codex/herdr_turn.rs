@@ -580,6 +580,16 @@ pub fn logged_source_for_test(turn: &CodexHerdrTurn<'_>, nonce: &str) -> Option<
     logged_source(turn, nonce)
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub fn record_launch_for_test(
+    logical: &str,
+    nonce: &str,
+    mut options: CodexLaunchOptions,
+) -> Result<(), String> {
+    options.reasoning_effort = super::effort::resolve(options.reasoning_effort.as_deref(), None);
+    evidence::write(logical, &options, Some(nonce))
+}
+
 /// The launch-options check of a later prompt, for tests outside this module.
 #[cfg(any(test, feature = "test-support"))]
 pub fn options_kept_for_test(turn: &CodexHerdrTurn<'_>, nonce: &str) -> Result<(), String> {
