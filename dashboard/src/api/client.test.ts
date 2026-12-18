@@ -13,7 +13,7 @@ import {
   getSkillRanking,
   onApiError,
   readCachedGet,
-  request,
+  request, requestUnchecked,
 } from "./client";
 
 function mockJsonResponse(body: unknown): Response {
@@ -146,8 +146,7 @@ function indexDefinitions(checker: ts.TypeChecker, sources: ts.SourceFile[]) {
   };
 }
 
-function requestResolver(checker: ts.TypeChecker, target: ts.Symbol, sources: ts.SourceFile[]) {
-  const definitionsAt = indexDefinitions(checker, sources);
+function requestResolver(checker: ts.TypeChecker, target: ts.Symbol, definitionsAt: ReturnType<typeof indexDefinitions>) {
 
   function combine(values: RequestValue[], uncertain = false): RequestValue {
     if (values.includes("Request")) {
@@ -270,7 +269,7 @@ function hasResponseParser(checker: ts.TypeChecker, parser: ts.Expression): bool
   return hasParse(checker.getTypeAtLocation(parser));
 }
 
-function apiFiles(root: string) {
+function productionFiles(root: string) {
   return ts.sys
     .readDirectory(
       root,
@@ -281,9 +280,10 @@ function apiFiles(root: string) {
 }
 
 function compileRequestTrees(examples: string[]) {
-  const api = apiFiles(import.meta.dirname);
-  const program = ts.createProgram([...api, ...examples], {
+  const sources = productionFiles(join(import.meta.dirname, ".."));
+  const program = ts.createProgram([...sources, ...examples], {
     target: ts.ScriptTarget.ES2022,
+    jsx: ts.JsxEmit.ReactJSX,
     lib: ["lib.es2022.d.ts", "lib.dom.d.ts", "lib.dom.iterable.d.ts"],
     module: ts.ModuleKind.ESNext,
     moduleResolution: ts.ModuleResolutionKind.Bundler,
@@ -291,22 +291,25 @@ function compileRequestTrees(examples: string[]) {
     types: [],
     strictNullChecks: true,
   });
-  return { api, program, checker: program.getTypeChecker() };
+  const checker = program.getTypeChecker();
+  const definitions = indexDefinitions(checker, [...sources, ...examples].map(file => program.getSourceFile(file)!));
+  return { sources, program, checker, definitions };
 }
 
 type RequestBaseline = { files: Record<string, number>; total: number };
 
 function unparsedRequestChanges(
-  { program, checker }: ReturnType<typeof compileRequestTrees>,
+  { program, checker, definitions }: ReturnType<typeof compileRequestTrees>,
   root: string,
   files: string[],
   baseline: RequestBaseline,
+  target = "request",
 ) {
   const httpClient = program.getSourceFile(join(root, "httpClient.ts"));
   const moduleSymbol = httpClient && checker.getSymbolAtLocation(httpClient);
   const requestSymbol = moduleSymbol && checker
     .getExportsOfModule(moduleSymbol)
-    .find((symbol) => symbol.name === "request");
+    .find((symbol) => symbol.name === target);
   if (!requestSymbol) throw new Error("Missing httpClient.ts request export");
 
   const sources = files.map((file) => {
@@ -314,27 +317,26 @@ function unparsedRequestChanges(
     if (!source) throw new Error(`Cannot read API source ${file}`);
     return source;
   });
-  const requestValue = requestResolver(checker, requestSymbol, sources);
+  const requestValue = requestResolver(checker, requestSymbol, definitions);
   const calls = new Map<string, number[]>();
   let total = 0;
   for (const source of sources) {
     const file = relative(root, source.fileName).split(sep).join("/");
     const lines: number[] = [];
-    const visit = (node: ts.Node) => {
-      if (ts.isCallExpression(node)) {
-        const parser = node.arguments[2];
-        if (!parser || !hasResponseParser(checker, parser)) {
-          const { line } = source.getLineAndCharacterOfPosition(node.getStart(source));
-          const value = requestValue(node.expression);
-          if (value === "Unresolved") {
-            throw new Error(
-              `${file}:${line + 1} unresolved request: external reassignment with unknown call order`,
-            );
-          }
-          if (value === "Request") lines.push(line + 1);
-        }
-      }
+    const visit = (node: ts.Node): void => {
       ts.forEachChild(node, visit);
+      if (!ts.isCallExpression(node)) return;
+      const parser = node.arguments[2];
+      if (target === "request" && parser && hasResponseParser(checker, parser)) return;
+      const value = requestValue(node.expression);
+      if (value === "Other") return;
+      const { line } = source.getLineAndCharacterOfPosition(node.getStart(source));
+      if (value === "Unresolved") {
+        throw new Error(
+          `${file}:${line + 1} unresolved request: external reassignment with unknown call order`,
+        );
+      }
+      lines.push(line + 1);
     };
     visit(source);
     calls.set(file, lines);
@@ -477,7 +479,7 @@ describe("runtime response parsing", () => {
         const client = { bound };
         client["bound"]("/bound");
       `);
-      const examples = apiFiles(root);
+      const examples = productionFiles(root);
       const invalid = join(root, "invalidParsers.ts");
       const capture = join(root, "capture.ts");
       writeFileSync(invalid, `
@@ -555,9 +557,9 @@ describe("runtime response parsing", () => {
     expect(await getAuditLogs(3, { entityType: "task_dispatch" })).toMatchObject([preferred, owner, legacy].map(decision_trace => ({ decision_trace })));
   });
 
-  it("ratchets requests without response parsers per API file and in total", () => {
+  it("ratchets requests without response parsers per dashboard file and in total", () => {
     const changes = unparsedRequestChanges(
-      project, import.meta.dirname, project.api, unparsedRequestBaseline,
+      project, import.meta.dirname, project.sources, unparsedRequestBaseline, "requestUnchecked",
     );
     expect(changes).toEqual([]);
   });
@@ -624,7 +626,7 @@ describe("global API error reporting", () => {
     const listener = vi.fn();
     onApiError(listener);
 
-    await expect(request("/api/failing", { maxRetries: 0 })).rejects.toThrow(
+    await expect(requestUnchecked("/api/failing", { maxRetries: 0 })).rejects.toThrow(
       "boom",
     );
 

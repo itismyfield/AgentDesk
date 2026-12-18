@@ -142,7 +142,7 @@ describe("dashboard widgets under token authentication", () => {
         <HomeUsageCard
           tr={(_ko, en) => en}
           isKo={false}
-          runtimeState={{ data: { current: { dispatchRateLimitGateEnabled: true, dispatchRateLimitGateDangerPct: 90 }, defaults: {} }, failed: false, at: 1 }}
+          runtimeState={{ data: { current: { dispatchRateLimitGateEnabled: true, dispatchRateLimitGateDangerPct: 90 }, defaults: {}, explicit_keys: [], key_metadata: {} }, failed: false, at: 1 }}
         />
       </MemoryRouter>,
     );

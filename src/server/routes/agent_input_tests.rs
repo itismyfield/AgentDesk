@@ -237,6 +237,7 @@ async fn agent_crud_ignores_retired_department_writes_pg() {
         .await
         .unwrap();
     assert_eq!(status, StatusCode::CREATED);
+    let created = serde_json::json!(created);
     let created = &created["agent"];
     assert_eq!(created["name"], "New Agent");
     assert_eq!(created["name_ko"], "신규");
@@ -255,6 +256,7 @@ async fn agent_crud_ignores_retired_department_writes_pg() {
             .await
             .unwrap();
     assert_eq!(status, StatusCode::OK);
+    let updated = serde_json::json!(updated);
     assert_eq!(updated["agent"]["name"], "Updated Source");
     assert_eq!(updated["agent"]["discord_channel_id"], "101");
     assert_eq!(updated["prompt"]["changed"], true);
@@ -358,6 +360,7 @@ async fn legacy_agent_rows_support_get_update_delete_without_prompt_paths_pg() {
             .await
             .unwrap();
         assert_eq!(status, StatusCode::OK);
+        let agent = serde_json::json!(agent);
         assert_eq!(agent["agent"]["id"], id);
         assert!(agent["agent"]["prompt_path"].is_null());
         assert!(agent["agent"]["prompt_content"].is_null());
@@ -367,6 +370,7 @@ async fn legacy_agent_rows_support_get_update_delete_without_prompt_paths_pg() {
                 .await
                 .unwrap();
         assert_eq!(status, StatusCode::OK);
+        let agent = serde_json::json!(agent);
         assert_eq!(agent["agent"]["name"], "Updated");
         let (status, _) = agents_crud::delete_agent(State(state.clone()), Path(id.into()))
             .await
