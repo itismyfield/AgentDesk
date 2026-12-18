@@ -250,7 +250,7 @@ pub mod projection {
     pub struct AgyProjection(pub Arc<SharedData>);
 
     impl AgyProjection {
-        pub(crate) async fn note_released(&self, lease: TurnLease) {
+        pub async fn note_released(&self, lease: TurnLease) {
             let shared = &self.0;
             let channel = ChannelId::from(lease.key.destination);
             let id = lease.key.id.get();
