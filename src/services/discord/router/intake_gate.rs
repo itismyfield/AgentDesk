@@ -274,7 +274,8 @@ pub(in crate::services::discord) async fn handle_event(
                 announce: announce_bot_id,
                 notify: notify_resolution.user_id(),
             };
-            let is_allowed_bot_sender = bot_ids.is_known_sender(new_message.author.id.get());
+            let user_id = new_message.author.id;
+            let is_allowed_bot_sender = bot_ids.is_known_sender(user_id.get());
             if let Some(reason) = turn_message_rejection(
                 new_message,
                 Some(current_bot_id.get()),
@@ -293,16 +294,10 @@ pub(in crate::services::discord) async fn handle_event(
             policy.finish("accepted");
             intake_stage::mark(message, "intake", None);
 
-            // Ignore bot messages, unless they are allowed bot traffic or the
-            // announce bot used by agent handoffs. Some utility bot deliveries
-            // are identified by explicit author ID even when Discord does not
-            // mark the sender as `bot`, so a second text-level gate runs later
-            // once we have the full message content.
-            if bot_ids.notify == Some(new_message.author.id.get()) || (new_message.author.bot && !is_allowed_bot_sender) {
+            if !is_allowed_bot_sender && (new_message.author.bot || bot_ids.notify == Some(user_id.get())) {
                 return Ok(());
             }
 
-            let user_id = new_message.author.id;
             let user_name = &new_message.author.name;
             let channel_id = new_message.channel_id;
             let policy = Span::start(message, "policy_http");
