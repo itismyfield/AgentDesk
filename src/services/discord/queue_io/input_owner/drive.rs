@@ -113,7 +113,7 @@ struct Lane {
 
 struct Request {
     drive: Arc<Drive>,
-    wake: bool,
+    pass: Option<Pass>,
     arm: bool,
     changed: bool,
 }
@@ -149,39 +149,54 @@ pub fn running_for_test(channel: u64) -> bool {
 /// Wakes the channel's drive and restarts its recheck backoff.
 pub fn wake(drive: Arc<Drive>) {
     crate::services::tui_o::store::wake_writer(drive.channel);
-    request(drive, true);
+    request(drive, Some(Pass::Wake));
 }
 
 /// Refreshes the exact deadline, including while a handoff is pending.
 pub(crate) fn arm_deadline(drive: Arc<Drive>) {
-    request(drive, false);
+    request(drive, None);
 }
 
-fn request(drive: Arc<Drive>, wake: bool) {
+pub(super) fn enqueue_active(channel: u64, mailbox: &ChannelMailboxHandle) -> bool {
+    let lane = lane(channel);
+    let mut slot = lane.request();
+    let Some(active) = slot
+        .as_mut()
+        .filter(|r| r.drive.mailbox.same_actor(mailbox))
+    else {
+        return false;
+    };
+    active.pass = active.pass.max(Some(Pass::Enqueue));
+    active.changed = true;
+    lane.changed.notify_one();
+    drop(slot);
+    crate::services::tui_o::store::wake_writer(channel);
+    true
+}
+
+fn request(drive: Arc<Drive>, pass: Option<Pass>) {
     let lane = lane(drive.channel);
     let mut slot = lane.request();
     if drive.mailbox.is_closed() || drive.mailbox.recovery_done().is_retired() {
         return;
     }
     if let Some(active) = slot.as_mut() {
-        if !active.drive.mailbox.same_actor(&drive.mailbox) {
-            if !wake {
-                return;
-            }
-            active.drive = drive;
-            active.arm = false;
-        } else if wake && !lane.passing.load(Ordering::Relaxed) {
+        let replaced = !active.drive.mailbox.same_actor(&drive.mailbox);
+        if replaced && pass.is_none() {
+            return;
+        }
+        if replaced || (pass.is_some() && !lane.passing.load(Ordering::Relaxed)) {
             active.drive = drive;
         }
-        active.wake |= wake;
-        active.arm |= !wake;
+        active.arm = pass.is_none() || (!replaced && active.arm);
+        active.pass = active.pass.max(pass);
         active.changed = true;
         lane.changed.notify_one();
     } else {
         *slot = Some(Request {
             drive,
-            wake,
-            arm: !wake,
+            pass,
+            arm: pass.is_none(),
             changed: true,
         });
         tokio::spawn(run(lane.clone()));
@@ -215,6 +230,7 @@ const WARN_AFTER: Duration = Duration::from_secs(120);
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Pass {
     Recheck,
+    Enqueue,
     Due,
     Wake,
 }
@@ -303,12 +319,12 @@ async fn run_actor(lane: &Lane, mut drive: Arc<Drive>) {
                 request.changed = false;
                 (
                     request.drive.clone(),
-                    std::mem::take(&mut request.wake),
+                    request.pass.take(),
                     std::mem::take(&mut request.arm),
                 )
             })
         };
-        let Some((latest, wake, arm)) = request else {
+        let Some((latest, requested, arm)) = request else {
             super::held_watch::discard(&drive, super::held_watch::Verdict::End);
             if let Some(work) = pass {
                 work.await;
@@ -322,10 +338,10 @@ async fn run_actor(lane: &Lane, mut drive: Arc<Drive>) {
             drive = latest;
         }
         armed_during_pass |= arm;
-        if wake {
+        if requested.is_some() {
             recheck.step = 0;
             recheck.at = None;
-            next_pass = Some(Pass::Wake);
+            next_pass = next_pass.max(requested);
         }
 
         let notices = staged(&drive) && drive.notice.is_some();
@@ -373,7 +389,12 @@ async fn run_actor(lane: &Lane, mut drive: Arc<Drive>) {
             let covered = state
                 .as_ref()
                 .is_some_and(|state| super::held_watch::covers(&drive, state.source));
-            if kind != Pass::Recheck || !(covered || custody_retry) {
+            let blocked = match kind {
+                Pass::Recheck => covered || custody_retry,
+                Pass::Enqueue => covered,
+                Pass::Due | Pass::Wake => false,
+            };
+            if !blocked {
                 lane.passing.store(true, Ordering::Relaxed);
                 pass = Some(Box::pin(run_pass(drive.clone(), kind)));
             }

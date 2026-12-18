@@ -167,6 +167,7 @@ fn replacement_after_adoption_before_claim_is_untouched() {
                     DiscordSession {
                         session_id: Some("episode-b-session".to_string()),
                         memento_context_loaded: false,
+                        selector_generation: 0,
                         memento_reflected: false,
                         current_path: Some("/episode-b/worktree".to_string()),
                         history: Vec::new(),

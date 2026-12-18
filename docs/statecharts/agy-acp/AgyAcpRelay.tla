@@ -4,6 +4,7 @@ EXTENDS Naturals
 
 CONSTANTS DiscoverFirst, KeepBeforeReceipt, RestoreSkipsKept
 
+VARIABLE recovery
 VARIABLES agentUp, endpoint, connection, row, found, journal, swept, lost, marked, runs
 
 vars == <<agentUp, endpoint, connection, row, found, journal, swept, lost, marked, runs>>
@@ -78,7 +79,7 @@ Boot ==
 
 Next == Find \/ Reap \/ Restore \/ Discover \/ Attach \/ Crash \/ Boot
 
-Spec == Init /\ [][Next]_vars
+Spec == (Init /\ recovery = 0) /\ [][Next /\ UNCHANGED recovery]_<<vars,recovery>>
 
 RelayAttachesOwnExecution == connection = "attached" => endpoint = "planned"
 NoOwnRowLost == ~lost
@@ -88,7 +89,7 @@ NoBootRerun == runs = 1
 CutoverRelayInit ==
     /\ agentUp = TRUE /\ endpoint = "planned" /\ row = "own"
     /\ connection = "attached" /\ found = "yes" /\ journal = "need"
-    /\ swept = FALSE /\ lost = FALSE /\ marked = FALSE /\ runs = 0
+    /\ swept = FALSE /\ lost = FALSE /\ marked = FALSE /\ recovery = [retry |-> 0, sealed |-> FALSE, receipts |-> 0, state |-> "old"] /\ runs = 0
 CutoverAccept ==
     /\ agentUp /\ ~lost /\ connection = "attached" /\ journal = "need"
     /\ journal' = "ackUnknown" /\ runs' = runs + 1
@@ -105,8 +106,23 @@ CutoverAttach ==
 CutoverCloseAdmission ==
     /\ ~lost /\ lost' = TRUE
     /\ UNCHANGED <<agentUp, endpoint, connection, row, found, journal, swept, marked, runs>>
+RelayMedia ==
+    /\ agentUp /\ runs = 1 /\ ~lost
+    /\ UNCHANGED <<agentUp, endpoint, connection, row, found, journal, swept, lost, marked, runs>>
+    /\ \/ /\ recovery.state \in {"old","fresh"}
+          /\ \E result \in {"budget","success","ordinary","clear","effect"} :
+               recovery' = [recovery EXCEPT !.state = result]
+       \/ /\ recovery.state = "budget" /\ recovery.retry = 0 /\ connection = "attached"
+          /\ recovery' = [recovery EXCEPT !.retry = @ + 1, !.state = "fresh"]
+       \/ /\ recovery.state \in {"success","budget","ordinary","clear","effect"}
+          /\ recovery' = [recovery EXCEPT !.sealed = TRUE, !.state = "sealed"]
+       \/ /\ recovery.state = "sealed"
+          /\ recovery' = [recovery EXCEPT !.state = "postUnknown"]
+       \/ /\ recovery.state = "postUnknown"
+          /\ recovery' = [recovery EXCEPT !.state = "confirmed", !.receipts = @ + 1]
+RelaySingleRecovery == recovery.retry <= 1 /\ recovery.receipts <= 1 /\ (recovery.receipts = 1 => recovery.sealed) /\ ((recovery.state = "confirmed") = (recovery.receipts = 1))
 CutoverRelaySpec ==
-    CutoverRelayInit /\ [][CutoverAccept \/ CutoverDisconnect \/ CutoverAttach \/ CutoverCloseAdmission]_vars
+    CutoverRelayInit /\ [][ ((CutoverAccept \/ CutoverDisconnect \/ CutoverAttach \/ CutoverCloseAdmission) /\ UNCHANGED recovery) \/ RelayMedia ]_<<vars,recovery>>
 CutoverDetachKeepsAndFences ==
     /\ row = "own" /\ endpoint = "planned" /\ ~marked
     /\ runs <= 1

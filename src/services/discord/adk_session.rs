@@ -259,6 +259,7 @@ pub async fn delete_adk_session(session_key: &str, _api_port: u16) {
 
 #[path = "adk_session_selector.rs"]
 mod selector;
+pub(super) use selector::save_headless_selector;
 pub use selector::{clear_provider_session_id, finish_provider_reset, save_provider_session_id};
 
 pub fn context_usage_percent(tokens: u64, context_window: u64) -> u64 {

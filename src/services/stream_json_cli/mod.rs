@@ -7,6 +7,7 @@ pub mod policy;
 pub mod request;
 pub mod runner;
 pub mod session;
+pub(crate) mod stream_error;
 
 use std::sync::mpsc::Sender;
 
