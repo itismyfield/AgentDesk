@@ -344,10 +344,7 @@ async fn scenario_with_lock_timeout(
         .unwrap();
     let (registry, shared) = runtime(&pool, ProviderKind::Claude, channel, "gateway").await;
     #[cfg(unix)]
-    crate::services::discord::turn_finalizer::native_prepare::fixtures::activate(
-        &shared,
-        &crate::services::discord::runtime_store::agentdesk_root().unwrap(),
-    );
+    native_boot(&shared);
     use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
     let gateway_posts = discord_mock::DiscordMockState::new();
     gateway_posts.allow_guild_channel(channel, BOOT_GATEWAY);

@@ -365,7 +365,7 @@ async fn inflight_ready(
         .raw_channel_id
         .parse()
         .map_err(|_| Response::NeedsOperator)?;
-    let state = discord::inflight::legacy_channel_state_result(&shared.provider, channel)
+    let state = discord::inflight::load_inflight_state_read_only_result(&shared.provider, channel)
         .map_err(|_| Response::Retry)?;
     let Some(state) = state else { return Ok(None) };
     let Some(native) = row.routing_cleanup.native.as_ref() else {

@@ -113,6 +113,14 @@ fn select(
         "tui_o":{"writer":{"channels":[channel]}}})).unwrap();
     cutover::test_override::force_boot(BootChannels::validate(&config).unwrap())
 }
+#[cfg(unix)]
+fn native_boot(shared: &SharedData) {
+    use crate::services::discord::turn_finalizer::native_prepare::fixtures;
+    let base = crate::services::discord::runtime_store::agentdesk_root().unwrap();
+    let owners = fixtures::owners(shared, &base)
+        .with_clear_ports(crate::services::discord::commands::control::native::clear_ports());
+    fixtures::install(shared, owners);
+}
 async fn runtime(
     pool: &sqlx::PgPool,
     provider: ProviderKind,

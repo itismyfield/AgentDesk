@@ -969,7 +969,9 @@ async fn receipt_kickoff(dir: &Path, rig: &HerdrRig, ingress: &Ingress) {
     assert!(
         own.restart
             .native_channel_owners
-            .set(ChannelOwners::new(active).unwrap())
+            .set(ChannelOwners::new(active).unwrap().with_clear_ports(
+                crate::services::discord::commands::control::native::clear_ports(),
+            ))
             .is_ok()
     );
     shared.settings.write().await.provider = ProviderKind::Claude;

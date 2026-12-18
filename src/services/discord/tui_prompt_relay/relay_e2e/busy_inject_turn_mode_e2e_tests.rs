@@ -550,7 +550,10 @@ async fn owner_busy_receipts(active: bool) {
                 .filter(|record| record.contains(text))
                 .count(),
             1,
-            "each original reaches the pane exactly once: {submitted:?}"
+            "each original reaches the pane exactly once: {submitted:?}; keys={:?}; tmux={:?}; snapshot={}",
+            busy.pane.keys(),
+            busy.pane.read("log"),
+            owner_snapshot(&rt.h.shared).await
         );
     }
     assert_eq!(

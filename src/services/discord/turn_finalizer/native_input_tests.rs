@@ -1156,7 +1156,9 @@ mod native_redesign_red {
         assert!(
             data.restart
                 .native_channel_owners
-                .set(ChannelOwners::new(root).unwrap())
+                .set(ChannelOwners::new(root).unwrap().with_clear_ports(
+                    crate::services::discord::commands::control::native::clear_ports(),
+                ))
                 .is_ok()
         );
         shared

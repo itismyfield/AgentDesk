@@ -101,10 +101,13 @@ fn case(name: &str, channel: u64, interrupted: bool, selector: Selector) {
         let pane=rig.record(hash,&key).location.unwrap().pane_id;
         assert!(writes.iter().all(|(method,actual)|method.ends_with(".close") && actual==&pane),"unexpected write: {writes:?}");
         assert_eq!(writes.len(),1);
+        assert!(!path.exists(),"retired execution must archive its completed sidecar");
+        let archives:Vec<_>=std::fs::read_dir(root.join("archive")).unwrap().map(|e|e.unwrap().path()).collect();
+        assert_eq!(archives.len(),1);assert_eq!(std::fs::read(&archives[0]).unwrap(),bytes);
         assert!(cleanup::respond(&fx.pool,&row,Response::Ended).await.unwrap());
         assert!(cleanup::advance(&fx.pool,row.id).await.unwrap());
         use crate::services::tui_o::ownership::execution::{self,SessionRef};
-        let fresh=execution::read(&fx.pool,"claude",channel,"mac-b",||Ok(false)).await.unwrap().unwrap();
+        let fresh=execution::read(&fx.pool,"claude",channel,"mac-b",||Ok(path.exists())).await.unwrap().unwrap();
         assert_eq!(fresh.session_ref,SessionRef::Fresh);
         let delivery=crate::db::intake_outbox::claim_pending_for_target_except(&fx.pool,"mac-b","claude","fresh-proof",&[]).await.unwrap().unwrap();
         assert!(crate::db::intake_outbox::mark_accepted(&fx.pool,delivery.id,"fresh-proof").await.unwrap());
