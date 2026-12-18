@@ -1226,6 +1226,14 @@ mod postgres_held_gc_tests {
             .await
             .expect("query live held row")
         );
+        for (id, delivered) in [(live_id, true), (live_id, true), (expired_id, false)] {
+            assert_eq!(
+                activate_or_confirm_staged_outbox_pg(&pool, id)
+                    .await
+                    .expect("activate or confirm staged row"),
+                delivered
+            );
+        }
     }
 
     #[tokio::test]

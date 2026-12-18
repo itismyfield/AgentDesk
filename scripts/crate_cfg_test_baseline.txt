@@ -156,7 +156,6 @@
 ["src/services/provider_auth_profile/repository.rs", "cfg-test-item", "# [ cfg ( test ) ] use crate : : services : : org_catalog : : read_auth_catalog_at as read_org_schema ;", "site", 1]
 ["src/services/provider_auth_profile/repository.rs", "cfg-test-item", "# [ cfg ( test ) ] use std : : fs ;", "site", 1]
 ["src/services/provider_teardown/test_support.rs", "cfg-test-item", "# [ cfg ( test ) ] pub ( super ) fn install_with_runtime_root ( name : & str , ) - > ( crate : : config : : TestRuntimeRootGuard , Self )", "site", 1]
-["src/services/session_backend.rs", "cfg-test-item", "# [ cfg ( test ) ] fn mark_process_session_stopped ( session_name : impl Into < String > )", "site", 1]
 ["src/services/session_forwarding.rs", "cfg-test-item", "# [ cfg ( test ) ] use cancel_lookup : : legacy_session_key_matches_channel ;", "site", 1]
 ["src/services/session_forwarding/trusted_target.rs", "cfg-test-item", "# [ cfg ( test ) ] pub ( super ) fn endpoint_for_test ( & self , relative_endpoint : & str , ) - > Result < Url , TrustedTargetError >", "site", 1]
 ["src/services/session_host/herdr/policy/apply.rs", "cfg-test-item", "# [ cfg ( test ) ] impl < F : Fn ( & Path ) - > Result < ( ) , String > > CandidateChecker for F", "site", 1]

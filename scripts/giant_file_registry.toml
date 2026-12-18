@@ -124,7 +124,6 @@ grandfathered_baseline_paths = [
   "src/services/provider.rs",
   "src/services/routines/agent_executor.rs",
   "src/services/routines/discord_log.rs",
-  "src/services/routines/migrated.rs",
   "src/services/routines/store.rs",
   "src/services/settings.rs",
   "src/services/turn_orchestrator.rs",
