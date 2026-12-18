@@ -232,8 +232,14 @@ pub(in crate::services::discord::turn_bridge) async fn persist_provider_session(
         if let (Some(pool), Some(generation)) = (&shared.pg_pool, generation) {
             if let Err(error) = Box::pin(adk_session::save_headless_selector(
                 pool,
-                shared,
-                (channel_id, generation),
+                (&shared.token_hash, channel_id),
+                async {
+                    let core = shared.core.lock().await;
+                    core.sessions.get(&channel_id).is_some_and(|session| {
+                        session.selector_generation == generation
+                            && session.session_id.as_deref() == Some(persisted_sid)
+                    })
+                },
                 provider,
                 session_key,
                 persisted_sid,

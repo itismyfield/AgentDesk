@@ -25,7 +25,7 @@ pub async fn finish_provider_reset(
         clear_provider_session_id(key, api_port).await;
         return Ok(());
     };
-    let clear = crate::db::dispatched_sessions::clear_session_id_by_key_pg;
+    let clear = crate::db::dispatched_sessions::reset_provider_session_pg;
     let affected = clear(pool, key, close_row).await?;
     if (!close_row || affected == 0)
         && let Some(legacy_key) = legacy_session_key_from_namespaced(key)
@@ -93,8 +93,8 @@ fn provider_session_body(
 
 pub(in crate::services::discord) async fn save_headless_selector(
     pool: &sqlx::PgPool,
-    shared: &super::super::SharedData,
-    (channel, generation): (serenity::ChannelId, u64),
+    (token_hash, channel): (&str, serenity::ChannelId),
+    current: impl std::future::Future<Output = bool>,
     provider: &ProviderKind,
     key: &str,
     selector: &str,
@@ -104,23 +104,13 @@ pub(in crate::services::discord) async fn save_headless_selector(
         pool,
         key,
         provider.as_str(),
-        &shared.token_hash,
+        token_hash,
         &channel.get().to_string(),
         selector,
         raw,
     )
     .await?;
-    let current = shared
-        .core
-        .lock()
-        .await
-        .sessions
-        .get(&channel)
-        .is_some_and(|session| {
-            session.selector_generation == generation
-                && session.session_id.as_deref() == Some(selector)
-        });
-    if current {
+    if current.await {
         tx.commit().await
     } else {
         tx.rollback().await

@@ -87,9 +87,10 @@ pub async fn clear_session_id_by_key(
     let pool = state
         .pg_pool_ref()
         .ok_or_else(|| db_error("postgres pool unavailable".into()))?;
-    let (tx, cleared) = crate::db::dispatched_sessions::begin_selector_clear(pool, key, false)
-        .await
-        .map_err(db_error)?;
+    let (tx, cleared) =
+        crate::db::dispatched_sessions::clear_session_id_by_key_pg(pool, key, false)
+            .await
+            .map_err(db_error)?;
     if let Some(row) = &cleared
         && row.identity_kind.as_deref() == Some(crate::db::dispatched_session_canonical_identity::SessionIdentityKind::DiscordChannel.as_str())
         && row.channel.as_deref().is_some_and(|id| !id.is_empty())
