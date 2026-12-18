@@ -20,53 +20,55 @@ mod work_dispatch {
     use crate::services::discord::turn_view_reconciler::TurnViewTarget;
     use poise::serenity_prelude::MessageId;
 
-    pub(super) fn queued_view(
-        fixture: &CompletionFixture,
-        shared: &SharedData,
-        row: &inflight::InflightTurnState,
+    pub(super) async fn queued_view(
+        shared: &Arc<SharedData>,
+        channel: u64,
+        message: u64,
+        generation: u64,
     ) -> TurnViewTarget {
-        let target = TurnViewTarget::intake_user_message(
-            ChannelId::new(row.channel_id),
-            MessageId::new(row.user_msg_id),
+        let target =
+            TurnViewTarget::intake_user_message(ChannelId::new(channel), MessageId::new(message));
+        let http = Arc::new(poise::serenity_prelude::Http::new("test-token"));
+        assert!(
+            crate::services::discord::turn_view_reconciler::note_intake_queue_marker_added(
+                shared,
+                &http,
+                target.channel_id,
+                target.message_id,
+                generation,
+                '📬',
+                "fixture",
+            )
+            .await
         );
-        let view = fixture.root.join(format!(
-            "discord_turn_view_reconciler/intake_user_message/{}-{}.json",
-            row.channel_id, row.user_msg_id
-        ));
-        crate::services::discord::runtime_store::atomic_write(
-            &view,
-            &json!({
-                "version": 2, "provider": "claude", "kind": "intake_user_message",
-                "channel_id": row.channel_id, "message_id": row.user_msg_id,
-                "owner_generation": row.born_generation, "owner_turn_id": turn(&row),
-                "applied": "queued", "identity_label": "intake", "token_hash": shared.token_hash,
-            })
-            .to_string(),
-        )
-        .unwrap();
+        assert!(
+            shared
+                .turn_view_reconciler
+                .ops()
+                .iter()
+                .any(|op| { op.target == target && op.emoji == '📬' && op.add })
+        );
         target
     }
 
     #[tokio::test]
     async fn native_classifier_cleanup_retries_after_restart_but_never_clears_a_successor() {
         let fixture = CompletionFixture::new().await;
-        assert_eq!(refusal_case(&fixture, "reboot").await, (1, 0));
-        assert_eq!(refusal_case(&fixture, "successor").await, (0, 0));
-        assert_eq!(
-            refusal_case(&fixture, "same-generation-successor").await,
-            (0, 0)
-        );
-        for case in ["replaced", "observe", "large", "original"] {
-            assert_eq!(
-                refusal_case(&fixture, case).await,
-                (1, 0),
-                "{case}: classifier refusal must retire only the waiting view"
-            );
+        for case in [
+            "reboot",
+            "successor",
+            "same-generation-successor",
+            "replaced",
+            "observe",
+            "large",
+            "original",
+        ] {
+            refusal_case(&fixture, case).await;
         }
         fixture.close().await;
     }
 
-    async fn refusal_case(fixture: &CompletionFixture, case: &str) -> (usize, usize) {
+    async fn refusal_case(fixture: &CompletionFixture, case: &str) {
         use super::super::{
             native_redesign_red::r3_boot,
             terminal::{effect_fixture, exact_member},
@@ -125,9 +127,8 @@ mod work_dispatch {
         if observe {
             f.ticket.owning_episode = None;
         }
-        let mut marker = row.clone();
-        marker.user_msg_id = f.ticket.key["identity"]["primary"].as_u64().unwrap();
-        marker.born_generation = f.ticket.key["identity"]["queued_generation"]
+        let original = f.ticket.key["identity"]["primary"].as_u64().unwrap();
+        let queued = f.ticket.key["identity"]["queued_generation"]
             .as_u64()
             .unwrap();
         let target = if reboot {
@@ -145,7 +146,7 @@ mod work_dispatch {
             );
             TurnViewTarget::intake_user_message(key.channel_id, message)
         } else {
-            queued_view(fixture, &shared, &marker)
+            queued_view(&shared, channel, original, queued).await
         };
         let member = format!(
             "{}\n",
@@ -198,7 +199,7 @@ mod work_dispatch {
                 owner::SettlementEvent::Plan {
                     attempt: waiting.clone(),
                     ticket: owner::Ticket {
-                        input: marker.user_msg_id + 1,
+                        input: original + 1,
                         generation: 1,
                     },
                     frame: owner::Frame {
@@ -311,16 +312,17 @@ mod work_dispatch {
                 attempt != &id || debt.next() != Some(owner::EffectStep::CloseRefusal)
             }));
             let ops = after.turn_view_reconciler.ops();
-            return (
-                ops.iter()
-                    .skip(before)
-                    .filter(|op| op.target == target && op.emoji == '⏳' && !op.add)
-                    .count(),
-                ops.iter()
-                    .skip(before)
-                    .filter(|op| op.target == target && op.emoji == '✅' && op.add)
-                    .count(),
+            let mut updates = ops.iter().skip(before).filter(|op| op.target == target);
+            assert!(
+                !updates.clone().any(|op| op.emoji == '✅' && op.add),
+                "{case}"
             );
+            assert_eq!(
+                updates.any(|op| op.emoji == '⏳' && !op.add),
+                case == "reboot",
+                "{case}: clear only the refused turn's hourglass"
+            );
+            return;
         }
         let port = NativeEffectPorts::new(&shared);
         for index in 0..2 {
@@ -358,8 +360,21 @@ mod work_dispatch {
                 Some("after-refusal")
             );
         }
-        let original = shared.turn_view_reconciler.ops();
-        let ops = original.iter().filter(|op| op.target == target);
+        let mut visible = std::collections::BTreeSet::new();
+        for op in shared
+            .turn_view_reconciler
+            .ops()
+            .into_iter()
+            .filter(|op| op.target == target)
+        {
+            if op.add {
+                assert_ne!(op.emoji, '✅', "{case}: refused input marked complete");
+                visible.insert(op.emoji);
+            } else {
+                visible.remove(&op.emoji);
+            }
+        }
+        assert!(visible.is_empty(), "{case}: stale reactions {visible:?}");
         assert!(matches!(
             store.settlement().attempt(&waiting).unwrap().phase,
             owner::AttemptPhase::Planned { .. }
@@ -369,10 +384,6 @@ mod work_dispatch {
             .await
             .unwrap();
         assert_eq!(posted, 0);
-        (
-            ops.clone().filter(|op| op.emoji == '⏳' && !op.add).count(),
-            ops.filter(|op| op.emoji == '✅' && op.add).count(),
-        )
     }
 
     const T2_CHANNEL: u64 = 1_430_000_000_008_691_000;
@@ -1608,7 +1619,24 @@ async fn native_completion_keeps_the_input_checkmark_across_reconciliation_pg() 
     row.runtime_kind = Some(ClaudeTui);
     inflight::save_inflight_state(&row).unwrap();
     let _owned = force_channels(&[(row.channel_id, ClaudeTui)]);
-    let target = work_dispatch::queued_view(&fixture, &shared, &row);
+    let target = work_dispatch::queued_view(
+        &shared,
+        row.channel_id,
+        row.user_msg_id,
+        row.born_generation,
+    )
+    .await;
+    let http = Arc::new(poise::serenity_prelude::Http::new("test-token"));
+    assert!(
+        crate::services::discord::turn_view_reconciler::note_intake_turn_started_current(
+            &shared,
+            &http,
+            target.channel_id,
+            target.message_id,
+            "fixture",
+        )
+        .await
+    );
     fixture
         .commit(&owner, &id, &f, &row, Some("restored answer"))
         .await;
@@ -1618,7 +1646,6 @@ async fn native_completion_keeps_the_input_checkmark_across_reconciliation_pg() 
             .unwrap()
     );
     let cleared = on_disk(row.channel_id).is_none();
-    let http = Arc::new(poise::serenity_prelude::Http::new("test-token"));
     for _ in 0..3 {
         await_within(
             sweep_orphan_tui_anchor_reactions(&shared, &ProviderKind::Claude),
@@ -1656,8 +1683,7 @@ async fn native_completion_keeps_the_input_checkmark_across_reconciliation_pg() 
         .await
     );
 
-    let mut visible = BTreeSet::from(['⏳', '📬']);
-    let mut checkmark_ops = Vec::new();
+    let mut visible = BTreeSet::new();
     for op in shared
         .turn_view_reconciler
         .ops()
@@ -1665,7 +1691,10 @@ async fn native_completion_keeps_the_input_checkmark_across_reconciliation_pg() 
         .filter(|op| op.target == target)
     {
         if op.emoji == '✅' {
-            checkmark_ops.push(op.add);
+            assert!(
+                op.add && !visible.contains(&'✅'),
+                "the completed input's checkmark changed"
+            );
         }
         if op.add {
             visible.insert(op.emoji);
@@ -1677,11 +1706,6 @@ async fn native_completion_keeps_the_input_checkmark_across_reconciliation_pg() 
     assert!(
         cleared,
         "the restored turn completed and released its inflight row"
-    );
-    assert_eq!(
-        checkmark_ops,
-        [true],
-        "the completed input's checkmark flickered"
     );
     assert_eq!(
         visible,
