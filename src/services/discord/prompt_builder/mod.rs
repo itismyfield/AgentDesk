@@ -5,6 +5,8 @@ use super::settings::{
 use super::*;
 use crate::db::prompt_manifests::{PromptContentVisibility, PromptManifest};
 use crate::domain::memory::ResolvedMemorySettings;
+use response_sanitizer::PromptSection;
+use runtime_guide::render_section;
 
 pub mod audit;
 mod channel_recent_context;
@@ -231,11 +233,15 @@ pub fn build_system_prompt_with_manifest(
         crate::services::agent_recovery::take_restore_packet(&channel_key)
     };
     let mut system_prompt_owned = String::new();
-    let (layer_name, source) = if let Some(base) = base {
+    let (layer_name, source, private_template) = if let Some(base) = base {
         system_prompt_owned = base.text;
-        ("base_discord", base.source)
+        (
+            "base_discord",
+            base.source,
+            base.visibility == PromptContentVisibility::UserDerived,
+        )
     } else {
-        ("restore_packet", "agent_recovery".to_owned())
+        ("restore_packet", "agent_recovery".to_owned(), false)
     };
     for recovery in [prefix, packet].into_iter().flatten() {
         if !system_prompt_owned.is_empty() {
@@ -244,13 +250,17 @@ pub fn build_system_prompt_with_manifest(
         system_prompt_owned.push_str(&recovery);
     }
     if !system_prompt_owned.is_empty() {
-        prompt_manifest_layers.push(prompt_manifest_layer(
+        let mut layer = prompt_manifest_layer(
             layer_name,
             &source,
             Some(format!("profile={profile_name}")),
             PromptContentVisibility::UserDerived,
             &system_prompt_owned,
-        ));
+        );
+        if private_template {
+            layer.redacted_preview = Some("[redacted]".to_owned());
+        }
+        prompt_manifest_layers.push(layer);
     }
     runtime_guide::append(
         &mut system_prompt_owned,
@@ -277,49 +287,41 @@ pub fn build_system_prompt_with_manifest(
     if let Some(binding) = role_binding {
         // ReviewLite: inject minimal review rules instead of full shared prompt.
         if profile == DispatchProfile::ReviewLite {
-            let review_rules = "\n\n[Review Rules]\n\
-                     - 한국어로 소통한다\n\
-                     - 리뷰 결과는 GitHub issue 코멘트로 남긴다";
-            system_prompt_owned.push_str(review_rules);
-            prompt_manifest_layers.push(prompt_manifest_layer(
-                "review_rules",
-                "prompt_builder.review_rules",
-                None,
-                PromptContentVisibility::AdkProvided,
-                review_rules.trim_start_matches("\n\n"),
-            ));
-
-            if let Some(guidance) = load_review_tuning_guidance_with_status() {
-                let section = format!(
-                    "[Review Tuning — 과거 리뷰 정확도 기반 가이던스]\n{}",
-                    guidance.text
-                );
-                system_prompt_owned.push_str("\n\n");
-                system_prompt_owned.push_str(&section);
-                let mut layer = prompt_manifest_layer(
-                    "review_tuning",
-                    "settings.load_review_tuning_guidance",
+            if let Some(rule) = render_section(PromptSection::ReviewRules, view_model.bindings()) {
+                rule.append_to(
+                    &mut system_prompt_owned,
+                    &mut prompt_manifest_layers,
+                    "review_rules",
                     None,
-                    PromptContentVisibility::AdkProvided,
-                    &section,
                 );
-                layer.is_truncated = guidance.truncated;
-                prompt_manifest_layers.push(layer);
             }
-        } else if profile == DispatchProfile::Lite {
-            let lite_rules = "[Lite Channel Rules]\n\
-                 - 한국어로 간결하게 소통한다\n\
-                 - 현재 요청에 필요한 범위만 확인하고 불필요한 파일 탐색을 피한다\n\
-                 - 큰 변경이나 장시간 작업이 필요하면 먼저 범위와 다음 행동을 짧게 확인한다";
-            system_prompt_owned.push_str("\n\n");
-            system_prompt_owned.push_str(lite_rules);
-            prompt_manifest_layers.push(prompt_manifest_layer(
+            if let Some(guidance) = load_review_tuning_guidance_with_status()
+                && let Some(mut rule) = render_section(
+                    PromptSection::ReviewTuning,
+                    &view_model
+                        .bindings()
+                        .clone()
+                        .value("guidance", Some(guidance.text)),
+                )
+            {
+                rule.truncated = guidance.truncated;
+                rule.append_to(
+                    &mut system_prompt_owned,
+                    &mut prompt_manifest_layers,
+                    "review_tuning",
+                    None,
+                );
+            }
+        } else if profile == DispatchProfile::Lite
+            && let Some(rule) =
+                render_section(PromptSection::LiteChannelRules, view_model.bindings())
+        {
+            rule.append_to(
+                &mut system_prompt_owned,
+                &mut prompt_manifest_layers,
                 "lite_channel_rules",
-                "prompt_builder.lite_channel_rules",
                 None,
-                PromptContentVisibility::AdkProvided,
-                lite_rules,
-            ));
+            );
         }
 
         if profile != DispatchProfile::Lite {
@@ -329,8 +331,16 @@ pub fn build_system_prompt_with_manifest(
                     view_model.render(&section)
                 })
             {
-                let shared_rules = format!("\n\n[Shared Agent Rules]\n{}", shared_prompt.text);
-                if dedupe_tracker.record("shared_agent_rules", &shared_rules) {
+                let values = view_model
+                    .bindings()
+                    .clone()
+                    .value("rules", Some(shared_prompt.text));
+                if let Some(mut rule) =
+                    runtime_guide::render_section_body(PromptSection::SharedAgentRules, &values)
+                    && dedupe_tracker.record("shared_agent_rules", &format!("\n\n{}", rule.text))
+                {
+                    let shared_rules =
+                        format!("\n\n{}", PromptSection::SharedAgentRules.frame(&rule.text));
                     tracing::info!(
                         "  [role-map] Injected {} shared agent rules ({} chars) for channel {}",
                         shared_profile,
@@ -338,15 +348,12 @@ pub fn build_system_prompt_with_manifest(
                         channel_id.get()
                     );
                     system_prompt_owned.push_str(&shared_rules);
-                    let mut layer = prompt_manifest_layer(
+                    rule.truncated = shared_prompt.truncated;
+                    prompt_manifest_layers.push(rule.manifest_layer(
                         "shared_agent_rules",
-                        "settings.load_shared_prompt_for_profile",
                         Some(format!("profile={shared_profile}")),
-                        PromptContentVisibility::AdkProvided,
                         &shared_rules,
-                    );
-                    layer.is_truncated = shared_prompt.truncated;
-                    prompt_manifest_layers.push(layer);
+                    ));
                 }
             } else if let Some(shared_rules) = shared_agent_rules_lookup(docs) {
                 shared_rules.append_to(
@@ -370,22 +377,18 @@ pub fn build_system_prompt_with_manifest(
                         role_prompt_manifest_layer(binding, true, Some(role_prompt.clone()));
                     layer.is_truncated = loaded.truncated;
                     prompt_manifest_layers.push(layer);
-                    let role_binding_contract = "[Channel Role Binding]\n\
-                         The following role definition is authoritative for this Discord channel.\n\
-                         You MUST answer as this role, stay within its scope, and follow its response contract.\n\
-                         Do NOT override it with a generic assistant persona or by inferring a different role from repository files,\n\
-                         unless the user explicitly asks you to audit or compare role definitions.";
-                    system_prompt_owned.push_str("\n\n");
-                    system_prompt_owned.push_str(role_binding_contract);
+                    if let Some(rule) =
+                        render_section(PromptSection::RoleBinding, view_model.bindings())
+                    {
+                        rule.append_to(
+                            &mut system_prompt_owned,
+                            &mut prompt_manifest_layers,
+                            "role_binding_contract",
+                            Some(format!("agent_id={}", binding.role_id)),
+                        );
+                    }
                     system_prompt_owned.push_str("\n\n");
                     system_prompt_owned.push_str(&role_prompt);
-                    prompt_manifest_layers.push(prompt_manifest_layer(
-                        "role_binding_contract",
-                        "prompt_builder.role_binding_contract",
-                        Some(format!("agent_id={}", binding.role_id)),
-                        PromptContentVisibility::AdkProvided,
-                        role_binding_contract,
-                    ));
                     tracing::info!(
                         "  [role-map] Applied role '{}' for channel {}",
                         binding.role_id,
@@ -436,19 +439,20 @@ pub fn build_system_prompt_with_manifest(
             if let Some(catalog) = longterm_catalog
                 && dedupe_tracker.record("longterm_catalog", catalog)
             {
-                let longterm_contract = "[Long-term Memory]\n\
-                     Available memory files for this agent. Use the Read tool to load full content when needed:";
-                system_prompt_owned.push_str("\n\n");
-                system_prompt_owned.push_str(longterm_contract);
-                system_prompt_owned.push('\n');
+                if let Some(rule) =
+                    render_section(PromptSection::LongtermMemory, view_model.bindings())
+                {
+                    rule.append_to(
+                        &mut system_prompt_owned,
+                        &mut prompt_manifest_layers,
+                        "longterm_memory_contract",
+                        None,
+                    );
+                    system_prompt_owned.push('\n');
+                } else {
+                    system_prompt_owned.push_str("\n\n");
+                }
                 system_prompt_owned.push_str(catalog);
-                prompt_manifest_layers.push(prompt_manifest_layer(
-                    "longterm_memory_contract",
-                    "prompt_builder.longterm_memory_contract",
-                    None,
-                    PromptContentVisibility::AdkProvided,
-                    longterm_contract,
-                ));
                 prompt_manifest_layers.push(prompt_manifest_layer(
                     "longterm_catalog",
                     "memory.longterm_catalog",
@@ -525,21 +529,15 @@ pub fn build_system_prompt_with_manifest(
             None,
         );
     }
-    if queued_turn {
-        let queued_rules = "[Queued Turn Rules]\n\
-             This user message was queued while another turn was running.\n\
-             Treat ONLY the latest queued user message in this turn as actionable.\n\
-             Do NOT repeat, combine, or continue prior queued messages unless the latest user message explicitly asks for that.\n\
-             If the latest user message asks for an exact literal output, return exactly that literal output and nothing else.";
-        system_prompt_owned.push_str("\n\n");
-        system_prompt_owned.push_str(queued_rules);
-        prompt_manifest_layers.push(prompt_manifest_layer(
+    if queued_turn
+        && let Some(rule) = render_section(PromptSection::QueuedTurnRules, view_model.bindings())
+    {
+        rule.append_to(
+            &mut system_prompt_owned,
+            &mut prompt_manifest_layers,
             "queued_turn_rules",
-            "prompt_builder.queued_turn_rules",
             None,
-            PromptContentVisibility::AdkProvided,
-            queued_rules,
-        ));
+        );
     }
     match recovery_context_manifest_layer(recovery_context) {
         Ok(layer) => prompt_manifest_layers.push(layer),

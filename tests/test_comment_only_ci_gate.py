@@ -359,6 +359,13 @@ class GateProcessTests(unittest.TestCase):
             "prompts/context-compression.md",
             "prompts/shared-agent-rules-index.md",
             "prompts/adk-api-usage.md",
+            "prompts/review-rules.md",
+            "prompts/review-tuning.md",
+            "prompts/lite-channel-rules.md",
+            "prompts/shared-agent-rules.md",
+            "prompts/channel-role-binding.md",
+            "prompts/longterm-memory.md",
+            "prompts/queued-turn-rules.md",
         ]
         self.write(tool, "Tool guidance\n")
         self.write(guide, "# Guide\n")
@@ -390,6 +397,22 @@ class GateProcessTests(unittest.TestCase):
             self.assertEqual(output, "comment_only=true\nrust_tests_skip=true\nrust_lint_skip=true\n", result.stdout)
         self.assertEqual(gate.RUNTIME_GUIDES, {guide, tool, *registered})
 
+        self.write("prompts/unregistered.md", "Unregistered template\n")
+        unregistered = self.commit("add unregistered template")
+        result, output = self.run_gate(
+            unregistered, revised, json.dumps(outputs(script_check_files=["prompts/unregistered.md"]))
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("not a runtime template only update", result.stdout)
+        self.assertEqual(output, "comment_only=false\nrust_tests_skip=false\nrust_lint_skip=false\n")
+        result, output = self.run_gate(
+            unregistered, added, json.dumps(outputs(script_check_files=[*registered, "prompts/unregistered.md"]))
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("not a runtime template only update", result.stdout)
+        self.assertEqual(output, "comment_only=false\nrust_tests_skip=false\nrust_lint_skip=false\n")
+
+        self.git("rm", "-q", "prompts/unregistered.md")
         self.write("src/lib.rs", "pub fn one() -> u32 {\n    1\n}\n")
         comments = self.commit("edit Rust comments too")
         result, output = self.run_gate(

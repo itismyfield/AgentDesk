@@ -1,5 +1,12 @@
 use std::collections::BTreeMap;
 
+use handlebars::template::{Parameter, TemplateElement};
+use handlebars::{
+    Context, Handlebars, Helper, HelperDef, Path, PathSeg, RenderContext, RenderError,
+    RenderErrorReason, ScopedJson, Template, no_escape,
+};
+use serde_json::{Map, Value};
+
 type Row = Vec<Option<String>>;
 
 #[derive(Clone)]
@@ -54,176 +61,242 @@ impl Bindings {
     }
 }
 
-#[derive(Clone, Copy)]
-struct Tag<'a> {
-    offset: usize,
-    name: &'a str,
+const MAX_BLOCK_DEPTH: usize = 32;
+const RENDER_VALUE: &str = "registered_value";
+
+type Location = (usize, usize);
+type Invalid = (Location, String);
+
+fn permitted_name(name: &str, partial: bool) -> bool {
+    !name.is_empty()
+        && name != "else"
+        && name.len() <= 64
+        && !name.starts_with('.')
+        && !name.ends_with('.')
+        && !name.contains("..")
+        && name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.') || partial && c == b'-')
 }
 
-enum Node<'a> {
-    Text(&'a str),
-    Value(Tag<'a>),
-    Include(Tag<'a>),
-    Block {
-        tag: Tag<'a>,
-        each: bool,
-        body: Vec<Node<'a>>,
-        otherwise: Vec<Node<'a>>,
-    },
+fn binding_path(prefix: &str, name: &str) -> Parameter {
+    let name = format!("{prefix}{name}");
+    let path = format!("[{name}]");
+    Parameter::Path(Path::Relative((vec![PathSeg::Named(name)], path)))
 }
 
-struct Parser<'a> {
-    source: &'a str,
-    offset: usize,
-}
+impl Bindings {
+    fn knows(&self, name: &str, row: bool) -> bool {
+        self.fields.contains_key(name)
+            || row
+                && self
+                    .sequence
+                    .as_ref()
+                    .is_some_and(|sequence| sequence.columns.contains(&name))
+    }
 
-impl<'a> Parser<'a> {
-    fn parse(
-        &mut self,
-        end: &str,
-        allow_else: bool,
-        depth: usize,
-    ) -> Result<(Vec<Node<'a>>, bool), Tag<'a>> {
-        let mut nodes = Vec::new();
-        let error = |offset| Tag {
-            offset,
-            name: "syntax",
-        };
-        if depth > 32 {
-            return Err(error(self.offset));
+    fn context<'a>(
+        &'a self,
+        row: Option<&'a [Option<String>]>,
+        literals: &mut Vec<&'a str>,
+    ) -> Map<String, Value> {
+        let columns = self
+            .sequence
+            .as_ref()
+            .filter(|_| row.is_some())
+            .into_iter()
+            .flat_map(|sequence| sequence.columns.iter());
+        let mut context = Map::new();
+        for &name in self.fields.keys().chain(columns) {
+            let value = self.lookup(name, row).flatten();
+            context.insert(format!("present:{name}"), Value::Bool(value.is_some()));
+            if let Some(value) = value {
+                context.insert(format!("value:{name}"), Value::from(literals.len()));
+                literals.push(value);
+            }
         }
-        while let Some(start) = self.source[self.offset..].find("{{") {
-            let offset = self.offset + start;
-            nodes.push(Node::Text(&self.source[self.offset..offset]));
-            let rest = &self.source[offset + 2..];
-            let (raw, _) = rest.split_once("}}").ok_or_else(|| error(offset))?;
-            self.offset = offset + raw.len() + 4;
-            let raw = raw.trim();
-            if !end.is_empty() && raw == end {
-                return Ok((nodes, false));
+        context
+    }
+
+    fn root_context<'a>(&'a self, literals: &mut Vec<&'a str>) -> Value {
+        let mut context = self.context(None, literals);
+        if let Some(sequence) = &self.sequence {
+            let rows = sequence
+                .rows
+                .iter()
+                .map(|row| Value::Object(self.context(Some(row), literals)))
+                .collect();
+            context.insert("rows".to_owned(), Value::Array(rows));
+        }
+        Value::Object(context)
+    }
+}
+
+struct LiteralValues<'a>(Vec<&'a str>);
+
+impl HelperDef for LiteralValues<'_> {
+    fn call_inner<'reg: 'rc, 'rc>(
+        &self,
+        helper: &Helper<'rc>,
+        _: &'reg Handlebars<'reg>,
+        _: &'rc Context,
+        _: &mut RenderContext<'reg, 'rc>,
+    ) -> Result<ScopedJson<'rc>, RenderError> {
+        let arg = helper
+            .param(0)
+            .ok_or(RenderErrorReason::ParamNotFoundForIndex(RENDER_VALUE, 0))?;
+        let value = arg
+            .value()
+            .as_u64()
+            .and_then(|index| usize::try_from(index).ok())
+            .and_then(|index| self.0.get(index));
+        match value {
+            Some(value) => Ok(ScopedJson::Derived(Value::String((*value).to_owned()))),
+            None => Err(RenderErrorReason::MissingVariable(arg.relative_path().cloned()).into()),
+        }
+    }
+}
+
+fn keep_line_prefix(line: &str) -> bool {
+    line.trim_start_matches([' ', '\t']).starts_with("{{")
+}
+
+fn protect_literal_text(source: &str, marker: &str) -> String {
+    let mut protected = String::with_capacity(source.len());
+    let escape = format!("\\{marker}{{{{");
+    for line in source.split_inclusive('\n') {
+        if keep_line_prefix(line) {
+            protected.push_str(marker);
+        }
+        if line.contains("\\{{") {
+            protected.push_str(&line.replace("\\{{", &escape));
+        } else {
+            protected.push_str(line);
+        }
+    }
+    protected
+}
+
+fn source_location(
+    source: &str,
+    protected: &str,
+    marker: &str,
+    (line, column): Location,
+) -> (usize, usize) {
+    let Some(index) = line.checked_sub(1) else {
+        return (0, 0);
+    };
+    let Some(preceding) = protected.lines().nth(index) else {
+        return (source.len(), column);
+    };
+    let count = column.saturating_sub(1);
+    let end = preceding
+        .char_indices()
+        .nth(count)
+        .map_or(preceding.len(), |(i, _)| i);
+    let preceding = preceding[..end].replace(marker, "");
+    let line_start: usize = source.split_inclusive('\n').take(index).map(str::len).sum();
+    (line_start + preceding.len(), preceding.chars().count() + 1)
+}
+
+fn validate(
+    template: &mut Template,
+    values: &Bindings,
+    include: &mut dyn FnMut(&str) -> Option<String>,
+    marker: &str,
+    row: bool,
+    depth: usize,
+) -> Result<(), Invalid> {
+    for (element, location) in template.elements.iter_mut().zip(&template.mapping) {
+        let invalid = |name: &str| ((location.0, location.1), name.to_owned());
+        match element {
+            TemplateElement::RawString(text) => {
+                if text.contains(marker) {
+                    *text = text.replace(marker, "");
+                }
             }
-            if allow_else && raw == "else" {
-                return Ok((nodes, true));
-            }
-            let (op, name) = if let Some(name) = raw.strip_prefix('>') {
-                (">", name.trim())
-            } else if let Some((op, name)) = raw.split_once(' ') {
-                (op, name.trim())
-            } else {
-                ("", raw)
-            };
-            if name.is_empty()
-                || name == "else"
-                || name.len() > 64
-                || !name
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'-'))
-                || name.starts_with('.')
-                || name.ends_with('.')
-                || name.contains("..")
-                || (op != ">" && name.contains('-'))
+            TemplateElement::Expression(expression)
+                if expression.params.is_empty()
+                    && expression.hash.is_empty()
+                    && expression.block_param.is_none() =>
             {
-                return Err(error(offset));
+                let name = expression
+                    .name
+                    .as_name()
+                    .filter(|name| permitted_name(name, false))
+                    .ok_or_else(|| invalid("syntax"))?;
+                if !values.knows(name, row) {
+                    return Err(invalid(name));
+                }
+                let path = binding_path("value:", name);
+                expression.name = Parameter::Name(RENDER_VALUE.to_owned());
+                expression.params.push(path);
             }
-            let tag = Tag { offset, name };
-            let node = match op {
-                "" => Node::Value(tag),
-                ">" => Node::Include(tag),
-                "#if" | "#each" => {
-                    let each = op == "#each";
-                    let close = if each { "/each" } else { "/if" };
-                    let (body, has_else) = self.parse(close, true, depth + 1)?;
-                    let otherwise = if has_else {
-                        self.parse(close, false, depth + 1)?.0
-                    } else {
-                        Vec::new()
-                    };
-                    Node::Block {
-                        tag,
-                        each,
-                        body,
-                        otherwise,
-                    }
+            TemplateElement::HelperBlock(block)
+                if block.params.len() == 1
+                    && block.hash.is_empty()
+                    && block.block_param.is_none()
+                    && !block.chain =>
+            {
+                if depth >= MAX_BLOCK_DEPTH {
+                    return Err(invalid("depth"));
                 }
-                _ => return Err(error(offset)),
-            };
-            nodes.push(node);
-        }
-        if !end.is_empty() {
-            return Err(error(self.offset));
-        }
-        nodes.push(Node::Text(&self.source[self.offset..]));
-        Ok((nodes, false))
-    }
-}
-
-struct Render<'a> {
-    values: &'a Bindings,
-    include: &'a mut dyn FnMut(&str) -> Option<String>,
-    output: String,
-}
-
-impl Render<'_> {
-    fn write<'a>(
-        &mut self,
-        nodes: &[Node<'a>],
-        row: Option<&[Option<String>]>,
-        active: bool,
-    ) -> Result<(), Tag<'a>> {
-        for node in nodes {
-            match node {
-                Node::Text(text) => {
-                    if active {
-                        self.output.push_str(text);
+                let name = block.params[0]
+                    .as_name()
+                    .filter(|name| permitted_name(name, false))
+                    .ok_or_else(|| invalid("syntax"))?;
+                let each = match block.name.as_name() {
+                    Some("if") if values.knows(name, row) => {
+                        block.params[0] = binding_path("present:", name);
+                        false
                     }
-                }
-                Node::Value(tag) => {
-                    let value = self.values.lookup(tag.name, row).ok_or(*tag)?;
-                    if active {
-                        self.output.push_str(value.ok_or(*tag)?);
+                    Some("each")
+                        if !row
+                            && values
+                                .sequence
+                                .as_ref()
+                                .is_some_and(|sequence| sequence.name == name) =>
+                    {
+                        block.params[0] = binding_path("", "rows");
+                        true
                     }
+                    Some("if" | "each") => return Err(invalid(name)),
+                    _ => return Err(invalid("syntax")),
+                };
+                if let Some(body) = &mut block.template {
+                    validate(body, values, include, marker, row || each, depth + 1)?;
                 }
-                Node::Include(tag) => {
-                    let text = (self.include)(tag.name).ok_or(*tag)?;
-                    if active {
-                        self.output.push_str(&text);
-                    }
-                }
-                Node::Block {
-                    tag,
-                    each: false,
-                    body,
-                    otherwise,
-                } => {
-                    let enabled = self.values.lookup(tag.name, row).ok_or(*tag)?.is_some();
-                    self.write(body, row, active && enabled)?;
-                    self.write(otherwise, row, active && !enabled)?;
-                }
-                Node::Block {
-                    tag,
-                    each: true,
-                    body,
-                    otherwise,
-                } => {
-                    let values = self.values;
-                    let sequence = values
-                        .sequence
-                        .as_ref()
-                        .filter(|sequence| row.is_none() && sequence.name == tag.name)
-                        .ok_or(*tag)?;
-                    if !active || sequence.rows.is_empty() {
-                        self.write(body, Some(&[]), false)?;
-                    } else {
-                        for item in &sequence.rows {
-                            self.write(body, Some(item), true)?;
-                        }
-                    }
-                    self.write(otherwise, row, active && sequence.rows.is_empty())?;
+                if let Some(otherwise) = &mut block.inverse {
+                    validate(otherwise, values, include, marker, row, depth + 1)?;
                 }
             }
+            TemplateElement::PartialExpression(partial)
+                if partial.params.is_empty() && partial.hash.is_empty() =>
+            {
+                let name = partial
+                    .name
+                    .as_name()
+                    .filter(|name| permitted_name(name, true))
+                    .ok_or_else(|| invalid("syntax"))?;
+                *element = TemplateElement::RawString(include(name).ok_or_else(|| invalid(name))?);
+            }
+            _ => return Err(invalid("syntax")),
         }
-        Ok(())
     }
+    Ok(())
+}
+
+fn protect(source: &str) -> (String, String) {
+    let mut marker = String::from("\u{e000}");
+    while source.contains(marker.as_str()) {
+        marker.push('\u{e000}');
+    }
+    let protected = protect_literal_text(source, &marker);
+    (marker, protected)
+}
+
+pub(super) fn complete_fragment(source: &str) -> bool {
+    Template::compile(&protect(source).1).is_ok()
 }
 
 pub(super) fn render(
@@ -232,22 +305,51 @@ pub(super) fn render(
     values: &Bindings,
     include: &mut dyn FnMut(&str) -> Option<String>,
 ) -> Option<String> {
-    let mut state = Render {
-        values,
-        include,
-        output: String::new(),
-    };
-    let mut parser = Parser { source, offset: 0 };
-    match parser
-        .parse("", false, 0)
-        .and_then(|(nodes, _)| state.write(&nodes, None, true))
-    {
-        Ok(()) => Some(state.output),
-        Err(tag) => {
+    let (marker, protected) = protect(source);
+    let result = if let Some(offset) = protected.find("{{{{") {
+        let preceding = &protected[..offset];
+        let line = preceding.bytes().filter(|byte| *byte == b'\n').count() + 1;
+        let column = preceding.rsplit('\n').next().unwrap_or("").chars().count() + 1;
+        Err(((line, column), "syntax".to_owned()))
+    } else {
+        Template::compile(&protected)
+            .map_err(|error| (error.pos().unwrap_or((0, 0)), "syntax".to_owned()))
+    }
+    .and_then(|mut compiled| {
+        validate(&mut compiled, values, include, &marker, false, 0)?;
+        let mut literals = Vec::new();
+        let context = values.root_context(&mut literals);
+        let mut registry = Handlebars::new();
+        registry.register_escape_fn(no_escape);
+        registry.set_strict_mode(true);
+        registry.register_helper(RENDER_VALUE, Box::new(LiteralValues(literals)));
+        registry.register_template(template, compiled);
+        registry.render(template, &context).map_err(|error| {
+            let binding = match error.reason() {
+                RenderErrorReason::MissingVariable(Some(path)) => path
+                    .strip_prefix("[value:")
+                    .or_else(|| path.strip_prefix("value:"))
+                    .map(|name| name.trim_end_matches(']'))
+                    .filter(|name| permitted_name(name, false))
+                    .unwrap_or("missing value"),
+                _ => "render",
+            };
+            (
+                (error.line_no.unwrap_or(0), error.column_no.unwrap_or(0)),
+                binding.to_owned(),
+            )
+        })
+    });
+    match result {
+        Ok(text) => Some(text),
+        Err(((line, column), binding)) => {
+            let (offset, column) = source_location(source, &protected, &marker, (line, column));
             tracing::warn!(
                 template,
-                offset = tag.offset,
-                binding = tag.name,
+                offset,
+                line,
+                column,
+                binding,
                 "invalid registered template; omitting section"
             );
             None
