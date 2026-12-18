@@ -180,6 +180,15 @@ fn antigravity_keeps_configured_bearer_over_claude_headers_helper() {
         );
         sync(&runtime).unwrap();
         let entry = &read(&config_path(home))["mcpServers"]["memento"];
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(config_path(home))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
         let fixture = std::env::var("ADK_PROVIDER_SYNC_TEST").unwrap();
         assert!(entry["headers"]["Authorization"] == format!("Bearer {fixture}"));
         assert_eq!(entry["serverUrl"], server.url);
@@ -223,7 +232,7 @@ fn antigravity_syncs_http_servers_and_specific_permissions_from_user_scope() {
         runtime.mcp_servers.insert(
             "memento".into(),
             McpServerConfig {
-                url: "http://runtime-default.test/mcp".into(),
+                url: server.url.clone(),
                 auth: None,
             },
         );
@@ -238,7 +247,7 @@ fn antigravity_syncs_http_servers_and_specific_permissions_from_user_scope() {
         let target = read(&config_path(home));
         assert_eq!(
             target["mcpServers"]["memento"],
-            json!({"disabled":false,"serverUrl":server.url,"headers":{"Authorization":"Bearer fake-bearer-secret"}})
+            json!({"disabled":false,"serverUrl":server.url})
         );
         assert_eq!(target["mcpServers"]["manual"]["command"], "user");
         assert_eq!(target["theme"], "user");
