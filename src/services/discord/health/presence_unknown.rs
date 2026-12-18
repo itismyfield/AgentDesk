@@ -1,9 +1,9 @@
 use std::collections::BTreeMap;
 
-use poise::serenity_prelude::ChannelId;
 use serde_json::{Value, json};
 
-use super::{HealthStatus, e2e_cells::E2eCells};
+use super::HealthStatus;
+use super::snapshot::{append_cell_alarms, cell_filter};
 use crate::services::discord::turn_presence::supervisor::{UnknownSnapshot, unknown_snapshots};
 
 pub(crate) fn attach_turn_presence_unknown(
@@ -12,15 +12,8 @@ pub(crate) fn attach_turn_presence_unknown(
     body: &mut Value,
     detailed: bool,
 ) {
-    let cells = std::cell::LazyCell::new(E2eCells::new);
-    project(
-        unknown_snapshots(),
-        |id| id != 0 && cells.contains(ChannelId::new(id)),
-        status,
-        reasons,
-        body,
-        detailed,
-    );
+    let rows = unknown_snapshots();
+    project(rows, cell_filter(), status, reasons, body, detailed);
 }
 
 fn project(
@@ -58,28 +51,18 @@ fn project(
         }
     }
     if !cell_alarms.is_empty() {
-        let cells = &mut body["e2e_cells"];
-        if cells.is_null() {
-            *cells = json!(E2eCells::default());
-        }
         let alarms = cell_alarms.into_iter().map(|(channel_id, (_, reason))| {
             json!({"kind": format!("turn_presence_unknown_{reason}"), "channel_id": channel_id})
         });
-        match &mut cells["alarms"] {
-            Value::Array(existing) => existing.extend(alarms),
-            slot => *slot = Value::Array(alarms.collect()),
-        }
+        append_cell_alarms(body, alarms);
     }
     if !groups.is_empty() {
         *status = status.worsen(HealthStatus::Degraded);
     }
     let mut details = Vec::new();
     for (key, channels) in groups {
-        let oldest = channels
-            .values()
-            .map(|snapshot| snapshot.elapsed_secs)
-            .max()
-            .unwrap_or_default();
+        let ages = channels.values().map(|snapshot| snapshot.elapsed_secs);
+        let oldest = ages.max().unwrap_or_default();
         reasons.push(json!(format!("{key}:{}:{oldest}", channels.len())));
         if detailed {
             details.extend(channels.into_values().map(detail));
