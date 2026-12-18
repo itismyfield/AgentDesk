@@ -943,8 +943,6 @@ mod tests {
                     matches!(result, Err(PromptFailure::Unsent(_))),
                     "{result:?}"
                 );
-                assert_eq!(relay.accepted("session/prompt"), 0);
-                assert!(observation.bound.is_none());
             }
             await_within(&mut relay.running, WAIT_CAP)
                 .await
@@ -953,6 +951,12 @@ mod tests {
             let mut prefix = Prefix::open(relay.launch.dir(), relay.launch.header()).unwrap();
             let end = prefix.durable_end().unwrap();
             assert!(crate::services::agy_acp::relay::sealed_quiet(prefix, end).unwrap());
+            let journal = Prefix::open(relay.launch.dir(), relay.launch.header()).unwrap();
+            assert_eq!(
+                idle::sealed_unadmitted(journal, end).unwrap(),
+                !recovery,
+                "{mode}"
+            );
             assert!(
                 Controller::attach(relay.launch.dir(), relay.launch.header())
                     .await
