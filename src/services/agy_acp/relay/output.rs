@@ -1,6 +1,6 @@
 #[path = "recorded_output.rs"]
 mod recorded;
-pub(super) use recorded::{PromptReader, context_loss_intent};
+pub(super) use recorded::{PromptReader, context_loss_intent, system_intent};
 pub use recorded::{
     RecordedPrompt, RecordedTerminal, prompt_action, prompt_intent, recorded_prompt,
 };
@@ -164,9 +164,19 @@ pub struct TurnOutput {
 }
 
 impl TurnOutput {
-    pub fn render_activity(&self) -> Vec<RenderedActivity> {
+    pub fn render_activity(&self, finished: bool) -> Vec<RenderedActivity> {
+        let end = if finished {
+            self.activity.len()
+        } else {
+            self.activity
+                .iter()
+                .rposition(|(offset, item)| {
+                    *offset < self.body.len() || matches!(item, Activity::Tool(_))
+                })
+                .map_or(0, |index| index + 1)
+        };
         let mut rendered = Vec::new();
-        let mut activity = self.activity.iter().enumerate().peekable();
+        let mut activity = self.activity[..end].iter().enumerate().peekable();
         while let Some((ordinal, (body_offset, item))) = activity.next() {
             let payloads = match item {
                 Activity::Thought(text) => {
