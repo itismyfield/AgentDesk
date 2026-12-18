@@ -528,20 +528,19 @@ fn start_tmux_turn(
     driver: impl FnOnce(&Sender<StreamMessage>) -> Option<ClaudeLegacyProbe>,
 ) -> (Result<(), String>, Vec<StreamMessage>) {
     let claim = rig.claim(&front).expect("granted front");
-    let mut owner = OwnerTurn {
+    let owner = OwnerTurn {
         mailbox: rig.mailbox.clone(),
         runtime: None,
         claim,
         settled,
         origin,
-        late: Default::default(),
+        late: LateRead {
+            own_turn: !channel_input(origin, None),
+            ..Default::default()
+        },
         recovery: Default::default(),
         refusal: Default::default(),
     };
-    if matches!(origin, InputOrigin::Decision | InputOrigin::RestartSeed) {
-        owner.read_late(false);
-        owner.late.own_turn = origin.requires_restart_boundary();
-    }
     let (host, provider) = (TurnHost::Tmux, ProviderKind::Claude);
     let turn = StreamingTurn {
         #[cfg(unix)]
@@ -617,16 +616,14 @@ fn running_claude_start(name: &str, channel: u64, origin: InputOrigin) {
         uuid::Uuid::new_v4().to_string(),
     )
     .unwrap();
-    if origin != InputOrigin::RestartSeed {
-        fs::write(rig.renderer.join("queued-row"), "").unwrap();
-        fs::write(
-            rig.renderer.join("answer-turns"),
-            format!("{ASSISTANT}\n{IDLE}"),
-        )
-        .unwrap();
-    }
+    fs::write(rig.renderer.join("queued-row"), "").unwrap();
+    fs::write(
+        rig.renderer.join("answer-turns"),
+        format!("{ASSISTANT}\n{IDLE}"),
+    )
+    .unwrap();
     rehydrate(&rig, &session);
-    if origin == InputOrigin::Decision {
+    if origin != InputOrigin::Discord {
         let idle = rig.renderer.join("idle.jsonl");
         fs::write(&idle, IDLE).unwrap();
         let mut binding =
@@ -650,27 +647,20 @@ fn running_claude_start(name: &str, channel: u64, origin: InputOrigin) {
             }))
             .unwrap();
     }
-    let mut answering = (origin == InputOrigin::RestartSeed).then(|| answers(&rig));
-    let cancel = answering.as_ref().map_or_else(fresh, Answers::token);
-    let (result, _) = start_tmux_turn(&rig, at, cancel, granted, origin, |_| None);
-    if let Some(answering) = &mut answering {
-        answering.finish();
-    }
+    let (result, _) = start_tmux_turn(&rig, at, fresh(), granted, origin, |_| None);
     crate::services::tui_prompt_dedupe::clear_tmux_runtime_binding(name);
     assert_eq!(result, Ok(()));
     assert_eq!(enters(&rig.renderer), 1);
     let body = fs::read_to_string(rig.renderer.join("body")).unwrap();
     assert_eq!(body.matches(PROMPT).count(), 1);
-    if origin != InputOrigin::RestartSeed {
-        let transcript = fs::read_to_string(rig.transcript()).unwrap();
-        let commands = transcript
-            .lines()
-            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-            .filter(|row| {
-                row["attachment"]["type"] == "queued_command" && row["attachment"]["prompt"] == body
-            });
-        assert_eq!(commands.count(), 1);
-    }
+    let transcript = fs::read_to_string(rig.transcript()).unwrap();
+    let commands = transcript
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|row| {
+            row["attachment"]["type"] == "queued_command" && row["attachment"]["prompt"] == body
+        });
+    assert_eq!(commands.count(), 1);
     assert!(matches!(rig.bind(), TurnBind::Settled(_)));
     assert_eq!(rig.snapshot()["items"], json!([]));
 }
