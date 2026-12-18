@@ -91,8 +91,6 @@ pub struct BotConfig {
     // the manual `Debug` impl below masks the value as `<redacted>`.
     #[serde(default, skip_serializing)]
     pub token: Option<String>,
-    #[serde(default)]
-    pub description: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -105,7 +103,6 @@ impl std::fmt::Debug for BotConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("BotConfig")
             .field("token", &self.token.as_ref().map(|_| "<redacted>"))
-            .field("description", &self.description)
             .field("provider", &self.provider)
             .field("agent", &self.agent)
             .field("auth", &self.auth)

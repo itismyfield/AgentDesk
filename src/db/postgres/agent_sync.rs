@@ -171,7 +171,6 @@ mod tests {
             ",
         )
         .unwrap();
-        assert_eq!(config.agents[0].department.as_deref(), Some("legacy"));
 
         let db = TestDatabase::create().await;
         config.database = postgres_test_config(&db).database;

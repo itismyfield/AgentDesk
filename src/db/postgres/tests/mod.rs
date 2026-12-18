@@ -494,8 +494,6 @@ pub(super) fn postgres_test_config(test_db: &TestDatabase) -> crate::config::Con
             .with("codex", crate::config::AgentChannel::from("pg-agent-cdx")),
         peer_keywords: Vec::new(),
         peer_directory: true,
-        keywords: Vec::new(),
-        department: Some("platform".to_string()),
         avatar_emoji: Some(":gear:".to_string()),
         preferred_intake_node_labels: None,
         o_home: None,
