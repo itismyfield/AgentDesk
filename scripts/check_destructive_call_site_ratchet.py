@@ -169,11 +169,13 @@ from pathlib import Path
 from typing import Iterator, Mapping, Sequence
 
 try:
-    from ci.rust_test_sources import production_tokens
+    from ci import tmux_boundary
 except ModuleNotFoundError:
-    from scripts.ci.rust_test_sources import production_tokens
+    from scripts.ci import tmux_boundary
 
 
+TMUX_BOUNDARY_PATTERNS = tmux_boundary.TMUX_BOUNDARY_PATTERNS
+TMUX_BOUNDARY_CATEGORIES = (*TMUX_BOUNDARY_PATTERNS, "tmux_command_args_outside_adapter")
 REPO_ROOT = Path(__file__).resolve().parents[1]
 BASELINE_PATH = Path("scripts/destructive_call_site_baseline.json")
 CATEGORIES = (
@@ -197,47 +199,11 @@ CATEGORIES = (
     "tmux_bounded_runner_outside_adapter",
 )
 WARNING = "These counts are a growth-blocking baseline, not proof of safety."
-MANAGED_TMUX_KILL_CATEGORY = "managed_tmux_kill_outside_adapter"
+MANAGED_TMUX_KILL_CATEGORY = tmux_boundary.MANAGED_TMUX_KILL_CATEGORY
 MANAGED_TMUX_KILL_ALLOWED = {
     "src/cli/dcserver.rs": 1,
     "src/server/routes/provider_auth_profiles.rs": 2,
 }
-MANAGED_TMUX_KILL_PATTERN = re.compile(
-    r"\b(?:platform\s*::\s*)?tmux\s*::\s*"
-    r"(?P<target>kill_session(?:_output_timeout|_output|_checked)?)\s*\("
-)
-TMUX_BOUNDARY_PATTERNS = {
-    "tmux_bounded_runner_outside_adapter": re.compile(
-        r"(?<!fn )\b(?P<target>run_bounded_tmux|run_with_budget)\s*\("
-    ),
-    "tmux_create_outside_adapter": re.compile(
-        r"\b(?:platform\s*::\s*)?tmux\s*::\s*"
-        r"(?P<target>create_session(?:_with_identity)?|respawn_dead_pane)\s*\("
-    ),
-    "tmux_input_outside_adapter": re.compile(
-        r"\b(?:platform\s*::\s*)?tmux\s*::\s*"
-        r"(?P<target>send_keys(?:_timeout)?|send_literal|load_buffer|paste_buffer|set_option)\s*\("
-    ),
-    "tmux_observe_outside_adapter": re.compile(
-        r"\b(?:platform\s*::\s*)?tmux\s*::\s*"
-        r"(?P<target>has_session|session_presence|has_live_pane|pane_liveness(?:_within)?"
-        r"|pane_pid|pane_current_path|capture_pane(?:_timeout|_with_escapes)?"
-        r"|list_session_names|list_sessions_with_pane_command|list_sessions_with_server_pid"
-        r"|is_available|version)\s*\("
-    ),
-}
-TMUX_COMMAND_VERBS = frozenset({
-    "new-session", "new-window", "respawn-pane", "split-window", "send-keys",
-    "load-buffer", "paste-buffer", "set-buffer", "set-option", "set-hook",
-    "has-session", "list-panes", "capture-pane", "list-sessions", "list-windows",
-    "list-clients", "display-message", "attach-session", "detach-client",
-    "select-pane", "resize-pane", "rename-session", "set-environment",
-    "show-environment", "kill-session", "kill-pane", "kill-server",
-})
-TMUX_BOUNDARY_CATEGORIES = (*TMUX_BOUNDARY_PATTERNS, "tmux_command_args_outside_adapter")
-TMUX_SHELL_COMMAND_PATTERN = re.compile(
-    r"\btmux\b[^\n;]*?\b(?P<target>" + "|".join(sorted(TMUX_COMMAND_VERBS)) + r")\b"
-)
 REGISTRY_REMOVE_COMMENT = (
     "Measured production external removals are 1/3/1/2 (total 7). "
     "#7651 removed the direct remove_locked call in health/recovery/watchdog_pass.rs "
@@ -682,35 +648,6 @@ def _is_whole_test_file(path: Path, rel: str) -> bool:
     )
 
 
-def tmux_adapter_file(rel: str) -> bool:
-    return (
-        rel == "src/services/session_host/tmux_host.rs"
-        or rel.startswith("src/services/session_host/tmux_host/")
-        or rel == "src/services/platform/tmux.rs"
-        or rel.startswith("src/services/platform/tmux/")
-    )
-
-
-def tmux_boundary_sites(path: Path, source: str, production: str) -> Iterator[tuple[str, int, str]]:
-    for category, pattern in (
-        (MANAGED_TMUX_KILL_CATEGORY, MANAGED_TMUX_KILL_PATTERN),
-        *TMUX_BOUNDARY_PATTERNS.items(),
-    ):
-        for hit in pattern.finditer(production):
-            yield category, hit.start("target"), hit["target"]
-    if not any(verb in source for verb in TMUX_COMMAND_VERBS):
-        return
-    for token in production_tokens(path, raw=source) or []:
-        if token.kind != "string":
-            continue
-        if token.value in TMUX_COMMAND_VERBS:
-            yield "tmux_command_args_outside_adapter", source.index('"', token.start) + 1, token.value
-        else:
-            for hit in TMUX_SHELL_COMMAND_PATTERN.finditer(token.value):
-                start = source.index('"', token.start) + 1 + hit.start("target")
-                yield "tmux_command_args_outside_adapter", start, hit["target"]
-
-
 def rust_sources(root: Path) -> Iterator[tuple[Path, str]]:
     source_root = root / "src"
     if not source_root.is_dir():
@@ -726,13 +663,13 @@ def rust_sources(root: Path) -> Iterator[tuple[Path, str]]:
 
 def tmux_census(root: Path) -> Iterator[dict[str, str | int]]:
     for path, rel in rust_sources(root):
-        if _is_whole_test_file(path, rel) or tmux_adapter_file(rel):
+        if _is_whole_test_file(path, rel) or tmux_boundary.is_adapter(rel):
             continue
         source = path.read_text(encoding="utf-8")
-        if not any(word in source for word in ("tmux", "run_with_budget", *TMUX_COMMAND_VERBS)):
+        if not any(word in source for word in ("tmux", "run_with_budget", *tmux_boundary.TMUX_COMMAND_VERBS)):
             continue
         production = RUST_LEXER._production_text(path)
-        sites = tmux_boundary_sites(path, source, production)
+        sites = tmux_boundary.sites(path, source, production)
         for category, start, target in sorted(sites, key=lambda site: site[1]):
             yield {
                 "path": rel, "line": 1 + source.count("\n", 0, start),
@@ -760,8 +697,8 @@ def scan(repo_root: Path) -> tuple[dict[str, dict[str, int]], dict[str, int]]:
         if _is_whole_test_file(path, rel):
             continue
         production = RUST_LEXER._production_text(path)
-        if not tmux_adapter_file(rel):
-            for category, _, _ in tmux_boundary_sites(path, source, production):
+        if not tmux_boundary.is_adapter(rel):
+            for category, _, _ in tmux_boundary.sites(path, source, production):
                 counts[category][rel] = counts[category].get(rel, 0) + 1
         unlink_found = len(FS_UNLINK_PATTERN.findall(production))
         if unlink_found:
