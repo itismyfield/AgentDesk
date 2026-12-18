@@ -177,9 +177,7 @@ impl PromptReader {
                     else {
                         return Err(invalid("invalid media recovery request"));
                     };
-                    let rpc_id = id
-                        .as_u64()
-                        .ok_or_else(|| invalid("invalid recovery id"))?;
+                    let rpc_id = id.as_u64().ok_or_else(|| invalid("invalid recovery id"))?;
                     let session = wire::parse_session_id(&params)
                         .map_err(|_| invalid("invalid recovery selector"))?;
                     let conversation = Uuid::parse_str(&session)

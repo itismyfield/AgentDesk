@@ -367,7 +367,11 @@ impl RelayE2eHarness {
         let channel_id = ChannelId::new(CHANNEL_ID);
         let cwd = root.path().to_str().expect("utf8 test root").to_string();
         if !unbound {
-            mock.allow_guild_channel(CHANNEL_ID, "relay-e2e-cc");
+            let name = match provider {
+                ProviderKind::Antigravity => "relay-e2e-ag",
+                _ => "relay-e2e-cc",
+            };
+            mock.allow_guild_channel(CHANNEL_ID, name);
             let rebind = crate::services::discord::rebind_channel_session;
             rebind(&shared, &provider, channel_id, &cwd, SESSION_UUID).await;
         }
