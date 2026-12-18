@@ -168,10 +168,8 @@ async fn send_resolved_with_origin<C: ManualOutboundClient>(
             tracing::warn!("  [{ts}] ⚠ ROUTE: failed to send to channel {channel_id}: {detail}");
             (
                 send_result.failure_status(),
-                format!(
-                    r#"{{"ok":false,"error":"Discord send failed: {}"}}"#,
-                    detail
-                ),
+                serde_json::json!({"ok": false, "error": format!("Discord send failed: {detail}")})
+                    .to_string(),
             )
         }
     }

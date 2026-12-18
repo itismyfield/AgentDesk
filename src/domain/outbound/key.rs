@@ -39,6 +39,26 @@ pub struct ManualOutboundDeliveryId<'a> {
     pub semantic_event_id: &'a str,
 }
 
+impl<'a> ManualOutboundDeliveryId<'a> {
+    pub fn parse_optional(
+        correlation_id: Option<&'a str>,
+        semantic_event_id: Option<&'a str>,
+    ) -> Result<Option<Self>, &'static str> {
+        match (correlation_id, semantic_event_id) {
+            (None, None) => Ok(None),
+            (Some(correlation_id), Some(semantic_event_id))
+                if !correlation_id.trim().is_empty() && !semantic_event_id.trim().is_empty() =>
+            {
+                Ok(Some(Self {
+                    correlation_id,
+                    semantic_event_id,
+                }))
+            }
+            _ => Err("correlation_id and semantic_event_id must both be nonblank or omitted"),
+        }
+    }
+}
+
 /// Typed components instead of a joined string, so `("a::b", "c")` and `("a", "b::c")` differ.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct OutboundDedupKey {
