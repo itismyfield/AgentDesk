@@ -48,7 +48,7 @@ mod native_stop_pin_retry_tests;
 #[path = "inflight/native_stop_pin/serde_tests.rs"]
 mod native_stop_pin_serde_tests;
 #[cfg(all(any(test, feature = "test-support"), unix))]
-pub use native_stop_pin::{native_pin_observation_count, wait_native_pin_observations};
+pub use native_stop_pin::native_pin_observation_count;
 pub mod read_only_owner_snapshot;
 mod runtime_view;
 pub use runtime_view::install_codex_absence_reader;
