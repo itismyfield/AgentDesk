@@ -10,9 +10,9 @@ pub use replacement::ChangedOptions;
 use replacement::TurnSettings;
 #[cfg(unix)]
 pub mod restart_intent;
-use restart_intent::Previous;
 #[cfg(any(test, feature = "test-support"))]
 pub use first_input::{pending_lookup_probe, submit_for_test, submit_owned_for_test};
+use restart_intent::Previous;
 
 use std::path::Path;
 use std::sync::Arc;
@@ -238,16 +238,19 @@ fn launch_of(
         StartIntent::Fallback(previous) => (None, Some(previous)),
     };
     let (native, resume_start) = resume.unzip();
-    Ok((HerdrLaunch {
-        endpoint: Some(turn.endpoint.clone()),
-        owner: turn.owner.clone(),
-        channel_id: Some(turn.channel_id),
-        expected_native_session_id: native,
-        resume: resume_start.is_some(),
-        provider_root,
-        resume_start,
-        takeover_ended: owner_port.takeover_ended,
-    }, previous))
+    Ok((
+        HerdrLaunch {
+            endpoint: Some(turn.endpoint.clone()),
+            owner: turn.owner.clone(),
+            channel_id: Some(turn.channel_id),
+            expected_native_session_id: native,
+            resume: resume_start.is_some(),
+            provider_root,
+            resume_start,
+            takeover_ended: owner_port.takeover_ended,
+        },
+        previous,
+    ))
 }
 
 /// A new execution; hooks and daemon isolation are judged before its Pending row is written.
@@ -277,7 +280,14 @@ fn fresh_launch(
                 return Err(format!("herdr bootstrap: {refusal}"));
             }
         }
-        pane_command(settings, prepared, (&launchable, &overlay, &home), turn, observed, previous)
+        pane_command(
+            settings,
+            prepared,
+            (&launchable, &overlay, &home),
+            turn,
+            observed,
+            previous,
+        )
     };
     #[cfg(unix)]
     if previous.is_none()
@@ -333,9 +343,14 @@ fn fresh_launch(
     let _lease = previous
         .map(|previous| replacement::retire(turn, runtime, ports, previous))
         .transpose()?;
-    launched(runtime.block_on(crate::services::herdr_launch::launch_from_predecessor(
-        turn.pool, launch, |incarnation, observed| prepare(incarnation, Some(observed), fallback), host,
-    )))
+    launched(
+        runtime.block_on(crate::services::herdr_launch::launch_from_predecessor(
+            turn.pool,
+            launch,
+            |incarnation, observed| prepare(incarnation, Some(observed), fallback),
+            host,
+        )),
+    )
 }
 
 #[cfg(unix)]
@@ -377,7 +392,8 @@ fn pane_command(
     previous: Option<Previous>,
 ) -> Result<HerdrLaunchCommand, String> {
     let context = &prepared.context;
-    if let (Some(previous), Some(observed), Some(token)) = (previous, observed, turn.cancel.as_ref())
+    if let (Some(previous), Some(observed), Some(token)) =
+        (previous, observed, turn.cancel.as_ref())
         && let Some((id, current_path)) = previous.recheck(turn, observed, context)
         && let Some(instructions) = token.fallback_instructions(
             ProviderKind::Codex,
@@ -592,7 +608,14 @@ pub fn pane_command_for_test(
         restart_intent::StartIntent::Fallback(previous) => Some(previous),
         _ => None,
     };
-    pane_command(TurnSettings::new(turn), prepared, launch, turn, turn.row, previous)
+    pane_command(
+        TurnSettings::new(turn),
+        prepared,
+        launch,
+        turn,
+        turn.row,
+        previous,
+    )
 }
 
 /// The Source execution `nonce`'s own hook recorded, for tests outside this module.

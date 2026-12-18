@@ -77,7 +77,11 @@ impl ChannelRecentContextManifestInput {
             return None;
         }
         if let Some(pairs) = &self.codex_restart_pairs {
-            return Some(render_bounded_context(pairs.clone(), "resume_failed", Some(&previous)));
+            return Some(render_bounded_context(
+                pairs.clone(),
+                "resume_failed",
+                Some(&previous),
+            ));
         }
         let budget =
             CHANNEL_RECENT_CONTEXT_MAX_CHARS.saturating_sub(self.rendered_context.chars().count());
@@ -235,7 +239,8 @@ fn render_recent_context(
 }
 
 fn prepare_pairs(pairs: &[ChannelTranscriptPair]) -> Vec<(String, String)> {
-    pairs.iter()
+    pairs
+        .iter()
         .filter(|pair| {
             !pair.user_message.trim().is_empty() && !pair.assistant_message.trim().is_empty()
         })

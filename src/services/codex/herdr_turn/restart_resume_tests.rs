@@ -394,7 +394,8 @@ mod greeting {
     async fn codex_restart_fresh_injects_verified_previous() -> anyhow::Result<()> {
         use crate::db::prompt_manifests::fetch_prompt_manifest;
         use crate::services::discord::prompt_builder::{
-            DispatchProfile, PromptProfiles, build_system_prompt_with_manifest, load_channel_recent_context,
+            DispatchProfile, PromptProfiles, build_system_prompt_with_manifest,
+            load_channel_recent_context,
         };
         use crate::services::provider::{CancelToken, ProviderKind, session_prompt};
         use dedupe::binding_context;
@@ -405,12 +406,14 @@ mod greeting {
         let env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
         let (root, env) = binding_context::tests::fixture_after_shared_test_env_lock();
         let host_id = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
-            "AGENTDESK_INSTANCE_ID", "test".as_ref(),
+            "AGENTDESK_INSTANCE_ID",
+            "test".as_ref(),
         );
         let tmux = binding_context::tests::fake_tmux(root.path());
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool: sqlx::PgPool = db.connect_and_migrate().await;
-        let shared = crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        let shared =
+            crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
         let channel = ChannelId::new(CHANNEL);
         sqlx::query("INSERT INTO session_transcripts (turn_id, channel_id, user_message, assistant_message) VALUES ('history', $1, 'previous question 8452', 'previous answer 8452')")
             .bind(CHANNEL.to_string()).execute(&pool).await?;
@@ -424,10 +427,27 @@ mod greeting {
         let source = ended_source(true, false);
         let home = root.path().join("codex");
         let binary = crate::services::codex::CodexHerdrLaunchable::for_tests("/usr/bin/true");
-        let overlay = crate::services::provider_auth_profile::ProviderAuthOverlay::default_for(ProviderKind::Codex);
-        for case in ["resume", "behind", "ordinary", "owner", "nonce", "snapshot", "unplanned", "missing", "replaced"] {
+        let overlay = crate::services::provider_auth_profile::ProviderAuthOverlay::default_for(
+            ProviderKind::Codex,
+        );
+        for case in [
+            "resume",
+            "behind",
+            "ordinary",
+            "owner",
+            "nonce",
+            "snapshot",
+            "unplanned",
+            "missing",
+            "replaced",
+        ] {
             if case == "behind" {
-                writeln!(std::fs::OpenOptions::new().append(true).open(&source.path)?, "{{}}")?;
+                writeln!(
+                    std::fs::OpenOptions::new()
+                        .append(true)
+                        .open(&source.path)?,
+                    "{{}}"
+                )?;
             }
             if case == "missing" {
                 std::fs::rename(&source.path, source.path.with_extension("held"))?;
@@ -436,26 +456,63 @@ mod greeting {
                 std::fs::copy(source.path.with_extension("held"), &source.path)?;
             }
             let mut row = retired();
-            if case == "owner" && let HostedRecord::Known(record) = &mut row {
+            if case == "owner"
+                && let HostedRecord::Known(record) = &mut row
+            {
                 record.owner.owner_node = "another-owner".into();
             }
-            if case == "nonce" && let HostedRecord::Known(record) = &mut row {
+            if case == "nonce"
+                && let HostedRecord::Known(record) = &mut row
+            {
                 record.execution_nonce = "12341234123412341234123412341234".into();
             }
-            let mut recent = load_channel_recent_context(Some(&pool), channel, (case != "unplanned").then_some(source.session_id.as_str()),
-                false, false, case == "snapshot", DispatchProfile::Full, None, None::<&()>).await.unwrap();
+            let mut recent = load_channel_recent_context(
+                Some(&pool),
+                channel,
+                (case != "unplanned").then_some(source.session_id.as_str()),
+                false,
+                false,
+                case == "snapshot",
+                DispatchProfile::Full,
+                None,
+                None::<&()>,
+            )
+            .await
+            .unwrap();
             if case != "ordinary" {
-                recent.prepare_codex_restart_fallback(Some(&pool), channel).await;
+                recent
+                    .prepare_codex_restart_fallback(Some(&pool), channel)
+                    .await;
             }
             assert!(recent.rendered_context.is_empty());
             let token = Arc::new(CancelToken::new());
             let built = build_system_prompt_with_manifest(
-                "restart fixture", &[], root.path().to_str().unwrap(), channel, channel, "test", None, false,
-                PromptProfiles::headless(DispatchProfile::Full), None, None, None, false, false, None,
-                Some(&recent), Some(case),
+                "restart fixture",
+                &[],
+                root.path().to_str().unwrap(),
+                channel,
+                channel,
+                "test",
+                None,
+                false,
+                PromptProfiles::headless(DispatchProfile::Full),
+                None,
+                None,
+                None,
+                false,
+                false,
+                None,
+                Some(&recent),
+                Some(case),
             );
-            let system = built.for_launch((&shared, &ProviderKind::Codex, channel, case), Some((&token, None)), Some(recent));
-            assert!(!system.contains(&source.session_id) && !system.contains("previous question 8452"));
+            let system = built.for_launch(
+                (&shared, &ProviderKind::Codex, channel, case),
+                Some((&token, None)),
+                Some(recent),
+            );
+            assert!(
+                !system.contains(&source.session_id) && !system.contains("previous question 8452")
+            );
             let turn = CodexHerdrTurn {
                 working_dir: root.path().to_str().unwrap(),
                 system_prompt: Some(&system),
@@ -463,28 +520,66 @@ mod greeting {
                 ..turn_with_row(&pool, &row)
             };
             let scope = session_prompt::Scope::enter(&token);
-            let nonce = restart_intent::scope((case != "ordinary").then(|| "restart-operation".into()), || {
-                let _endpoint_lock = crate::services::claude_tui::hook_server::ENDPOINT_TEST_LOCK
-                    .lock().unwrap_or_else(|error| error.into_inner());
-                let _hook = crate::services::claude_tui::hook_server::publish_hook_endpoint("http://127.0.0.1:9".into());
-                let launch = launch_of_for_test(&turn, Some(&home), &super::Owed(None), crate::services::discord::HERDR_OWNER_PORT).unwrap();
-                assert_eq!(launch.resume, case == "resume", "{case}");
-                let mut prepared = PreparedIncarnation::prepare_at("codex", &turn.owner.logical_key, Some(CHANNEL),
-                    launch.expected_native_session_id.as_deref(), launch.resume, launch.provider_root).unwrap();
-                prepared.context.resume_start = launch.resume_start;
-                pane_command_for_test(&turn, &prepared, (&binary, &overlay, &home)).unwrap();
-                prepared.context.execution_nonce
-            });
-            let script = std::fs::read_to_string(crate::services::session_host::session_temp_path(&turn.owner.logical_key, "sh"))?;
-            let argv = script.lines().find(|line| line.starts_with("exec ")).unwrap();
+            let nonce = restart_intent::scope(
+                (case != "ordinary").then(|| "restart-operation".into()),
+                || {
+                    let _endpoint_lock =
+                        crate::services::claude_tui::hook_server::ENDPOINT_TEST_LOCK
+                            .lock()
+                            .unwrap_or_else(|error| error.into_inner());
+                    let _hook = crate::services::claude_tui::hook_server::publish_hook_endpoint(
+                        "http://127.0.0.1:9".into(),
+                    );
+                    let launch = launch_of_for_test(
+                        &turn,
+                        Some(&home),
+                        &super::Owed(None),
+                        crate::services::discord::HERDR_OWNER_PORT,
+                    )
+                    .unwrap();
+                    assert_eq!(launch.resume, case == "resume", "{case}");
+                    let mut prepared = PreparedIncarnation::prepare_at(
+                        "codex",
+                        &turn.owner.logical_key,
+                        Some(CHANNEL),
+                        launch.expected_native_session_id.as_deref(),
+                        launch.resume,
+                        launch.provider_root,
+                    )
+                    .unwrap();
+                    prepared.context.resume_start = launch.resume_start;
+                    pane_command_for_test(&turn, &prepared, (&binary, &overlay, &home)).unwrap();
+                    prepared.context.execution_nonce
+                },
+            );
+            let script = std::fs::read_to_string(
+                crate::services::session_host::session_temp_path(&turn.owner.logical_key, "sh"),
+            )?;
+            let argv = script
+                .lines()
+                .find(|line| line.starts_with("exec "))
+                .unwrap();
             let fallback = matches!(case, "behind" | "unplanned" | "missing");
             assert_eq!(argv.contains("[직전 세션"), fallback, "{case}");
-            assert_eq!(argv.matches("previous question 8452").count(), usize::from(fallback), "{case}");
-            assert_eq!(argv.matches("previous answer 8452").count(), usize::from(fallback), "{case}");
+            assert_eq!(
+                argv.matches("previous question 8452").count(),
+                usize::from(fallback),
+                "{case}"
+            );
+            assert_eq!(
+                argv.matches("previous answer 8452").count(),
+                usize::from(fallback),
+                "{case}"
+            );
             if fallback {
                 assert!(argv.contains(&source.session_id));
-                assert_eq!(argv.contains(source.path.to_str().unwrap()), case != "missing");
-                if case != "missing" { assert!(argv.contains("provider=codex")); }
+                assert_eq!(
+                    argv.contains(source.path.to_str().unwrap()),
+                    case != "missing"
+                );
+                if case != "missing" {
+                    assert!(argv.contains("provider=codex"));
+                }
             }
             options_kept_for_test(&turn, &nonce).unwrap();
             session_prompt::observe(&token, "new-turn-session");
@@ -493,14 +588,25 @@ mod greeting {
             tokio::time::timeout(std::time::Duration::from_secs(5), async {
                 while signals.recv().await?.payload() != expected {}
                 Ok::<_, sqlx::Error>(())
-            }).await??;
+            })
+            .await??;
             let manifest = fetch_prompt_manifest(Some(&pool), case).await?.unwrap();
-            let layer = manifest.layers.iter().find(|l| l.layer_name == "channel_recent_context").unwrap();
+            let layer = manifest
+                .layers
+                .iter()
+                .find(|l| l.layer_name == "channel_recent_context")
+                .unwrap();
             assert_eq!(layer.enabled, fallback, "{case}");
             if fallback {
-                assert_eq!(layer.reason.as_deref(), Some("resume_failed;pairs=1;previous_session=true"));
+                assert_eq!(
+                    layer.reason.as_deref(),
+                    Some("resume_failed;pairs=1;previous_session=true")
+                );
                 let preview = layer.redacted_preview.as_deref().unwrap_or_default();
-                assert!(!preview.contains(&source.session_id) && !preview.contains(source.path.to_str().unwrap()));
+                assert!(
+                    !preview.contains(&source.session_id)
+                        && !preview.contains(source.path.to_str().unwrap())
+                );
                 assert!(layer.full_content.is_none());
             }
         }

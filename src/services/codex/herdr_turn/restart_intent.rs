@@ -58,7 +58,11 @@ pub(super) fn resume_of(
             Err(_) => {
                 let candidate = previous(turn, provider_root);
                 let channel = turn.channel_id;
-                tracing::info!(channel, verified_previous = candidate.is_some(), "codex restart greeting launches a fresh session");
+                tracing::info!(
+                    channel,
+                    verified_previous = candidate.is_some(),
+                    "codex restart greeting launches a fresh session"
+                );
                 match candidate {
                     Some(candidate) => StartIntent::Fallback(candidate),
                     None => StartIntent::Fresh,
@@ -179,10 +183,7 @@ impl Previous {
     }
 }
 
-fn previous(
-    turn: &CodexHerdrTurn<'_>,
-    provider_root: &Path,
-) -> Option<Previous> {
+fn previous(turn: &CodexHerdrTurn<'_>, provider_root: &Path) -> Option<Previous> {
     use crate::services::codex_tui::execution_end::{herdr::bound_source, identity};
     use crate::services::session_host::current_tmux_owner_marker;
     use crate::services::tui_prompt_dedupe::binding_context::{
@@ -215,7 +216,10 @@ fn previous(
             true
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            match (context.launch_mode.as_str(), context.expected_native_session_id.as_deref()) {
+            match (
+                context.launch_mode.as_str(),
+                context.expected_native_session_id.as_deref(),
+            ) {
                 ("fresh", None) if context.source_policy.is_none() => (),
                 ("resume", Some(id)) if id == source.session_id => (),
                 _ => return None,

@@ -513,7 +513,15 @@ pub(crate) async fn launch_with_preparation(
     preparation: Option<ResumePreparation>,
 ) -> Result<HerdrLaunchOutcome, HerdrLaunchError> {
     let authority = (CHANNEL_OWNER, None);
-    launch_as(pool, launch, authority, |incarnation, _| prepare(incarnation), host, preparation).await
+    launch_as(
+        pool,
+        launch,
+        authority,
+        |incarnation, _| prepare(incarnation),
+        host,
+        preparation,
+    )
+    .await
 }
 
 #[cfg(all(unix, any(test, feature = "test-support")))]
@@ -562,7 +570,15 @@ pub async fn launch_herdr_session_as(
     prepare: impl FnOnce(&PreparedIncarnation) -> Result<HerdrLaunchCommand, String>,
     host: Arc<dyn HerdrLaunchHost>,
 ) -> Result<HerdrLaunchOutcome, HerdrLaunchError> {
-    launch_as(pool, launch, authority, |incarnation, _| prepare(incarnation), host, None).await
+    launch_as(
+        pool,
+        launch,
+        authority,
+        |incarnation, _| prepare(incarnation),
+        host,
+        None,
+    )
+    .await
 }
 
 async fn launch_as(

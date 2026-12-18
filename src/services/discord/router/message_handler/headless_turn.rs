@@ -569,7 +569,9 @@ async fn start_reserved_headless_turn_admitted(
     )
     .await;
     if provider == ProviderKind::Codex
-        && owner.as_ref().is_some_and(|owner| owner.front().0.is_some())
+        && owner
+            .as_ref()
+            .is_some_and(|owner| owner.front().0.is_some())
         && source == Some(crate::services::turn_orchestrator::RESTART_SEED_SOURCE)
         && !replay_start::retrying()
         && !fresh_recovery
