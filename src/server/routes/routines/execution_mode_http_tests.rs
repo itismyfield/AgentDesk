@@ -547,7 +547,26 @@ async fn routine_controls_answer_missing_conflict_success_and_missing_pool_pg() 
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{name}: {body}");
         assert_eq!(body["code"], "database", "{name}: {body}");
     }
+    let store = super::helpers::routine_store(&state).unwrap();
+    let constraint_name = "routines_execution_mode_check";
     pool.close().await;
+    let failed = store
+        .patch_routine(constraint_name, Default::default())
+        .await
+        .unwrap_err();
+    let (status, Json(body)) = super::responses::definition_store_error(failed).into_json_response();
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    assert_eq!(body["code"], "database");
+    let (status, _, body) = conditional_request(
+        &app,
+        "POST",
+        &format!("/api/routines/{constraint_name}/resume"),
+        "127.0.0.1:1",
+        "{}",
+    )
+    .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    assert_eq!(body["code"], "database");
     db.drop().await;
 }
 
