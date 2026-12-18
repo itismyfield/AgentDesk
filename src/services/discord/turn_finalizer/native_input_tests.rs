@@ -1856,6 +1856,13 @@ mod native_redesign_red {
         let revision = {
             let store = right_owner.lock().await;
             let state = store.settlement();
+            eprintln!(
+                "DIAG r3 absorbed={:#?}\nDIAG r3 sibling={:#?}\nDIAG r3 effects={:?} revision={}",
+                state.attempt(&right).map(|a| &a.phase),
+                state.attempt(&not_sent).map(|a| &a.phase),
+                state.pending_effects().collect::<Vec<_>>(),
+                state.revision()
+            );
             assert!(matches!(
                 state.attempt(&not_sent).unwrap().phase,
                 AttemptPhase::NotSent { .. }

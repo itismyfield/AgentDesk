@@ -92,9 +92,26 @@ async fn stored_interrupt_barrier_replays(boot: bool) {
             .barrier(),
         Some(&typed),
     );
+    let phase_now = |label: &'static str| {
+        let owner = owner.clone();
+        let id = id.clone();
+        async move {
+            let phase = owner
+                .lock()
+                .await
+                .settlement()
+                .attempt(&id)
+                .map(|a| format!("{:?}", a.phase));
+            eprintln!("DIAG {label} boot={boot}: {phase:?}");
+        }
+    };
+    eprintln!("DIAG bad diag: {:#?}", bad_calls.lock().unwrap().diag);
+    phase_now("before retry capture").await;
     let mut retry = SupplyCapture::new(&f, &root.join("terminal-reobserve"), true);
     let (port, calls) = recording_port(&f, &shared, &retry, None, false);
     retry.sources.offer_native(&port).await;
+    phase_now("after offer_native").await;
+    eprintln!("DIAG retry diag: {:#?}", calls.lock().unwrap().diag);
     assert_eq!(calls.lock().unwrap().offers, [Ok(true)]);
     assert_eq!(
         serde_json::to_value(&calls.lock().unwrap().proofs[0]).unwrap()["supersedes"]["interrupt_row"],
@@ -621,6 +638,7 @@ struct PollCalls {
     terminals: Vec<Terminal>,
     offers: Vec<Result<bool, String>>,
     proofs: Vec<Evidence>,
+    diag: Vec<String>,
 }
 
 struct PollProbe {
@@ -632,7 +650,16 @@ struct PollProbe {
 
 impl EvidencePort for PollProbe {
     fn snapshot(&self, origin: NoticeOrigin) -> PortReply<'_, Result<Snapshot, String>> {
-        self.port.snapshot(origin)
+        Box::pin(async move {
+            let result = self.port.snapshot(origin).await;
+            self.calls.lock().unwrap().diag.push(format!(
+                "DIAG snapshot: {:?}",
+                result
+                    .as_ref()
+                    .map(|s| (s.registrations.len(), s.has_open_barrier))
+            ));
+            result
+        })
     }
 
     fn snapshot_since<'a>(
@@ -640,7 +667,18 @@ impl EvidencePort for PollProbe {
         origin: NoticeOrigin,
         _known: Option<&'a [u64]>,
     ) -> PortReply<'a, Result<Option<Snapshot>, String>> {
-        self.port.snapshot_since(origin, None)
+        Box::pin(async move {
+            let result = self.port.snapshot_since(origin, None).await;
+            self.calls.lock().unwrap().diag.push(format!(
+                "DIAG snapshot_since: {:?}",
+                result.as_ref().map(|s| s.as_ref().map(|s| (
+                    s.registrations.len(),
+                    s.has_open_barrier,
+                    s.registry_revisions.clone()
+                )))
+            ));
+            result
+        })
     }
 
     fn offer(
@@ -708,7 +746,25 @@ impl EvidencePort for PollProbe {
         idle: bool,
         origin: NoticeOrigin,
     ) -> PortReply<'_, Result<(), String>> {
-        self.port.abstain(observed, current, proofs, idle, origin)
+        Box::pin(async move {
+            let summary = format!(
+                "DIAG abstain: evidence={} receipts={} proofs=({}, {}) idle={idle}",
+                observed.evidence.len(),
+                observed.receipts.len(),
+                proofs.0.len(),
+                proofs.1.len()
+            );
+            let result = self
+                .port
+                .abstain(observed, current, proofs, idle, origin)
+                .await;
+            self.calls
+                .lock()
+                .unwrap()
+                .diag
+                .push(format!("{summary} -> {result:?}"));
+            result
+        })
     }
 
     fn retry(&self) -> PortReply<'_, ()> {

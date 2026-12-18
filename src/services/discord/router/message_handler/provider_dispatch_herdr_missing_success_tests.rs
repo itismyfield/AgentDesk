@@ -385,7 +385,8 @@ fn repaired_front_delivers_once(provider: ProviderKind, entry: Entry) {
     assert!(state["items"].as_array().unwrap().is_empty());
     assert!(
         state["retained_inputs"].as_array().unwrap().is_empty(),
-        "{state}\ntranscript={:?}",
+        "{state}\nwriter={}\ntranscript={:?}",
+        intake.writer_state(),
         state["retained_inputs"][0]["input"]["resolved_source"]["transcript"]
             .as_str()
             .and_then(|path| std::fs::read_to_string(path).ok())

@@ -536,10 +536,26 @@ impl Intake {
     }
 
     fn writer_state(&self) -> String {
+        let native = self
+            .shared
+            .restart
+            .native_channel_owners
+            .get()
+            .and_then(|owners| owners.opened(CHANNEL))
+            .and_then(|owner| {
+                let store = owner.try_lock().ok()?;
+                Some(
+                    store
+                        .settlement()
+                        .attempts()
+                        .map(|(_, attempt)| format!("{:?}", attempt.phase))
+                        .collect::<Vec<_>>(),
+                )
+            });
         let readiness = host::process_readiness();
         let live: Vec<_> = self.hosts.iter().map(ManagedWriterHandle::live).collect();
         format!(
-            "ready={}, hosted={}, live={live:?}, alarms={:?}",
+            "ready={}, hosted={}, live={live:?}, alarms={:?}, native={native:?}",
             readiness.is_ready(CHANNEL),
             readiness.is_hosted(CHANNEL),
             self.alarms.0.lock().unwrap()

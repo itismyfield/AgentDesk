@@ -1102,10 +1102,26 @@ async fn receipt_kickoff(dir: &Path, rig: &HerdrRig, ingress: &Ingress) {
     native_poll(&mut capture, &shared).await;
     retired(&owner, &next, ResultKind::Executed).await;
 
-    tokio::time::timeout(WAIT_CAP, entered)
-        .await
-        .unwrap()
-        .unwrap();
+    let entered = tokio::time::timeout(WAIT_CAP, entered).await;
+    if entered.is_err() {
+        let queue = mailbox
+            .v2_request(|slot| {
+                serde_json::to_value(&slot.as_ref().ok_or("no v2 owner")?.snapshot)
+                    .map_err(|error| error.to_string())
+            })
+            .await;
+        eprintln!("DIAG v2 queue: {queue:#?}");
+        let phases: Vec<String> = owner
+            .lock()
+            .await
+            .settlement()
+            .attempts()
+            .map(|(id, attempt)| format!("{}: {:?}", id.key, attempt.phase))
+            .collect();
+        eprintln!("DIAG attempts: {phases:#?}");
+        eprintln!("DIAG herdr sends: {:#?}", rig.sends());
+    }
+    entered.unwrap().unwrap();
     let sent = rig.sends();
     assert_eq!(
         sent.len(),
