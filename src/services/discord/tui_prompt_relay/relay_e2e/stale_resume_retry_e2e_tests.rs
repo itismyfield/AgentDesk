@@ -264,6 +264,9 @@ async fn dispatched_sessions_inline_media_clear_invalidates_only_matching_select
             .as_deref(),
         Some(super::SESSION_UUID)
     );
+    clear().await;
+    let renewed = prompt();
+    assert_ne!(renewed, fresh);
     let replacement = "48740000-0000-4000-8000-000000000003";
     rebind_channel_session(
         shared,
@@ -282,7 +285,7 @@ async fn dispatched_sessions_inline_media_clear_invalidates_only_matching_select
             .as_deref(),
         Some(replacement)
     );
-    assert_eq!(prompt(), fresh);
+    assert_eq!(prompt(), renewed);
     pool.close().await;
     drop(database);
 }

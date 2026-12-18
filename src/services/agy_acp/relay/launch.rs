@@ -549,7 +549,7 @@ mod recorded_tests {
 
     #[tokio::test]
     async fn inline_media_recorded_recovery_replays_one_foreground_input() {
-        for mode in ["recover", "repeat", "output"] {
+        for mode in ["recover", "repeat", "output", "tool", "usage"] {
             recorded_budget(mode).await;
         }
     }
@@ -576,9 +576,13 @@ for line in sys.stdin:
     else:
         assert method == "session/prompt" and frame["params"]["sessionId"] == session
         assert frame["params"]["prompt"][0]["text"] == "original"
-        if sys.argv[1] == "output":
-            print(json.dumps(dict(jsonrpc="2.0", method="session/update", params=dict(sessionId=session,
-                update=dict(sessionUpdate="agent_message_chunk", content=dict(type="text", text="partial"))))))
+        progress = dict(
+            output=dict(sessionUpdate="agent_message_chunk", content=dict(type="text", text="partial")),
+            tool=dict(sessionUpdate="tool_call_update", toolCallId="exec", kind="execute", status="in_progress"),
+            usage=dict(sessionUpdate="usage_update", used=1, size=2),
+        ).get(sys.argv[1])
+        if progress:
+            print(json.dumps(dict(jsonrpc="2.0", method="session/update", params=dict(sessionId=session, update=progress))))
         if session.endswith("7") or sys.argv[1] == "repeat":
             print(json.dumps(dict(**response, error=dict(code=-32000, message="request inline media budget exceeded"))))
             continue
@@ -592,6 +596,7 @@ for line in sys.stdin:
         let gate = OwnershipGate::default();
         let dir = relay.launch.dir();
         let header = relay.launch.header();
+        let progressed = matches!(mode, "output" | "tool" | "usage");
         let mut request = relay.request(None);
         request.resume = Some("7c9e6679-7425-40de-944b-e07fc1f90ae7");
         crate::services::tui_o::writer::agy_delivery::check_recovered_delivery(
@@ -615,7 +620,7 @@ for line in sys.stdin:
         }
         assert_eq!(
             replay.conversation.to_string(),
-            if mode == "output" {
+            if progressed {
                 "7c9e6679-7425-40de-944b-e07fc1f90ae7"
             } else {
                 "7c9e6679-7425-40de-944b-e07fc1f90ae8"
@@ -623,7 +628,7 @@ for line in sys.stdin:
         );
         assert_eq!(
             relay.accepted("session/prompt"),
-            if mode == "output" { 1 } else { 2 }
+            if progressed { 1 } else { 2 }
         );
         let mut prefix = Prefix::open(dir, header).unwrap();
         let end = prefix.durable_end().unwrap();
