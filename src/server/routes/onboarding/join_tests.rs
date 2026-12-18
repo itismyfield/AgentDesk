@@ -19,6 +19,7 @@ use tower::ServiceExt;
 
 const GUIDE: &str = "/api/cluster/join-instructions";
 const HUB_ORIGIN: &str = "https://node-a.tail1234.ts.net";
+const TAILNET_V6: Ipv6Addr = Ipv6Addr::new(0xfd7a, 0x115c, 0xa1e0, 0, 0, 0, 0, 7);
 const TOKEN: &str = "fixture-admin-only";
 const PASSWORD: &str = "fixture-database-only";
 
@@ -78,10 +79,12 @@ fn add_device_advertises_the_tailnet_host_with_the_loopback_databases_port_and_n
         .username("local_user")
         .password(PASSWORD)
         .database("cluster_data");
+    let v6_origin = format!("https://[{TAILNET_V6}]:8443");
+    let v6_host = TAILNET_V6.to_string();
     for (origin, host) in [
         (HUB_ORIGIN, "node-a.tail1234.ts.net"),
         ("http://100.64.0.7:8791", "100.64.0.7"),
-        ("https://[fd7a:115c:a1e0::7]:8443", "fd7a:115c:a1e0::7"),
+        (v6_origin.as_str(), v6_host.as_str()),
     ] {
         let mut config = Config::default();
         config.cluster.api_base_url = Some(origin.into());
@@ -202,7 +205,7 @@ fn hub_address_requires_an_exact_operator_owned_tailnet_origin() {
     }
     for (ip, accepted) in [
         (Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, 0x20), false),
-        (Ipv6Addr::new(0xfd7a, 0x115c, 0xa1e0, 0, 0, 0, 0, 7), true),
+        (TAILNET_V6, true),
     ] {
         let origin = format!("https://[{ip}]");
         assert_eq!(
