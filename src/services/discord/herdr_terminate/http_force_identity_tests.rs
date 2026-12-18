@@ -359,7 +359,7 @@ async fn launch_fresh(
         let config = crate::services::claude_tui::session::ClaudeTuiLaunchConfig {
             tmux_session_name: prepared.context.tmux_session.clone(),
             working_dir: cwd.clone(),
-            claude_bin: crate::services::claude_command::ClaudeBinary::from_tmux_wrapper_argv(
+            claude_bin: crate::services::claude_command::ClaudeBinary::from_fixture_path(
                 "/usr/local/bin/claude",
             ),
             agentdesk_exe: std::path::PathBuf::from("/usr/local/bin/agentdesk"),
