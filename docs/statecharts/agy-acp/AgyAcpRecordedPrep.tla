@@ -2,14 +2,14 @@
 EXTENDS Naturals, TLC
 CONSTANTS RetryUnknown, DualPublish
 
-VARIABLES hosted, resident, enabled, permit, source, card, posts, plan, holder, staged, scan, quiet, retired, legacy, crossed, controller, permission, stop,
+VARIABLES retry, selector, hosted, resident, enabled, permit, source, card, posts, plan, holder, staged, scan, quiet, retired, legacy, crossed, controller, permission, stop,
           setup, relay, deadline, contextLost
 turn == <<enabled, permit, source, card, posts, plan, holder, staged, scan, quiet, retired, legacy, crossed, controller, permission, stop>>
 
 lifetime == <<setup, relay, deadline, contextLost>>
 vars == <<turn, hosted, resident, lifetime>>
 
-Init == /\ hosted = "None" /\ resident = "Unknown"
+Init == /\ retry = 0 /\ selector = "old" /\ hosted = "None" /\ resident = "Unknown"
         /\ enabled = FALSE /\ permit = FALSE /\ source = "none"
         /\ card = "none" /\ posts = 0 /\ plan = FALSE
         /\ holder = "A" /\ staged = FALSE /\ scan = FALSE /\ quiet = FALSE /\ retired = FALSE
@@ -197,7 +197,27 @@ Next == UnsealedCrash \/ UnsettledRetry \/ RetireMismatchedQuiet \/ RetrySetup \
         \/ SpawnRejected \/ Fail \/ Observe \/ RetirePending \/ BootObservedUnsent \/ BootPendingInherit
         \/ StopPrompt \/ ExactTerminal \/ EofOrExit \/ ExpireCancel \/ ForceRetirement \/ ReapAndSeal
         \/ RetireFailedBound \/ NextLaunch \/ (TurnStep /\ UNCHANGED <<hosted, resident, lifetime>>)
-Spec == Init /\ [][Next]_vars /\ WF_vars(RetirePending) /\ WF_vars(NextLaunch)
+MediaReady ==
+    /\ source = "written" /\ permit /\ controller /\ ~plan /\ ~retired /\ relay = "open" /\ ~contextLost
+    /\ card = "none" /\ permission = "none" /\ stop = "none"
+MediaRetry ==
+    /\ MediaReady
+    /\ \/ /\ selector = "old" /\ retry = 0
+          /\ selector' = "budget" /\ UNCHANGED <<vars, retry>>
+       \/ /\ selector = "budget" /\ retry = 0
+          /\ retry' = 1 /\ selector' = "creating" /\ UNCHANGED vars
+       \/ /\ selector = "creating" /\ selector' = "created" /\ UNCHANGED <<vars, retry>>
+       \/ /\ selector = "created" /\ selector' = "bound" /\ UNCHANGED <<vars, retry>>
+       \/ /\ selector = "bound" /\ selector' = "fresh" /\ UNCHANGED <<vars, retry>>
+       \/ /\ selector = "bound" /\ selector' = "modelRefused" /\ ExactTerminal /\ UNCHANGED retry
+       \/ /\ selector \in {"creating", "bound"} /\ selector' = "timedOut" /\ EofOrExit /\ UNCHANGED retry
+MediaEnd ==
+    /\ source = "written" /\ ~plan
+    /\ \E result \in {"clear","ordinary","budget"} :
+          selector' = IF result = "ordinary" THEN selector ELSE "none"
+    /\ UNCHANGED retry /\ ExactTerminal
+Step == (Next /\ UNCHANGED <<retry, selector>>) \/ MediaRetry \/ MediaEnd
+Spec == Init /\ [][Step]_<<vars, retry, selector>> /\ WF_vars(RetirePending) /\ WF_vars(NextLaunch)
         /\ WF_vars(StartupFailed) /\ WF_vars(ExpireCancel) /\ WF_vars(ForceRetirement)
         /\ WF_vars(ReapAndSeal) /\ WF_vars(BootPendingInherit)
 
@@ -219,7 +239,7 @@ ObservedBootRetires == (holder = "B" /\ scan /\ hosted = "Pending" /\ resident =
 
 DisabledDoesNotStart == ~enabled => source = "none" /\ posts = 0
 ExclusivePublisher == source # "none" => ~legacy
-OneCardPost == posts <= 1
+OneCardPost == posts <= 1 /\ retry <= 1 /\ (retry = 1 => crossed)
 SealOnlyAfterExactEnd == plan => Closed
 UnsentNeverDispatched == source = "failed_setup" => ~crossed
 ExitRequiresHandoff == source = "failed_exit" => crossed

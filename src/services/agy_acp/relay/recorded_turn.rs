@@ -40,22 +40,10 @@ pub struct RecordedRequest<'a> {
     pub budget: Duration,
 }
 
-pub trait RecordedObserver: Send {
-    fn on_handed_off(&mut self) {}
-    fn steering_enabled(&self) -> bool {
-        false
-    }
-    fn steering_cancel(&self) -> Option<std::sync::Arc<CancelToken>> {
-        None
-    }
-
-    fn discard(&mut self, selector: &str) -> impl Future<Output = Result<(), String>> + Send;
-    fn bind(&mut self, session: &str) -> impl Future<Output = Result<(), String>> + Send;
-    fn observed(
-        &mut self,
-        prompt: &output::RecordedPrompt,
-    ) -> impl Future<Output = Result<(), String>> + Send;
-}
+#[path = "inline_media_recovery.rs"]
+mod inline_media_recovery;
+pub use inline_media_recovery::RecordedObserver;
+use inline_media_recovery::drive;
 
 #[derive(Debug)]
 pub enum PromptFailure {
@@ -96,169 +84,6 @@ pub async fn prompt_recorded(
             PromptFailure::Unsent(error)
         }
     })
-}
-
-async fn drive(
-    launch: &RelayLaunch,
-    request: RecordedRequest<'_>,
-    authority: (&OwnershipGate, u64),
-    observer: &mut impl RecordedObserver,
-    handed_off: &mut bool,
-) -> Result<(), String> {
-    let error = |error: std::io::Error| error.to_string();
-    let controller = launch
-        .attach_for_turn(Duration::from_secs(10), observer.steering_enabled())
-        .await
-        .map_err(|_| unavailable(launch, request.resume))?;
-    let mut driver = Driver {
-        controller,
-        prompt_reader: None,
-        prefix: Prefix::open(launch.dir(), launch.header()).map_err(error)?,
-        next_id: 0,
-        session: None,
-        cancelling: false,
-        cancel: request.cancel,
-        authority,
-    };
-    let cwd = launch
-        .cwd()
-        .to_str()
-        .ok_or("agy working directory is not UTF-8")?;
-    let system = request.system.filter(|system| !system.is_empty());
-    let setup = if launch.reattached() {
-        settle(launch, &mut driver, request.resume).await?
-    } else {
-        ResidentSetup::default()
-    };
-    driver.next_id = setup.last_id;
-    let mut fresh = false;
-    let (id, applied, mut models, context_lost) = if let Some(id) = setup.session {
-        (id, setup.system_hash, setup.models, false)
-    } else {
-        let init = match setup.initialized {
-            Some(init) => init,
-            None => driver.call("initialize", wire::initialize_params()).await?,
-        };
-        let capabilities = wire::parse_initialize(&init)?;
-        let append = system.filter(|_| capabilities.system_prompt_append);
-        let resumed = if let Some(selector) = request.resume {
-            if !session_files::is_native_session_id(selector) || !advertises_resume(&init) {
-                return Err("agy cannot resume the recorded selector".into());
-            }
-            match driver
-                .call_reply(
-                    "session/resume",
-                    protocol::resume_session_params(selector, cwd, append),
-                )
-                .await?
-            {
-                Ok(result) => {
-                    protocol::parse_resume(&result)?;
-                    Some((selector.to_owned(), result))
-                }
-                Err(error) if protocol::resume_rejected(&error, selector) => {
-                    observer.discard(selector).await?;
-                    None
-                }
-                Err(error) => return Err(rpc::rpc_message(&error, "session/resume")),
-            }
-        } else {
-            None
-        };
-        let (id, result, context_lost) = if let Some((id, result)) = resumed {
-            (id, result, false)
-        } else {
-            let result = driver
-                .call("session/new", wire::new_session_params(cwd, append))
-                .await?;
-            let id = wire::parse_session_id(&result)?;
-            if request.resume == Some(id.as_str()) {
-                return Err("agy fresh session returned the rejected selector".into());
-            }
-            fresh = true;
-            (id, result, request.resume.is_some())
-        };
-        let mut models = ModelOptions::default();
-        models.update(&result);
-        (id, append.map(wire::system_hash), models, context_lost)
-    };
-    if !session_files::is_native_session_id(&id) {
-        return Err("agy returned no durable native selector".into());
-    }
-    driver.session = Some(id.clone());
-    if let Some(params) = models.selection(&id, request.model)? {
-        let selected = driver.call("session/set_config_option", params).await?;
-        if !models.update(&selected) || !request.model.is_some_and(|model| models.applied(model)) {
-            return Err("agy did not confirm the recorded model".into());
-        }
-    }
-    observer.bind(&id).await?;
-    if cancel_requested(request.cancel) {
-        return Err("agy prompt was cancelled before admission".into());
-    }
-
-    if context_lost {
-        driver
-            .controller
-            .intent(output::context_loss_intent(request.key))
-            .await
-            .map_err(error)?;
-    }
-    driver.next_id += 1;
-    let prompt_id = driver.next_id;
-    let (params, changed) = wire::foreground_prompt(
-        &id,
-        request.prompt,
-        system,
-        applied,
-        crate::services::stream_json_cli::dialects::agy::compose_envelope,
-    );
-    let message = rpc::request(prompt_id, "session/prompt", params);
-    let mut intent = output::prompt_intent(request.key);
-    if let Some(hash) = changed {
-        intent["system_hash"] = hash.to_string().into();
-    }
-    let admitted = driver.controller.intent(intent).await.map_err(error)?;
-    let control = driver.controller.prompt_control(
-        launch.header(),
-        prompt_id,
-        output::prompt_action(request.key),
-    );
-    let relay = (launch.dir(), launch.header(), request.key);
-    let forward = async {
-        driver
-            .send(
-                output::prompt_action(request.key),
-                admitted.start,
-                Direction::Request,
-                message,
-                Some(handed_off),
-            )
-            .await?;
-        if let Some(token) = request.cancel {
-            token.record_admitted_prompt(&id, system, fresh);
-        }
-        observer.on_handed_off();
-        let seat = driver.controller.steering_epoch().map(|epoch| {
-            SteeringSeat::register(
-                relay.0,
-                relay.1,
-                relay.2,
-                epoch,
-                authority.1,
-                observer.steering_cancel(),
-            )
-        });
-        loop {
-            if let Some(prompt) = driver.next_prompt(relay, seat.as_ref()).await? {
-                observer.observed(prompt).await?;
-                if prompt.terminal.is_some() {
-                    return Ok(());
-                }
-            }
-        }
-    };
-    drive_with_cancel(relay, &control, request.cancel, authority, forward).await
 }
 
 type Source<'a> = (&'a Path, &'a Header, TurnKey);
@@ -961,172 +786,12 @@ impl Driver<'_> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::recorded_tests::{Observation, TestRelay};
     use super::*;
-    use crate::db::dispatched_session_canonical_identity::SessionIdentityKind;
-    use crate::db::dispatched_sessions::hosted_execution::{HostedOwner, test_support::owner};
-    use crate::services::agy_acp::plan::{ExecutionPlan, RecordedStdio};
-    use crate::services::agy_acp::relay::{Header, Relay};
-    use crate::services::herdr_launch::HerdrLaunchEndpoint;
-    use crate::services::session_host::ServerWitness;
+    use crate::services::agy_acp::plan::ExecutionPlan;
     use crate::test_support::wait::{WAIT_CAP, await_within};
     use std::num::NonZeroU64;
-    use std::process::Stdio;
     use uuid::Uuid;
-
-    #[derive(Default)]
-    struct Observation {
-        refuse_bind: bool,
-        bound: Option<String>,
-        terminal: Option<String>,
-        written: Option<std::sync::Arc<tokio::sync::Notify>>,
-    }
-
-    impl RecordedObserver for Observation {
-        async fn discard(&mut self, selector: &str) -> Result<(), String> {
-            if self.bound.as_deref() != Some(selector) {
-                return Err("fixture selector changed".into());
-            }
-            self.bound = None;
-            Ok(())
-        }
-
-        async fn bind(&mut self, session: &str) -> Result<(), String> {
-            if self.refuse_bind {
-                return Err("fixture bind refused".into());
-            }
-            self.bound = Some(session.into());
-            Ok(())
-        }
-
-        async fn observed(&mut self, prompt: &output::RecordedPrompt) -> Result<(), String> {
-            if let Some(written) = self.written.take() {
-                written.notify_one();
-            }
-            if prompt.terminal.is_some() {
-                self.terminal = Some(prompt.output.body.clone());
-            }
-            Ok(())
-        }
-    }
-
-    struct TestRelay {
-        launch: RelayLaunch,
-        running: tokio::task::JoinHandle<std::io::Result<()>>,
-        key: TurnKey,
-    }
-
-    impl TestRelay {
-        fn plan() -> RecordedStdio {
-            RecordedStdio {
-                logical_channel: 41,
-                endpoint: HerdrLaunchEndpoint {
-                    execution_node: "test".into(),
-                    config_key: "fixture".into(),
-                    socket_addr: "/tmp/herdr-test.sock".into(),
-                    herdr_session: "fixture".into(),
-                },
-                owner: HostedOwner {
-                    provider: "antigravity".into(),
-                    ..owner("41")
-                },
-                identity: SessionIdentityKind::DiscordChannel,
-                execution_nonce: Uuid::new_v4(),
-                witness: ServerWitness::for_test(1),
-            }
-        }
-
-        fn scripted(root: &Path, script: &str, args: impl IntoIterator<Item = String>) -> Self {
-            Self::start(
-                root,
-                &crate::services::agy_acp::Launch {
-                    program: "/bin/sh".into(),
-                    resolution: None,
-                    args: ["-c".into(), script.into(), "fixture".into()]
-                        .into_iter()
-                        .chain(args)
-                        .collect(),
-                    cwd: root.to_owned(),
-                    env: Vec::new(),
-                    unset_env: Vec::new(),
-                },
-            )
-        }
-
-        fn start(root: &Path, provider: &crate::services::agy_acp::Launch) -> Self {
-            Self::start_approved(root, provider, Self::plan())
-        }
-
-        fn start_approved(
-            root: &Path,
-            provider: &crate::services::agy_acp::Launch,
-            plan: RecordedStdio,
-        ) -> Self {
-            let mut header = Header::new(41, plan.execution_nonce, "fixture".into());
-            header.owner_node = Some(plan.owner.owner_node.clone());
-            let dir = root.join("relay");
-            let relay = Relay::create(&dir, header.clone()).unwrap();
-            let child = tokio::process::Command::new(&provider.program)
-                .args(&provider.args)
-                .current_dir(root)
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .kill_on_drop(true)
-                .spawn()
-                .unwrap();
-            Self {
-                launch: RelayLaunch {
-                    plan,
-                    header,
-                    dir,
-                    cwd: root.to_owned(),
-                    command: "fixture".into(),
-                },
-                running: tokio::spawn(relay.run(child)),
-                key: TurnKey {
-                    destination: NonZeroU64::new(41).unwrap(),
-                    id: NonZeroU64::new(19).unwrap(),
-                    nonce: Uuid::new_v4(),
-                },
-            }
-        }
-
-        fn request<'a>(&self, cancel: Option<&'a CancelToken>) -> RecordedRequest<'a> {
-            RecordedRequest {
-                key: self.key,
-                prompt: "original",
-                system: None,
-                model: None,
-                resume: None,
-                cancel,
-                budget: WAIT_CAP,
-            }
-        }
-
-        fn accepted(&self, method: &str) -> usize {
-            self.params(method).len()
-        }
-
-        fn params(&self, method: &str) -> Vec<Value> {
-            let mut prefix = Prefix::open(self.launch.dir(), self.launch.header()).unwrap();
-            let end = prefix.durable_end().unwrap();
-            let mut params = Vec::new();
-            while let Some(entry) = prefix.next_until(end).unwrap() {
-                if let Record::Accepted { action, .. } = entry.record {
-                    let frame: Value = serde_json::from_slice(&action.raw).unwrap();
-                    if frame["method"] == method {
-                        params.push(frame["params"].clone());
-                    }
-                }
-            }
-            params
-        }
-    }
-
-    impl Drop for TestRelay {
-        fn drop(&mut self) {
-            self.running.abort();
-        }
-    }
 
     #[tokio::test]
     async fn confirmed_spawn_failure_releases_only_the_exact_unstarted_relay() {
@@ -1158,7 +823,13 @@ mod tests {
                     .unwrap_err();
                 assert_eq!(failure.kind(), std::io::ErrorKind::NotFound);
             } else {
-                drop(Relay::create(launch.dir(), launch.header().clone()).unwrap());
+                drop(
+                    crate::services::agy_acp::relay::Relay::create(
+                        launch.dir(),
+                        launch.header().clone(),
+                    )
+                    .unwrap(),
+                );
             }
             let owner = &launch.plan().owner;
             let source = launch.cancel_source().unwrap();
@@ -1189,7 +860,17 @@ mod tests {
 
     #[tokio::test]
     async fn failed_recorded_startup_retires_before_any_prompt() {
-        for mode in ["initialize", "session/new", "config", "refuse", "invalid"] {
+        failed_setup(&["initialize", "session/new", "config", "refuse", "invalid"]).await;
+    }
+
+    #[tokio::test]
+    async fn inline_media_unresponsive_recovery_retires_after_setup_grace() {
+        failed_setup(&["recovery"]).await;
+    }
+
+    async fn failed_setup(modes: &[&str]) {
+        for &mode in modes {
+            let recovery = mode == "recovery";
             let root = tempfile::tempdir_in("/tmp").unwrap();
             let mut relay = TestRelay::scripted(
                 root.path(),
@@ -1198,10 +879,13 @@ mod tests {
                   case "$frame" in
                     *'"method":"initialize"'*)
                       case "$1" in
+                        recovery) printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"resume":{}}}}}' ;;
                         initialize) : > setup-received ;;
                         refuse) printf '%s\n' '{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"fixture refused"}}' ;;
                         *) printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{}}}' ;;
                       esac ;;
+                    *'"method":"session/resume"'*) printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{}}' ;;
+                    *'"method":"session/prompt"'*) printf '%s\n' '{"jsonrpc":"2.0","id":3,"error":{"code":-32000,"message":"request inline media budget exceeded"}}' ;;
                     *'"method":"session/new"'*)
                       if [ "$1" = invalid ]; then
                         printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{}}'
@@ -1218,10 +902,14 @@ mod tests {
             );
             let gate = OwnershipGate::default();
             let epoch = gate.acquired();
-            let mut observation = Observation::default();
+            let mut observation = Observation {
+                recover: recovery,
+                ..Default::default()
+            };
             let mut started = Box::pin(prompt_recorded(
                 &relay.launch,
                 RecordedRequest {
+                    resume: recovery.then_some("01234567-1234-4123-8123-0123456789ab"),
                     model: (mode == "config").then_some("fixture"),
                     budget: Duration::from_secs(300),
                     ..relay.request(None)
@@ -1229,7 +917,7 @@ mod tests {
                 (&gate, epoch),
                 &mut observation,
             ));
-            if matches!(mode, "initialize" | "session/new" | "config") {
+            if recovery || matches!(mode, "initialize" | "session/new" | "config") {
                 let accepted = async {
                     while !root.path().join("setup-received").exists() {
                         tokio::task::yield_now().await;
@@ -1251,12 +939,14 @@ mod tests {
                 tokio::time::resume();
             }
             let result = await_within(started, WAIT_CAP).await;
-            assert!(
-                matches!(result, Err(PromptFailure::Unsent(_))),
-                "{result:?}"
-            );
-            assert_eq!(relay.accepted("session/prompt"), 0);
-            assert!(observation.bound.is_none());
+            if recovery {
+                assert!(matches!(result, Err(PromptFailure::Held(_))), "{result:?}");
+            } else {
+                assert!(
+                    matches!(result, Err(PromptFailure::Unsent(_))),
+                    "{result:?}"
+                );
+            }
             await_within(&mut relay.running, WAIT_CAP)
                 .await
                 .unwrap()
@@ -1264,6 +954,12 @@ mod tests {
             let mut prefix = Prefix::open(relay.launch.dir(), relay.launch.header()).unwrap();
             let end = prefix.durable_end().unwrap();
             assert!(crate::services::agy_acp::relay::sealed_quiet(prefix, end).unwrap());
+            let journal = Prefix::open(relay.launch.dir(), relay.launch.header()).unwrap();
+            assert_eq!(
+                idle::sealed_unadmitted(journal, end).unwrap(),
+                !recovery,
+                "{mode}"
+            );
             assert!(
                 Controller::attach(relay.launch.dir(), relay.launch.header())
                     .await

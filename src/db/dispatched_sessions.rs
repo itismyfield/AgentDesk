@@ -395,9 +395,9 @@ pub mod selector_cleanup_tests {
     #[cfg(test)]
     mod session_authority_pg_tests {
         use super::super::{
-            clear_session_id_by_key_pg, clear_stale_session_id_pg, load_provider_session_ids_pg,
+            clear_stale_session_id_pg, load_provider_session_ids_pg,
             mark_raw_provider_transcript_growth_if_observed_pg,
-            reconcile_orphaned_tmuxless_session_pg,
+            reconcile_orphaned_tmuxless_session_pg, reset_provider_session_pg,
             update_raw_provider_transcript_len_watermark_pg,
         };
         use super::*;
@@ -806,7 +806,7 @@ pub mod selector_cleanup_tests {
             assert_eq!(ids.raw_provider_transcript_watermark_session_id, None);
             assert!(!ids.raw_provider_transcript_growth_proven);
 
-            clear_session_id_by_key_pg(&pool, "host:raw-selector-clear-by-key", false)
+            reset_provider_session_pg(&pool, "host:raw-selector-clear-by-key", false)
                 .await
                 .expect("clear by session key"); // agentdesk-audit: allow-unwrap — test helper/assert in #[cfg(test)] mod selector_cleanup_tests
             let ids = load_provider_session_ids_pg(
@@ -1380,11 +1380,23 @@ pub async fn clear_stale_session_id_pg(pool: &PgPool, session_id: &str) -> Resul
     .map_err(|error| format!("{error}"))
 }
 
-pub async fn clear_session_id_by_key_pg(
+pub use provider_session_selector::{SelectorClear, begin_selector_save};
+
+pub async fn reset_provider_session_pg(
     pool: &PgPool,
     session_key: &str,
     close_row: bool,
 ) -> Result<u64, String> {
+    let (tx, cleared) = clear_session_id_by_key_pg(pool, session_key, close_row).await?;
+    tx.commit().await.map_err(|error| error.to_string())?;
+    Ok(u64::from(cleared.is_some()))
+}
+
+pub async fn clear_session_id_by_key_pg<'a>(
+    pool: &'a PgPool,
+    session_key: &str,
+    close_row: bool,
+) -> Result<(sqlx::Transaction<'a, sqlx::Postgres>, Option<SelectorClear>), String> {
     let mut tx = pool
         .begin()
         .await
@@ -1397,8 +1409,13 @@ pub async fn clear_session_id_by_key_pg(
         .await
         .map_err(|error| format!("resolve session selector clear locator: {error:?}"))?;
     let cleared = match session_id {
-        Some(session_id) => sqlx::query(
-            "UPDATE sessions
+        Some(session_id) => sqlx::query_as(
+            "WITH prior AS MATERIALIZED (
+                 SELECT provider, identity_kind, COALESCE(NULLIF(thread_channel_id,''),channel_id) AS channel,
+                        discord_token_hash AS token, claude_session_id AS shared, raw_provider_session_id AS raw
+                 FROM sessions WHERE id=$1
+             )
+             UPDATE sessions
              SET claude_session_id = NULL,
                  raw_provider_session_id = NULL,
                  claude_session_id_recorded_at = NULL,
@@ -1407,24 +1424,20 @@ pub async fn clear_session_id_by_key_pg(
                  raw_provider_transcript_growth_proven = FALSE,
                  tokens = 0, status = CASE WHEN $3 THEN 'disconnected' ELSE status END,
                  active_dispatch_id = CASE WHEN $3 THEN NULL ELSE active_dispatch_id END
-             WHERE id = $1
+             FROM prior WHERE id = $1
                AND hosted_execution IS NULL
                AND COALESCE(channel_id, '') <> ALL($2::TEXT[])
-               AND COALESCE(thread_channel_id, '') <> ALL($2::TEXT[])",
+               AND COALESCE(thread_channel_id, '') <> ALL($2::TEXT[]) RETURNING prior.*",
         )
         .bind(session_id)
         .bind(crate::config::session_hosts::configured_channel_ids())
         .bind(close_row)
-        .execute(&mut *tx)
+        .fetch_optional(&mut *tx)
         .await
-        .map_err(|error| format!("clear postgres session selectors: {error}"))?
-        .rows_affected(),
-        None => 0,
+        .map_err(|error| format!("clear postgres session selectors: {error}"))?,
+        None => None,
     };
-    tx.commit()
-        .await
-        .map_err(|error| format!("commit session selector clear transaction: {error}"))?;
-    Ok(cleared)
+    Ok((tx, cleared))
 }
 
 pub async fn update_session_pg(

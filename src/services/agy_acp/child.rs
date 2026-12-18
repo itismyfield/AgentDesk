@@ -46,17 +46,8 @@ pub(super) fn spawn(
     incarnation: u64,
     events: Sender<Event>,
 ) -> Result<Owned, String> {
-    let mut command = Command::new(&launch.program);
-    if let Some(resolution) = &launch.resolution {
-        apply_binary_resolution(&mut command, resolution);
-    }
+    let mut command = provider_command(launch)?;
     configure_child_process_group(&mut command);
-    for key in &launch.unset_env {
-        command.env_remove(key);
-    }
-    command.envs(launch.env.iter().map(|(key, value)| (key, value)));
-    crate::config::test_instance::environment::configure_child_command(&mut command)?;
-    command.args(&launch.args);
     let transcript_profile = transcript_profile(&command);
     let mut child = command
         .current_dir(&launch.cwd)
@@ -99,7 +90,21 @@ pub(super) fn spawn(
     })
 }
 
-fn transcript_profile(command: &Command) -> Option<PathBuf> {
+pub(super) fn provider_command(launch: &Launch) -> Result<Command, String> {
+    let mut command = Command::new(&launch.program);
+    if let Some(resolution) = &launch.resolution {
+        apply_binary_resolution(&mut command, resolution);
+    }
+    for key in &launch.unset_env {
+        command.env_remove(key);
+    }
+    command.envs(launch.env.iter().map(|(key, value)| (key, value)));
+    crate::config::test_instance::environment::configure_child_command(&mut command)?;
+    command.args(&launch.args);
+    Ok(command)
+}
+
+pub(super) fn transcript_profile(command: &Command) -> Option<PathBuf> {
     if !command.get_args().eq(super::ACP_ARGS) {
         return None;
     }
