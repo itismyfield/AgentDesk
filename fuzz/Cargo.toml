@@ -1,0 +1,31 @@
+[package]
+name = "agentdesk-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+resolver = "3"
+
+[dependencies]
+adk-discord = { path = "../crates/adk-discord" }
+adk-runtime = { path = "../crates/adk-runtime" }
+libfuzzer-sys = "=0.4.13"
+tempfile = "=3.27.0"
+
+[[bin]]
+name = "claude_jsonl"
+path = "fuzz_targets/claude_jsonl.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "discord_message"
+path = "fuzz_targets/discord_message.rs"
+test = false
+doc = false
+bench = false
