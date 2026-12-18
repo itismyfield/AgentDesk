@@ -64,6 +64,18 @@ fn confirmation_error(message: impl Into<String>) -> Box<dyn std::error::Error +
     std::io::Error::other(message.into()).into()
 }
 
+pub async fn update_placeholder_once<G: crate::services::discord::gateway::TurnGateway + ?Sized>(
+    gateway: &G,
+    channel_id: ChannelId,
+    message_id: MessageId,
+    content: &str,
+) -> Result<MessageId, String> {
+    gateway
+        .edit_message(channel_id, message_id, content)
+        .await?;
+    Ok(message_id)
+}
+
 pub(in crate::services::discord) async fn send_terminal_notice<G>(
     gateway: &G,
     channel_id: ChannelId,
