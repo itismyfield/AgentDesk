@@ -20,9 +20,8 @@ ordinary Discord intake and its channel settings. Each thread-mode run creates a
 thread, including a routine whose omitted mode previously reused a persistent
 conversation. The new thread's normal intake can create a separate Git worktree.
 Do not assume that an agent sees uncommitted files from the previous routine's
-working directory; use the check script or a command run with an explicit working
-directory for local filesystem work. The check script still runs from its configured
-routine root.
+working directory. Use the check script for local filesystem work; it still runs
+from its configured routine root.
 
 The input must fit in one Discord message: at most 2,000 UTF-16 code units including
 any required bot mention. Longer prompts fail rather than becoming attachments.
@@ -33,7 +32,8 @@ The routine records success as **input queued**, not as a provider response or c
 delivery. The input, run outcome, checkpoint and any once-per-window suppression are
 committed together. If the checkpoint uses `checkpointAfterDelivery`, that existing
 key now advances when the input is queued, not when a response is delivered.
-Command runners use `script` mode and do not enqueue agent input.
+Direct command runners are no longer supported. QuickJS routines can still use
+`script` mode without enqueuing agent input.
 
 ## Isolated verification
 

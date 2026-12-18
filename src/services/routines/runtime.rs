@@ -58,14 +58,6 @@ pub async fn run_due_tick<'a>(
     let mut outcomes = Vec::with_capacity(claimed_count);
     for run in claimed {
         run_diagnostics::started(store, &run, RunEntryPath::Scheduled, options.instance_id).await;
-        let run = match claimed::detach_command_run(store, run).await {
-            Ok(Some(run)) => run,
-            Ok(None) => continue,
-            Err(error) => {
-                tracing::warn!(error = %error, "routine due run failed before outcome capture");
-                continue;
-            }
-        };
         match execute_claimed_script_run(
             store,
             loader,
