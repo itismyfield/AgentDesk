@@ -73,6 +73,32 @@ enum Resident {
     Unknown,
 }
 
+fn resident_spec(record: &HostedExecution) -> Option<agy_acp::relay::launch::Spec> {
+    RelayLaunch::owned_spec(
+        (
+            &record.owner.runtime_root,
+            &record.execution_nonce,
+            &record.owner.owner_node,
+        ),
+        record.source_ref.initial_source.as_deref(),
+        &record.owner.channel_id,
+    )
+    .ok()
+    .flatten()
+}
+
+pub fn can_reattach(
+    root: &Path,
+    channel: u64,
+    execution: Uuid,
+    setup_only: bool,
+    record: &HostedExecution,
+) -> bool {
+    super::recovery::execution_complete(root, channel, execution, setup_only, || {
+        resident_spec(record).is_some_and(|spec| spec.unadmitted_before_prompt())
+    })
+}
+
 fn resident(execution: &HostedExecution) -> Resident {
     use crate::services::session_host::{
         HostKind, HostRecover, HostRecovery, SocketHerdrReader, agy_process_ended, host_for,
@@ -363,7 +389,7 @@ pub async fn prepare_recorded(
         if record.state == HostedState::Bound {
             let nonce = Uuid::parse_str(&record.execution_nonce).map_err(problem)?;
             if !on_endpoint(record, &endpoint)
-                || !super::recovery::can_reattach(root, channel, nonce, selector.is_none(), record)
+                || !can_reattach(root, channel, nonce, selector.is_none(), record)
             {
                 return Err("agy recorded execution is still unsettled".into());
             }
@@ -383,7 +409,9 @@ pub async fn prepare_recorded(
                     );
                 }
                 Resident::Ended => {
-                    RelayLaunch::report_ended(record, selector.as_deref());
+                    if let Some(spec) = resident_spec(record) {
+                        spec.report_ended(selector.as_deref());
+                    }
                     current = retire(pool, &current, record).await?;
                 }
                 Resident::Unknown => {

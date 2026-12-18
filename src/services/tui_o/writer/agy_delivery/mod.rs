@@ -11,14 +11,16 @@ pub use live::{LiveReplay, LiveTransport};
 #[cfg(unix)]
 mod producer;
 #[cfg(unix)]
-pub use producer::{ApprovedTurn, Placement, ProduceFailure, prepare_recorded, produce_recorded};
+pub use producer::{
+    ApprovedTurn, Placement, ProduceFailure, can_reattach, prepare_recorded, produce_recorded,
+};
 
 #[cfg(unix)]
 mod recovery;
 #[cfg(unix)]
 pub use recovery::{
-    Unfinished, can_reattach, custody_open, finish_recorded, finish_unreserved, idle_clear,
-    idle_scan_complete, record_custody_scan, recover_custody, unfinished,
+    Unfinished, custody_open, finish_recorded, finish_unreserved, idle_clear, idle_scan_complete,
+    record_custody_scan, recover_custody, unfinished,
 };
 
 use std::future::{Future, poll_fn};

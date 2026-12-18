@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
+use std::{fs, io, path::Path};
 
 use serde_json::Value;
 
@@ -258,6 +259,22 @@ pub(in crate::services::agy_acp) fn sealed_quiet(
 
 pub(super) fn sealed_unadmitted(prefix: Prefix, end: u64) -> std::io::Result<bool> {
     inactive(prefix, end, true, true)
+}
+
+pub(super) fn inspect_activity(
+    dir: &Path,
+    header: &Header,
+    inspect: fn(Prefix, u64) -> io::Result<bool>,
+) -> io::Result<bool> {
+    match fs::symlink_metadata(dir) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(true),
+        Err(error) => Err(error),
+        Ok(_) => {
+            let mut prefix = Prefix::open(dir, header)?;
+            let end = prefix.durable_end()?;
+            inspect(prefix, end)
+        }
+    }
 }
 
 pub(super) fn unadmitted(prefix: Prefix, end: u64) -> std::io::Result<bool> {

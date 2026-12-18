@@ -151,7 +151,7 @@ pub(in crate::services::discord::router::message_handler) async fn defer_unsettl
     error: String,
 ) -> Result<IntakeExecution, Error> {
     use crate::services::discord::gateway::{DiscordGateway, TurnGateway};
-    use crate::services::discord::placeholder_controller::update_placeholder_once;
+    use crate::services::discord::outbound::confirmation::update_placeholder_once;
     let provider = ProviderKind::Antigravity;
     let gateway = DiscordGateway::new(http.clone(), shared.clone(), provider, None);
     let notify = |destination, existing, text: String| async move {

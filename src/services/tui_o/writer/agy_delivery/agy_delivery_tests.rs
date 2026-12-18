@@ -2276,7 +2276,7 @@ IFS= read -r stop
                 placed.root.store(false, SeqCst);
                 None
             };
-            assert!(recovery::can_reattach(root, channel, nonce, true, &bound));
+            assert!(can_reattach(root, channel, nonce, true, &bound));
             let reopen = Arc::new(
                 RelayLaunch::reopen(
                     &root.join("ar"),

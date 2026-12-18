@@ -16,6 +16,11 @@ use crate::services::agy_acp::{
     model::ModelOptions,
     protocol,
     recorded_steering::SteeringSeat,
+    relay::{
+        idle::{self, Activity},
+        journal::LOG,
+        transport,
+    },
     rpc::{self, Inbound},
     session_files,
     support::advertises_resume,
@@ -104,7 +109,7 @@ async fn drive(
     let controller = launch
         .attach_for_turn(Duration::from_secs(10), observer.steering_enabled())
         .await
-        .map_err(|_| recorded_setup::unavailable(launch, request.resume))?;
+        .map_err(|_| unavailable(launch, request.resume))?;
     let mut driver = Driver {
         controller,
         prompt_reader: None,
@@ -121,9 +126,9 @@ async fn drive(
         .ok_or("agy working directory is not UTF-8")?;
     let system = request.system.filter(|system| !system.is_empty());
     let setup = if launch.reattached() {
-        recorded_setup::settle(launch, &mut driver, request.resume).await?
+        settle(launch, &mut driver, request.resume).await?
     } else {
-        recorded_setup::ResidentSetup::default()
+        ResidentSetup::default()
     };
     driver.next_id = setup.last_id;
     let (id, append, mut models, context_lost) = if let Some(id) = setup.session {
@@ -523,6 +528,172 @@ fn pending_replies(
 
 #[path = "recorded_setup.rs"]
 mod recorded_setup;
+use recorded_setup::ResidentSetup;
+
+struct Scan {
+    setup: ResidentSetup,
+    activity: Activity,
+    ended: bool,
+}
+
+impl Scan {
+    fn new() -> Self {
+        Self {
+            setup: ResidentSetup::default(),
+            activity: Activity::new(std::time::Instant::now()),
+            ended: false,
+        }
+    }
+
+    fn read(
+        &mut self,
+        prefix: &mut Prefix,
+        end: u64,
+        expected: Option<&str>,
+    ) -> Result<(), String> {
+        let now = std::time::Instant::now();
+        let setup = &mut self.setup;
+        while let Some(entry) = prefix.next_until(end).map_err(|error| error.to_string())? {
+            self.activity.record(&entry.record, entry.span.start, now);
+            match entry.record {
+                Record::Accepted { action, .. } if action.direction == Direction::Request => {
+                    setup.request(&action.raw, expected)?;
+                }
+                Record::Inbound { raw } => setup.inbound(&raw)?,
+                Record::Seal | Record::Exit { .. } => self.ended = true,
+                _ => {}
+            }
+        }
+
+        Ok(())
+    }
+
+    fn selection_error(&self, expected: Option<&str>) -> Option<&'static str> {
+        let id = self.setup.session.as_deref()?;
+        if expected.is_some_and(|s| s != id) {
+            Some("session_mismatch")
+        } else {
+            self.setup
+                .initialized
+                .is_none()
+                .then_some("setup_incomplete")
+        }
+    }
+
+    fn condition(&self, expected: Option<&str>) -> Option<&'static str> {
+        if self.ended {
+            return Some("relay_ended");
+        }
+        self.selection_error(expected)
+            .or_else(|| (!self.setup.pending.is_empty()).then_some("pending_rpc"))
+            .or_else(|| (!self.activity.quiet()).then_some("activity_not_quiet"))
+    }
+
+    fn report(
+        &self,
+        dir: &Path,
+        header: &Header,
+        expected: Option<&str>,
+        condition: &str,
+    ) -> String {
+        let (writes, tools, incoming, outgoing, unreadable, setup_write_failed) =
+            self.activity.diagnostics();
+        let elapsed = [LOG, "durable-end"]
+            .into_iter()
+            .find_map(|name| {
+                let modified = std::fs::metadata(dir.join(name)).ok()?.modified().ok()?;
+                modified.elapsed().ok()
+            })
+            .map(|d| d.as_millis() as u64);
+        tracing::warn!(channel=header.destination,execution_nonce=%header.execution_nonce.simple(),condition,selected=self.selection_error(expected).is_none(),quiet=self.activity.quiet(),pending=self.setup.pending.len(),last_activity_elapsed_ms=elapsed,writes,tools,incoming,outgoing,unreadable,setup_write_failed,resident_session=self.setup.session.as_deref().unwrap_or("none"),expected_session=expected.unwrap_or("none"),"agy resident relay setup unsettled");
+        condition.to_owned()
+    }
+}
+
+fn unavailable(launch: &RelayLaunch, expected: Option<&str>) -> String {
+    Scan::new().report(
+        launch.dir(),
+        launch.header(),
+        expected,
+        if launch.reattached() {
+            "socket_unavailable"
+        } else {
+            "cli_launch_failed"
+        },
+    )
+}
+
+impl super::Spec {
+    pub(crate) fn unadmitted_before_prompt(&self) -> bool {
+        idle::inspect_activity(&self.dir, &self.header, idle::unadmitted).unwrap_or(false)
+    }
+
+    pub(crate) fn report_ended(&self, expected: Option<&str>) {
+        let mut scan = Scan::new();
+        if let Ok(mut prefix) = Prefix::open(&self.dir, &self.header)
+            && let Ok(end) = prefix.durable_end()
+        {
+            let _ = scan.read(&mut prefix, end, expected);
+        }
+        scan.report(&self.dir, &self.header, expected, "relay_ended");
+    }
+}
+
+impl RelayLaunch {
+    pub(crate) async fn inspect_resident_setup(
+        &self,
+        expected: Option<&str>,
+    ) -> Result<(), String> {
+        let mut scan = Scan::new();
+        let mut prefix = Prefix::open(self.dir(), self.header()).map_err(|e| e.to_string())?;
+        let end = prefix.durable_end().map_err(|e| e.to_string())?;
+        scan.read(&mut prefix, end, expected)?;
+        let condition = if !scan.ended
+            && !matches!(
+                tokio::time::timeout(Duration::from_secs(3), transport::connect(self.dir())).await,
+                Ok(Ok(_))
+            ) {
+            "socket_unavailable"
+        } else if let Some(reason) = scan.condition(expected) {
+            reason
+        } else {
+            return Ok(());
+        };
+        if condition == "session_mismatch" && scan.setup.pending.is_empty() && scan.activity.quiet()
+        {
+            let _ = transport::retire_quiet(self.dir(), self.header().clone(), end).await;
+        }
+        Err(scan.report(self.dir(), self.header(), expected, condition))
+    }
+}
+
+async fn settle(
+    launch: &RelayLaunch,
+    driver: &mut Driver<'_>,
+    expected: Option<&str>,
+) -> Result<ResidentSetup, String> {
+    let mut scan = Scan::new();
+    let mut end = driver.controller.barrier().end;
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        scan.read(&mut driver.prefix, end, expected)?;
+        let Some(reason) = scan.condition(expected) else {
+            return Ok(scan.setup);
+        };
+        let (_, _, _, _, unreadable, failed) = scan.activity.diagnostics();
+        if matches!(reason, "pending_rpc" | "activity_not_quiet")
+            && !unreadable
+            && !failed
+            && let Ok(Ok(next)) =
+                tokio::time::timeout_at(deadline, driver.controller.after(end)).await
+            && next > end
+        {
+            end = next;
+            continue;
+        }
+        return Err(scan.report(launch.dir(), launch.header(), expected, reason));
+    }
+}
 
 struct Driver<'a> {
     controller: Controller,

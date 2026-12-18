@@ -283,7 +283,7 @@ impl Relay {
     }
 
     fn inactive(dir: &Path, header: &Header, require_no_prompt: bool) -> io::Result<bool> {
-        Self::inspect_activity(
+        idle::inspect_activity(
             dir,
             header,
             if require_no_prompt {
@@ -292,22 +292,6 @@ impl Relay {
                 sealed_quiet
             },
         )
-    }
-
-    fn inspect_activity(
-        dir: &Path,
-        header: &Header,
-        inspect: fn(Prefix, u64) -> io::Result<bool>,
-    ) -> io::Result<bool> {
-        match fs::symlink_metadata(dir) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(true),
-            Err(error) => Err(error),
-            Ok(_) => {
-                let mut prefix = Prefix::open(dir, header)?;
-                let end = prefix.durable_end()?;
-                inspect(prefix, end)
-            }
-        }
     }
 
     /// Claims a fresh directory under the host's trusted runtime root. A surviving execution's
