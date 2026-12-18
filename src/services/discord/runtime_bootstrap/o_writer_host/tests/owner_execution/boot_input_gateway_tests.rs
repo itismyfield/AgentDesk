@@ -193,9 +193,13 @@ async fn ready_writer_keeps_first_input_until_worker_placement_ready_pg() {
                         .unwrap(),
                     );
                 }
+                let depth = async || {
+                    crate::services::discord::mailbox_snapshot(&f.shared, channel)
+                        .await
+                        .queue_depth()
+                };
                 deliver_gateway(f, &event).await;
-                assert_one_custody(f);
-                assert_eq!(f.disk()[0].pending_uploads.len(), 1);
+                assert_eq!(depth().await, 1);
                 assert!(
                     f.gateway_posts
                         .written_texts()
@@ -223,7 +227,7 @@ async fn ready_writer_keeps_first_input_until_worker_placement_ready_pg() {
                 );
                 poll_within(
                     async || {
-                        (f.effects.load(Ordering::SeqCst) == 1 && f.disk().is_empty())
+                        (f.effects.load(Ordering::SeqCst) == 1 && depth().await == 0)
                             .then_some(())
                             .ok_or_else(|| {
                                 "waiting for the original to drain after the first poll".into()
@@ -237,7 +241,7 @@ async fn ready_writer_keeps_first_input_until_worker_placement_ready_pg() {
                 deliver_gateway(f, &event).await;
                 assert_eq!(f.checkpoint(), Some(f.message));
                 assert_eq!(f.effects.load(Ordering::SeqCst), 1);
-                assert!(f.disk().is_empty());
+                assert_eq!(depth().await, 0);
             })
         },
     )
