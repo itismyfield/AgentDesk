@@ -19,6 +19,8 @@ pub struct EffectCapture {
     pub row: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proof: Option<Value>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub joined: Vec<AttemptId>,
     pub origins: Vec<String>,
     pub confirmed_at: DateTime<Utc>,
     pub reason: EffectReason,
@@ -395,13 +397,28 @@ impl ChannelSettlement {
             && capture.row.is_none()
             && outcome.disposition == Disposition::Executed
         {
+            let mut members = vec![attr];
+            for id in &capture.joined {
+                let other = next.attempts.get(id).ok_or(Refusal::UnknownAttempt)?;
+                let joined = other.attribution.as_ref().ok_or(Refusal::EffectMismatch)?;
+                if id.namespace != attempt.namespace
+                    || joined.owning_episode.is_some()
+                    || joined.key.attempt.target != attr.key.attempt.target
+                    || joined.key.attempt.provider != attr.key.attempt.provider
+                    || !matches!(other.phase, AttemptPhase::Receipted { .. })
+                {
+                    return Err(Refusal::EffectMismatch);
+                }
+                members.push(joined);
+            }
             let delivery = Delivery {
                 channel: self.channel,
                 primary: episode.user_message_id,
                 execution: attr.key.attempt.target.execution_nonce.clone(),
                 evidence: attempt.key.clone(),
-                messages: attr
-                    .members()
+                messages: members
+                    .into_iter()
+                    .flat_map(|member| member.members())
                     .flat_map(|item| &item.sources)
                     .map(|src| src.message_id)
                     .filter(|id| {

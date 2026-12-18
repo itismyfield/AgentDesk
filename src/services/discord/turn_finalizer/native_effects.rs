@@ -231,6 +231,7 @@ pub fn capture_evidence(
     Ok((
         command,
         EffectCapture {
+            joined: Vec::new(),
             row: row
                 .map(capture_effect_row)
                 .transpose()

@@ -289,6 +289,48 @@ impl Port {
             .ok_or("native result source missing")?;
         check_target(&source.target, &origin)?;
         let proof = source_evidence(&observed, &current, index, &source.target)?;
+        use crate::services::tui_input::human_frame::history::v2::native::Disposition;
+        let mut joined = Vec::new();
+        if proof.run.is_some() && proof.disposition == Disposition::Executed {
+            for (position, other) in observed.evidence.iter().enumerate() {
+                if position == index
+                    || other.namespace != proof.namespace
+                    || other.run != proof.run
+                    || other.closer_range != proof.closer_range
+                    || other.disposition != proof.disposition
+                    || other
+                        .ticket
+                        .source
+                        .as_ref()
+                        .is_none_or(|s| s.target != source.target)
+                {
+                    continue;
+                }
+                let peer = attempt(&other.namespace, &other.ticket)?;
+                if other.ticket.owning_episode.is_some() {
+                    if proof.ticket.owning_episode.is_some() {
+                        return Err("ambiguous native run owner".into());
+                    }
+                    if owner
+                        .lock()
+                        .await
+                        .settlement()
+                        .attempt(&peer)
+                        .is_some_and(|entry| matches!(entry.phase, AttemptPhase::Receipted { .. }))
+                    {
+                        return Err("native run membership not committed".into());
+                    }
+                } else if proof
+                    .ticket
+                    .owning_episode
+                    .as_ref()
+                    .is_some_and(|episode| episode.extra.contains_key("execution"))
+                {
+                    let verified = source_evidence(&observed, &current, position, &source.target)?;
+                    joined.push((peer, verified));
+                }
+            }
+        }
         let row = self.capture_row(&proof.ticket)?;
         let transcript_version = if self.shared.provider == ProviderKind::Claude
             && let Some(episode) = proof.ticket.owning_episode.as_ref()
@@ -350,6 +392,45 @@ impl Port {
             self.check(&state, &observed, &current, &origin)?;
             if state.settlement().attempt(&id) != Some(&captured) {
                 return Err("native effect attempt changed during capture".into());
+            }
+            if matches!(capture.reason, EffectReason::Outcome) {
+                for (peer, evidence) in joined {
+                    let entry = state
+                        .settlement()
+                        .attempt(&peer)
+                        .ok_or("native joined attempt missing")?;
+                    if state.native_ticket(&peer).as_ref() != Some(&evidence.ticket)
+                        || !matches!(entry.phase, AttemptPhase::Receipted { .. })
+                        || !entry.phase.source().is_some_and(|s| {
+                            entry.phase.receipts().is_some_and(|receipts| {
+                                receipts.values().any(|r| {
+                                    r.source == s.source
+                                        && r.generation == s.generation
+                                        && Some((r.row, r.end)) == evidence.membership_range
+                                })
+                            })
+                        })
+                    {
+                        return Err("native joined receipt changed".into());
+                    }
+                    let attr = entry
+                        .attribution
+                        .as_ref()
+                        .ok_or("native joined attribution missing")?;
+                    let sources: Vec<_> = std::iter::once(&attr.key.identity)
+                        .chain(&attr.followers)
+                        .flat_map(|item| &item.sources)
+                        .map(|s| s.message_id)
+                        .collect();
+                    capture.origins.extend(
+                        crate::services::discord::receipt_settle::delivery_origins(
+                            self.channel,
+                            attr.key.identity.primary,
+                            &sources,
+                        ),
+                    );
+                    capture.joined.push(peer);
+                }
             }
             state
                 .publish_effect(id.clone(), command, capture)
@@ -426,6 +507,7 @@ impl Port {
                 .ok_or("native abstention original missing")?;
             let row = self.capture_row(&ticket)?;
             let capture = EffectCapture {
+                joined: Vec::new(),
                 origins: row
                     .as_ref()
                     .map(|row| {

@@ -202,6 +202,7 @@ async fn settle_owned(
         ),
     };
     let capture = EffectCapture {
+        joined: Vec::new(),
         row: row_json,
         proof: None,
         origins: crate::services::discord::receipt_settle::receipt_origins(

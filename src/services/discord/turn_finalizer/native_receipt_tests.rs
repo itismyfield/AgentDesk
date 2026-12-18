@@ -374,6 +374,62 @@ async fn native_completion_persists_confirmed_origins_without_a_projection_pg() 
 }
 
 #[tokio::test]
+async fn native_receipt_includes_only_the_paste_consumed_in_the_primary_run_pg() {
+    use super::native_redesign_red::r3_reserve_at;
+    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let root = runtime.path().canonicalize().unwrap();
+    let authority = adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let shared = r3_boot(&root, &authority, &pool, 1);
+    let channel = 940_000_000_008_300;
+    let origin = "dlg:8289:joined";
+    let (f, id, owner) = registered_primary(&shared, &root, channel, origin).await;
+    let (turn, _actor) = b2b_active(&f, &shared).await;
+    let mut source = f.ticket.source.clone().unwrap();
+    let mut file = File::create(&source.transcript).unwrap();
+    writeln!(file, "{}", user("own", FRAME)).unwrap();
+    source.offset = file.metadata().unwrap().len();
+    for (offset, body) in [(2, "joined paste"), (3, "not consumed")] {
+        let (attempt, key) = r3_reserve_at(
+            &shared,
+            channel,
+            (channel + offset, body, None),
+            &format!("paste-{offset}"),
+            &source,
+            false,
+            true,
+        )
+        .await;
+        shared
+            .restart
+            .native_channel_owners
+            .get()
+            .unwrap()
+            .bind_source_for_tests(channel, &attempt, source.clone(), 1)
+            .await
+            .unwrap();
+        r3_keyed(&shared, channel, &attempt, &key).await;
+    }
+    absorption_rows(&mut file, "joined paste");
+    let mut capture = SupplyCapture::new(&f, &root.join("writer"), true);
+    native_poll(&mut capture, &shared).await;
+    retired(&owner, &id, ResultKind::Executed).await;
+    let mut saved = receipts(&pool, turn).await;
+    assert_eq!(saved.len(), 1);
+    saved[0].0.sort();
+    let mut expected = vec![
+        origin.to_owned(),
+        crate::db::turns::discord_delivery_origin(channel, channel + 1),
+        crate::db::turns::discord_delivery_origin(channel, channel + 2),
+    ];
+    expected.sort();
+    assert_eq!(saved, vec![(expected, Some("completed".into()))]);
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
 async fn native_completion_commits_the_row_origin_before_removing_it_pg() {
     let runtime = crate::config::TestRuntimeRootGuard::new();
     let root = runtime.path().canonicalize().unwrap();
@@ -1195,6 +1251,7 @@ async fn complete_independent_cancel(
                 row: Some(row.clone()),
             }),
             EffectCapture {
+                joined: Vec::new(),
                 row: Some(row),
                 proof: None,
                 origins: Vec::new(),

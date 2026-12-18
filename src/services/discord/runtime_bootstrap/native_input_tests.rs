@@ -970,6 +970,7 @@ fn candidate_boot_keeps_custody_without_accepting_unconfirmed_activation() {
                 attempt: attempt.clone(),
                 command,
                 capture: Box::new(EffectCapture {
+                    joined: Vec::new(),
                     row: None,
                     proof: Some(serde_json::json!("x".repeat(budget.debt_bytes + 1))),
                     origins: vec![],
