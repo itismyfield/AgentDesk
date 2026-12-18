@@ -236,6 +236,61 @@ pub(crate) fn binding_judgments(channel: u64) -> io::Result<Option<Arc<JudgedHis
     judged(&path, || {}).map(Some)
 }
 
+pub fn settled_pane_source(
+    channel: u64,
+    pane: &str,
+    nonce: Option<&str>,
+) -> Option<(SourceId, u64)> {
+    let history = binding_judgments(channel).ok()??;
+    let mut open = None;
+    let mut latest = None;
+    for (seq, (line, reclaimed)) in (1..).zip(history.read.records.iter().zip(&history.reclaimed)) {
+        let event = &line.event;
+        if event.seq != seq || event.channel_id != channel {
+            return None;
+        }
+        if event.tmux_session != pane {
+            continue;
+        }
+        if event.provider != "claude" {
+            return None;
+        }
+        let source = match &event.new {
+            BindingTarget::Pending {
+                payload_session_id, ..
+            } => {
+                open = Some((seq, event.execution_nonce.as_deref(), payload_session_id));
+                continue;
+            }
+            BindingTarget::Source(source) => {
+                if *reclaimed || step(event, None, None, false) == Step::Switch {
+                    open = None;
+                }
+                source
+            }
+            BindingTarget::Resolved {
+                pending_seq,
+                source,
+            } => {
+                let (started, owner, session) = open.take()?;
+                if started != *pending_seq
+                    || owner.is_none_or(str::is_empty)
+                    || owner != event.execution_nonce.as_deref()
+                    || session != &source.session_id
+                {
+                    return None;
+                }
+                source
+            }
+            BindingTarget::Rejected { .. } => continue,
+        };
+        latest = Some((event, source));
+    }
+    let (event, source) = latest?;
+    (open.is_none() && nonce.is_none_or(|n| event.execution_nonce.as_deref() == Some(n)))
+        .then(|| (source.clone(), event.seq))
+}
+
 #[cfg(unix)]
 pub(crate) fn project_binding_history<T: Send + Sync + 'static>(
     channel: u64,
