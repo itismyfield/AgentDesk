@@ -209,7 +209,7 @@ pub(in crate::services::tui_o::writer) fn project_replacements(
     let mut index = applied
         .last()
         .filter(|event| event.seq == checkpoint)
-        .and_then(|_| ReplacementIndex::new(applied));
+        .and_then(|_| ReplacementIndex::new(applied, rotation.successors.len()));
     for (key, next) in &mut rotation.successors {
         next.replaced_by = index
             .as_mut()
@@ -223,7 +223,7 @@ struct ReplacementIndex<'a> {
 }
 
 impl<'a> ReplacementIndex<'a> {
-    fn new(events: &'a [BindingEvent]) -> Option<Self> {
+    fn new(events: &'a [BindingEvent], successors: usize) -> Option<Self> {
         let mut settlements = HashMap::new();
         let mut latest = HashMap::new();
         for event in events {
@@ -242,7 +242,9 @@ impl<'a> ReplacementIndex<'a> {
                     .or_insert(Some(event));
             }
         }
-        let mut binds = HashMap::<_, Vec<_>>::new();
+        let mut binds = HashMap::with_capacity(successors.min(events.len()));
+        let mut previous = None;
+        let mut key = String::new();
         for event in events {
             let matches = match &event.record {
                 BindingRecord::Bound {
@@ -252,12 +254,25 @@ impl<'a> ReplacementIndex<'a> {
                 _ => &[],
             };
             if let Some((source, binder_seq)) = event.resolved_source(matches).ok()? {
-                binds.entry(source_key(source)).or_default().push(Bind {
-                    seq: event.seq,
-                    binder_seq,
-                    pane: &event.tmux_session,
-                    nonce: &event.execution_nonce,
-                });
+                let identity = (
+                    &source.session_id,
+                    source.path.as_os_str(),
+                    source.dev,
+                    source.ino,
+                );
+                if previous != Some(identity) {
+                    key = source_key(source);
+                    previous = Some(identity);
+                }
+                binds
+                    .entry(key.clone())
+                    .or_insert_with(|| Vec::with_capacity(1))
+                    .push(Bind {
+                        seq: event.seq,
+                        binder_seq,
+                        pane: &event.tmux_session,
+                        nonce: &event.execution_nonce,
+                    });
             }
         }
         Some(Self { latest, binds })

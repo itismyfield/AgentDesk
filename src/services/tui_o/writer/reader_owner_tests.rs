@@ -551,23 +551,26 @@ fn replacement_projection_at_reported_history_size() {
             .then_some(now.seq)
     }
 
-    let mut previous = rotation.clone();
-    let start = std::time::Instant::now();
-    baseline(&mut previous, &history, CHECKPOINT);
-    eprintln!("d7b2355f61 projection elapsed={:?}", start.elapsed());
-    let start = std::time::Instant::now();
-    project_replacements(&mut rotation, &history, CHECKPOINT);
-    let elapsed = start.elapsed();
-    assert_eq!(rotation, previous);
-    assert_eq!(rotation.successors.len(), SUCCESSORS);
-    assert!(
-        rotation
-            .successors
-            .values()
-            .all(|successor| successor.replaced_by == Some(CHECKPOINT))
-    );
-    eprintln!(
-        "replacement projection events={} successors={SUCCESSORS} elapsed={elapsed:?}",
-        history.len()
-    );
+    for _ in 0..5 {
+        let mut rotation = rotation.clone();
+        let mut previous = rotation.clone();
+        let start = std::time::Instant::now();
+        baseline(&mut previous, &history, CHECKPOINT);
+        eprintln!("d7b2355f61 projection elapsed={:?}", start.elapsed());
+        let start = std::time::Instant::now();
+        project_replacements(&mut rotation, &history, CHECKPOINT);
+        let elapsed = start.elapsed();
+        assert_eq!(rotation, previous);
+        assert_eq!(rotation.successors.len(), SUCCESSORS);
+        assert!(
+            rotation
+                .successors
+                .values()
+                .all(|successor| successor.replaced_by == Some(CHECKPOINT))
+        );
+        eprintln!(
+            "replacement projection events={} successors={SUCCESSORS} elapsed={elapsed:?}",
+            history.len()
+        );
+    }
 }
