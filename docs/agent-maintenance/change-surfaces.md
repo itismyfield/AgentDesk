@@ -2453,6 +2453,7 @@ Measured giant paths (planning metadata remains manual):
 - `src/cli/provider_cli/mod.rs`
 - `src/config/test_instance/environment.rs`
 - `src/db/campaigns.rs`
+- `src/db/dispatched_sessions/hosted_execution.rs`
 - `src/db/postgres.rs`
 - `src/receipt.rs`
 - `src/services/claude.rs`
@@ -2475,14 +2476,12 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/discord/task_notification_delivery/store/response_fence.rs`
 - `src/services/discord/tmux_watcher.rs`
 - `src/services/discord/tui_prompt_relay/rehydration.rs`
-- `src/services/discord/turn_bridge/completion_postlude.rs`
 - `src/services/discord/turn_bridge/terminal_outcome_delivery.rs`
 - `src/services/discord/turn_presence/activity.rs`
 - `src/services/discord/turn_presence/activity/unbound/live.rs`
 - `src/services/herdr_launch.rs`
 - `src/services/onboarding/mod.rs`
 - `src/services/platform/binary_resolver.rs`
-- `src/services/routines/agent_executor.rs`
 - `src/services/session_host/herdr_gate.rs`
 - `src/services/tmux_common.rs`
 - `src/services/tui_o/writer/host.rs`
