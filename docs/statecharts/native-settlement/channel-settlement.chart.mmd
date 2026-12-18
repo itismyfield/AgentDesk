@@ -26,7 +26,7 @@ stateDiagram-v2
   class lg8 breaks
   class lg9 breaks
   class lg10 breaks
-  state "History commit (per channel)" as hist {
+  state "Before counterexample: History commit (per channel)" as hist {
     h0: Idle
     h1: Want (needs the shared lock)
     h2: Writing (holds cache Mutex + flock, scans and publishes the whole file)
@@ -39,7 +39,7 @@ stateDiagram-v2
     h2 --> h4: Publish releases the lock
     h1 --> h1: another channel is Stalled holding the lock
   }
-  state "Finalizer actor (all channels)" as fin {
+  state "Before counterexample: Finalizer actor (all channels)" as fin {
     f0: Idle
     f1: Queued in the one mailbox
     f2: DbWait (actor awaits the terminal receipt write)
@@ -52,7 +52,7 @@ stateDiagram-v2
     f2 --> f4: DbDone frees the actor
     f1 --> f1: the actor is Stalled on another channel
   }
-  state "/clear" as clr {
+  state "Before counterexample: /clear" as clr {
     c0: Try custody admission
     c1: Done, count known
     c2: Done, count_unknown
@@ -60,7 +60,7 @@ stateDiagram-v2
     c0 --> c1: ClearAdmit (lock free or own)
     c0 --> c2: ClearBusy (another channel holds the lock)
   }
-  state "Shared original" as orig {
+  state "Before counterexample: Shared original" as orig {
     o0: A NotSent (NoKey), B writer-confirmed
     o1: B receipt Refused (rival)
     o2: InputNotSent notice raised
@@ -102,12 +102,21 @@ stateDiagram-v2
     e6: Obligation held without release or wake
     [*] --> e0
     e0 --> e1: Receipt
-    e1 --> e2: Projection proof
-    e1 --> e6: Projection missing or unknown
-    e2 --> e3: Lease proof
+    ep: Exact row moved under its effect key
+    ec: Archive and directory durably flushed
+    ed: Retired archive discarded
+    e1 --> ep: Match receipt and snapshot under lock
+    ep --> ep: Crash before flush rechecks whichever name survived
+    ep --> ec: Confirm flush
+    ec --> ec: Crash before ACK reopens the exact archive
+    ec --> e2: Durable projection ACK
+    e1 --> e2: Independently proven durable successor
+    e1 --> e6: Missing without proof or mismatched archive
+    e2 --> ed: ReleaseLease may now remove this archive
+    ed --> e3: Exact or superseded lease proof
     e3 --> e4: Match epoch plus revision plus digest plus claim
     e3 --> e6: Late, mismatched or unconfirmed ACK
-    e4 --> e5: No durable clear fence
+    e4 --> e5: No supersession or durable clear fence
   }
   state "Clear (P6a)" as fencedClear {
     fc0: Fence candidate
@@ -140,18 +149,38 @@ stateDiagram-v2
     d1 --> d2: Terminate Ended
     d1 --> d4: Retain unresolved attempt
   }
-  state "Boot preparation (P6c)" as boot {
+  state "First activation and forward restart" as boot {
     b0: Admission closed
-    b1: Previous writer joined
-    b2: Plan existing owner only
-    b3: Hold without effects or legacy restart
-    b4: Legacy only when no adoption evidence exists
+    b1: Exclusive root and predecessor stopped
+    b2: First manifest, untouched queued inputs
+    b3: Held without effects or legacy restart
+    b4: Existing lineage with its own pending work
+    b5: Single v4 owner
     [*] --> b0
-    b0 --> b1: Verify root and join evidence
-    b0 --> b3: Missing join
-    b1 --> b2: Durable activation and confirmed descendant snapshot
-    b1 --> b3: Incomplete, visible-only, corrupt or wrong lineage
-    b1 --> b4: Untouched runtime
+    b0 --> b1: Root and stop evidence
+    b0 --> b3: Unproven ownership or live writer
+    b1 --> b2: Manifest absent, legacy obligations verified zero
+    b1 --> b3: Pending legacy work, corrupt or orphan state
+    b1 --> b4: Valid activation skips the legacy scan
+    b2 --> b5: Confirm durable activation
+    b4 --> b5: Confirm manifest and reopen matching durable snapshot
+    b2 --> b3: Flush unconfirmed
+    b4 --> b3: Wrong lineage or unconfirmed flush
+  }
+  state "Same transcript, consecutive channel owners" as route {
+    r0: A owns the prefix
+    r1: A records exact EOF and digest
+    r2: B stores its scoped grant without ownership
+    r3: A releases only to the named B attempt
+    r4: B binds with floor at the checkpoint
+    [*] --> r0
+    r0 --> r1: Seal exact execution
+    r1 --> r2: Reopen prefix, no outstanding A debt
+    r2 --> r3: Recheck seal, owner and obligations
+    r3 --> r4: Exact durable grant and release agree
+    r2 --> r2: Reopen grant, no second receipt owner
+    r3 --> r3: Reopen release, no reentry by A
+    r4 --> r4: Admit only rows at or above the floor
   }
   class s1 breaks
   class h3 breaks

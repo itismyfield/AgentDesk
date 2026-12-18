@@ -82,9 +82,7 @@ impl SnapshotV2 {
             self.owe(original.message_id, origins, TerminalOutcome::Failed, now);
             return true;
         }
-        automatic_headless_start(context)
-            && matches!(context["source"].as_str(), Some("routine" | "wake-watch"))
-            && metadata_origin_id(context.get("metadata")).is_some()
+        automatic_headless_start(context) && metadata_origin_id(context.get("metadata")).is_some()
     }
 }
 
@@ -531,6 +529,26 @@ impl Owner {
 
     /// Approves `key`'s first key (C-s included) before its readiness and routine delivery deadlines.
     /// The clock is read only when the original has an applicable deadline.
+    pub fn approve_native_first_key(
+        &mut self,
+        key: &AttemptRef,
+        now: &dyn Fn() -> u64,
+    ) -> Result<(), String> {
+        if self.pending.is_some()
+            || !self.snapshot.head_injection.as_ref().is_some_and(|head| {
+                key.matches(head)
+                    && head.phase == HeadPhase::MayHaveSent
+                    && head
+                        .payload
+                        .as_ref()
+                        .is_some_and(|payload| payload.attribution.get("native_intent").is_some())
+            })
+        {
+            return Err("native first key reservation changed".into());
+        }
+        self.approve_first_key(key, now)
+    }
+
     pub fn approve_first_key(
         &mut self,
         key: &AttemptRef,

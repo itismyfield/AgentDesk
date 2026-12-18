@@ -214,7 +214,6 @@ impl Hold {
             Cause::Modal => Some(Self::Modal),
             Cause::WriterBusy | Cause::PhysicalWriterBusy => Some(Self::ScreenContention),
             Cause::FrontChanged
-            | Cause::TurnMode
             | Cause::TurnChanged
             | Cause::TurnReroute
             | Cause::TurnUnknown
@@ -232,7 +231,6 @@ impl Hold {
             | Cause::PriorPending
             | Cause::IdleUnobserved => Some(Self::ScreenMissing),
             Cause::CustodyRetry
-            | Cause::StartWaiting
             | Cause::BootstrapWaiting
             | Cause::WriterBoot
             | Cause::RemotePlacement

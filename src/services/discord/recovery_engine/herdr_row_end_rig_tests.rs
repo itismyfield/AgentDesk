@@ -508,57 +508,6 @@ impl Run {
         );
     }
 
-    /// What the real queued start needs here: the channel's session and workspace, O's seeded
-    /// store, the pane's attached source and local routing.
-    async fn real_start(&self) -> crate::config::TestEnvVarGuard {
-        let routing = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
-            "ADK_INTAKE_ROUTING_MODE",
-            "disabled".as_ref(),
-        );
-        self.mock
-            .park_first_placeholder
-            .store(false, std::sync::atomic::Ordering::SeqCst);
-        let _ = self.shared.http.cached_bot_token.set("rig-token".into());
-        let root = PathBuf::from(std::env::var_os("AGENTDESK_ROOT_DIR").unwrap());
-        crate::services::discord::host_defer_gate::tests::map_channel(
-            &self.shared,
-            self.channel,
-            self.row.channel_name.as_deref().unwrap(),
-        )
-        .await;
-        if let Some(session) = self
-            .shared
-            .core
-            .lock()
-            .await
-            .sessions
-            .get_mut(&self.channel)
-        {
-            session.current_path = Some(root.display().to_string());
-        }
-        let (store, era) =
-            crate::services::herdr_launch::o_store_for_test(&root, &[self.channel.get()]);
-        let mut seeded = store
-            .open_channel(&era, self.channel.get())
-            .unwrap()
-            .unwrap();
-        seeded.set_binding_checkpoint(3).unwrap();
-        let offset = std::fs::metadata(&self.source).unwrap().len();
-        crate::services::tui_prompt_dedupe::register_tmux_runtime_binding(
-            &self.logical,
-            crate::services::tui_prompt_dedupe::TuiRuntimeBinding {
-                runtime_kind: self.row.runtime_kind.unwrap(),
-                output_path: self.source.display().to_string(),
-                relay_output_path: None,
-                input_fifo_path: None,
-                session_id: Some("session-row-end".into()),
-                last_offset: offset,
-                relay_last_offset: Some(offset),
-            },
-        );
-        routing
-    }
-
     /// One end pass, returning once every task it started has finished.
     async fn pass(&self) {
         row_end_pass(&self.shared, &self.provider).await;

@@ -8,6 +8,12 @@ use serde_json::json;
 
 const BASE: u64 = 1_490_000_000_000_000_000;
 
+impl super::super::HeadLedger {
+    pub(in crate::services::turn_orchestrator) fn set_v2_for_test(&mut self, owner: Option<Owner>) {
+        self.v2 = owner;
+    }
+}
+
 fn item(n: u64, text: &str) -> PendingQueueItem {
     by(n, 70 + n, text)
 }

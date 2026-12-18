@@ -23,7 +23,7 @@ pub(super) fn unwind(turn: &StreamingTurn<'_>, anchor: u64) {
     };
     // A save between the read and the locked clear moves the identity; a second read settles it.
     for _ in 0..2 {
-        let read = inflight::load_inflight_state_read_only(turn.provider, turn.channel_id);
+        let read = inflight::legacy_channel_state(turn.provider, turn.channel_id);
         let Some(row) = read.filter(own) else {
             return;
         };

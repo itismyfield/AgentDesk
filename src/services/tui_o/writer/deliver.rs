@@ -177,6 +177,7 @@ impl<H> Drop for LeaseReturn<H> {
 }
 
 pub struct ChannelWriter<P, L, A> {
+    pub(super) native_notices: Option<super::input_notices::NativeNoticeLookup>,
     pub(super) notice_owners: crate::services::tui_input::human_frame::history::notice_owner::Batch,
     pub(super) notice_cache:
         crate::services::tui_input::human_frame::history::notice_owner::generation::WorkCache,
@@ -240,6 +241,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         let (stopped, paused) = (None, false);
         let posts = Some(shared_post_count(&store));
         let mut writer = Self {
+            native_notices: None,
             notice_owners: Default::default(),
             notice_cache: Default::default(),
             notice_pending: HashMap::new(),
@@ -558,6 +560,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         let stops = self.repost_stops.clone();
         let boot = self.boot.clone();
         let owners = &self.notice_owners;
+        let native = self.native_notices.as_ref();
         let store = &mut self.store;
         let retry_cycle = &mut self.retry_cycle;
         // The first poll of the request runs under the gate, so no request starts after a
@@ -569,7 +572,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                 {
                     return Err(Refusal::Later);
                 }
-                super::input_notices::admission::admit_notice(piece, store, Some(owners), settled_coord.as_ref(), |store| {
+                super::input_notices::admission::admit_notice(piece, store, Some(owners), native, settled_coord.as_ref(), |store| {
                     // The exact permit is checked first and its lock held through the first poll.
                     let mut start = || {
                         let prepared = || LedgerEntry::Prepared {

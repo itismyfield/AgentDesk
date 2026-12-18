@@ -73,7 +73,7 @@ impl HostIo for SourceHost {
         channel: u64,
         provider: ShadowProvider,
     ) -> Option<crate::services::tui_o::writer::actor::native_input::NativePort> {
-        Some(discord::turn_finalizer::native_prepare::supply_port(
+        Some(discord::turn_finalizer::active_supply::port(
             channel,
             self.shared.clone(),
             self.bindings(channel, provider),
@@ -431,6 +431,8 @@ impl Intake {
             own.restart.current_generation = discord::runtime_store::process_generation();
             own.token_hash = TOKEN.into();
             own.api_port = api.port;
+            let root = discord::runtime_store::agentdesk_root().unwrap();
+            discord::turn_finalizer::native_prepare::fixtures::activate(&shared, &root);
             shared.settings.write().await.provider = provider.clone();
             shared.restart.reconcile_done.store(true, Ordering::Release);
             shared.http.cached_serenity_ctx.set(ctx).unwrap();
@@ -569,13 +571,20 @@ impl Intake {
             .unwrap()
     }
 
-    async fn install_holder(&self, fx: &Fixture, started: &Started) {
+    async fn install_active_execution(&self, fx: &Fixture) -> Arc<CancelToken> {
         assert!(host::channel_accepts(CHANNEL));
         assert_eq!(self.mailbox.has_active_turn().await, Ok(false));
         let token = Arc::new(CancelToken::new());
         self.mailbox
             .restore_active_turn(token.clone(), UserId::new(7), MessageId::new(MESSAGE - 1))
             .await;
+        token.prepare_herdr_interrupt(ProviderKind::Claude, &fx.owner);
+        assert_eq!(token.tmux_session_name().as_deref(), Some(fx.logical()));
+        token
+    }
+
+    async fn install_holder(&self, fx: &Fixture, started: &Started) {
+        let token = self.install_active_execution(fx).await;
         let key = discord::adk_session::turn_session_key(
             &self.shared,
             ChannelId::new(CHANNEL),
@@ -979,9 +988,11 @@ async fn source_input_settled(
                 assert_eq!(snapshot["retained_inputs"], json!([]), "{snapshot}");
                 return snapshot;
             }
-            let mut changes =
-                changes.expect("the attempted input must settle before the final front leaves");
-            changes.changed().await.expect("the owner stays observed");
+            if let Some(mut changes) = changes {
+                changes.changed().await.expect("the owner stays observed");
+            } else {
+                tokio::task::yield_now().await;
+            }
         }
     })
     .await;

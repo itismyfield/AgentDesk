@@ -91,7 +91,18 @@ impl Plan {
         if seal.key.nonce.is_nil() || (seal.last_seq == 0 && !unsent) {
             return Err("invalid agy seal identity");
         }
+        if seal.steered.windows(2).any(|ids| ids[0] >= ids[1])
+            || seal
+                .steered
+                .iter()
+                .any(|id| *id == 0 || *id == seal.key.id.get())
+        {
+            return Err("invalid agy steering membership");
+        }
         let mut fingerprint = Sha256::new();
+        for id in &seal.steered {
+            fingerprint.update(id.to_be_bytes());
+        }
         fingerprint.update(seal.last_seq.to_be_bytes());
         let (body, footer) = match &seal.terminal {
             Terminal::Done {
@@ -164,6 +175,7 @@ impl Plan {
             fingerprint: identity.finalize().into(),
             legacy_fingerprint,
             recorded: Recorded {
+                steered: seal.steered,
                 terminal: seal.terminal,
                 output_origin: output_origin.cloned(),
                 footer: recorded_footer,

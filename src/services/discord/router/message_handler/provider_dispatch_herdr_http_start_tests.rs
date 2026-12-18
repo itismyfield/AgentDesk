@@ -185,7 +185,6 @@ async fn completed_through(intake: &Intake, answers: usize, source: Option<&Path
         loop {
             let posts = intake.posts.to(CHANNEL);
             if intake.mailbox.has_active_turn().await == Ok(false)
-                && inflight::load_inflight_state_read_only(&ProviderKind::Claude, CHANNEL).is_none()
                 && posts
                     .iter()
                     .filter(|text| text.contains("HTTP session answered"))
@@ -234,18 +233,9 @@ async fn completed_through(intake: &Intake, answers: usize, source: Option<&Path
             ChannelId::new(CHANNEL),
         )
         .await;
-        let history =
-            crate::services::tui_input::human_frame::history::v2::Registry::runtime().unwrap();
-        let native: Vec<_> = history
-            .native_classification_registrations()
-            .unwrap()
-            .into_iter()
-            .filter(|r| r.ticket.channel_id == CHANNEL)
-            .map(|r| history.native_settlement(&r.namespace, &r.ticket))
-            .collect();
         panic!(
-            "{error}: row={:?}, O={:?}, bridge={:?}, state={state}, activity={activity:?}, native={native:?}, debt={debt:?}, drives={:?}, {}",
-            inflight::load_inflight_state_read_only(&ProviderKind::Claude, CHANNEL),
+            "{error}: active={:?}, O={:?}, bridge={:?}, state={state}, activity={activity:?}, debt={debt:?}, drives={:?}, {}",
+            intake.mailbox.has_active_turn().await,
             intake.posts.to(CHANNEL),
             intake.mock.written_texts(),
             super::super::super::OwnerTurn::drive_results(CHANNEL),
@@ -524,12 +514,12 @@ fn external_herdr_http_machine_start_joins_the_same_running_turn_pg() {
     native_busy(&started);
     intake.runtime.block_on(async {
         let app = app(&fx, &intake).await;
-        intake.install_holder(&fx, &started).await;
-        let holder = intake.mailbox.cancel_token().await.unwrap().unwrap();
+        let holder = intake.install_active_execution(&fx).await;
         let heads = answer_on_enter(&fx, &intake, &started, true);
+        let attempts = super::super::super::OwnerTurn::drive_results(CHANNEL).len();
         let http = call_source(&app, "start", "", "api").await;
         assert_eq!(http.0, StatusCode::OK, "{}", http.1);
-        assert_same_busy_holder(&fx, &intake, &heads, &holder, before).await;
+        assert_same_busy_holder(&fx, &intake, &heads, &holder, before, attempts).await;
         assert_eq!(launcher.creates.load(Ordering::SeqCst), 1);
         fallback.assert_none();
     });
@@ -556,8 +546,7 @@ fn external_herdr_busy_machine_input_cannot_answer_an_approval_or_survive_its_ca
     );
     intake.runtime.block_on(async {
         let app = app(&fx, &intake).await;
-        intake.install_holder(&fx, &started).await;
-        let holder = intake.mailbox.cancel_token().await.unwrap().unwrap();
+        let holder = intake.install_active_execution(&fx).await;
         let attempts = super::super::super::OwnerTurn::drive_results(CHANNEL).len();
         let accepted = call_source(&app, "start", "", "api").await;
         assert_eq!(accepted.0, StatusCode::OK, "{}", accepted.1);
@@ -614,7 +603,7 @@ fn external_herdr_busy_machine_input_cannot_answer_an_approval_or_survive_its_ca
 }
 
 #[test]
-fn external_herdr_http_start_owing_a_receipt_is_kept_unsent_behind_a_running_turn_pg() {
+fn external_herdr_wake_watch_with_origin_is_injected_during_a_running_turn_pg() {
     let fx = Fixture::new("http-receipt-busy", None);
     let launcher = Arc::new(Launcher::default());
     let (_, started) = reconnect::launch(&fx, &launcher);
@@ -625,34 +614,12 @@ fn external_herdr_http_start_owing_a_receipt_is_kept_unsent_behind_a_running_tur
     native_busy(&started);
     intake.runtime.block_on(async {
         let app = app(&fx, &intake).await;
-        intake.install_holder(&fx, &started).await;
+        let holder = intake.install_active_execution(&fx).await;
+        let heads = answer_on_enter(&fx, &intake, &started, true);
         let attempts = super::super::super::OwnerTurn::drive_results(CHANNEL).len();
-        let accepted = call_source(&app, "start", "receipt-busy-origin", "api").await;
+        let accepted = call_source(&app, "start", "receipt-busy-origin", "wake-watch").await;
         assert_eq!(accepted.0, StatusCode::OK, "{}", accepted.1);
-        let outcome = tokio::time::timeout(LIMIT, async {
-            loop {
-                let results = super::super::super::OwnerTurn::drive_results(CHANNEL);
-                if let Some(result) = results
-                    .iter()
-                    .skip(attempts)
-                    .find(|result| result.as_str() != "loop-settled")
-                {
-                    break result.clone();
-                }
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .unwrap();
-        assert!(outcome.contains("start_target_unready"), "{outcome}");
-        assert_eq!(fx.rig.sends().len(), before);
-        let state = intake
-            .mailbox
-            .v2_request(|slot| slot.as_ref().unwrap().json())
-            .await
-            .unwrap();
-        assert_eq!(state["items"].as_array().unwrap().len(), 1, "{state}");
-        assert_eq!(state["retained_inputs"], json!([]));
+        assert_same_busy_holder(&fx, &intake, &heads, &holder, before, attempts).await;
     });
 }
 
@@ -662,39 +629,53 @@ async fn assert_same_busy_holder(
     heads: &Mutex<Vec<Value>>,
     holder: &Arc<CancelToken>,
     before: usize,
+    attempts: usize,
 ) {
-    let state = tokio::time::timeout(LIMIT, async {
+    tokio::time::timeout(LIMIT, async {
         loop {
             let state = intake
                 .mailbox
                 .v2_request(|slot| slot.as_ref().unwrap().json())
                 .await
                 .unwrap();
-            if heads.lock().unwrap().len() >= 2
+            let results = super::super::super::OwnerTurn::drive_results(CHANNEL);
+            let delivered = results
+                .iter()
+                .skip(attempts)
+                .find(|result| result.as_str() != "loop-settled");
+            if let Some(outcome) = delivered {
+                assert_eq!(outcome, "Ok(())");
+            }
+            if delivered.is_some()
+                && heads.lock().unwrap().len() >= 2
                 && state["items"] == json!([])
                 && state["head_injection"].is_null()
             {
-                break state;
+                break;
             }
             tokio::task::yield_now().await;
         }
     })
     .await
-    .unwrap();
-    assert_eq!(fx.rig.sends().len(), before + 2);
-    assert_eq!(state["retained_inputs"], json!([]));
+    .unwrap_or_else(|_| {
+        panic!(
+            "busy delivery timed out: sends={}, results={:?}",
+            fx.rig.sends().len() - before,
+            super::super::super::OwnerTurn::drive_results(CHANNEL)
+        )
+    });
+    let sends = fx.rig.sends();
+    assert_eq!(sends.len(), before + 2);
+    assert!(sends[before]["text"].as_str().unwrap().contains(INPUT));
+    assert_eq!(sends[before + 1]["keys"], json!(["enter"]));
+    let waiting = discord::queue_io::waiting_inputs::list_waiting_inputs(&intake.mailbox)
+        .await
+        .unwrap();
+    assert!(waiting.is_empty());
     assert!(Arc::ptr_eq(
         holder,
         &intake.mailbox.cancel_token().await.unwrap().unwrap()
     ));
-    let nonce = heads.lock().unwrap()[0]["attempt"]["nonce"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    assert_eq!(
-        crate::services::claude_tui::host_input::busy::observed(&nonce),
-        1
-    );
     let notices: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM message_outbox WHERE source='retained_input_notice' AND target=$1",
     )

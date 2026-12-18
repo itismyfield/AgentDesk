@@ -66,6 +66,31 @@ pub async fn record_recent_context_boundary(
     lock_channel_transcript_clear_fence(&mut tx, channel_id)
         .await
         .map_err(|error| anyhow!("lock channel clear boundary failed: {error}"))?;
+    persist_context_boundary_tx(&mut tx, channel_id, serde_json::to_value(context)?).await?;
+    tx.commit()
+        .await
+        .map_err(|error| anyhow!("commit channel clear boundary failed: {error}"))
+}
+
+pub(crate) async fn record_native_context_boundary_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    channel_id: &str,
+    request: uuid::Uuid,
+    previous_session: Option<PreviousProviderSession>,
+) -> Result<()> {
+    let mut context = serde_json::to_value(RecentContextBoundary {
+        kind: RecentContextBoundaryKind::Cleared,
+        previous_session,
+    })?;
+    context["native_clear_request"] = serde_json::to_value(request)?;
+    persist_context_boundary_tx(tx, channel_id, context).await
+}
+
+async fn persist_context_boundary_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    channel_id: &str,
+    context: serde_json::Value,
+) -> Result<()> {
     sqlx::query(concat!(
         "WITH frontier AS (
              SELECT COALESCE(MAX(id), 0) AS through_id, $2::jsonb->>'kind' <> 'resume_failed' AS clearing
@@ -98,13 +123,11 @@ pub async fn record_recent_context_boundary(
                ELSE '{}'::jsonb END"
     ))
     .bind(channel_id)
-    .bind(Json(context))
-    .execute(&mut *tx)
+    .bind(context)
+    .execute(&mut **tx)
     .await
     .map_err(|error| anyhow!("record channel clear boundary failed: {error}"))?;
-    tx.commit()
-        .await
-        .map_err(|error| anyhow!("commit channel clear boundary failed: {error}"))
+    Ok(())
 }
 
 /// Read the boundary and pairs in one snapshot. Until a new channel transcript lands,

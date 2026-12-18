@@ -61,19 +61,23 @@ fn swapped(path: &Path, new: &str) {
     assert_ne!(now.ino, old.ino);
 }
 
-/// Receipts the fixture's own row, keys it and stores a barrier behind that row.
+fn notice(history: &Registry, channel: u64) -> Result<Vec<native::Shared>, String> {
+    history
+        .native_notice_registrations(channel, |_| true)
+        .map(|records| records.into_iter().map(|(r, _)| r).collect())
+}
+
 fn bar(f: &Fixture) -> Barrier {
     let transcript = &f.ticket.source.as_ref().unwrap().transcript;
     let receipt = (transcript.as_path(), 0, "user", Some("own"), FRAME);
     assert_eq!(f.history.receipt(NS, &f.ticket.key, receipt), Some(true));
-    f.history.note_native_any_key(NS, &f.ticket).unwrap();
-    let mut seen = f.history.native_classification_registrations().unwrap();
-    seen.retain(|r| r.ticket.channel_id == f.ticket.channel_id);
+    let seen = notice(&f.history, f.ticket.channel_id).unwrap();
     let barrier: Barrier = serde_json::from_value(json!({"namespace":NS,"ticket":f.ticket,
         "membership_range":[0,4],"membership_row":"own","foreign_range":[4,8],"foreign_row":"stop",
         "foreign_hashes":["foreign"],"through":8,
         "registrations_fingerprint":native::registrations_fingerprint(&seen).unwrap()}))
     .unwrap();
+    f.history.note_native_any_key(NS, &f.ticket).unwrap();
     assert!(f.history.record_native_barrier(&barrier).unwrap());
     barrier
 }
@@ -92,11 +96,9 @@ fn history_is_read_until_it_settles_and_then_not_again() {
     cache.refresh(&path, later(), fstat).unwrap();
     for _ in 0..100 {
         cache.refresh(&path, written, fstat).unwrap();
-        assert_eq!(cache.evidence(true, None).unwrap().len(), 1);
-        assert_eq!(cache.evidence(false, None).unwrap().len(), 1);
         assert!(cache.state().is_some());
     }
-    assert_eq!((cache.reads, cache.derived), (4, 2));
+    assert_eq!(cache.reads, 4);
 }
 
 #[test]
@@ -137,55 +139,27 @@ fn a_change_during_the_read_is_not_kept_under_the_new_stamp() {
 fn warm_views_follow_receipt_and_barrier_writes() {
     let (_runtime, dir) = scratch();
     let f = Fixture::at(dir.path().join("frames.json"), 83850004, true);
-    f.history.note_native_any_key(NS, &f.ticket).unwrap();
-    let view = || {
-        let mut seen = f.history.native_classification_registrations().unwrap();
-        seen.remove(0)
-    };
+    let view = || notice(&f.history, f.ticket.channel_id).unwrap().remove(0);
     assert!(view().receipts.is_empty() && view().candidate);
-    let stamp = native::registrations_fingerprint(&[view()]).unwrap();
-    f.history
-        .try_native_receipt(
-            NS,
-            &f.ticket,
-            ("user", "row", (0, 4), 4, &hash(FRAME)),
-            &stamp,
-        )
-        .unwrap();
-    assert_eq!(view().receipts, ["row"], "a control transaction's write");
-    let other = Fixture::at(dir.path().join("other.json"), 83850007, true);
-    f.history.prepare(NS, &other.input).unwrap();
-    f.history.prepare_native(NS, &other.ticket).unwrap();
-    let revisions = || {
-        [other.ticket.channel_id, 83850008].map(|c| {
-            f.history
-                .native_classification_revision_for_channel(c)
-                .unwrap()
-        })
-    };
-    let before = revisions();
     let barrier = bar(&f);
-    let opened = revisions();
     let barred = view();
+    assert_eq!(barred.receipts, ["own"]);
     assert!(!barred.candidate && barred.barrier == Some(barrier));
+
     let outcome = Fixture::outcome(Disposition::Cancelled);
     assert!(
         f.history
             .record_native_outcome(NS, &f.ticket, &outcome)
             .unwrap()
     );
-    let settled = revisions();
     assert!(
         f.history
             .ack_native_cleanup(NS, &f.ticket, &outcome)
             .unwrap()
     );
-    let completed = revisions();
-    for i in 0..2 {
-        assert_ne!(before[i], opened[i]);
-        assert_ne!(opened[i], settled[i]);
-        assert_ne!(settled[i], completed[i]);
-    }
+    let settled = view();
+    assert_eq!(settled.receipts, ["own"]);
+    assert!(!settled.candidate && settled.barrier.is_none());
 }
 
 #[test]
@@ -194,51 +168,29 @@ fn a_stored_barrier_is_validated_on_every_call_beside_kept_registrations() {
     let path = dir.path().join("frames.json");
     let barred = Fixture::at(path.clone(), 83850005, true);
     bar(&barred);
-    Fixture::at(path, 83850006, true);
+    let other = Fixture::at(path, 83850006, true);
     let transcript = barred.ticket.source.as_ref().unwrap().transcript.clone();
     let aside = transcript.with_extension("aside");
-    let derived = || barred.history.cached.lock().unwrap().derived;
-    let mut seen = Vec::new();
-    for gone in [false, false, true, false] {
-        if gone {
-            std::fs::rename(&transcript, &aside).unwrap();
-        }
-        let before = derived();
-        let view = barred.history.native_classification_registrations();
-        seen.push((view.ok().map(|view| view.len()), derived() - before));
-        if gone {
-            std::fs::rename(&aside, &transcript).unwrap();
-        }
-    }
-    // The barred source is checked on every call, so a missing transcript still fails it, but
-    // neither registration is derived again for the same generation.
-    assert_eq!(seen, [(Some(2), 2), (Some(2), 0), (None, 0), (Some(2), 0)]);
+    let view = || notice(&barred.history, barred.ticket.channel_id);
+    assert!(view().unwrap()[0].barrier.is_some());
 
-    // A write to the barred settlement derives it at once; the other registration stays kept.
-    let barrier = |view: &[native::Shared]| {
-        let found = view.iter().find(|r| r.ticket == barred.ticket).unwrap();
-        found.barrier.is_some()
-    };
-    assert!(barrier(
-        &barred
-            .history
-            .native_classification_registrations()
-            .unwrap()
-    ));
-    let outcome = Fixture::outcome(Disposition::Cancelled);
+    std::fs::rename(&transcript, &aside).unwrap();
+    assert!(view().is_err());
     assert_eq!(
+        notice(&barred.history, other.ticket.channel_id).unwrap()[0].ticket,
+        other.ticket
+    );
+    std::fs::rename(&aside, &transcript).unwrap();
+    assert!(view().unwrap()[0].barrier.is_some());
+
+    let outcome = Fixture::outcome(Disposition::Cancelled);
+    assert!(
         barred
             .history
-            .record_native_outcome(NS, &barred.ticket, &outcome),
-        Ok(true)
+            .record_native_outcome(NS, &barred.ticket, &outcome)
+            .unwrap()
     );
-    let before = derived();
-    let view = barred
-        .history
-        .native_classification_registrations()
-        .unwrap();
-    assert_eq!(derived() - before, 1);
-    assert!(!barrier(&view), "a settled barrier is no longer offered");
+    assert!(view().unwrap()[0].barrier.is_none());
 }
 
 #[test]
@@ -255,52 +207,24 @@ fn a_renumbered_barrier_leaves_another_channels_classification_readable() {
     let transcript = &barred.ticket.source.as_ref().unwrap().transcript;
     let original = transcript.with_extension("original");
     let contents = std::fs::read(transcript).unwrap();
-    let check = |completed| {
-        std::fs::rename(transcript, &original).unwrap();
-        for replaced in [false, true] {
-            if replaced {
-                std::fs::write(transcript, &contents).unwrap();
-                assert_ne!(stat(transcript).ino, stat(&original).ino);
-            }
-            assert!(
-                history
-                    .native_classification_for_channel(barred.ticket.channel_id)
-                    .is_err()
-            );
-            assert!(history.native_classification_registrations().is_err());
-            let view = history.native_classification_for_channel(other.ticket.channel_id);
-            if completed {
-                let view = view.expect("completed barrier must leave the other channel readable");
-                assert_eq!(view.registrations.len(), 1);
-                assert_eq!(view.registrations[0].ticket, other.ticket);
-            } else {
-                assert!(view.is_err(), "open barrier must remain strict");
-            }
+    std::fs::rename(transcript, &original).unwrap();
+    for replaced in [false, true] {
+        if replaced {
+            std::fs::write(transcript, &contents).unwrap();
+            assert_ne!(stat(transcript).ino, stat(&original).ino);
         }
-        std::fs::rename(&original, transcript).unwrap();
-    };
-
-    check(false);
-    let outcome = Fixture::outcome(Disposition::Cancelled);
-    assert_eq!(
-        history.record_native_outcome(NS, &barred.ticket, &outcome),
-        Ok(true)
+        assert!(notice(history, barred.ticket.channel_id).is_err());
+        assert_eq!(
+            notice(history, other.ticket.channel_id).unwrap()[0].ticket,
+            other.ticket
+        );
+    }
+    std::fs::rename(&original, transcript).unwrap();
+    assert!(
+        notice(history, barred.ticket.channel_id).unwrap()[0]
+            .barrier
+            .is_some()
     );
-    assert_eq!(
-        history.ack_native_cleanup(NS, &barred.ticket, &outcome),
-        Ok(true)
-    );
-    check(true);
-
-    let raw = history.json().unwrap().to_string();
-    let [dev, ino] = barred.ticket.source.as_ref().unwrap().file;
-    let [stored, renumbered] = [json!([dev, ino]), json!([dev + 1, ino])].map(|f| f.to_string());
-    std::fs::write(&path, raw.replace(&stored, &renumbered)).unwrap();
-    let view = Registry::at(path)
-        .native_classification_for_channel(other.ticket.channel_id)
-        .unwrap();
-    assert_eq!(view.registrations.len(), 1);
-    assert_eq!(view.registrations[0].ticket, other.ticket);
 }
 
 #[test]
@@ -343,24 +267,17 @@ fn deleted_settled_barrier_does_not_block_native_classification_after_restart() 
     );
     restarted.prepare(NS, &next.input).unwrap();
     restarted.prepare_native(NS, &next.ticket).unwrap();
-    let view = restarted
-        .native_classification_for_channel(channel)
+    let seen = restarted
+        .native_notice_registrations(channel, |_| true)
         .unwrap();
+    assert_eq!(seen.len(), 2);
     assert!(
-        view.registrations
-            .iter()
-            .any(|r| r.ticket == old.ticket && !r.candidate && r.barrier.is_none())
+        seen.iter()
+            .any(|(r, _)| r.ticket == old.ticket && !r.candidate && r.barrier.is_none())
     );
     assert!(
-        view.registrations
-            .iter()
-            .any(|r| r.ticket == next.ticket && r.candidate)
-    );
-    assert!(
-        !restarted
-            .native_classification_for_channel(channel)
-            .unwrap()
-            .has_open_barrier
+        seen.iter()
+            .any(|(r, _)| r.ticket == next.ticket && r.candidate)
     );
 }
 
@@ -369,141 +286,12 @@ fn not_sent_is_classified_without_opening_a_native_candidate() {
     let (_runtime, dir) = scratch();
     let path = dir.path().join("frames.json");
     let f = Fixture::at(path.clone(), 83850050, true);
-    f.history.try_native_not_sent(NS, &f.ticket).unwrap();
+    f.history.native_not_sent_blocking(NS, &f.ticket).unwrap();
     let restarted = Registry::at(path);
-    assert!(
-        restarted
-            .native_evidence_registrations()
-            .unwrap()
-            .is_empty()
-    );
-    let classified = restarted.native_classification_registrations().unwrap();
-    assert_eq!(classified.len(), 1);
-    assert!(!classified[0].candidate && classified[0].barrier.is_none());
-    assert!(restarted.note_native_any_key(NS, &f.ticket).is_err());
-}
-
-#[test]
-fn rejected_native_receipt_keeps_a_twelve_megabyte_history_warm() {
-    let (_runtime, dir) = scratch();
-    let path = dir.path().join("frames.json");
-    let f = Fixture::at(path.clone(), 83850055, true);
-    f.history.note_native_any_key(NS, &f.ticket).unwrap();
-    let mut synthetic = f.history.json().unwrap();
-    synthetic["live"][0]["registration"]["native_settlement"]["fixture_padding"] =
-        json!("a".repeat(12_000_000));
-    let raw = synthetic.to_string();
-    std::fs::write(&path, &raw).unwrap();
-
-    let history = Registry::at(path.clone());
-    assert_eq!(history.json().unwrap()["version"], synthetic["version"]);
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), raw);
-    history
-        .cached
-        .lock()
-        .unwrap()
-        .refresh(&path, later(), fstat)
-        .unwrap();
-    let cache_stamp = || {
-        let cache = history.cached.lock().unwrap();
-        (
-            cache.reads,
-            cache.derived,
-            cache.revision().unwrap(),
-            cache.kept.as_ref().unwrap().stamp.clone(),
-        )
-    };
-    let view = history.native_classification_registrations().unwrap();
-    assert!(view[0].receipts.is_empty());
-    let before = cache_stamp();
-    assert!(before.3.is_some());
-
-    let frame_hash = hash(FRAME);
-    let receipt = ("user", "membership", (0, 4), 4, frame_hash.as_str());
-    assert_eq!(
-        history
-            .try_native_receipt(NS, &f.ticket, receipt, "stale")
-            .unwrap_err(),
-        "native receipt registrations superseded"
-    );
-    assert!(
-        history.native_classification_registrations().unwrap()[0]
-            .receipts
-            .is_empty()
-    );
-    assert_eq!(cache_stamp(), before);
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), raw);
-    eprintln!(
-        "synthetic receipt history bytes={} tick_reads={}",
-        raw.len(),
-        cache_stamp().0 - before.0
-    );
-
-    assert_eq!(
-        history
-            .try_control_transaction_checked::<(), ()>(
-                &f.ticket,
-                |_| Ok(()),
-                |state, ()| {
-                    state.version = 2;
-                    Err("fixture control refused".into())
-                },
-            )
-            .unwrap_err(),
-        "fixture control refused"
-    );
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), raw);
-    assert_eq!(history.json().unwrap()["version"], synthetic["version"]);
-
-    let expected = native::registrations_fingerprint(&view).unwrap();
-    history
-        .try_native_receipt(NS, &f.ticket, receipt, &expected)
-        .unwrap();
-    assert_eq!(
-        history.native_classification_registrations().unwrap()[0].receipts,
-        ["membership"]
-    );
-    assert_ne!(cache_stamp().2, before.2);
-}
-
-#[test]
-fn native_durability_read_refreshes_the_cache_after_external_replacement() {
-    let (_runtime, dir) = scratch();
-    let path = dir.path().join("frames.json");
-    let f = Fixture::at(path.clone(), 83850052, true);
-    let mut cache = f.history.cached.lock().unwrap();
-    cache.refresh(&path, later(), fstat).unwrap();
-    let raw = std::fs::read_to_string(&path).unwrap();
-    let before = cache.reads;
-    drop(cache);
-    use crate::services::discord::runtime_store::durable_publish::flush_probe::{
-        Plan, Step, Watch,
-    };
-    let watch = Watch::new(&path, Plan::default());
-    for _ in 0..2 {
-        assert!(
-            f.history
-                .try_native_settlement(NS, &f.ticket)
-                .unwrap()
-                .outcome
-                .is_none()
-        );
-    }
-    assert_eq!(f.history.cached.lock().unwrap().reads, before);
-    assert!(watch.flushed(Step::ParentSync).is_empty());
-
-    swapped(&path, &raw);
-    assert!(
-        f.history
-            .try_native_settlement(NS, &f.ticket)
-            .unwrap()
-            .outcome
-            .is_none()
-    );
-    assert_eq!(f.history.cached.lock().unwrap().reads, before + 1);
-    assert_eq!(watch.flushed(Step::ParentSync).len(), 1);
-    assert!(f.history.try_native_settlement(NS, &f.ticket).is_ok());
-    assert_eq!(watch.flushed(Step::ParentSync).len(), 1);
+    let seen = notice(&restarted, f.ticket.channel_id).unwrap();
+    assert_eq!(seen.len(), 1);
+    assert!(seen[0].not_sent);
+    assert!(!seen[0].candidate && seen[0].barrier.is_none());
 }
 
 #[test]
@@ -513,88 +301,34 @@ fn channel_views_derive_only_the_requested_channel_and_track_new_bytes() {
     let first = Fixture::at(path.clone(), 83850053, true);
     let second = Fixture::at(path.clone(), 83850054, true);
     let history = Registry::at(path.clone());
+    let view = |channel| notice(&history, channel);
+    let read_count = || history.cached.lock().unwrap().reads;
     history
         .cached
         .lock()
         .unwrap()
         .refresh(&path, later(), fstat)
         .unwrap();
-    let initial = history.native_classification_revision().unwrap();
-    history.transaction(|_| Ok(())).unwrap();
-    assert_eq!(history.native_classification_revision().unwrap(), initial);
-    assert_eq!(history.cached.lock().unwrap().reads, 1);
-    let view = history
-        .native_classification_for_channel(second.ticket.channel_id)
-        .unwrap();
-    assert_eq!(view.registrations.len(), 1);
-    assert_eq!(view.registrations[0].ticket, second.ticket);
-    assert_eq!(history.cached.lock().unwrap().derived, 1);
-    let channel_revision = |channel| {
-        history
-            .native_classification_revision_for_channel(channel)
-            .unwrap()
-    };
-    assert_eq!(channel_revision(second.ticket.channel_id), view.revision);
-    let first_before = channel_revision(first.ticket.channel_id);
-    first
-        .history
-        .try_native_not_sent(NS, &first.ticket)
-        .unwrap();
-    let changed = channel_revision(first.ticket.channel_id);
-    assert_ne!(changed, first_before);
-    let first_channel = history
-        .native_classification_for_channel(first.ticket.channel_id)
-        .unwrap();
-    assert_eq!(first_channel.revision, changed);
-    assert!(!first_channel.registrations[0].candidate);
-    let unchanged = history
-        .native_classification_for_channel(second.ticket.channel_id)
-        .unwrap();
-    assert_eq!(unchanged.revision, view.revision);
-    assert_eq!(unchanged.registrations[0].ticket, second.ticket);
-    assert_eq!(history.cached.lock().unwrap().derived, 2);
+    assert_eq!(
+        view(second.ticket.channel_id).unwrap()[0].ticket,
+        second.ticket
+    );
+    assert_eq!(read_count(), 1);
 
     let mut replacement = history.json().unwrap();
     replacement["live"][0]["registration"]["native_settlement"]["ticket"]["key"]["identity"]["primary"] =
         json!(83850999);
     swapped(&path, &replacement.to_string());
-    let second_view = || history.native_classification_for_channel(second.ticket.channel_id);
-    assert!(second_view().is_err());
-    history.try_native_not_sent(NS, &second.ticket).unwrap();
-    assert!(second_view().is_err());
-    let mut restored = history.json().unwrap();
-    restored["live"][0]["registration"]["native_settlement"]["ticket"] = json!(first.ticket);
-    swapped(&path, &restored.to_string());
-    let current = second_view().unwrap();
-    assert_eq!(current.registrations[0].ticket, second.ticket);
-    assert!(current.registrations[0].not_sent);
-}
-
-/// A write to one channel's registration leaves another channel's revision and derived results.
-#[test]
-fn another_channels_write_keeps_this_channels_view_and_revision() {
-    let (_runtime, dir) = scratch();
-    let path = dir.path().join("frames.json");
-    let first = Fixture::at(path.clone(), 84710001, true);
-    let second = Fixture::at(path, 84710002, true);
-    let history = &first.history;
-    let derived = || history.cached.lock().unwrap().derived;
-    let view = |channel| history.native_classification_for_channel(channel).unwrap();
-    let before = view(second.ticket.channel_id);
-    assert_eq!(view(first.ticket.channel_id).registrations.len(), 1);
-    let derived_before = derived();
-
-    history.try_native_not_sent(NS, &first.ticket).unwrap();
-    let after = view(second.ticket.channel_id);
-    assert_eq!(after.revision, before.revision, "another channel's write");
+    assert!(view(first.ticket.channel_id).is_err());
     assert_eq!(
-        serde_json::to_value(&after.registrations).unwrap(),
-        serde_json::to_value(&before.registrations).unwrap()
+        view(second.ticket.channel_id).unwrap()[0].ticket,
+        second.ticket
     );
-    assert_eq!(derived(), derived_before, "nothing derived again");
-    let changed = view(first.ticket.channel_id);
-    assert!(!changed.registrations[0].candidate);
-    assert_eq!(derived(), derived_before + 1, "only the written item");
+    replacement["live"][0]["registration"]["native_settlement"]["ticket"] = json!(first.ticket);
+    replacement["live"][0]["registration"]["native_settlement"]["not_sent"] = json!(true);
+    std::fs::write(&path, replacement.to_string()).unwrap();
+    assert!(view(first.ticket.channel_id).unwrap()[0].not_sent);
+    assert!(!view(second.ticket.channel_id).unwrap()[0].not_sent);
 }
 
 fn passive_history(path: &Path, f: &Fixture, others: usize) {
@@ -615,6 +349,19 @@ fn passive_history(path: &Path, f: &Fixture, others: usize) {
     synthetic["live"] = json!([]);
     synthetic["passive"] = json!(passive);
     std::fs::write(path, synthetic.to_string()).unwrap();
+}
+
+#[test]
+fn native_registration_survives_a_7000_entry_passive_history() {
+    let (_runtime, dir) = scratch();
+    let path = dir.path().join("frames.json");
+    let f = Fixture::at(path.clone(), 80810301, true);
+    passive_history(&path, &f, 7000);
+    let history = Registry::at(path);
+    let ticket = &f.ticket;
+    let transcript = &ticket.source.as_ref().unwrap().transcript;
+    history.source(NS, &ticket.key).unwrap();
+    assert!(history.registered(NS, &ticket.key, transcript, FRAME));
 }
 
 type Found<'a> = Option<(&'a Registration, Option<&'a Entry>)>;
@@ -719,12 +466,7 @@ fn classification_follows_the_surviving_ticket_after_projection_and_deletion() {
             .ack_native_cleanup(NS, &first.ticket, &outcome)
             .unwrap()
     );
-    let view = |channel| {
-        history
-            .native_classification_for_channel(channel)
-            .unwrap()
-            .registrations
-    };
+    let view = |channel| notice(history, channel).unwrap();
     let channel = next.ticket.channel_id;
     assert!(view(channel).is_empty());
     history.prepare(NS, &next.input).unwrap();
@@ -744,7 +486,7 @@ fn classification_follows_the_surviving_ticket_after_projection_and_deletion() {
         .unwrap();
     Registry::prune_idle().unwrap();
     assert!(view(first.ticket.channel_id).is_empty());
-    history.try_native_not_sent(NS, &next.ticket).unwrap();
+    history.native_not_sent_blocking(NS, &next.ticket).unwrap();
     assert!(view(first.ticket.channel_id).is_empty());
     let remaining = view(channel);
     assert_eq!(remaining.len(), 1);

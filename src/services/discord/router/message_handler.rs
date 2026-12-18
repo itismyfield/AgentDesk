@@ -2,7 +2,6 @@ use super::super::gateway::{
     DiscordGateway, HeadlessGateway, LiveDiscordTurnContext, send_intake_placeholder,
 };
 use super::super::*;
-pub(in crate::services::discord) use super::authorization::classify_turn_kind_from_author;
 use super::response_format::{
     build_headless_trigger_context, build_memory_injection_plan, build_race_requeued_intervention,
     build_system_discord_context, dispatch_profile_label, wrap_user_prompt_with_author,

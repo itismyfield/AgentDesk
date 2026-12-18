@@ -22,7 +22,6 @@ import os
 import re
 import sys
 import time
-import urllib.request
 from contextlib import ExitStack
 from pathlib import Path
 from typing import Any, Callable, Iterable
@@ -464,7 +463,7 @@ class CellResetBusy(RuntimeError):
 
 def cell_reset(*, base_url: str, cell: str, channel_id: str, config_path: Path,
                runtime_root: Path | None = None) -> None:
-    """Release one captured E2E episode through the server CAS, then acknowledge !clear."""
+    """Reset only an idle dedicated cell and verify its acknowledgment."""
     target = f"cell={cell} channel={channel_id}"
 
     def log(action: str) -> None:
@@ -502,44 +501,28 @@ def cell_reset(*, base_url: str, cell: str, channel_id: str, config_path: Path,
 def _reset_cell_turn(*, base_url: str, cell: str, channel_id: str, runtime_root: Path | None,
                      log: Callable[[str], None]) -> None:
     provider = cell_driver.cell_provider(cell)
-    path = f"/api/turn-lease/{provider}/{channel_id}"
-    _, expected = cell_driver._read_api_json(base_url, path)  # noqa: SLF001
-    log("inspect: " + json.dumps(expected, sort_keys=True))
-    if expected is not None:
-        fields = {"provider", "channel_id", "generation", "runtime", "user_message_id", "turn_nonce", "started_at"}
-        if (not isinstance(expected, dict) or set(expected) != fields
-                or expected["provider"] != provider or expected["channel_id"] != int(channel_id)
-                or any(type(expected[key]) is not int for key in ("channel_id", "generation", "user_message_id"))
-                or any(not isinstance(expected[key], str) or not expected[key]
-                       for key in ("runtime", "turn_nonce", "started_at"))):
-            raise ValueError("inspect returned malformed or wrong-target identity")
-    _, current = cell_driver._read_api_json(base_url, path)  # noqa: SLF001
-    if json.dumps(current, sort_keys=True) != json.dumps(expected, sort_keys=True):
-        raise ValueError("identity changed after inspect; no release or !clear attempted")
-    log("identity matched: exact inspect snapshot")
-    client = cell_driver.discord.DiscordClient(base_url=base_url)
-    if expected is not None:
-        request = urllib.request.Request(
-            f"{base_url.rstrip('/')}/api/turn-lease/release",
-            data=json.dumps({"expected": expected, "reason": "post-deploy smoke: reset dedicated E2E cell"}).encode(),
-            headers=cell_driver.http_auth.request_headers(base_url, {"Content-Type": "application/json"}),
-            method="POST",
-        )
-        log("release requested: CAS with original inspect JSON")
-        result = client._read_json(request, operation="cell-reset release")  # noqa: SLF001
-        if result.get("released") is not True:
-            raise ValueError("release not confirmed; !clear refused")
-        log("release confirmed: captured episode and inflight cleanup settled")
-        _, current = cell_driver._read_api_json(base_url, path)  # noqa: SLF001
-        if current is not None:
-            raise ValueError("identity changed after release; !clear refused")
+    detail = cell_driver._read_health_detail(base_url)
+    boxes = detail.get("mailboxes")
+    if not isinstance(boxes, list):
+        raise ValueError("mailbox evidence unavailable")
+    targets = [box for box in boxes if isinstance(box, dict)
+               and cell_driver._mailbox_channel_id(box) == str(channel_id)
+               and cell_driver._mailbox_provider(box) == provider]
+    if len(targets) != 1 or targets[0].get("has_cancel_token") is not False or (
+            targets[0].get("agent_turn_status") not in cell_driver.IDLE_MAILBOX_STATUSES
+            or targets[0].get("queue_depth") != 0 or targets[0].get("queue_holds_input") is not False):
+        raise ValueError("active or unobserved mailbox; !clear refused")
+    if runtime_root is not None:
+        reasons = preflight_busy_reasons(base_url=base_url, cell=cell, channel_id=channel_id, runtime_root=runtime_root)
     else:
-        log("release skipped: inspect proved no active lease")
-        if not (preflight_busy_reasons(base_url=base_url, cell=cell, channel_id=channel_id, runtime_root=runtime_root)
-                or cell_session_busy_reasons(cell=cell, channel_id=channel_id,
-                                             sessions_payload=cell_driver._read_api_json(base_url, "/api/sessions")[1])):  # noqa: SLF001
-            log("reset not needed: no lease and preflight idle; preserve warm session")
-            return
+        reasons = cell_driver._mailbox_busy_reasons(targets[0])
+    if any(not reason.endswith("inflight_state_present=true") for reason in reasons):
+        raise ValueError("live work or unreadable queue; !clear refused")
+    if not reasons and not cell_session_busy_reasons(
+            cell=cell, channel_id=channel_id, sessions_payload=cell_driver._read_api_json(base_url, "/api/sessions")[1]):
+        log("reset not needed: preserve warm session")
+        return
+    client = cell_driver.discord.DiscordClient(base_url=base_url)
     log("!clear requested: discard dedicated E2E session")
     sent = client.send(channel_id, "!clear")
     after = str(sent.get("message_id") or sent.get("id") or "")

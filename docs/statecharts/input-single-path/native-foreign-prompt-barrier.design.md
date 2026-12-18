@@ -38,7 +38,7 @@ native outcome=None, cleanup_complete=false를 유지한다. outcome=None에 cle
 
 1. barrier proof가 유효해도 Busy/catching-up 동안은 lease/row/counter를 바꾸지 않는다. 다른 native 입력의 권한도 바꾸지 않는다.
 2. current source/binding/incarnation의 caught-up Idle을 확인한 뒤 exact prepared episode+actor+nonce+generation 및 row snapshot을 재검증한다. follower와 후속 actor는 자기 completion 권한을 얻지 않는다.
-3. 해당 입력의 control custody만 기존 mailbox.remove_control_custody로 제거한다. native_policy.rs:108의 no-key remove_control을 재사용해 NotSent를 위조하지 않는다. marker 검증을 거친 별도 native leaf 연결이다.
+3. 해당 입력의 control custody만 기존 mailbox.remove_control_custody로 제거한다. [native_policy (묶음 A 기록 L108)](https://github.com/itismyfield/AgentDesk/blob/b6f5f0a28ba37156e77c5035eb7f0cba80b88ceb/src/services/discord/turn_finalizer/native_policy.rs#L108)의 no-key remove_control을 재사용해 NotSent를 위조하지 않는다. marker 검증을 거친 별도 native leaf 연결이다.
 4. actor의 같은 직렬 처리 안에서 현재 entry를 검사하고 기존 phase Pending→Finalizing으로 작업을 승인한다. 캡처한 exact actor/row witness를 leaf로 돌려준다. 아래 기존 finalize/episode side effect는 finalizer actor 밖의 그 leaf에서 수행하고 ACK를 actor로 돌려보낸다. generic handle_terminal은 native 표식이 있으면 Deferred이므로 그 guard를 전역으로 열지 않는다. unrelated native Pending이나 새 actor에는 적용하지 않는다. 같은 ledger entry에 다른 비-abstain native primary debt가 남아 있으면 그 episode의 완료 권한을 소비하지 않는다. follower는 자기 debt만 소비하고 parent lease/row/counter를 건드리지 않는다. 타이머용 generic guard를 전역으로 느슨하게 하지 않는다. PG/history blocking I/O는 finalizer actor 밖의 기존 포트/side-effect 함수에서 한다. mailbox의 최종 mutation 권한 검사는 기존 exact CAS가 다시 수행하며 그 mailbox actor 안에서는 기존 try/검증 자료만 쓴다. Phase::Finalizing 동안 일반 terminal은 기존 gate로 중복 실행을 거절한다. worker의 오류/패닉은 기존 catch_unwind 방식으로 ACK하고, 이미 제거한 token은 다시 차감하지 않은 채 기존 O poll에서 row/debt 작업을 이어간다. 새 worker 감시 루프나 상태 enum을 만들지 않는다.
 5. 일반 side effect는 event=Complete와 clear-inflight 가능한 기존 context(시간 deadline으로 호출하지 않음)를 사용한다. GateTimeout은 receipt_settle.rs:258에서 Failed receipt를 만들기 때문에 abstain을 그 이벤트로 위장하지 않는다. full_response에 외부 본문을 채워 성공 receipt를 꾸미지도 않는다. 기존 generic receipt bookkeeping과 native Executed proof는 별개이며 Submitted 원본의 재큐는 없다. 호출은 finalize.rs:82 do_finalize_with_probe → episode.rs:64 claim_episode의 exact mailbox CAS/row 정리 → finalize.rs:185~235의 removed_token일 때만 counter 감소 → completion_admission.rs:98의 기존 QueueEligible claim → queue_io/backstop.rs:672 listener → owner drive.rs:88 순서다. 새 lease-release 구현/시간 종결을 추가하지 않는다. generic terminal bookkeeping과 native Executed proof는 구분한다.
 6. 원본은 기존 Submitted terminal identity/receipt에 남아 재전송하지 않는다. 기존 queue/drive의 front claim이 다음 입력을1회 고른다. O output 소유/legacy body 거절은 유지한다. abstain 때문에 bridge가 foreign body를 원 episode response로 흡수하지 않게 한다.
@@ -72,7 +72,7 @@ stateDiagram-v2
 
 ## boot·crash
 
-현재 native_restore.rs:145는 outcome=None이면 반환하고, NativeBootReady(native_prepare.rs:179)는 settled=false를 보고 owner 복원을 막는다. 유효 barrier가 있는 경우에만 이 조기 반환을 우회한다. validate_record(:382)도 outcome=None을 무조건 신뢰하지 말고 barrier의 full registration/source/range를 검증해야 한다.
+현재 [native_restore (묶음 A 기록 L145)](https://github.com/itismyfield/AgentDesk/blob/b6f5f0a28ba37156e77c5035eb7f0cba80b88ceb/src/services/discord/turn_finalizer/native_restore.rs#L145)는 outcome=None이면 반환하고, NativeBootReady(native_prepare.rs:179)는 settled=false를 보고 owner 복원을 막는다. 유효 barrier가 있는 경우에만 이 조기 반환을 우회한다. validate_record(:382)도 outcome=None을 무조건 신뢰하지 말고 barrier의 full registration/source/range를 검증해야 한다.
 
 before-reap custody에 proof를 같이 보존하고 기존 reaper→restore 순서를 유지한다. old-generation debt에 current lease/actor를 만들지 않는다. 현재 채널 binding이 가리키는 실행의 기존 caught-up Idle witness가 오면 위 generic row 정리/owner-ready handoff를 소비하고, 기존 RestoredInput.settled를 true로 한다. 현 세대 actor/다른 execution nonce의 row는 건드리지 않는다. marker의 옛 source/nonce 소유 증명과 현재 채널의 Idle 준비 증명은 별도로 검증한다. N1 source가 retired돼도 기존 registry/custody의 marker를 재사용하며, N2의 기존 O 관측으로 현재 채널 준비를 판단한다. N1 transcript를 추가 reopen/replay하지 않는다. N2 Idle은 N1에 실행 권한을 주는 증거가 아니다. reaper가 옛 row를 이미 지웠으면 중복 삭제/차감 없이 기존 boot owner recovery로 간다. 표식 없는 outcome=None과 unreadable/corrupt는 그대로 보존한다. outcome=None인 abstain은 prepare_saved_notice/settle_saved의 native 결과 전용 경로로 보내지 않는다. 그 경로는 cleanup_complete를 결과 ACK로 읽으므로 영원히 false가 된다. barrier 전용 handoff가 기존 NativeBoot 메시지/RestoredInput.settled ACK를 사용하게 연결한다. 공급의 기존 retry/offer에 현재 Idle witness를 운반하고, 저장된 marker와 조합한다. 새 poll/observer는 만들지 않는다.
 
@@ -93,18 +93,18 @@ marker 저장→Idle 전 crash, generic release→row/queue admission 사이 cra
 | 3a compact 입구 | `input_facts/native.rs:294` | facts를 registration snapshot으로 재평가 |
 | 3a 경계 운반 | 같은 파일 `:293`, `:325`, `:331` | tracker 결과를 Opened/Closed edge로 운반 |
 | 3a closer 귀속 생성 | 같은 파일 `:446`, `:486`, `:500` | run membership에 closed range 귀속 |
-| live admission | `discord/turn_finalizer/native_supply.rs:199`, `:237` | exact ticket/target/current evidence → NativePrepared.admit |
+| live admission | [native_supply (묶음 A 기록 L199)](https://github.com/itismyfield/AgentDesk/blob/b6f5f0a28ba37156e77c5035eb7f0cba80b88ceb/src/services/discord/turn_finalizer/native_supply.rs#L199), [native_supply (묶음 A 기록 L199)](https://github.com/itismyfield/AgentDesk/blob/b6f5f0a28ba37156e77c5035eb7f0cba80b88ceb/src/services/discord/turn_finalizer/native_supply.rs#L199) | exact ticket/target/current evidence → NativePrepared.admit |
 | source/range 검증 | 같은 파일 `:455`, `:498` | membership/closer range 정합 검증. foreign prompt barrier 검사는 현재 없음 |
 | boot fresh proof | 같은 파일 `:291` | 같은 source_evidence로 Outcome 생성. 별도 우회 경로를 두면 안 됨 |
-| live result 저장 | `discord/turn_finalizer/terminal_handler.rs:645`, `:669` | Evidence를 Outcome으로 복사하고 stamped CAS 저장 |
+| live result 저장 | [terminal_handler (묶음 A 기록 L645)](https://github.com/itismyfield/AgentDesk/blob/b6f5f0a28ba37156e77c5035eb7f0cba80b88ceb/src/services/discord/turn_finalizer/terminal_handler.rs#L645), [terminal_handler (묶음 A 기록 L645)](https://github.com/itismyfield/AgentDesk/blob/b6f5f0a28ba37156e77c5035eb7f0cba80b88ceb/src/services/discord/turn_finalizer/terminal_handler.rs#L645) | Evidence를 Outcome으로 복사하고 stamped CAS 저장 |
 | history CAS | `human_frame/history/v2/native.rs:566` | full registration/receipt와 결과 admission 검사, closer 의미 생성은 아님 |
-| saved boot 소비 | `discord/turn_finalizer/native_restore.rs:145`, `:382`, `:436` | 저장 결과/closer 범위 검증·정리; 새로운 실행 결과 생성 아님 |
+| saved boot 소비 | [native_restore (묶음 A 기록 L145)](https://github.com/itismyfield/AgentDesk/blob/b6f5f0a28ba37156e77c5035eb7f0cba80b88ceb/src/services/discord/turn_finalizer/native_restore.rs#L145), `:382`, `:436` | 저장 결과/closer 범위 검증·정리; 새로운 실행 결과 생성 아님 |
 | queue remove 결과 | `input_facts/native/projection/fold.rs:287-314,462-484` | withdraw/transferred는 closer_range=None. foreign prompt를 이 결과로 바꾸지 않음 |
 
 공통 native policy의 Cancel/Terminate/clear/stop/operator release는 명시 control proof의 종결이며 source closer 귀속과 다르다. barrier가 이 기존 권한을 만들어내거나 지우지 않는다.
 
 
-추가 abstain 접점(구현 예정): native.rs:294, native/projection/fold.rs:123과 B1 native/test_support.rs:123 → barrier proof 산출, rotation/owe.rs:417 → 같은 facts/current Idle 공급, native_supply.rs:199/291 → live/boot marker CAS와 handoff, native_prepare.rs:179/251 → exact Scope/BootReady, native_policy.rs:108 → no-key 전용과 분리한 custody 제거, actor_state.rs:80 → 종결 뒤 debt 필터, terminal_handler.rs:73 및 finalize/episode/completion_admission → 위 일반 정리 연결. 표식 없는 입력에는 기존 guard를 유지한다.
+추가 abstain 접점(구현 예정): native.rs:294, native/projection/fold.rs:123과 B1 native/test_support.rs:123 → barrier proof 산출, rotation/owe.rs:417 → 같은 facts/current Idle 공급, [native_supply (묶음 A 기록 L199)](https://github.com/itismyfield/AgentDesk/blob/b6f5f0a28ba37156e77c5035eb7f0cba80b88ceb/src/services/discord/turn_finalizer/native_supply.rs#L199)/291 → live/boot marker CAS와 handoff, native_prepare.rs:179/251 → exact Scope/BootReady, [native_policy (묶음 A 기록 L108)](https://github.com/itismyfield/AgentDesk/blob/b6f5f0a28ba37156e77c5035eb7f0cba80b88ceb/src/services/discord/turn_finalizer/native_policy.rs#L108) → no-key 전용과 분리한 custody 제거, actor_state.rs:80 → 종결 뒤 debt 필터, terminal_handler.rs:73 및 finalize/episode/completion_admission → 위 일반 정리 연결. 표식 없는 입력에는 기존 guard를 유지한다.
 
 ## 시험 계획
 
@@ -195,7 +195,7 @@ P2-4: aNext는 물리 주입 관측 횟수를 증가시킨다. 동일 head guard
 
 | 코드 행동 | 모델 값 범위와 대응 |
 |---|---|
-| `terminal_handler.rs::NativePrepared::prepare` 준비 시각 → `native_abstain.rs::Work::drive` witness | `review.aLeaseChanged=FALSE`: lease activation이 준비 cutoff보다 앞섬 |
+| `terminal_handler.rs::NativePrepared::prepare` 준비 시각 → `[native_abstain (묶음 A 기록)](https://github.com/itismyfield/AgentDesk/blob/b6f5f0a28ba37156e77c5035eb7f0cba80b88ceb/src/services/discord/turn_finalizer/native_abstain.rs)::Work::drive` witness | `review.aLeaseChanged=FALSE`: lease activation이 준비 cutoff보다 앞섬 |
 | `episode_identity.rs::finish_turn_identity_matches` started_at < active_started_before | `review.aLeaseChanged=TRUE`: 같은 actor/message/nonce의 activation이 준비 뒤임; lease=2로 권한 구분, row={1}와 counter=1 유지 |
 | `episode.rs::claim_episode` native cutoff / generic now | AEpochFinalize Before는 교체 lease/row/counter를 없애 RED; Fixed는 보존. 새 authority의 외부 완료는 이 집중 cfg의 범위 밖이며 기존 control/successor cfg가 별도로 검사함 |
 

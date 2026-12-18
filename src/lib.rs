@@ -270,7 +270,12 @@ pub fn run_from_args() -> Result<()> {
         .with(|slot| slot.borrow_mut().take())
         .unwrap_or_else(cli::args::parse);
     match outcome {
-        cli::args::ParseOutcome::Command { command, json } => cli::execute(command, json),
+        cli::args::ParseOutcome::Command { command, json } => cli::execute(
+            command,
+            json,
+            #[cfg(unix)]
+            services::discord::commands::control::native::clear_ports,
+        ),
         cli::args::ParseOutcome::RunServer => {
             config::test_instance::environment::refuse_service_management()
                 .map_err(anyhow::Error::msg)?;

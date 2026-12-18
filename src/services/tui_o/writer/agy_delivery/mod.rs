@@ -106,6 +106,7 @@ pub trait Projection {
         _: (uuid::Uuid, &[String], Option<&TranscriptSource>),
         _: crate::db::turns::TerminalOutcome,
         _: Option<&str>,
+        _: (&[u64], [u8; 32]),
     ) -> impl Future<Output = Result<(), String>> + Send {
         std::future::ready(Ok(()))
     }
@@ -251,6 +252,10 @@ impl<'a> Replay<'a> {
                 let outcome = self.plan.outcome();
                 let transcript = state.live.as_ref().and_then(|live| live.transcript.clone());
                 let body = self.plan.done_body();
+                let seal = (
+                    &self.plan.stamp().recorded.steered[..],
+                    self.plan.fingerprint,
+                );
                 let live = state
                     .live
                     .as_ref()
@@ -265,6 +270,7 @@ impl<'a> Replay<'a> {
                                     (*execution, inputs, transcript.as_ref()),
                                     outcome,
                                     body,
+                                    seal,
                                 )
                                 .await?;
                         }

@@ -1,4 +1,5 @@
-use super::boot_reaper::{BootReapOnce, reap_inflight_rows_at_boot_with_guard};
+use super::boot_reaper::BootReapOnce;
+use super::input_fence_reaper_tests::reap_inflight_rows_at_boot_with_guard;
 use super::*;
 use crate::services::discord::runtime_store::set_process_generation_for_tests;
 

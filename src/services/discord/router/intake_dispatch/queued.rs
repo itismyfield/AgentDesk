@@ -207,7 +207,6 @@ pub(crate) async fn admit_queued_intake(
         | IntakeAdmission::Transient(..)
         | IntakeAdmission::DeferredWriterBoot(_)
         | IntakeAdmission::WriterBlocked { .. }
-        | IntakeAdmission::DeferredTurnMode(_)
         | IntakeAdmission::ReplayDeferred(_)
         | IntakeAdmission::Blocked { .. } => {
             decision_queue::end(pool, journaled, decision_queue::Ended::WaitsAgain).await;
@@ -418,10 +417,6 @@ pub(crate) async fn start_owner_front(
             super::boot_custody::watch_transient(deps, &submission, reason);
             Err(held(Cause::CustodyRetry, "intake_transient_held"))
         }
-        IntakeAdmission::DeferredTurnMode(_) => Err(held(
-            Cause::TurnMode,
-            "owner_front_not_admitted: turn_mode_awaited",
-        )),
         _ => Err(held(Cause::FrontChanged, "owner_front_not_admitted")),
     }
 }

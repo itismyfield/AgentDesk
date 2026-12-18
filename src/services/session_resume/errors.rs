@@ -10,6 +10,10 @@ impl ResumeRebindError {
                 StatusCode::NOT_FOUND,
                 Json(json!({"error": "session not found"})),
             ),
+            ResumeRebindError::TargetBoundElsewhere => (
+                StatusCode::CONFLICT,
+                Json(json!({"error": "다른 채널에 이미 연결된 Claude 세션 ID입니다."})),
+            ),
             ResumeRebindError::ActiveTurn => (
                 StatusCode::CONFLICT,
                 Json(json!({
