@@ -645,54 +645,22 @@ async fn start_reserved_headless_turn_admitted(
                 "  [{ts}] ↻ Skipping DB/live provider session restore for headless channel {} due to {reason}",
                 channel_id.get()
             );
-        } else if session_was_cleared {
-            session_strategy_reason = "session_cleared_by_user";
-            let ts = chrono::Local::now().format("%H:%M:%S");
-            tracing::info!(
-                "  [{ts}] ↻ Skipping DB provider session restore for headless channel {} due to prior /clear",
-                channel_id.get()
-            );
-        } else if let Some(ref key) = adk_session_key {
-            let restored = super::super::super::adk_session::fetch_provider_session_id(
-                key,
+        } else {
+            super::intake_turn::session_preparation::restore_cached(
+                shared,
                 &provider,
-                shared.api_port,
+                channel_id,
+                &mut super::input_payload::SessionRestore {
+                    selector_generation,
+                    session_id: &mut session_id,
+                    memento_context_loaded: &mut memento_context_loaded,
+                    reason: &mut session_strategy_reason,
+                    cleared: session_was_cleared,
+                    session_key: adk_session_key.as_deref(),
+                    tmux: tmux_session_name.as_deref(),
+                },
             )
             .await;
-            if let Some(restored_session_id) = restored {
-                session_strategy_reason = "selector_loaded";
-                tracing::info!(
-                    session_key = key.as_str(),
-                    reason = session_strategy_reason,
-                    "loaded headless provider session selector"
-                );
-                let mut data = shared.core.lock().await;
-                if let Some(session) = data.sessions.get_mut(&channel_id)
-                    && selector_generation == Some(session.selector_generation)
-                {
-                    session.restore_provider_session(Some(restored_session_id.clone()));
-                    memento_context_loaded = session.memento_context_loaded;
-                    session_id = Some(restored_session_id);
-                }
-            } else if let Some((recovered, recovered_memento_context_loaded)) =
-                restore_live_tui_provider_session_from_binding(
-                    shared,
-                    channel_id,
-                    &provider,
-                    tmux_session_name.as_deref(),
-                    Some(key),
-                )
-                .await
-            {
-                session_strategy_reason = "live_tui_runtime_binding_restored";
-                memento_context_loaded = recovered_memento_context_loaded;
-                session_id = Some(recovered);
-            } else {
-                session_strategy_reason = "no_cached_provider_session";
-                session_id = None;
-            }
-        } else {
-            session_strategy_reason = "session_key_unavailable";
         }
     }
     use crate::services::discord::previous_provider_session::{self, ExpiryTarget};

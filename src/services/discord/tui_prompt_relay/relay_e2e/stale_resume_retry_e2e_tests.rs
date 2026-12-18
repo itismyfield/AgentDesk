@@ -448,7 +448,17 @@ async fn inline_media_clear_during_headless_turn_keeps_transcript_without_resume
         .deliver_user_message(B_MESSAGE_ID, "next-9367")
         .await
         .unwrap();
-    await_within(finished(), WAIT_CAP).await;
+    await_within(async {
+        finished().await;
+        assert!(super::wait_until(WAIT_CAP, || {
+            let pool = pool.clone();
+            let key = key.clone();
+            Box::pin(async move {
+                sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM sessions WHERE session_key=$1 AND claude_session_id=$2 AND raw_provider_session_id=$2)")
+                    .bind(key).bind("48740000-0000-4000-8000-000000000002").fetch_one(&pool).await.unwrap()
+            })
+        }).await);
+    }, WAIT_CAP).await;
     let inputs = harness.provider_inputs();
     assert!(
         inputs[1].contains("next-9367") && !inputs[1].contains("--conversation"),
