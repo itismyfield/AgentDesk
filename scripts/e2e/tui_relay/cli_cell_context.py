@@ -64,64 +64,27 @@ class CellMessages:
         return rows
 
 
-class CellThreads:
-    def __init__(self, admitted, parent, notify_id, provider_id, verify):
-        self._client = discord_rest.Client(admitted, 0.0)
-        self.parent, self.notify_id, self.provider_id = parent, notify_id, provider_id
+class CellThreads(discord_rest.Client):
+    def __init__(self, admitted, verify):
+        super().__init__(admitted, 0.0)
         self.verify = verify
-        self._names = {}
 
-    def _request(self, method, path, body=None, **kwargs):
-        self._client.deadline = time.monotonic() + 10
-        return self._client._request("notify", method, path, body, **kwargs)
-
-    def _check_thread(self, row, thread, name):
-        metadata = row.get("thread_metadata") if type(row) is dict else None
-        if (type(metadata) is not dict or row.get("id") != thread or row.get("type") != 12
-                or row.get("parent_id") != self.parent or row.get("owner_id") != self.notify_id
-                or row.get("name") != name or metadata.get("invitable") is not False
-                or metadata.get("archived") is not False or metadata.get("locked") is not False):
-            raise InstanceError("private test thread ownership differs from creation witness")
+    def _refresh(self, verify):
+        if verify:
+            self.verify()
+        self.deadline = time.monotonic() + 10
 
     def create_thread(self, parent, name):
-        if parent != self.parent:
-            raise InstanceError("test thread parent is not the admitted destination")
-        self.verify()
-        row = self._request("POST", f"/channels/{parent}/threads",
-                            {"name": name, "type": 12, "invitable": False, "auto_archive_duration": 60})
-        thread = snowflake(row.get("id") if type(row) is dict else None)
-        if thread == parent or thread in self._names:
-            raise InstanceError("private test thread creation did not return a new ID")
-        self._check_thread(row, thread, name)
-        self._request("PUT", f"/channels/{thread}/thread-members/{self.provider_id}", no_content=True)
-        self._names[thread] = name
-        self.verify_thread(thread)
-        self._client.threads.add(thread)
-        return thread
-
-    def verify_thread(self, thread):
-        if thread not in self._names:
-            raise InstanceError("foreign test thread refused")
-        self._check_thread(self._request("GET", f"/channels/{thread}"), thread, self._names[thread])
-        members = self._request("GET", f"/channels/{thread}/thread-members")
-        if (type(members) is not list or len(members) != 2
-                or any(type(item) is not dict or item.get("id") != thread for item in members)
-                or {item.get("user_id") for item in members} != {self.notify_id, self.provider_id}):
-            raise InstanceError("private test thread membership is not confined to the admitted bots")
+        self._refresh(True)
+        return super().create_thread(parent, name)
 
     def send_prompt(self, thread, text):
-        self.verify()
-        self.verify_thread(thread)
-        self._client.deadline = time.monotonic() + 10
-        return self._client.send_prompt(thread, text)
+        self._refresh(True)
+        return super().send_prompt(thread, text)
 
     def messages(self, thread, after):
-        if thread not in self._client.threads:
-            raise InstanceError("foreign test thread refused")
-        rows = self._request("GET", f"/channels/{thread}/messages?after={snowflake(after)}&limit=100")
-        if type(rows) is not list or any(type(row) is not dict or row.get("channel_id") != thread for row in rows):
-            raise InstanceError("Discord read returned unverified thread rows")
-        return rows
+        self._refresh(False)
+        return super().messages(thread, after)
 
 
 def _identity(info):
@@ -244,5 +207,5 @@ def admit_cli_cell(args, *, provider, kind, admission=admit, request=_read_insta
     return Context(args.dev_instance_id, args.cell, root, binary, environment, args.base_url, channel, from_channel,
                    from_agent, provider, kind, authors["announce_bot_token"], authors[provider + "_bot_token"],
                    authors["notify_bot_token"], CellMessages(admitted, channels.values()),
-                   CellThreads(admitted, channel, authors["notify_bot_token"], authors[provider + "_bot_token"], verify),
+                   CellThreads(admitted, verify),
                    get, verify)

@@ -33,7 +33,7 @@ class CellHelpers(unittest.TestCase):
         parent, other, thread, original = "13000", "13001", "14000", "14001"
         notify, provider, announce = "15001", "15002", "15003"
         instance = "58bc3957-0103-4be4-ac69-1602377bcf6e"
-        for fault in ("", "wrong-bot", "missing-post", "reordered-long", "foreign-session", "replaced-turn", "extra-member", "not-settled"):
+        for fault in ("", "wrong-bot", "missing-post", "reordered-long", "foreign-session", "replaced-turn", "not-settled"):
             with self.subTest(fault=fault), tempfile.TemporaryDirectory() as temp:
                 root = Path(temp).resolve()
                 row_dir = root / "runtime/discord_inflight/claude"
@@ -58,9 +58,9 @@ class CellHelpers(unittest.TestCase):
                     announce_bot_id=announce, provider_bot_id=provider, notify_bot_id=notify, verify=Mock(),
                 )
                 ctx.owned_threads = cli_cell_context.CellThreads(
-                    SimpleNamespace(manifest={"profile":{"bots":{"driver":notify}}}), parent, notify, provider, ctx.verify,
+                    SimpleNamespace(manifest={"profile":{"bots":{"driver":notify}, "channels":[parent, other]}}), ctx.verify,
                 )
-                public, private, mailboxes, session_rows, mutations, thread_document = [], [], {}, [], [], {}
+                public, private, mailboxes, session_rows, mutations = [], [], {}, [], []
                 key = f"claude/testing/cell:AdkTest-{instance}-claude-cell-t{thread}"
 
                 def inflight(channel, mid, early, skey):
@@ -79,26 +79,11 @@ class CellHelpers(unittest.TestCase):
                 def post(mid, channel, author, content):
                     return dict(id=str(mid), channel_id=channel, content=content, author=dict(id=author, bot=True))
 
-                def thread_api(role, method, route, body=None, **options):
-                    self.assertEqual(role, "notify")
+                def thread_api(role, method, route, body=None):
+                    self.assertEqual(role, "announce" if method == "GET" else "notify")
                     if (method, route) == ("POST", f"/channels/{parent}/threads"):
-                        self.assertEqual((body["type"], body["invitable"]), (12, False))
-                        thread_document.update(type=12, id=thread, parent_id=parent, owner_id=notify, name=body["name"],
-                                               thread_metadata=dict(invitable=False, archived=False, locked=False))
-                        return dict(thread_document)
-                    if method == "PUT" and route == f"/channels/{thread}/thread-members/{provider}":
-                        self.assertTrue(options["no_content"])
-                        return None
-                    if method == "GET" and route == f"/channels/{thread}":
-                        return dict(thread_document)
-                    if method == "GET" and route == f"/channels/{thread}/thread-members":
-                        if private and fault == "replaced-turn":
-                            path = row_dir / (thread + ".json")
-                            swapped = json.loads(path.read_text())
-                            swapped["turn_nonce"] = "new-generation"
-                            path.write_text(json.dumps(swapped))
-                        members = [notify, provider] + (["19999"] if fault == "extra-member" else [])
-                        return [dict(id=thread, user_id=user) for user in members]
+                        self.assertEqual(body["type"], 11)
+                        return dict(type=11, id=thread, parent_id=parent, owner_id=notify, name=body["name"])
                     if method == "POST" and route == f"/channels/{thread}/messages":
                         early = re.search(r"ADK-CLI-[\w-]+_KILL_STARTED", body["content"]).group()
                         row_key = "claude/testing/other:AgentDesk-live" if fault == "foreign-session" else key
@@ -111,11 +96,16 @@ class CellHelpers(unittest.TestCase):
                         private.append(post(original, thread, notify, body["content"]))
                         return private[-1]
                     if method == "GET" and route.startswith(f"/channels/{thread}/messages?after="):
+                        if private and fault == "replaced-turn":
+                            path = row_dir / (thread + ".json")
+                            swapped = json.loads(path.read_text())
+                            swapped["turn_nonce"] = "new-generation"
+                            path.write_text(json.dumps(swapped))
                         after = int(route.split("after=", 1)[1].split("&")[0])
                         return [row for row in private if int(row["id"]) > after]
                     self.fail("unexpected thread operation")
 
-                ctx.owned_threads._client._request = thread_api
+                ctx.owned_threads._request = thread_api
                 def get(path):
                     if path == "/api/health/detail":
                         return {"mailboxes":list(mailboxes.values())}
@@ -200,8 +190,8 @@ class CellHelpers(unittest.TestCase):
                 self.assertEqual(steps["expect-true"]["status"], "fail" if fault in {"wrong-bot","missing-post"} else "pass", steps)
                 self.assertEqual(steps["expect-false"]["status"], "fail" if fault == "wrong-bot" else "pass", steps)
                 kills = [args for name, args in mutations if name == "force-kill"]
-                self.assertEqual(kills, [] if fault in {"foreign-session", "replaced-turn", "extra-member"} else [["--session-key", key]], steps)
-                self.assertEqual(steps["force-kill"]["status"], "fail" if fault in {"foreign-session", "replaced-turn", "extra-member", "not-settled"} else "pass", steps)
+                self.assertEqual(kills, [] if fault in {"foreign-session", "replaced-turn"} else [["--session-key", key]], steps)
+                self.assertEqual(steps["force-kill"]["status"], "fail" if fault in {"foreign-session", "replaced-turn", "not-settled"} else "pass", steps)
                 if not fault:
                     self.assertEqual(steps["force-kill"]["observed"]["input_message_id"], original)
                     self.assertGreater(len(steps["long-send"]["observed"]["message_ids"]), 1)

@@ -18,7 +18,7 @@ class Client:
         self._request = request or self._http
         self.threads = set()
 
-    def _http(self, role, method, path, body=None, *, no_content=False):
+    def _http(self, role, method, path, body=None):
         try:
             root = Path(self.admission.manifest['root'])
             recheck_credentials(root, self.admission.observed)
@@ -31,10 +31,6 @@ class Client:
             if remaining <= 0:raise TimeoutError()
             with _transport(self.deadline) as opener, opener.open(request,timeout=min(5,remaining)) as response:
                 raw = response.read(1024*1024+1)
-                if no_content:
-                    if response.status != 204 or raw or time.monotonic() >= self.deadline:
-                        raise InstanceError('Discord empty response refused')
-                    return None
                 if response.status not in (200,201) or len(raw)>1024*1024:
                     raise InstanceError('Discord response refused')
                 result = json.loads(raw)

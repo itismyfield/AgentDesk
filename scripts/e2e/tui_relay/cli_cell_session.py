@@ -78,13 +78,13 @@ def _thread_sessions(context, thread):
 def _observe_thread_messages(context, thread, original, *, forbidden=None):
     rows = context.owned_threads.messages(thread, thread)
     if len(rows) >= 100:
-        raise SessionEvidenceError("private thread observation is incomplete")
+        raise SessionEvidenceError("test thread observation is incomplete")
     provider_ids = []
     seen = 0
     for row in rows:
         author = row.get("author") or {}
         if author.get("bot") is not True:
-            raise SessionEvidenceError("private thread has foreign input")
+            raise SessionEvidenceError("test thread has foreign input")
         if row.get("id") == original and author.get("id") == context.notify_bot_id:
             seen += 1
         elif author.get("id") == context.provider_bot_id:
@@ -92,9 +92,9 @@ def _observe_thread_messages(context, thread, original, *, forbidden=None):
                 raise SessionEvidenceError("unfinished tool-hold turn emitted its late response")
             provider_ids.append(row["id"])
         else:
-            raise SessionEvidenceError("private thread has foreign input")
+            raise SessionEvidenceError("test thread has foreign input")
     if seen != 1:
-        raise SessionEvidenceError("private thread lacks one exact input receipt")
+        raise SessionEvidenceError("test thread lacks one exact input receipt")
     return provider_ids
 
 
@@ -124,7 +124,7 @@ def _thread_runtime(driver, context, thread, original, early, late):
         or row.get("any_tool_used") is not True or row.get("has_post_tool_text") is not False
         or early not in (row.get("full_response") or "") or late in (row.get("full_response") or "")
     ):
-        raise SessionEvidenceError("new private thread lacks unambiguous, live, exclusive turn proof")
+        raise SessionEvidenceError("new test thread lacks unambiguous, live, exclusive turn proof")
     session, key = rows[0], row.get("session_key")
     if (
         not isinstance(key, str) or not key.startswith(f"{provider}/") or ":" not in key
@@ -191,14 +191,14 @@ def owned_kill(driver, context, marker, cli, timeout):
     try:
         return _owned_kill(driver, context, marker, cli, timeout)
     except driver.assertions.AssertionError:
-        raise SessionEvidenceError("private thread did not expose verified live or settled turn state") from None
+        raise SessionEvidenceError("test thread did not expose verified live or settled turn state") from None
 
 
 def _owned_kill(driver, context, marker, cli, timeout):
     context.verify()
     thread = context.owned_threads.create_thread(context.channel_id, f"adk-cli-{uuid4().hex}")
     if _thread_sessions(context, thread) or context.owned_threads.messages(thread, thread):
-        raise SessionEvidenceError("new private thread is not empty")
+        raise SessionEvidenceError("new test thread is not empty")
     early, late = f"{marker}_KILL_STARTED", f"{marker}_KILL_LATE"
     prompt = driver.build_provider_hold_prompt(
         {"ok_marker": early, "late_marker": late, "hold_seconds": 60}, scenario_id="cli-cell-smoke",
@@ -210,13 +210,12 @@ def _owned_kill(driver, context, marker, cli, timeout):
         ok_marker=early, late_marker=late, timeout_s=timeout, poll_interval_s=0.2,
     )
     if hold.get("provider_hold_observed") is not True:
-        raise SessionEvidenceError("private thread ended before an owned provider work hold was observed")
+        raise SessionEvidenceError("test thread ended before an owned provider work hold was observed")
     first = _thread_runtime(driver, context, thread, original, early, late)
     def confirm():
-        context.owned_threads.verify_thread(thread)
         _observe_thread_messages(context, thread, original)
         if first != _thread_runtime(driver, context, thread, original, early, late):
-            raise SessionEvidenceError("private thread execution changed before force-kill")
+            raise SessionEvidenceError("test thread execution changed before force-kill")
 
     result = cli(["force-kill", "--session-key", first["session_key"]], guard=confirm)
     termination = result.get("termination") or {}
