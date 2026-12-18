@@ -1,4 +1,5 @@
 <!-- doc-path-refs: removed src/server/routes/escalation.rs src/services/dispatches/discord_delivery/transport.rs -->
+<!-- doc-path-refs: removed src/services/discord/tmux_placeholder_suppression/unicode_units_tests.rs src/services/discord/tmux_watcher/completion_gate_tests.rs src/services/discord/tmux_watcher/session_bound_ack_tests.rs src/services/discord/tmux_watcher/tests.rs src/services/discord/tmux_watcher/turn_identity_tests.rs -->
 # 메신저 중립 선행 P0~P2 설계 (#8192)
 
 기준: **d40c06eb47a358373a740b8596144640a3b8ba63**, 2026-11-16 WSL의 정적 설계다. 2026-11-17 코디네이터 결정으로 P0-C를 C1/C2로 분할하고 cancel-handoff custody를 Discord 혼합 wrapper에 남긴다. P0-A/B 구현 뒤 main `2f32ed6e23`을 합친 C1 시작점은 `a067a4d7b2`다. 최초 정적 집계는 원래 기준 SHA의 측정이며 새 head의 실행 증거로 재사용하지 않는다.

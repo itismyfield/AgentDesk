@@ -561,10 +561,6 @@ pub mod registry {
 
     #[cfg(any(test, feature = "test-support"))]
     impl RegistryState {
-        pub fn has_restored_owner_for_tests(&self, name: &str) -> bool {
-            self.restored_owner_by_tmux_session.contains_key(name)
-        }
-
         pub fn seed_binding_for_tests(
             &self,
             name: &str,

@@ -1219,6 +1219,10 @@ pub(super) fn start_writer(
     parts: HostParts<SourceHost>,
     output_gate: Arc<OutputGate>,
 ) -> Vec<ManagedWriterHandle> {
+    let provider = match parts.io.shared.provider {
+        ProviderKind::Codex => ShadowProvider::Codex,
+        _ => ShadowProvider::Claude,
+    };
     let port = Arc::new(GatedPosts {
         base: parts.io.io.posts.clone(),
         gate: output_gate,
@@ -1233,7 +1237,7 @@ pub(super) fn start_writer(
         readiness: parts.readiness,
     };
     host::start_managed(
-        ShadowProvider::Claude,
+        provider,
         true,
         cutover::boot_ownership()
             .into_iter()

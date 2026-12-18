@@ -310,7 +310,10 @@ impl Intake {
             .collect();
         std::fs::write(&started.path, records.join("\n") + "\n").unwrap();
         let live_guard = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
-        let label = fx.logical().strip_prefix("AgentDesk-claude-").unwrap();
+        let provider = ProviderKind::from_str(&fx.owner.provider).unwrap();
+        let name = provider.as_str();
+        let prefix = format!("AgentDesk-{name}-");
+        let label = fx.logical().strip_prefix(prefix.as_str()).unwrap();
         let thread_parent = thread.map(|(parent, _)| parent);
         let cached_name = thread.is_none_or(|(_, cached)| cached);
         let configured_channel = thread_parent.unwrap_or(CHANNEL);
@@ -321,11 +324,11 @@ impl Intake {
             json!({"runtime": "tui"})
         };
         let config: crate::config::Config = serde_json::from_value(json!({
-            "server": {}, "providers": {"claude": provider_default},
-            "agents": [{"id": "busy-entry", "name": "Busy entry", "provider": "claude",
-                "channels": {"claude": {"id": configured_channel.to_string(), "name": configured_name,
+            "server": {}, "providers": {(name): provider_default},
+            "agents": [{"id": "busy-entry", "name": "Busy entry", "provider": name,
+                "channels": {(name): {"id": configured_channel.to_string(), "name": configured_name,
                     "runtime": "tui", "workspace": (!cached_name).then(|| fx.cwd.path())}}}],
-            "cluster": {"instance_id": NODE}, "runtime": {"herdr_turn_enabled": true},
+            "cluster": {"instance_id": NODE}, "runtime": {"herdr_turn_enabled": true, "herdr_codex_turn_enabled": provider == ProviderKind::Codex},
             "session_hosts": {"herdr": {
                 "endpoints": {(KEY): {"execution_node": NODE, "socket_path": fx.rig.socket(),
                     "herdr_home": "/adk/herdr", "herdr_session": SESSION}},
@@ -424,11 +427,11 @@ impl Intake {
             let generation = discord::runtime_store::generation_path().unwrap();
             std::fs::create_dir_all(generation.parent().unwrap()).unwrap();
             std::fs::write(generation, "1").unwrap();
-            own.provider = ProviderKind::Claude;
+            own.provider = provider.clone();
             own.restart.current_generation = discord::runtime_store::process_generation();
             own.token_hash = TOKEN.into();
             own.api_port = api.port;
-            shared.settings.write().await.provider = ProviderKind::Claude;
+            shared.settings.write().await.provider = provider.clone();
             shared.restart.reconcile_done.store(true, Ordering::Release);
             shared.http.cached_serenity_ctx.set(ctx).unwrap();
             shared
@@ -445,11 +448,11 @@ impl Intake {
                 session.session_id = Some(started.session.clone());
                 drop(core);
                 let key = discord::adk_session::build_adk_session_key(
-                    &shared, channel, &ProviderKind::Claude, None,
+                    &shared, channel, &provider, None,
                 ).await.expect("the mapped channel has its actual session key");
                 let changed = sqlx::query(
-                    "UPDATE sessions SET session_key=$1 WHERE provider='claude' AND channel_id=$2 AND discord_token_hash=$3",
-                ).bind(&key).bind(CHANNEL.to_string()).bind(TOKEN)
+                    "UPDATE sessions SET session_key=$1 WHERE provider=$4 AND channel_id=$2 AND discord_token_hash=$3",
+                ).bind(&key).bind(CHANNEL.to_string()).bind(TOKEN).bind(name)
                     .execute(&fx.pool).await.unwrap();
                 assert_eq!(changed.rows_affected(), 1, "the canonical key names the launched fixture row");
                 key
@@ -480,13 +483,12 @@ impl Intake {
         let mailbox = runtime.block_on(async {
             let channel = ChannelId::new(CHANNEL);
             assert_eq!(
-                discord::adk_session::turn_session_key(&shared, channel, &ProviderKind::Claude)
-                    .await,
+                discord::adk_session::turn_session_key(&shared, channel, &provider).await,
                 cached_name.then(|| canonical_key.clone())
             );
             let host = crate::services::turn_host::for_turn(
                 Some(&fx.pool),
-                &ProviderKind::Claude,
+                &provider,
                 CHANNEL,
                 Some(&canonical_key),
             )
@@ -498,15 +500,16 @@ impl Intake {
                         && record.owner.logical_key == fx.logical()))),
                 "the real turn judge resolves the canonical row as the same Bound Herdr pane"
             );
-            match expected {
-                ExpectedPin::Verified => assert_idle_source(fx, started, &shared, &host),
-                ExpectedPin::Registered => {
-                    assert_registered_source_unverified(fx, started, &shared, &host)
+            if provider == ProviderKind::Claude {
+                match expected {
+                    ExpectedPin::Verified => assert_idle_source(fx, started, &shared, &host),
+                    ExpectedPin::Registered => {
+                        assert_registered_source_unverified(fx, started, &shared, &host)
+                    }
                 }
             }
             let mailbox = shared.mailbox(channel);
-            let pending =
-                discord::queue_persistence_context(&shared, &ProviderKind::Claude, channel);
+            let pending = discord::queue_persistence_context(&shared, &provider, channel);
             mailbox.v2_ensure_channel(&pending, channel).await.unwrap();
             assert_eq!(mailbox.has_active_turn().await, Ok(false));
             mailbox
@@ -934,7 +937,7 @@ fn source_retry_drive(
     });
     dispatch::owner_drive_for_test(
         (intake.mailbox.clone(), intake.shared.pg_pool.clone()),
-        (ProviderKind::Claude, CHANNEL),
+        (intake.shared.provider.clone(), CHANNEL),
         idle,
         Some(intake.shared.clone()),
     )

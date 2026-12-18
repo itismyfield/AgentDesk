@@ -102,10 +102,6 @@ pub(super) async fn persist_watcher_provider_session_id(
 }
 
 #[cfg(test)]
-#[path = "provider_session_persistence_tests.rs"]
-mod isolation_tests;
-
-#[cfg(test)]
 mod tests {
     use super::resolve_persistable_provider_session_id;
 

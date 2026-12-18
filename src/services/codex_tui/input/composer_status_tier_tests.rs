@@ -99,6 +99,77 @@ fn shared_codex_screen_keeps_distinct_modal_and_composer_proofs() {
 }
 
 #[test]
+fn boxed_empty_composer_does_not_prove_draft_active_or_overlay_idle() {
+    let empty = "╭────────╮\n│ ▌      │\n╰────────╯\nCtrl+J newline";
+    assert_eq!(
+        active_composer_content_in_pane(empty),
+        ComposerContent::Unread
+    );
+    let ready = boxed_composer_evidence(empty);
+    assert!(ready.boxed && ready.empty_ready);
+    assert!(!ready.active && !ready.modal && !ready.draft);
+
+    let draft = boxed_composer_evidence(&empty.replace("▌      ", "text▌  "));
+    assert!(draft.boxed && draft.draft && !draft.empty_ready);
+    let active = boxed_composer_evidence(&format!("• Working (esc to interrupt)\n{empty}"));
+    assert!(active.boxed && active.active && !active.empty_ready);
+    let interrupt_only =
+        boxed_composer_evidence(&empty.replace("Ctrl+J newline", "Esc to interrupt"));
+    assert!(interrupt_only.boxed && !interrupt_only.empty_ready);
+    let modal = boxed_composer_evidence(&format!("{empty} · enter select · esc back"));
+    assert!(modal.boxed && modal.modal && !modal.empty_ready);
+}
+
+#[test]
+fn agent_shortcut_footer_keeps_owned_modal_and_blocking_action_visible() {
+    use crate::services::codex_tui::busy_inject::{Veto, screen};
+
+    let status = "  gpt-5.4 · Fast off · Context 100% left";
+    for suffix in [
+        " · ← for agents",
+        " · ← for agents · ? for shortcuts  ⚠ 2 warnings · f2 to view",
+        "\n  ← for agents · ? for shortcuts",
+        "\n  ← for agents · ? for shortcuts · ⚠ 1 warning · f2 to view",
+    ] {
+        let footer = format!("{status}{suffix}");
+        let idle = format!("\n› \n\n{footer}");
+        assert_eq!(
+            screen::read(&idle).composer,
+            screen::Composer::Empty,
+            "{suffix}"
+        );
+        assert_eq!(screen::delivery_veto(&idle), None, "{suffix}");
+        assert!(submission_readiness_from_ansi_pane(&idle).0, "{suffix}");
+
+        let select = format!("Select an option\n1. Continue\nenter to confirm\n› \n\n{footer}");
+        assert!(submission_modal_in_pane(&select), "{suffix}");
+        assert_eq!(
+            screen::delivery_veto(&select),
+            Some(Veto::Modal),
+            "{suffix}"
+        );
+        let action = format!("Press enter to confirm or esc to cancel\n\n› \n\n{footer}");
+        assert_eq!(
+            screen::read(&action).composer,
+            screen::Composer::Empty,
+            "{suffix}"
+        );
+        assert_eq!(
+            screen::delivery_veto(&action),
+            Some(Veto::Modal),
+            "{suffix}"
+        );
+
+        let draft = format!("\n› a real draft\n\n{footer}");
+        assert_eq!(
+            screen::read(&draft).composer,
+            screen::Composer::Text("a real draft".into())
+        );
+        assert_eq!(screen::delivery_veto(&draft), None);
+    }
+}
+
+#[test]
 fn framed_codex_idle_requires_one_empty_prompt_between_matching_rules() {
     use ComposerContent::{Draft, Empty, Unread};
     let rule = "─".repeat(59);
@@ -140,4 +211,31 @@ fn framed_codex_idle_requires_one_empty_prompt_between_matching_rules() {
         ],
         [Unread, Unread, Unread, Unread, Empty, Draft]
     );
+}
+
+#[test]
+fn padded_codex_menu_vetoes_submission_without_rescanning_older_output() {
+    use crate::services::codex_tui::busy_inject::{Veto, screen};
+    let idle = "\n› \n\n  gpt-5.4 · Fast off · Context 100% left";
+    let rule = "─".repeat(59);
+    let framed =
+        format!("{rule}\n› \n{rule}\n  gpt-5.4 · Fast off · Context 100% left\n  ← for agents");
+    for menu in [
+        "Select an option\n› 1. Continue\n  2. Cancel\nEnter to confirm · Esc to cancel\n",
+        "Run command?\n› 1. Yes\n  2. No\n",
+        "Press enter to confirm or esc to cancel\n",
+    ] {
+        let pane = format!("{menu}{idle}");
+        assert!(submission_modal_in_pane(&pane), "{menu}");
+        assert!(!submission_readiness_from_ansi_pane(&pane).0, "{menu}");
+        assert_eq!(screen::delivery_veto(&pane), Some(Veto::Modal), "{menu}");
+        assert_eq!(
+            active_composer_content_in_pane(&format!("{menu}\n{framed}")),
+            ComposerContent::Unread,
+            "{menu}"
+        );
+    }
+    assert!(!submission_modal_in_pane(&format!(
+        "Enter to confirm\n\n{idle}"
+    )));
 }

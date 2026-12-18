@@ -7,10 +7,8 @@ use axum::{
 
 use super::super::{
     ApiRouter, AppState, campaigns, home_metrics, protected_api_domain, release_notes, search,
-    server_campaigns, settings, stats,
+    settings, stats,
 };
-
-pub(in crate::server::routes) mod human_waits;
 
 // Category: admin
 
@@ -31,57 +29,6 @@ fn campaign_router() -> ApiRouter {
         )
         .layer(DefaultBodyLimit::max(campaigns::LEDGER_BODY_LIMIT_BYTES))
         .layer(map_response(campaigns::body_limit_envelope))
-}
-
-fn server_campaign_router() -> ApiRouter {
-    Router::new()
-        .route("/human-waits", get(human_waits::list_human_waits))
-        .route(
-            "/server-campaigns",
-            get(server_campaigns::list).post(server_campaigns::create),
-        )
-        .route("/server-campaigns/{id}", get(server_campaigns::detail))
-        .route(
-            "/server-campaigns/{id}/definition",
-            put(server_campaigns::edit),
-        )
-        .route(
-            "/server-campaigns/{id}/commands",
-            post(server_campaigns::command),
-        )
-        .route(
-            "/server-campaigns/{id}/events",
-            get(server_campaigns::events),
-        )
-        .route(
-            "/server-campaigns/pipeline/condition-fields",
-            get(server_campaigns::pipeline::condition_fields),
-        )
-        .route(
-            "/server-campaigns/pipeline/templates",
-            get(server_campaigns::pipeline::templates),
-        )
-        .route(
-            "/server-campaigns/pipeline/templates/{template_id}/{version}",
-            get(server_campaigns::pipeline::template),
-        )
-        .route(
-            "/server-campaigns/pipeline/validate",
-            post(server_campaigns::pipeline::validate),
-        )
-        .route(
-            "/server-campaigns/{id}/pipeline",
-            get(server_campaigns::pipeline::detail).put(server_campaigns::pipeline::save),
-        )
-        .route(
-            "/server-campaigns/{id}/pipeline/validate",
-            post(server_campaigns::pipeline::validate_for_campaign),
-        )
-        .route(
-            "/server-campaigns/{id}/pipeline/migrate",
-            post(server_campaigns::pipeline::migrate),
-        )
-        .layer(DefaultBodyLimit::max(server_campaigns::BODY_LIMIT_BYTES))
 }
 
 /// Release notes carry whole A2UI documents; the PUT answers 413 above the 1 MiB limit.
@@ -116,7 +63,6 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
                     campaigns::deploy_checks::BODY_LIMIT_BYTES,
                 )),
             )
-            .merge(server_campaign_router())
             .merge(release_notes_router())
             .route("/stats", get(stats::get_stats))
             .route("/stats/memento", get(stats::get_memento_stats))
