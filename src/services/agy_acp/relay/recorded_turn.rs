@@ -128,6 +128,7 @@ async fn drive(
         ResidentSetup::default()
     };
     driver.next_id = setup.last_id;
+    let mut fresh = false;
     let (id, append, mut models, context_lost) = if let Some(id) = setup.session {
         (id, None, setup.models, false)
     } else {
@@ -171,6 +172,7 @@ async fn drive(
             if request.resume == Some(id.as_str()) {
                 return Err("agy fresh session returned the rejected selector".into());
             }
+            fresh = true;
             (id, result, request.resume.is_some())
         };
         let mut models = ModelOptions::default();
@@ -229,6 +231,9 @@ async fn drive(
                 Some(handed_off),
             )
             .await?;
+        if let Some(token) = request.cancel {
+            crate::services::provider::session_prompt::record_admitted(token, &id, system, fresh);
+        }
         let seat = driver.controller.steering_epoch().map(|epoch| {
             SteeringSeat::register(
                 relay.0,
@@ -1707,13 +1712,24 @@ done"#, [trace.to_string_lossy().into_owned()]);
                 let mut relay = TestRelay::start_approved(root.path(), &launch, approved);
                 let key = relay.key;
                 let approved = &mut relay.launch;
+                use crate::services::provider::{ProviderKind, session_prompt};
+                let audit = |turn| {
+                    let token = CancelToken::new();
+                    session_prompt::arm(&token, None, &ProviderKind::Antigravity, 41, turn, vec![]);
+                    let (send, started) = std::sync::mpsc::channel();
+                    session_prompt::on_fresh_launch(&token, move |text| {
+                        send.send(text.to_owned()).unwrap()
+                    });
+                    (token, started)
+                };
+                let (first_token, first_launch) = audit("first");
                 let request = || RecordedRequest {
                     key,
                     prompt: "original",
-                    system: None,
+                    system: Some("launch policy"),
                     model: None,
                     resume: None,
-                    cancel: None,
+                    cancel: Some(&first_token),
                     budget: WAIT_CAP,
                 };
                 let gate = OwnershipGate::default();
@@ -1730,6 +1746,11 @@ done"#, [trace.to_string_lossy().into_owned()]);
                     Some(prompt.conversation.to_string().as_str())
                 );
                 assert_eq!(observed.terminal.as_deref(), Some("hello"));
+                assert_eq!(first_launch.try_recv().unwrap(), "launch policy");
+                assert_eq!(
+                    session_prompt::observed_binding(&first_token),
+                    Some((ProviderKind::Antigravity, prompt.conversation.to_string()))
+                );
                 gate.lost();
                 assert!(
                     prompt_recorded(approved, request(), (&gate, epoch), &mut observed)
@@ -1744,11 +1765,14 @@ done"#, [trace.to_string_lossy().into_owned()]);
                     ..key
                 };
                 let selector = prompt.conversation.to_string();
+                let (next_token, next_launch) = audit("second");
                 prompt_recorded(
                     approved,
                     RecordedRequest {
                         key: second,
                         resume: Some(&selector),
+                        cancel: Some(&next_token),
+                        system: Some("later input"),
                         ..request()
                     },
                     (&gate, renewed),
@@ -1761,6 +1785,11 @@ done"#, [trace.to_string_lossy().into_owned()]);
                         .unwrap()
                         .unwrap();
                 assert_eq!(second_prompt.conversation, prompt.conversation);
+                assert_eq!(
+                    session_prompt::observed_binding(&next_token),
+                    Some((ProviderKind::Antigravity, selector))
+                );
+                assert!(next_launch.try_recv().is_err());
                 assert_eq!(second_prompt.output.body, "hello");
                 assert!(second_prompt.start > prompt.start);
                 let recorded = std::fs::read_to_string(root.path().join("uuid.log")).unwrap();
