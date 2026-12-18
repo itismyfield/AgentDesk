@@ -1,4 +1,3 @@
-use anyhow::{Result, anyhow};
 use serde_json::Value;
 use sqlx::PgPool;
 
@@ -6,6 +5,17 @@ use crate::db::agents::{AgentChannelBindings, load_agent_channel_bindings_pg};
 use crate::domain::provider::ProviderKind;
 
 pub use super::execution_mode::ProviderChoice;
+
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub enum ProviderRouteError {
+    #[error("agent {0} not found")]
+    AgentNotFound(String),
+    NotConfigured(String),
+    MissingProviderChannel(String),
+    UnknownProvider(String),
+    Database(String),
+}
 
 /// Provider, owning channel and model a routine turn starts on.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,11 +32,13 @@ pub struct AgentProviderChannels {
 }
 
 impl AgentProviderChannels {
-    pub async fn load(pool: &PgPool, agent_id: &str) -> Result<Self> {
+    pub async fn load(pool: &PgPool, agent_id: &str) -> Result<Self, ProviderRouteError> {
         let bindings = load_agent_channel_bindings_pg(pool, agent_id)
             .await
-            .map_err(|error| anyhow!("load agent bindings for {agent_id}: {error}"))?
-            .ok_or_else(|| anyhow!("agent {agent_id} not found"))?;
+            .map_err(|error| {
+                ProviderRouteError::Database(format!("load agent bindings for {agent_id}: {error}"))
+            })?
+            .ok_or_else(|| ProviderRouteError::AgentNotFound(agent_id.into()))?;
         Self::with_bindings(pool, agent_id, bindings).await
     }
 
@@ -34,13 +46,17 @@ impl AgentProviderChannels {
         pool: &PgPool,
         agent_id: &str,
         bindings: AgentChannelBindings,
-    ) -> Result<Self> {
+    ) -> Result<Self, ProviderRouteError> {
         let configured: Option<Option<Value>> =
             sqlx::query_scalar("SELECT provider_channels FROM agents WHERE id = $1")
                 .bind(agent_id)
                 .fetch_optional(pool)
                 .await
-                .map_err(|error| anyhow!("load provider channels for {agent_id}: {error}"))?;
+                .map_err(|error| {
+                    ProviderRouteError::Database(format!(
+                        "load provider channels for {agent_id}: {error}"
+                    ))
+                })?;
         Ok(Self {
             bindings,
             configured: configured.flatten(),
@@ -152,19 +168,23 @@ impl AgentProviderChannels {
 
     /// No choice keeps the primary provider and channel; a chosen provider without a channel of
     /// its own fails instead of running on another provider.
-    pub fn route(&self, agent_id: &str, choice: &ProviderChoice) -> Result<ProviderRoute> {
+    pub fn route(
+        &self,
+        agent_id: &str,
+        choice: &ProviderChoice,
+    ) -> Result<ProviderRoute, ProviderRouteError> {
         let primary = self.bindings.resolved_primary_provider_kind();
         let chosen = match choice.provider.as_deref() {
-            Some(name) => Some(parse_provider(name).map_err(|error| anyhow!(error))?),
+            Some(name) => Some(parse_provider(name).map_err(ProviderRouteError::UnknownProvider)?),
             None => None,
         };
         let provider = match chosen {
             Some(provider) if primary.as_ref() != Some(&provider) => {
                 let channel = self.channel(&provider).ok_or_else(|| {
-                    anyhow!(
+                    ProviderRouteError::MissingProviderChannel(format!(
                         "agent {agent_id} has no {} provider channel for this routine",
                         provider.as_str()
-                    )
+                    ))
                 })?;
                 return Ok(ProviderRoute {
                     provider,
@@ -172,13 +192,17 @@ impl AgentProviderChannels {
                     model: choice.model.clone(),
                 });
             }
-            _ => primary
-                .ok_or_else(|| anyhow!("agent {agent_id} primary provider is not configured"))?,
+            _ => primary.ok_or_else(|| {
+                ProviderRouteError::NotConfigured(format!(
+                    "agent {agent_id} primary provider is not configured"
+                ))
+            })?,
         };
-        let channel = self
-            .bindings
-            .primary_channel()
-            .ok_or_else(|| anyhow!("agent {agent_id} primary channel is not configured"))?;
+        let channel = self.bindings.primary_channel().ok_or_else(|| {
+            ProviderRouteError::NotConfigured(format!(
+                "agent {agent_id} primary channel is not configured"
+            ))
+        })?;
         Ok(ProviderRoute {
             provider,
             channel,

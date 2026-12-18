@@ -30,7 +30,7 @@ def _private(metadata):
 
 
 class ResourceLock:
-    def __init__(self, root, nonce):
+    def __init__(self, root, nonce, *, retired=False):
         self.root = instance_root(Path(root).parent, Path(root).name)
         self.parent = _open_dir(self.root.parent)
         self.fd = self.marker = None
@@ -47,11 +47,12 @@ class ResourceLock:
             self.lock_identity = _identity(os.fstat(self.fd))
             fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             self.verify()
-            # A crash may close the lock while children survive; never adopt that marker.
-            self.marker = os.open(MARKER_NAME, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
-                                  0o600, dir_fd=self.parent)
+            flags = os.O_RDONLY | os.O_NONBLOCK if retired else os.O_RDWR | os.O_CREAT | os.O_EXCL
+            self.marker = os.open(MARKER_NAME, flags | os.O_NOFOLLOW, 0o600, dir_fd=self.parent)
             self.marker_identity = _identity(os.fstat(self.marker))
             self.record = json.dumps({"root": str(self.root), "nonce": nonce}).encode()
+            if retired:
+                return
             if os.write(self.marker, self.record) != len(self.record):
                 raise InstanceError("resource marker publication incomplete")
             os.fsync(self.marker)
