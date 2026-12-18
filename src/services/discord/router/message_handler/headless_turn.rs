@@ -545,7 +545,8 @@ async fn start_reserved_headless_turn_admitted(
     // An isolated run is already cold under its own key and severs nothing on the channel.
     let fresh_context_severance = fresh_routine && shares_channel_session;
     let fresh_context_severance = fresh_context_severance && !replay_start::retrying();
-    let force_fresh_provider_session = fresh_context_severance || routine_agent_identity_changed;
+    let mut force_fresh_provider_session =
+        fresh_context_severance || routine_agent_identity_changed;
     let previous_session_id = fresh_context_severance
         .then(|| session_id.clone())
         .flatten();
@@ -615,17 +616,6 @@ async fn start_reserved_headless_turn_admitted(
             crate::services::tui_prompt_dedupe::clear_tmux_runtime_binding(tmux_session);
         }
     }
-    #[cfg(unix)]
-    let owner = owner.map(|mut owner| {
-        let channel_pane = channel_name
-            .as_deref()
-            .map(|name| provider.build_tmux_session_name(name));
-        let own = start_key.is_thread()
-            || (tmux_session_name.is_some()
-                && (canonical_registration || channel_pane == tmux_session_name));
-        owner.read_late(own, force_fresh_provider_session || turn_local_session);
-        owner
-    });
     if session_id.is_none() {
         if force_fresh_provider_session || turn_local_session {
             let ts = chrono::Local::now().format("%H:%M:%S");
@@ -688,6 +678,73 @@ async fn start_reserved_headless_turn_admitted(
             session_strategy_reason = "session_key_unavailable";
         }
     }
+    use crate::services::discord::previous_provider_session::{self, ExpiryTarget};
+    let expired_provider_session =
+        if !force_fresh_provider_session && !turn_local_session && !session_was_cleared {
+            match Box::pin(previous_provider_session::expire_before_resume(
+                shared,
+                &provider,
+                channel_id,
+                ExpiryTarget {
+                    cwd: &current_path,
+                    key: adk_session_key.as_deref(),
+                    logical: tmux_session_name.as_deref(),
+                    transition: &session_transition_guard,
+                    current: Some(&cancel_token),
+                    queued: None,
+                },
+                (
+                    &mut session_id,
+                    &mut memento_context_loaded,
+                    &mut session_strategy_reason,
+                ),
+            ))
+            .await
+            {
+                Ok(expired) => expired,
+                Err(reason) => {
+                    if !replay_start::retrying() {
+                        crate::services::discord::admin_host_guard::return_intake_input(
+                            shared,
+                            channel_id,
+                            (pending_uploads, None),
+                        )
+                        .await;
+                    }
+                    drop(session_transition_guard);
+                    put_back_session_retry_context(
+                        shared,
+                        channel_id,
+                        session_retry_context.as_ref(),
+                        Some(reason),
+                    )
+                    .await;
+                    unwind_unstarted_turn(shared, channel_id, &cancel_token).await;
+                    #[cfg(unix)]
+                    if let Some(owner) = owner {
+                        owner.defer_before_submit(reason);
+                    }
+                    return Err(HeadlessTurnStartError::original_start_deferred());
+                }
+            }
+        } else {
+            false
+        };
+    force_fresh_provider_session |= expired_provider_session;
+    #[cfg(unix)]
+    let owner = owner.map(|mut owner| {
+        let channel_pane = channel_name
+            .as_deref()
+            .map(|name| provider.build_tmux_session_name(name));
+        let own = start_key.is_thread()
+            || (tmux_session_name.is_some()
+                && (canonical_registration || channel_pane == tmux_session_name));
+        owner.read_late(own, force_fresh_provider_session || turn_local_session);
+        if expired_provider_session {
+            owner.guard_expired_start();
+        }
+        owner
+    });
     let selected = super::unverified_thread_resume::Selected {
         session_id: &mut session_id,
         memento_context_loaded: &mut memento_context_loaded,
@@ -1204,6 +1261,15 @@ async fn start_reserved_headless_turn_admitted(
                 provider_execution_context,
                 || {
                     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        if expired_provider_session
+                            && owner.is_none()
+                            && !super::provider_dispatch::permits_cold_dispatch(
+                                &turn_host,
+                                tmux_session_name.as_deref(),
+                            )
+                        {
+                            return Err("NotSent(\"expired_session_host_changed\")".into());
+                        }
                         super::provider_dispatch::execute(
                             super::provider_dispatch::StreamingTurn {
                                 pool: execution_pool.as_ref(),

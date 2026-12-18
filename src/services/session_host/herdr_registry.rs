@@ -305,7 +305,7 @@ impl HerdrRegistry {
         }
     }
 
-    pub fn idle_cleanup_support(
+    pub(super) fn idle_cleanup_support(
         &self,
         stored: Option<&HostedExecution>,
     ) -> Result<(), &'static str> {

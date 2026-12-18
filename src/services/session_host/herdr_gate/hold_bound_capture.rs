@@ -112,7 +112,7 @@ impl HerdrTarget {
         Some(foreground)
     }
 
-    fn foreground_idle(&self, require_list: bool) -> Option<bool> {
+    pub fn foreground_idle(&self, require_list: bool) -> Option<bool> {
         let expected = self.0.expected.as_ref()?;
         let witness = self.0.transport.server_witness().ok()?;
         let (root, provider) = (expected.root.pid, expected.provider_process.pid);
@@ -499,5 +499,29 @@ mod tests {
                 Some("record_time_recheck_regressed"),
             ]
         );
+    }
+
+    #[test]
+    fn expiration_needs_a_reported_idle_process_list() {
+        use crate::services::session_host::herdr_socket_rig_tests::{PANE, PROVIDER, SHELL};
+
+        let rig = HerdrRig::start();
+        let _registry = rig.registry_on_this_thread();
+        let idle = rig.idle_codex();
+        let target = herdr_registry::registry().target(&idle.row).unwrap();
+        assert_eq!(target.foreground_idle(true), Some(true));
+        rig.foreground(&[PROVIDER, 30]);
+        assert_eq!(target.foreground_idle(true), Some(false));
+        rig.foreground(&[SHELL]);
+        assert_eq!(target.foreground_idle(true), None);
+        rig.answer(
+            "pane.process_info",
+            serde_json::json!({
+                "type": "pane_process_info",
+                "process_info": {"pane_id": PANE, "shell_pid": SHELL, "foreground_process_group_id": PROVIDER}
+            }),
+        );
+        assert_eq!(target.foreground_idle(true), None);
+        assert_eq!(target.hold_bound_foreground_idle(), Some(true));
     }
 }
