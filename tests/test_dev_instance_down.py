@@ -384,6 +384,28 @@ class InstanceDownTests(unittest.TestCase):
         linked.unlink()
         alias.unlink()
 
+    def test_down_accepts_retired_config_key_only_with_intact_ownership(self):
+        path = self.root / 'config/agentdesk.yaml'
+        config = json.loads(path.read_text())
+        config['routines']['headless_fresh_agents'] = False
+        path.write_text(json.dumps(config))
+        result = self.fixture.cli('up', '--instance', self.root.name, '--head', self.manifest['head'],
+                                  '--binary-sha256', '0' * 64, '--wall-timeout', '1', '--stop-grace', '1')
+        self.assertEqual((result.returncode, json.loads(result.stdout)['reason']),
+                         (2, 'explicit config differs from its declaration'))
+        for name in ('manifest.json', 'receipt.json'):
+            with self.subTest(declaration=name):
+                proof = self.root / name
+                original = proof.read_text()
+                proof.write_text(json.dumps({**json.loads(original), 'execution_node_id': 'not-this-instance'}))
+                code, result = self.down()
+                self.assertEqual((code, result['reason']), (2, 'manifest or receipt differs from its declaration'))
+                self.assertTrue(path.exists())
+                proof.write_text(original)
+        code, result = self.down()
+        self.assertEqual((code, result['status']), (0, 'REMOVED'), result)
+        self.assertFalse(self.root.exists())
+
     def test_down_removes_unchanged_declaration_after_worktree_head_advances(self):
         config_path = self.root / 'config/agentdesk.yaml'
         config = json.loads(config_path.read_text())
