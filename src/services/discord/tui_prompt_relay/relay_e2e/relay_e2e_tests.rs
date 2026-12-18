@@ -253,6 +253,7 @@ pub(super) enum ProviderStub {
     /// A `--resume` launch is rejected as a stale session, as a real CLI rejects the
     /// synthetic id; a fresh launch succeeds.
     StaleResumeThenSuccess,
+    AgyBudget,
 }
 
 /// One line per provider launch the stand-in served, `--version` probes aside.
@@ -266,6 +267,26 @@ fn write_provider_stub(root: &std::path::Path, stub: ProviderStub) -> PathBuf {
     let path = root.join("claude-stub");
     let stale = match stub {
         ProviderStub::Success => "",
+        ProviderStub::AgyBudget => {
+            r#"case "$*" in
+        *inflight-9367*--conversation*|*--conversation*inflight-9367*)
+            python3 -c 'import socket, sys; s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); s.recv(1)' "$0.sock" || exit 1
+            echo '{"event":"init","conversation_id":"48740000-0000-0000-0000-000000000001"}'
+            echo '{"event":"result","status":"SUCCESS","response":"ok","conversation_id":"48740000-0000-0000-0000-000000000001"}'
+            exit 0;;
+        *single-9367*) echo '{"event":"result","status":"ERROR","error":"total inline media exceeds 25MB"}'; exit 1;;
+        *denied-9367*) echo '{"event":"result","status":"ERROR","error":"permission denied"}'; exit 1;;
+        *server-9367*) echo '{"event":"result","status":"ERROR","error":"HTTP 500 internal server error"}'; exit 1;;
+        *--conversation*) echo '{"event":"result","status":"ERROR","error":"request inline media budget exceeded"}'; exit 1;;
+        *repeat-9367*)
+            echo '{"event":"init","conversation_id":"48740000-0000-4000-8000-000000000002"}'
+            echo '{"event":"result","status":"ERROR","error":"exceeds remaining inline media budget"}'; exit 1;;
+        esac
+        echo '{"event":"init","conversation_id":"48740000-0000-4000-8000-000000000002"}'
+        echo '{"event":"result","status":"SUCCESS","response":"ok","conversation_id":"48740000-0000-4000-8000-000000000002"}'
+        exit 0
+        "#
+        }
         ProviderStub::StaleResumeThenSuccess => {
             "case \"$*\" in *--resume*) echo '{\"type\":\"result\",\"subtype\":\"error_during_execution\",\"is_error\":true}'\n\
              echo 'No conversation found with session ID' >&2; exit 1;; esac\n"
@@ -404,8 +425,12 @@ impl RelayE2eHarness {
         );
         // Dispatched turns must not reach a host `claude` or host config: a real
         // CLI rejects the synthetic resume id and triggers a stale-resume re-dispatch.
+        let (provider, variable) = match stub {
+            ProviderStub::AgyBudget => (ProviderKind::Antigravity, "AGENTDESK_AGY_PATH"),
+            _ => (ProviderKind::Claude, "AGENTDESK_CLAUDE_PATH"),
+        };
         let provider_guard = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-            "AGENTDESK_CLAUDE_PATH",
+            variable,
             &write_provider_stub(root.path(), stub),
         );
         let config_guard = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
@@ -419,6 +444,7 @@ impl RelayE2eHarness {
         let pool = storage.await;
         let unbound = pool.is_some() && !bind_with_pool;
         let mut shared = crate::services::discord::make_shared_data_for_tests_with_storage(pool);
+        Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
         if unbound {
             use crate::services::discord::runtime_store;
             let generation = runtime_store::generation_path().unwrap();
@@ -438,27 +464,25 @@ impl RelayE2eHarness {
         });
         {
             let mut settings = shared.settings.write().await;
+            settings.provider = provider.clone();
             settings.owner_user_id = Some(USER_ID);
             settings.allow_all_users = true;
         }
         let data = Data {
             shared: shared.clone(),
             token: "test-token".to_string(),
-            provider: ProviderKind::Claude,
+            provider: provider.clone(),
         };
         let channel_id = ChannelId::new(CHANNEL_ID);
         let cwd = root.path().to_str().expect("utf8 test root").to_string();
         if !unbound {
-            mock.allow_guild_channel(CHANNEL_ID, "relay-e2e-cc");
+            let name = match provider {
+                ProviderKind::Antigravity => "relay-e2e-ag",
+                _ => "relay-e2e-cc",
+            };
+            mock.allow_guild_channel(CHANNEL_ID, name);
             let rebind = crate::services::discord::rebind_channel_session;
-            rebind(
-                &shared,
-                &ProviderKind::Claude,
-                channel_id,
-                &cwd,
-                SESSION_UUID,
-            )
-            .await;
+            rebind(&shared, &provider, channel_id, &cwd, SESSION_UUID).await;
         }
 
         // Async setup touches only this fixture; guard global dedupe before exposing it.

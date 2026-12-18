@@ -22,6 +22,7 @@ async fn status_shows_complete_session_cwd_and_missing_transcript() {
         DiscordSession {
             session_id: Some(sid.into()),
             memento_context_loaded: false,
+            selector_generation: 0,
             memento_reflected: false,
             current_path: Some(cwd.clone()),
             history: Vec::new(),

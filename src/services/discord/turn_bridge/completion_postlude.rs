@@ -305,7 +305,7 @@ pub(super) async fn run_completion_postlude(
     let session_id_to_persist = {
         let mut data = shared_owned.core.lock().await;
         if let Some(session) = data.sessions.get_mut(&channel_id) {
-            if let Some(memory_plan) = plan_turn_end_memory(
+            if let Some(mut memory_plan) = plan_turn_end_memory(
                 session,
                 capture_memory_settings.backend,
                 is_prompt_too_long,
@@ -313,6 +313,10 @@ pub(super) async fn run_completion_postlude(
                 terminal_session_reset_required,
                 should_record_final_turn,
             ) {
+                let current = ctx
+                    .selector_generation
+                    .is_none_or(|generation| generation == session.selector_generation);
+                memory_plan.clear_provider_session &= current;
                 clear_provider_session = memory_plan.clear_provider_session;
                 let writeback = channel_writeback::apply_channel_turn_writeback(
                     session,
@@ -320,12 +324,12 @@ pub(super) async fn run_completion_postlude(
                     &memory_plan,
                     &user_text_owned,
                     &full_response,
-                    new_session_id.as_deref(),
+                    new_session_id.as_deref().filter(|_| current),
                 );
                 should_persist_transcript = writeback.persist_transcript;
                 // A snapshot turn must not reflect/capture the channel session
                 // either — both mutate or summarize `data.sessions[channel_id]`.
-                if !channel_effects_suppressed {
+                if current && !channel_effects_suppressed {
                     // #5168: the model owns memento recall now (path B), so the
                     // session's reflect gate is armed by the model's OWN memento
                     // tool calls in this turn's transcript. Runs after the
@@ -350,7 +354,7 @@ pub(super) async fn run_completion_postlude(
                     should_spawn_memory_capture = memory_plan.spawn_capture;
                 }
                 should_analyze_recall_feedback = memory_plan.analyze_recall_feedback;
-                writeback.session_id_to_persist
+                writeback.session_id_to_persist.filter(|_| current)
             } else {
                 None
             }
@@ -369,7 +373,7 @@ pub(super) async fn run_completion_postlude(
         ),
         &provider,
         channel_id,
-        shared_owned.api_port,
+        (&shared_owned, ctx.selector_generation),
     )
     .await;
 
