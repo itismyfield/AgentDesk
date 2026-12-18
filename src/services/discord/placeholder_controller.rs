@@ -176,6 +176,18 @@ fn backoff_delay(attempt: u32) -> Duration {
     raw.min(EDIT_RETRY_MAX_DELAY)
 }
 
+pub async fn update_placeholder_once<G: TurnGateway + ?Sized>(
+    gateway: &G,
+    channel_id: ChannelId,
+    message_id: MessageId,
+    content: &str,
+) -> Result<MessageId, String> {
+    gateway
+        .edit_message(channel_id, message_id, content)
+        .await?;
+    Ok(message_id)
+}
+
 /// Retry wrapper around `gateway.edit_message` for placeholder cards.
 ///
 /// Sleep policy: exponential backoff on every retried attempt regardless of
@@ -195,27 +207,17 @@ async fn edit_message_with_retry<G: TurnGateway + ?Sized>(
     message_id: MessageId,
     content: &str,
 ) -> Result<(), String> {
-    let mut last_err = String::new();
-    for attempt in 0..EDIT_RETRY_MAX_ATTEMPTS {
-        match gateway.edit_message(channel_id, message_id, content).await {
-            Ok(()) => return Ok(()),
-            Err(err) => {
-                let category = classify_edit_error(&err);
-                last_err = err;
-                if matches!(category, EditErrorCategory::Permanent) {
-                    return Err(last_err);
-                }
-                // No sleep after the final attempt — burning the backoff on
-                // the exit path serves no purpose and just delays the
-                // `EditFailed` outcome the caller already handles.
-                if attempt + 1 == EDIT_RETRY_MAX_ATTEMPTS {
-                    return Err(last_err);
-                }
-                tokio::time::sleep(backoff_delay(attempt)).await;
+    let update = || update_placeholder_once(gateway, channel_id, message_id, content);
+    for attempt in 0..EDIT_RETRY_MAX_ATTEMPTS - 1 {
+        match update().await {
+            Ok(_) => return Ok(()),
+            Err(err) if classify_edit_error(&err) == EditErrorCategory::Permanent => {
+                return Err(err);
             }
+            Err(_) => tokio::time::sleep(backoff_delay(attempt)).await,
         }
     }
-    Err(last_err)
+    update().await.map(|_| ())
 }
 
 #[derive(Debug, Default)]

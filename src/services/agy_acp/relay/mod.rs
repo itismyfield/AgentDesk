@@ -41,7 +41,9 @@ pub use journal::{
 };
 pub(crate) use steering::{SteerRequest, observe_steering_at_barrier};
 pub use transport::Controller;
-pub(crate) use transport::{cancel_execution, fence_steering, retire_idle, submit_steering};
+pub(crate) use transport::{
+    cancel_execution, fence_steering, retire_idle, retire_quiet, submit_steering,
+};
 
 use journal::{Journal, invalid};
 
@@ -281,17 +283,29 @@ impl Relay {
     }
 
     fn inactive(dir: &Path, header: &Header, require_no_prompt: bool) -> io::Result<bool> {
+        Self::inspect_activity(
+            dir,
+            header,
+            if require_no_prompt {
+                idle::sealed_unadmitted
+            } else {
+                sealed_quiet
+            },
+        )
+    }
+
+    fn inspect_activity(
+        dir: &Path,
+        header: &Header,
+        inspect: fn(Prefix, u64) -> io::Result<bool>,
+    ) -> io::Result<bool> {
         match fs::symlink_metadata(dir) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(true),
             Err(error) => Err(error),
             Ok(_) => {
                 let mut prefix = Prefix::open(dir, header)?;
                 let end = prefix.durable_end()?;
-                if require_no_prompt {
-                    idle::sealed_unadmitted(prefix, end)
-                } else {
-                    sealed_quiet(prefix, end)
-                }
+                inspect(prefix, end)
             }
         }
     }

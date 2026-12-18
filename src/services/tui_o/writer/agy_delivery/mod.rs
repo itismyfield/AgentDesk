@@ -17,8 +17,8 @@ pub use producer::{ApprovedTurn, Placement, ProduceFailure, prepare_recorded, pr
 mod recovery;
 #[cfg(unix)]
 pub use recovery::{
-    Unfinished, custody_open, finish_recorded, finish_unreserved, idle_clear, idle_scan_complete,
-    record_custody_scan, recover_custody, unfinished,
+    Unfinished, can_reattach, custody_open, finish_recorded, finish_unreserved, idle_clear,
+    idle_scan_complete, record_custody_scan, recover_custody, unfinished,
 };
 
 use std::future::{Future, poll_fn};
