@@ -202,16 +202,27 @@ mod tests {
 
     #[tokio::test]
     async fn owned_turn_keeps_its_claim_without_replacing_or_requeueing_a_foreign_row() {
+        use crate::services::discord::{
+            recovery_engine::o_cut_recorder, restore_inflight_turns, runtime_store,
+        };
         let _root = crate::config::TestRuntimeRootGuard::new();
-        let shared = crate::services::discord::make_shared_data_for_tests();
-        let provider = &shared.provider;
+        let _birth = runtime_store::allocate_and_publish_process_generation_for_tests(true);
         let channel = ChannelId::new(6_245_309);
         let message = MessageId::new(6_245_310);
         let _owner = crate::services::tui_o::cutover::test_override::force_channels(&[(
             channel.get(),
             crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
         )]);
-        crate::services::discord::health::seed_external_turn_row_for_tests(provider, channel.get());
+        crate::services::discord::health::seed_external_turn_row_for_tests(
+            &ProviderKind::Claude,
+            channel.get(),
+        );
+        let _restart = runtime_store::allocate_and_publish_process_generation_for_tests(true);
+        let shared = crate::services::discord::make_shared_data_for_tests();
+        let provider = &shared.provider;
+        let discord = o_cut_recorder::start(channel.get()).await;
+        restore_inflight_turns(&discord.http, &shared, provider).await;
+        assert!(discord.contents().is_empty());
         let enqueue =
             mailbox_enqueue_intervention(&shared, provider, channel, queued(message, &[message]))
                 .await;

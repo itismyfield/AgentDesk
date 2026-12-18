@@ -954,6 +954,10 @@ async fn assert_catch_up_human_mentions_are_skipped(phase2: bool) {
     let mut mention = discord_message(channel, mention_id, HUMAN_ID, false, "<@9003> human chat");
     mention.mentions.push(human.clone());
     let plain = discord_message(channel, plain_id, HUMAN_ID, false, "run the normal request");
+    let reply_id = MessageId::new(mention_id.get() + 7);
+    let mut self_reply = discord_message(channel, reply_id, HUMAN_ID, false, "one more detail");
+    self_reply.kind = serenity::model::channel::MessageType::InlineReply;
+    self_reply.referenced_message = Some(Box::new(plain.clone()));
     let targets = [
         (ANNOUNCE_BOT_ID, bot_mention_id),
         (INFO_BOT_ID, allowed_mention_id),
@@ -1028,7 +1032,7 @@ async fn assert_catch_up_human_mentions_are_skipped(phase2: bool) {
         message.kind = serenity::model::channel::MessageType::InlineReply;
         message.mentions.push(human.clone());
     }
-    let mut messages = vec![allowed, announce];
+    let mut messages = vec![self_reply, allowed, announce];
     if !phase2 {
         messages.push(notify_reply.clone());
     }
@@ -1055,6 +1059,7 @@ async fn assert_catch_up_human_mentions_are_skipped(phase2: bool) {
         .flat_map(|item| item.source_message_ids.iter().copied())
         .collect();
     let mut expected = [
+        reply_id,
         plain_id,
         bot_mention_id,
         allowed_mention_id,
@@ -1065,7 +1070,7 @@ async fn assert_catch_up_human_mentions_are_skipped(phase2: bool) {
     assert!(api.dead_letters.lock().unwrap().is_empty());
     assert_eq!(
         shared.last_message_ids.get(&channel).map(|id| *id),
-        Some(allowed_id.get())
+        Some(reply_id.get())
     );
     assert!(!shared.catch_up_retry_pending.contains_key(&channel));
 }
