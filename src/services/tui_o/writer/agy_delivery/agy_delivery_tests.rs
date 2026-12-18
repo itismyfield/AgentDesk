@@ -204,7 +204,7 @@ impl LiveTransport for Wire {
                 id: item.id,
                 channel: item.channel,
                 bot: item.bot,
-                content: item.content.trim_end().to_owned(),
+                content: item.content.trim().to_owned(),
             }))
     }
 

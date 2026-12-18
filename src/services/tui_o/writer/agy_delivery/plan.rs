@@ -174,16 +174,11 @@ impl Plan {
     }
 }
 
-impl Piece {
-    pub fn echo_hash(&self) -> Hash {
-        let echo = self.payload.trim_end();
-        if echo.len() == self.payload.len() {
-            self.payload_hash
-        } else {
-            hash(echo)
-        }
-    }
+pub fn hash_echo(content: &str) -> Hash {
+    hash(super::super::confirm::echo_text(content))
+}
 
+impl Piece {
     pub(super) fn new(
         key: Sha256,
         source: Range<usize>,

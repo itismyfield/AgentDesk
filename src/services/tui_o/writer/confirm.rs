@@ -8,6 +8,10 @@ use super::{DiscordPort, SeenMessage};
 pub use super::{FIRST_LOOK, LAST_LOOK};
 use crate::services::tui_o::store::ledger::input_notices::{MigrationHistory, NoticeState};
 
+pub fn echo_text(content: &str) -> &str {
+    content.trim()
+}
+
 pub const HISTORY_PAGE: usize = 100;
 pub const MAX_PAGES: usize = 10;
 /// Bounds each read, rate-limit wait and body decode included.
