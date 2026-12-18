@@ -517,7 +517,9 @@ mod tests {
         }
         assert_eq!(
             cadence
-                .advance_control(&fixture.pool, "claude", false, || panic!("forced pass is not a yield"))
+                .advance_control(&fixture.pool, "claude", false, || panic!(
+                    "forced pass is not a yield"
+                ))
                 .await,
             Some(true),
             "persistent pressure must allow a control pass within four ticks"

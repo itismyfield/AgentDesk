@@ -121,16 +121,14 @@ fn census_json(census: Option<&Census>, pool: Option<&PgPool>) -> Value {
     let sampled = counts
         .as_ref()
         .filter(|c| Some(c.sampled_pool) == pool.map(pool_key));
-    let pressure = pool
-        .map(pressure_snapshot)
-        .map(|snapshot| {
-            json!({
-                "pool_size": snapshot.pool_size,
-                "pool_idle": snapshot.pool_idle,
-                "pool_max": snapshot.pool_max,
-                "effective_reserve": snapshot.effective_reserve,
-            })
-        });
+    let pressure = pool.map(pressure_snapshot).map(|snapshot| {
+        json!({
+            "pool_size": snapshot.pool_size,
+            "pool_idle": snapshot.pool_idle,
+            "pool_max": snapshot.pool_max,
+            "effective_reserve": snapshot.effective_reserve,
+        })
+    });
     json!({
         "census_started_at": census.map(|census| census.inner.started_at),
         "boot_incarnation": &crate::services::process_boot::initialize().id,
@@ -765,7 +763,8 @@ pub(crate) mod tests {
         use crate::db::postgres::{background_should_yield, connect};
 
         const CHILD: &str = "ADK_PG_CENSUS_YIELD_FIXTURE";
-        const NAME: &str = "logging::pg_census::tests::runtime_gate_keeps_short_yield_and_ignores_another_pool_pg";
+        const NAME: &str =
+            "logging::pg_census::tests::runtime_gate_keeps_short_yield_and_ignores_another_pool_pg";
         let Ok(url) = std::env::var(CHILD) else {
             let db = TestPostgresDb::create().await;
             let output = await_within(
@@ -796,7 +795,8 @@ pub(crate) mod tests {
         let runtime = connect(&config).await.unwrap().unwrap();
         let other = test_access::census_pool(&url, 2).await;
         test_capture::pin_callsite_interest();
-        let _subscriber = tracing::subscriber::set_default(tracing_subscriber::registry().with(layer()));
+        let _subscriber =
+            tracing::subscriber::set_default(tracing_subscriber::registry().with(layer()));
 
         let held = other.acquire().await.unwrap();
         assert!(background_should_yield(&other));
@@ -810,7 +810,10 @@ pub(crate) mod tests {
         assert!(!background_should_yield(&runtime));
         let burst = health_json(Some(&runtime));
         assert_eq!(burst["pool_samples"], json!([]));
-        assert_eq!(burst["last_yield"]["open_paths"], json!([["test.holder", 1]]));
+        assert_eq!(
+            burst["last_yield"]["open_paths"],
+            json!([["test.holder", 1]])
+        );
 
         tokio::time::pause();
         sampling_pool_while(&runtime, tokio::time::sleep(SAMPLE_PERIOD / 2)).await;
