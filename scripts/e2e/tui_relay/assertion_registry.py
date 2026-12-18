@@ -1,6 +1,7 @@
 """Supported assertion operations and their accepted option names."""
 
 ASSERTION_OPTIONS = {
+    "interrupted_tool_result": set(),
     "provider_session_changed": {"before", "after"}, "fresh_session_first_prompt": {"session", "marker"},
     "restored_context_present": {"session", "header", "restored"}, "previous_session_reference": {"session", "before"},
     **{k: None for k in ("text_present", "provider_text_present", "raw_text_present", "no_duplicate_marker", "ordered_text_present",
