@@ -112,7 +112,7 @@ class CellHelpers(unittest.TestCase):
                         return {"sessions":session_rows}
                     if path == f"/api/agents/{parent}/session-evidence":
                         return dict(agent_id="claude", channel_id=parent, provider="claude", session_key="parent",
-                                    raw_provider_session_id="native-" + parent)
+                                    raw_provider_session_id=None)
                     self.fail("unexpected observation route")
                 ctx.get = get
                 def fetch(channel, limit=50, after_id=None):

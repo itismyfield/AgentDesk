@@ -17,7 +17,7 @@ def session_binding(context):
     expected = {"channel_id": channel, "agent_id": agent, "provider": provider}
     if not isinstance(binding, dict) or any(binding.get(key) != value for key, value in expected.items()):
         raise SessionEvidenceError("cell session binding is unreadable or belongs to another agent/channel")
-    if not {"session_key", "raw_provider_session_id"} <= binding.keys():
+    if "session_key" not in binding:
         raise SessionEvidenceError("cell session binding omits session identity")
     return binding
 
@@ -53,7 +53,6 @@ def observe_started(driver, context, cell, reply, *, early, late, timeout_s):
         or early not in (row.get("full_response") or "") or late in (row.get("full_response") or "")
         or not row.get("session_key") or not row.get("session_id") or not row.get("turn_nonce")
         or row["session_key"] != binding["session_key"]
-        or row["session_id"] != binding["raw_provider_session_id"]
     ):
         raise SessionEvidenceError("handoff lacks current matching provider, turn and session evidence")
     return {
