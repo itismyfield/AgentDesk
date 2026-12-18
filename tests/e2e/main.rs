@@ -373,7 +373,11 @@ mod scenario {
                 async || {
                     self.assert_handled();
                     let health = client
-                        .get(&self.health_url)
+                        .get(format!("{}/detail", self.health_url))
+                        .header(
+                            reqwest::header::ORIGIN,
+                            self.health_url.strip_suffix("/api/health").unwrap(),
+                        )
                         .send()
                         .await
                         .map_err(|e| e.to_string())?
@@ -381,9 +385,23 @@ mod scenario {
                         .await
                         .map_err(|e| e.to_string())?;
                     let doctor = &health["latest_startup_doctor"];
-                    (doctor["available"] == true)
-                        .then_some(())
-                        .ok_or_else(|| doctor.to_string())
+                    if doctor["available"] != true {
+                        return Err(doctor.to_string());
+                    }
+                    if self.first_sent.get().is_none() {
+                        let writers = &health["tui_o_writer_readiness"];
+                        let channel = self.channel.to_string();
+                        if !writers.as_array().is_some_and(|rows| {
+                            rows.iter().any(|row| {
+                                row["channel_id"] == channel
+                                    && row["provider"] == self.provider
+                                    && row["accepts"] == true
+                            })
+                        }) {
+                            return Err(format!("waiting for {channel} intake: {writers}"));
+                        }
+                    }
+                    Ok(())
                 },
                 Duration::from_secs(8),
                 "startup recovery health",
