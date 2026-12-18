@@ -275,7 +275,7 @@ impl TurnOutput {
 
 #[derive(Default)]
 pub struct SessionOutput<'a> {
-    session: Cow<'a,str>,
+    session: Cow<'a, str>,
     pending: BTreeMap<u64, String>,
     options: ModelOptions,
     pub turn: TurnOutput,
@@ -283,7 +283,10 @@ pub struct SessionOutput<'a> {
 
 impl<'a> SessionOutput<'a> {
     pub fn new(session: impl Into<Cow<'a, str>>) -> Self {
-        Self { session: session.into(), ..Self::default() }
+        Self {
+            session: session.into(),
+            ..Self::default()
+        }
     }
 
     fn prompting(&self) -> bool {

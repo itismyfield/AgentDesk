@@ -6,7 +6,9 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::{SessionOutput, StopReason, TurnOutput};
-use crate::services::agy_acp::relay::{Controller, Direction, Entry, Header, Prefix, Record, invalid};
+use crate::services::agy_acp::relay::{
+    Controller, Direction, Entry, Header, Prefix, Record, invalid,
+};
 use crate::services::agy_acp::{
     rpc::{self, Inbound},
     wire,
@@ -115,13 +117,35 @@ pub(in crate::services::agy_acp::relay) struct PromptReader {
 }
 
 impl PromptReader {
-    pub(in crate::services::agy_acp::relay) fn read(previous: Option<Self>, dir: &Path, header: &Header, key: TurnKey, relay_ended: bool) -> std::io::Result<Self> {
+    pub(in crate::services::agy_acp::relay) fn read(
+        previous: Option<Self>,
+        dir: &Path,
+        header: &Header,
+        key: TurnKey,
+        relay_ended: bool,
+    ) -> std::io::Result<Self> {
         if key.destination.get() != header.destination || key.nonce.is_nil() {
             return Err(invalid("agy prompt belongs to another destination"));
         }
         let mut reader = match previous {
-            Some(reader) if reader.key == key && &reader.header == header && !reader.prefix.changed(dir)? => reader,
-            _ => Self { prefix: Prefix::open(dir,header)?, key, header: header.clone(), intent: None, context_loss: None, active: None, exited: false, sealed: false, ready: false },
+            Some(reader)
+                if reader.key == key
+                    && &reader.header == header
+                    && !reader.prefix.changed(dir)? =>
+            {
+                reader
+            }
+            _ => Self {
+                prefix: Prefix::open(dir, header)?,
+                key,
+                header: header.clone(),
+                intent: None,
+                context_loss: None,
+                active: None,
+                exited: false,
+                sealed: false,
+                ready: false,
+            },
         };
         let end = reader.prefix.durable_end()?;
         reader.swap_output();
@@ -129,65 +153,87 @@ impl PromptReader {
         let context_loss_body = context_loss_intent(key);
         let action_key = prompt_action(key);
         while let Some(entry) = reader.prefix.next_until(end)? {
-        match &entry.record {
-            Record::Intent { epoch, body } if *body == context_loss_body => {
-                if reader.context_loss.replace((entry.span.start, *epoch)).is_some() {
-                    return Err(invalid("duplicate agy resume context notice"));
+            match &entry.record {
+                Record::Intent { epoch, body } if *body == context_loss_body => {
+                    if reader
+                        .context_loss
+                        .replace((entry.span.start, *epoch))
+                        .is_some()
+                    {
+                        return Err(invalid("duplicate agy resume context notice"));
+                    }
                 }
-            }
-            Record::Intent { epoch, body } if *body == intent_body => {
-                if reader.intent.replace((entry.span.start, *epoch)).is_some() {
-                    return Err(invalid("duplicate agy prompt intent"));
+                Record::Intent { epoch, body } if *body == intent_body => {
+                    if reader.intent.replace((entry.span.start, *epoch)).is_some() {
+                        return Err(invalid("duplicate agy prompt intent"));
+                    }
                 }
-            }
-            Record::Accepted { epoch, action } if Some((action.cause, *epoch)) == reader.intent => {
-                let Some(Inbound::Request { id, method, params }) = rpc::parse(&action.raw) else {
-                    return Err(invalid("invalid admitted agy prompt request"));
-                };
-                if action.key != action_key
-                    || action.direction != Direction::Request
-                    || action.rpc_id.as_ref() != Some(&id)
-                    || method != "session/prompt"
+                Record::Accepted { epoch, action }
+                    if Some((action.cause, *epoch)) == reader.intent =>
                 {
-                    return Err(invalid("invalid admitted agy prompt"));
+                    let Some(Inbound::Request { id, method, params }) = rpc::parse(&action.raw)
+                    else {
+                        return Err(invalid("invalid admitted agy prompt request"));
+                    };
+                    if action.key != action_key
+                        || action.direction != Direction::Request
+                        || action.rpc_id.as_ref() != Some(&id)
+                        || method != "session/prompt"
+                    {
+                        return Err(invalid("invalid admitted agy prompt"));
+                    }
+                    let rpc_id = id
+                        .as_u64()
+                        .ok_or_else(|| invalid("invalid agy prompt id"))?;
+                    let session = wire::parse_session_id(&params)
+                        .map_err(|_| invalid("invalid agy conversation"))?;
+                    let conversation = Uuid::parse_str(&session)
+                        .ok()
+                        .filter(|value| !value.is_nil())
+                        .ok_or_else(|| invalid("invalid agy conversation id"))?;
+                    if reader.active.is_some() {
+                        return Err(invalid("duplicate admitted agy prompt"));
+                    }
+                    let mut fold = Fold {
+                        session: SessionOutput::new(session.clone()),
+                        ..Fold::default()
+                    };
+                    let mut prompt = RecordedPrompt {
+                        conversation,
+                        start: entry.span.start,
+                        rpc_id,
+                        session,
+                        terminal: None,
+                        output: TurnOutput::default(),
+                        steered: BTreeSet::new(),
+                        context_lost: reader.context_loss.zip(reader.intent).is_some_and(
+                            |((marker, written), (start, owner))| {
+                                marker < start && written == owner
+                            },
+                        ),
+                        key,
+                        execution_nonce: header.execution_nonce,
+                    };
+                    reader.prefix.replay_before(entry.span.start, |earlier| {
+                        fold.observe(&mut prompt, &earlier)
+                    })?;
+                    reader.active = Some((prompt, fold));
                 }
-                let rpc_id = id
-                    .as_u64()
-                    .ok_or_else(|| invalid("invalid agy prompt id"))?;
-                let session = wire::parse_session_id(&params)
-                    .map_err(|_| invalid("invalid agy conversation"))?;
-                let conversation = Uuid::parse_str(&session)
-                    .ok()
-                    .filter(|value| !value.is_nil())
-                    .ok_or_else(|| invalid("invalid agy conversation id"))?;
-                if reader.active.is_some() {
-                    return Err(invalid("duplicate admitted agy prompt"));
+                Record::Accepted { action, .. } if action.key == action_key => {
+                    return Err(invalid("agy prompt lacks admission intent"));
                 }
-                let mut fold = Fold { session: SessionOutput::new(session.clone()), ..Fold::default() };
-                let mut prompt = RecordedPrompt {
-                    conversation, start: entry.span.start, rpc_id, session, terminal: None,
-                    output: TurnOutput::default(), steered: BTreeSet::new(),
-                    context_lost: reader.context_loss.zip(reader.intent).is_some_and(
-                        |((marker, written), (start, owner))| marker < start && written == owner
-                    ),
-                    key, execution_nonce: header.execution_nonce,
-                };
-                reader.prefix.replay_before(entry.span.start, |earlier| fold.observe(&mut prompt, &earlier))?;
-                reader.active = Some((prompt, fold));
+                Record::Exit { .. } => reader.exited = true,
+                Record::Seal => reader.sealed = true,
+                _ => {}
             }
-            Record::Accepted { action, .. } if action.key == action_key => {
-                return Err(invalid("agy prompt lacks admission intent"));
+            if let Some((prompt, fold)) = &mut reader.active {
+                fold.observe(prompt, &entry)?;
             }
-            Record::Exit { .. } => reader.exited = true,
-            Record::Seal => reader.sealed = true,
-            _ => {}
         }
         if let Some((prompt, fold)) = &mut reader.active {
-            fold.observe(prompt, &entry)?;
-        }
-    }
-        if let Some((prompt, fold)) = &mut reader.active {
-            let ended = fold.ended.or_else(|| (fold.exited && relay_ended).then_some(end));
+            let ended = fold
+                .ended
+                .or_else(|| (fold.exited && relay_ended).then_some(end));
             prompt.terminal = match (fold.foreground.clone(), ended) {
                 (Some((seq, stop)), Some(ended)) => Some((seq.max(ended), stop)),
                 (terminal, None) if !fold.members.values().any(Steering::open) => terminal,
@@ -207,13 +253,15 @@ impl PromptReader {
     }
 
     fn swap_output(&mut self) {
-        if let Some((prompt, fold)) = &mut self.active && fold.written == Some(true) {
+        if let Some((prompt, fold)) = &mut self.active
+            && fold.written == Some(true)
+        {
             std::mem::swap(&mut prompt.output, &mut fold.session.turn);
         }
     }
 
     pub(in crate::services::agy_acp::relay) fn admitted(&self) -> Option<&RecordedPrompt> {
-        self.active.as_ref().map(|(prompt,_)| prompt)
+        self.active.as_ref().map(|(prompt, _)| prompt)
     }
 
     pub(in crate::services::agy_acp::relay) fn prompt(&self) -> Option<&RecordedPrompt> {
@@ -222,7 +270,10 @@ impl PromptReader {
 
     pub(in crate::services::agy_acp::relay) fn into_result(self) -> (Option<RecordedPrompt>, bool) {
         let empty = self.active.is_none() && self.sealed;
-        (self.active.filter(|_| self.ready).map(|(prompt,_)| prompt), empty)
+        (
+            self.active.filter(|_| self.ready).map(|(prompt, _)| prompt),
+            empty,
+        )
     }
 }
 
@@ -233,17 +284,18 @@ struct Fold {
     foreground: Option<(u64, RecordedTerminal)>,
     exited: bool,
     ended: Option<u64>,
-    needs: BTreeMap<u64,(u64,u64)>,
-    members: BTreeMap<u64,Steering>,
+    needs: BTreeMap<u64, (u64, u64)>,
+    members: BTreeMap<u64, Steering>,
     covered: BTreeSet<u64>,
 }
 
 impl Fold {
-    fn observe(&mut self, prompt:&mut RecordedPrompt, entry:&Entry) -> std::io::Result<()> {
-        let (start,id,key) = (prompt.start, prompt.rpc_id, prompt.key);
+    fn observe(&mut self, prompt: &mut RecordedPrompt, entry: &Entry) -> std::io::Result<()> {
+        let (start, id, key) = (prompt.start, prompt.rpc_id, prompt.key);
         let active = entry.span.start >= start;
-        let open =
-            self.foreground.is_none() || self.written.is_none() || self.members.values().any(Steering::open);
+        let open = self.foreground.is_none()
+            || self.written.is_none()
+            || self.members.values().any(Steering::open);
         if !active || !open {
             if !active {
                 self.session.observe_config(entry);
@@ -280,7 +332,8 @@ impl Fold {
                 accepted_start,
                 complete,
             } => {
-                if let Some(member) = self.members
+                if let Some(member) = self
+                    .members
                     .values_mut()
                     .find(|member| member.start == *accepted_start)
                 {
@@ -303,7 +356,8 @@ impl Fold {
                         return Err(invalid("duplicate agy prompt id"));
                     }
                     if method == "session/prompt" && params["sessionId"] == prompt.session {
-                        let Some((expected_epoch, message)) = self.needs.remove(&action.cause) else {
+                        let Some((expected_epoch, message)) = self.needs.remove(&action.cause)
+                        else {
                             return Err(invalid("ambiguous agy prompt ownership"));
                         };
                         let member =

@@ -260,10 +260,12 @@ async fn read_prompt(
     (dir, header, key): Source<'_>,
 ) -> Result<output::PromptReader, String> {
     let (dir, header) = (dir.to_owned(), header.clone());
-    tokio::task::spawn_blocking(move || output::PromptReader::read(reader, &dir, &header, key, false))
-        .await
-        .map_err(|error| error.to_string())?
-        .map_err(|error| error.to_string())
+    tokio::task::spawn_blocking(move || {
+        output::PromptReader::read(reader, &dir, &header, key, false)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+    .map_err(|error| error.to_string())
 }
 
 fn cancel_kind(token: &CancelToken) -> Option<bool> {
@@ -442,8 +444,15 @@ async fn reattach_prompt(
             )
         });
         loop {
-            if driver.next_prompt(relay, seat.as_ref()).await?.is_some_and(|prompt| prompt.terminal.is_some()) {
-                return Ok(driver.prompt_reader.take().and_then(|reader| reader.into_result().0));
+            if driver
+                .next_prompt(relay, seat.as_ref())
+                .await?
+                .is_some_and(|prompt| prompt.terminal.is_some())
+            {
+                return Ok(driver
+                    .prompt_reader
+                    .take()
+                    .and_then(|reader| reader.into_result().0));
             }
         }
     };
@@ -712,9 +721,15 @@ impl Driver<'_> {
         }
     }
 
-    async fn read_prompt(&mut self, relay: Source<'_>) -> Result<Option<&output::RecordedPrompt>, String> {
+    async fn read_prompt(
+        &mut self,
+        relay: Source<'_>,
+    ) -> Result<Option<&output::RecordedPrompt>, String> {
         self.prompt_reader = Some(read_prompt(self.prompt_reader.take(), relay).await?);
-        Ok(self.prompt_reader.as_ref().and_then(output::PromptReader::prompt))
+        Ok(self
+            .prompt_reader
+            .as_ref()
+            .and_then(output::PromptReader::prompt))
     }
 
     async fn next_prompt(
@@ -728,10 +743,24 @@ impl Driver<'_> {
             let end = prefix.durable_end().map_err(error)?;
             let reader = read_prompt(None, relay).await?;
             if let Some(prompt) = reader.admitted() {
-                if self.session.as_deref() != Some(prompt.session.as_str()) || self.prompt_reader.as_ref().and_then(output::PromptReader::admitted).is_some_and(|previous| previous.rpc_id != prompt.rpc_id) {
+                if self.session.as_deref() != Some(prompt.session.as_str())
+                    || self
+                        .prompt_reader
+                        .as_ref()
+                        .and_then(output::PromptReader::admitted)
+                        .is_some_and(|previous| previous.rpc_id != prompt.rpc_id)
+                {
                     return Err("agy foreground changed in the replaced relay".into());
                 }
-                let (pending, cancelling, ended) = pending_replies(&mut prefix, end, prompt.start, prompt.rpc_id, &prompt.session, relay.2).map_err(error)?;
+                let (pending, cancelling, ended) = pending_replies(
+                    &mut prefix,
+                    end,
+                    prompt.start,
+                    prompt.rpc_id,
+                    &prompt.session,
+                    relay.2,
+                )
+                .map_err(error)?;
                 self.cancelling |= cancelling;
                 if !ended && prompt.terminal.is_none() {
                     for (cause, (id, method, params)) in pending {
@@ -747,17 +776,30 @@ impl Driver<'_> {
         } else {
             self.next().await.map(drop)
         };
-        if self.read_prompt(relay).await?.is_some_and(|prompt| prompt.terminal.is_some()) {
+        if self
+            .read_prompt(relay)
+            .await?
+            .is_some_and(|prompt| prompt.terminal.is_some())
+        {
             if let Some(seat) = seat {
                 let mut open = seat.closing().await;
-                if self.read_prompt(relay).await?.ok_or("agy foreground receipt changed")?.terminal.is_some() {
+                if self
+                    .read_prompt(relay)
+                    .await?
+                    .ok_or("agy foreground receipt changed")?
+                    .terminal
+                    .is_some()
+                {
                     *open = false;
                 }
             }
         } else {
             progress?;
         }
-        Ok(self.prompt_reader.as_ref().and_then(output::PromptReader::prompt))
+        Ok(self
+            .prompt_reader
+            .as_ref()
+            .and_then(output::PromptReader::prompt))
     }
 
     async fn reply(
@@ -1253,7 +1295,9 @@ mod tests {
 
         let root = tempfile::tempdir_in("/tmp").unwrap();
         let events = 24;
-        let relay = TestRelay::scripted(root.path(), r#"
+        let relay = TestRelay::scripted(
+            root.path(),
+            r#"
 while IFS= read -r frame; do
   case "$frame" in
     *'"method":"initialize"'*) printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{}}}' ;;
@@ -1268,17 +1312,33 @@ while IFS= read -r frame; do
       done
       printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}' ;;
   esac
-done"#, [events.to_string()]);
+done"#,
+            [events.to_string()],
+        );
         let id = relay.launch.header().log_id;
         READ_BYTES.lock().unwrap().insert(id, 0);
         let gate = OwnershipGate::default();
         let mut seen = Observation::default();
-        await_within(prompt_recorded(&relay.launch, relay.request(None), (&gate, gate.acquired()), &mut seen), WAIT_CAP)
-            .await.unwrap();
+        await_within(
+            prompt_recorded(
+                &relay.launch,
+                relay.request(None),
+                (&gate, gate.acquired()),
+                &mut seen,
+            ),
+            WAIT_CAP,
+        )
+        .await
+        .unwrap();
         let read = READ_BYTES.lock().unwrap().remove(&id).unwrap();
-        let size = std::fs::metadata(relay.launch.dir().join(LOG)).unwrap().len();
+        let size = std::fs::metadata(relay.launch.dir().join(LOG))
+            .unwrap()
+            .len();
         assert_eq!(seen.terminal.unwrap(), "x".repeat(events));
-        assert!(read >= size / 2 && read <= 8 * size, "read={read}, log={size}");
+        assert!(
+            read >= size / 2 && read <= 8 * size,
+            "read={read}, log={size}"
+        );
     }
 
     #[tokio::test]
@@ -1558,7 +1618,12 @@ done"#,
 
         cancel.publish_cancel("explicit_stop");
         let source = (relay.launch.dir(), relay.launch.header(), relay.key);
-        let open = read_prompt(None, source).await.unwrap().into_result().0.unwrap();
+        let open = read_prompt(None, source)
+            .await
+            .unwrap()
+            .into_result()
+            .0
+            .unwrap();
         assert!(open.terminal.is_none());
         let done = await_within(
             async {

@@ -391,7 +391,11 @@ impl Prefix {
             || current.len() < self.limit.end)
     }
 
-    pub(super) fn replay_before(&mut self, end: u64, mut observe: impl FnMut(Entry) -> io::Result<()>) -> io::Result<()> {
+    pub(super) fn replay_before(
+        &mut self,
+        end: u64,
+        mut observe: impl FnMut(Entry) -> io::Result<()>,
+    ) -> io::Result<()> {
         let saved = self.cursor;
         self.cursor = Frontier::empty(saved.log_id);
         while let Some(entry) = self.next_until(end)? {
