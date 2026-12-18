@@ -872,6 +872,83 @@ async fn agent_routine_enqueues_one_input_in_the_bound_channel_or_a_new_thread_p
     db.drop().await;
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn over_one_message_prompt_enqueues_one_full_input_in_channel_and_thread_pg() {
+    use axum::http::Method;
+
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    insert_boot_agent(&pool).await;
+    let store = store(&pool);
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("long-input.js");
+    std::fs::write(
+        &path,
+        r#"agentdesk.routines.register({
+        name: "long-input", tick() { return {action:"agent",prompt:"루틴".repeat(1600)}; }
+    });"#,
+    )
+    .unwrap();
+    let loader = RoutineScriptLoader::new().unwrap();
+    let script_ref = loader.load_script(temp.path(), &path).unwrap();
+    let mock = crate::services::discord::test_fixtures::discord_http::MockDiscord::start_with(Arc::new(
+        |method, path| {
+            (*method == Method::POST && path == "/api/v10/channels/6551001/threads").then(|| {
+                (200, json!({"id":"6553001", "type":11, "name":"long-input", "guild_id":"1234", "parent_id":"6551001"}))
+            })
+        }
+    )).await;
+    let bot = InputBotHttp {
+        thread_http: Some(mock.http.clone()),
+        mention: Some(410),
+    };
+    let expected_content = format!("<@410> {}", "루틴".repeat(1600));
+    assert_eq!(expected_content.encode_utf16().count(), 3207);
+    for (mode, expected) in [
+        (RoutineExecutionMode::Channel, "6551001"),
+        (RoutineExecutionMode::Thread, "6553001"),
+    ] {
+        let definition = ExecutionDefinition {
+            mode,
+            runner: RunnerSpec::quickjs(&script_ref),
+        };
+        let routine = store
+            .attach_routine_with_execution(
+                routine(&script_ref, "fresh", Some("9999")),
+                Some(&definition),
+                3,
+            )
+            .await
+            .unwrap();
+        let claimed = store.claim_run_now(&routine.id).await.unwrap().unwrap();
+        let outcome = crate::services::routines::execute_claimed_script_run(
+            &store,
+            &loader,
+            Some(&bot),
+            claimed.clone(),
+            false,
+            None,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(outcome.status, "succeeded", "{:?}", outcome.error);
+        let rows: Vec<(String, String)> = sqlx::query_as(
+            "SELECT target, content FROM message_outbox WHERE session_key = $1 AND reason_code = 'routine_input'",
+        )
+        .bind(format!("routine:{}:run:{}", routine.id, claimed.run_id))
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            rows,
+            vec![(format!("channel:{expected}"), expected_content.clone())]
+        );
+    }
+    pool.close().await;
+    db.drop().await;
+}
+
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn agent_input_settles_the_checkpoint_and_suppresses_the_next_check_inside_the_window_pg() {

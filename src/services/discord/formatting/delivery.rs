@@ -378,6 +378,24 @@ mod attachment_delivery_tests {
         ));
         assert!(inline.chars().count() <= DISCORD_MSG_LIMIT);
     }
+
+    #[test]
+    fn oversize_addressed_input_keeps_its_mention_and_full_body_in_one_message() {
+        let content = format!("<@410> {}", "루틴".repeat(1600));
+
+        let (inline, attachment) = build_long_message_attachment(&content, None);
+
+        assert!(inline.starts_with("<@410> "), "{inline}");
+        assert!(inline.chars().count() <= DISCORD_MSG_LIMIT);
+        assert!(is_allowed_turn_sender(
+            &[],
+            Some(ANNOUNCE_ID),
+            ANNOUNCE_ID,
+            true,
+            &inline,
+        ));
+        assert_eq!(String::from_utf8(attachment.data).unwrap(), content);
+    }
 }
 
 #[cfg(test)]
