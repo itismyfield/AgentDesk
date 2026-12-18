@@ -10,5 +10,5 @@ mapfile -t tests < <(find "$debug/deps" -maxdepth 1 -type f -executable -name 'e
 [[ ${#tests[@]} == 1 ]]
 out="$RUNNER_TEMP/fake-e2e-bin"
 install -Dm700 "${tests[0]}" "$out/e2e"
-cargo build -p agentdesk --bin agentdesk
+time cargo build -p agentdesk --bin agentdesk
 install -m700 "$debug/agentdesk" "$out/agentdesk"

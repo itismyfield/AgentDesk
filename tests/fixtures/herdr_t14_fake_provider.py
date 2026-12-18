@@ -51,6 +51,12 @@ def wait_file(path):
             raise RuntimeError("T14 missing owned control/release: " + str(path))
         time.sleep(0.025)
 
+def wait_dialog_release(path):
+    while not path.is_file():
+        if select.select([0], [], [], 0.025)[0] and not path.is_file():
+            append(CASE / "early-inputs.jsonl", {"at": stamp(), "provider": PROVIDER})
+            raise RuntimeError("input before release")
+
 def stamp():
     return datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z")
 
@@ -300,7 +306,7 @@ try:
                 if step.get("wait_dialog"):
                     atomic(CASE / "blocked.json", {"turn": turn})
                 atomic(CASE / "streaming.json", {"turn": turn})
-                wait_file(CASE / "release")
+                (wait_dialog_release if step.get("wait_dialog") else wait_file)(CASE / "release")
         else:
             if seq == 2:
                 hook("UserPromptSubmit", direct)
@@ -340,11 +346,20 @@ try:
         if scripted and step.get("approval"):
             os.write(1, ("\x1b[2J\x1b[H" + DIALOG).encode())
             atomic(CASE / "blocked.json", {"turn": turn})
-            while not (CASE / "release").is_file():
-                if select.select([0], [], [], 0.025)[0]:
-                    break
-            if not (CASE / "release").is_file():
-                continue
+            wait_dialog_release(CASE / "release")
+        if scripted and step.get("withhold"):
+            def readiness(subtype):
+                append(source, {"timestamp": stamp(), "sessionId": session, "type": "system", "subtype": subtype})
+            if PROVIDER == "claude":
+                readiness("readiness_withheld")
+            os.write(1, b"\x1b[2J\x1b[H")
+            atomic(CASE / "blocked.json", {"turn": turn})
+            wait_dialog_release(CASE / "release")
+            if PROVIDER == "claude":
+                readiness("turn_duration")
+            ready(answer)
+            atomic(CASE / "restored.json", {"turn": turn})
+            continue
         ready(answer)
     # Keep the actual provider and pane identity alive through all post-roundtrip assertions.
     while True:

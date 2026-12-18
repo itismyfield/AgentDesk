@@ -628,7 +628,7 @@ mod fake_discord {
             .json()
             .await
             .unwrap();
-        assert_eq!(mock.delivered_texts(), ["answer9379\n-# ✅ done"]);
+        assert_eq!(mock.visible_texts(CHANNEL_ID), ["answer9379\n-# ✅ done"]);
         client
             .delete(format!("{url}/{}", post["id"].as_str().unwrap()))
             .header("authorization", "Bot fake-claude")
@@ -637,7 +637,7 @@ mod fake_discord {
             .unwrap()
             .error_for_status()
             .unwrap();
-        assert!(mock.delivered_texts().is_empty());
+        assert!(mock.visible_texts(CHANNEL_ID).is_empty());
     }
 
     #[tokio::test]
@@ -825,12 +825,7 @@ mod fake_discord {
                 test.restart().await;
                 test.release();
                 test.until("FIFO completion", || {
-                    test.summaries() >= 2
-                        && test
-                            .mock
-                            .delivered_texts()
-                            .iter()
-                            .any(|s| s.contains("result-three9379"))
+                    test.count("result-three9379") > 0 && test.summaries() == test.receipts("inputs").len()
                 })
                 .await;
                 if provider=="claude" {
@@ -932,6 +927,68 @@ mod fake_discord {
         .await;
     }
 
+    async fn readiness_timeout(provider: &'static str) {
+        await_within(
+            async {
+                let t = Scenario::start_for(
+                    provider,
+                    "timeout",
+                    json!({
+                        "warm9379":{"answer":"warmed9379","withhold":true},
+                        "next9379":{"answer":"recovered9379"}
+                    }),
+                )
+                .await;
+                t.send("warm9379");
+                t.blocked().await;
+                t.until("warm completion", || t.summaries() == 1).await;
+                let start = std::time::Instant::now();
+                t.send("held9379");
+                let notice = if provider == "claude" {
+                    "원문을 보관했습니다"
+                } else {
+                    "준비가 됐다는 증거를 확보하지 못해"
+                };
+                t.visible(notice).await;
+                assert!(start.elapsed() >= Duration::from_secs(10));
+                t.assert_inputs(&["warm9379"]);
+                t.release();
+                t.until("readiness restored", || {
+                    t.evidence.join("restored.json").is_file()
+                })
+                .await;
+                t.send("next9379");
+                t.visible("recovered9379").await;
+                t.assert_inputs(&["warm9379", "next9379"]);
+                assert_eq!(t.count(notice), 1);
+            },
+            WAIT_CAP,
+        )
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_claude_readiness_timeout_pg() {
+        readiness_timeout("claude").await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_claude_consent_after_restart_pg() {
+        await_within(Scenario::consent_decision("claude", false), WAIT_CAP).await;
+        await_within(Scenario::consent_decision("claude", true), WAIT_CAP).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_codex_readiness_timeout_pg() {
+        readiness_timeout("codex").await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_codex_consent_after_restart_pg() {
+        await_within(Scenario::consent_decision("codex", false), WAIT_CAP).await;
+        await_within(Scenario::consent_decision("codex", true), WAIT_CAP).await;
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn fake_discord_thread_reply_and_completion_pg() {
         await_within(Scenario::thread_smoke(), WAIT_CAP).await;
@@ -959,13 +1016,16 @@ mod fake_discord {
             test.unregistered().await;
             return;
         }
-        let evidence = tempfile::tempdir().unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        let evidence = std::env::var_os("FAKE_E2E_EVIDENCE")
+            .map(|root| tempfile::tempdir_in(root).unwrap().keep())
+            .unwrap_or_else(|| scratch.path().to_owned());
         let output = await_within(
             tokio::process::Command::new(std::env::current_exe().unwrap())
                 .arg("fake_discord_unknown_request_fails_with_evidence_pg")
                 .args(["--test-threads=1", "--nocapture"])
                 .env("FAKE_E2E_UNKNOWN_REQUEST", "1")
-                .env("FAKE_E2E_EVIDENCE", evidence.path())
+                .env("FAKE_E2E_EVIDENCE", &evidence)
                 .kill_on_drop(true)
                 .output(),
             WAIT_CAP,
@@ -979,7 +1039,7 @@ mod fake_discord {
                 && stderr.contains("GET /api/v10/unregistered"),
             "{stderr}"
         );
-        let dir = std::fs::read_dir(evidence.path())
+        let dir = std::fs::read_dir(&evidence)
             .unwrap()
             .next()
             .unwrap()

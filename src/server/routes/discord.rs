@@ -92,7 +92,7 @@ async fn ensure_channel_read_allowed(
     // Without a bot token the channel name cannot be read: deny rather than open the proxy.
     let token = (read.token)().ok_or_else(not_role_mapped)?;
 
-    let client = reqwest::Client::new();
+    let client = adk_runtime::services::discord_http::build_discord_reqwest_client();
     let channel_info = fetch_discord_channel_info(&client, read.api_base, &token, channel_id).await;
     let channel_name = channel_info.as_ref().and_then(discord_channel_name);
 
@@ -298,7 +298,7 @@ async fn fetch_channel_messages(
     token: &str,
     query_params: &[(&str, String)],
 ) -> AppResult<Value> {
-    let response = match reqwest::Client::new()
+    let response = match adk_runtime::services::discord_http::build_discord_reqwest_client()
         .get(url)
         .header("Authorization", format!("Bot {token}"))
         .query(query_params)
@@ -480,7 +480,7 @@ pub async fn channel_info(Path(channel_id_raw): Path<String>) -> AppResult<Reply
 
     let token = live_announce_token().ok_or_else(token_missing)?;
     let url = format!("{base}/channels/{}", channel_id.get());
-    match reqwest::Client::new()
+    match adk_runtime::services::discord_http::build_discord_reqwest_client()
         .get(&url)
         .header("Authorization", format!("Bot {token}"))
         .send()

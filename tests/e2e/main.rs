@@ -10,7 +10,6 @@ mod test_runtime_process;
 
 #[cfg(target_os = "linux")]
 #[path = "../../src/services/discord/tui_prompt_relay/relay_e2e/discord_mock.rs"]
-#[allow(dead_code)]
 mod discord_mock;
 
 #[cfg(target_os = "linux")]
@@ -81,6 +80,19 @@ mod scenario {
         transport: tokio::task::JoinHandle<()>,
     }
 
+    impl DiscordMockState {
+        pub(crate) fn visible_texts(&self, channel: u64) -> Vec<String> {
+            let channel = channel.to_string();
+            self.history
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|m| m["channel_id"] == channel && m["author"]["bot"] == true)
+                .filter_map(|m| m["content"].as_str().map(str::to_owned))
+                .collect()
+        }
+    }
+
     impl Drop for Scenario {
         fn drop(&mut self) {
             if std::thread::panicking() {
@@ -107,6 +119,7 @@ mod scenario {
                     "dcserver.stdout.log",
                     "fake-discord-events.jsonl",
                     "provider-error.json",
+                    "early-inputs.jsonl",
                     "hook-receipts.jsonl",
                     "runtime.log",
                     "herdr-pane-screen.txt",
@@ -202,7 +215,14 @@ mod scenario {
             }
             fs::set_permissions(r.join("run"), fs::Permissions::from_mode(0o700)).unwrap();
             let config = r.join("home/.config/herdr/config.toml");
-            fs::write(&config, "[session]\nresume_agents_on_restore = false\n").unwrap();
+            fs::write(
+                &config,
+                format!(
+                    "[session]\nresume_agents_on_restore = {}\n",
+                    name == "consent"
+                ),
+            )
+            .unwrap();
             fs::set_permissions(&config, fs::Permissions::from_mode(0o600)).unwrap();
             let herdr =
                 PathBuf::from(std::env::var_os("ADK_TEST_HERDR_BIN").expect("real Herdr required"))
@@ -229,7 +249,7 @@ mod scenario {
                 "agents":[{"id":"scenario","name":"Scenario","provider":kind,"channels":{
                     (kind):{"id":CHANNEL_ID.to_string(),"name":"scenario","workspace":r.join("work"),"prompt_file":r.join("prompt.md"),"runtime":"tui"}
                 }}],
-                "runtime":{"herdr_turn_enabled":true,"herdr_codex_turn_enabled":true,"followup_prompt_ready_timeout_secs":2},
+                "runtime":{"herdr_turn_enabled":true,"herdr_codex_turn_enabled":true},
                 "session_hosts":{"herdr":{"default_endpoint":"local","endpoints":{"local":{
                     "mode":"user_default","execution_node":"single-node","socket_path":r.join("home/.config/herdr/herdr.sock"),"herdr_session":"default"
                 }}}},
@@ -412,6 +432,126 @@ mod scenario {
             assert!(unknown.is_empty(), "unhandled Discord requests {unknown:?}");
         }
 
+        pub(crate) async fn consent_decision(provider: &'static str, yes: bool) {
+            use adk_runtime::db::intake_outbox::{IntakeOutboxRow, consent_handoff};
+            use adk_runtime::services::session_host::policy::consent::{
+                ConsentKey, ConsentStore, IntentRef, Question, preview::test_support,
+            };
+            use std::os::unix::fs::MetadataExt;
+            let mut t = Self::start_for(
+                provider,
+                "consent",
+                json!({"approved9379":{"answer":"accepted9379"}}),
+            )
+            .await;
+            t.server.take();
+            let root = t.root.path();
+            let socket = root.join("home/.config/herdr/herdr.sock");
+            let plan = test_support::prepare_socket(&socket).await.unwrap();
+            let config = plan.logical().to_owned();
+            let key = ConsentKey {
+                node: "single-node".into(),
+                user: config.metadata().unwrap().uid(),
+                socket,
+                named_session: "default".into(),
+                config: config.clone(),
+                target: plan.target().to_owned(),
+            };
+            let store = ConsentStore::new(Some(root.join("runtime/herdr_policy/consents")));
+            let pool = sqlx::PgPool::connect(&t.database.url).await.unwrap();
+            let source = t.mock.message_id();
+            let row=sqlx::query_as::<_,IntakeOutboxRow>(
+                "INSERT INTO intake_outbox (target_instance_id,forwarded_by_instance_id,channel_id,user_msg_id,request_owner_id,user_text,turn_kind,agent_id,provider,status,claim_owner,claimed_at,admission_kind)
+                VALUES ('fixture-worker','leader',$1,$2,$3,'held consent','standard','scenario',$4,'spawned','fixture-worker',NOW(),'forwarded') RETURNING *")
+                .bind(CHANNEL_ID.to_string()).bind(source.to_string()).bind(USER_ID.to_string()).bind(provider).fetch_one(&pool).await.unwrap();
+            let intent = IntentRef {
+                store: "intake_outbox".into(),
+                id: row.id.to_string(),
+                provider: provider.into(),
+                channel: CHANNEL_ID,
+                source_message: source,
+                fifo: row.attempt_no as u64,
+            };
+            let bot = discord_mock::BOT_ID + u64::from(provider == "codex");
+            let message = t.mock.message_id();
+            let pending = store
+                .hold(
+                    Question {
+                        key,
+                        preview: plan.token,
+                        owner: USER_ID,
+                        bot,
+                        provider: provider.into(),
+                        channel: CHANNEL_ID,
+                        message,
+                        intent: intent.clone(),
+                    },
+                    chrono::Utc::now().timestamp() as u64,
+                )
+                .unwrap()
+                .into_consent();
+            consent_handoff::tests::hold_before_effects(&pool, &row, &store, &pending, &intent)
+                .await
+                .unwrap();
+            pool.close().await;
+            let card = test_support::pending_card(&pending);
+            let mut post = discord_mock::discord_message_json(message, &card.content);
+            post["author"] = discord_mock::discord_user_json(bot, "queue-bot", true);
+            post["timestamp"] = json!(chrono::Utc::now());
+            let buttons:Vec<_>=card.buttons.iter().map(|b|json!({"type":2,"style":1,"custom_id":b.custom_id,"label":b.label,"disabled":b.disabled})).collect();
+            post["components"] = json!([{"type":1,"components":buttons}]);
+            t.mock.seed_history_message(post);
+            t.restart().await;
+            let current = || {
+                t.mock
+                    .history
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .find(|m| m["id"] == message.to_string())
+                    .unwrap()
+                    .clone()
+            };
+            let post = current();
+            let choice = if yes { ":yes" } else { ":no" };
+            let button = post["components"][0]["components"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|b| b["custom_id"].as_str().unwrap().ends_with(choice))
+                .unwrap();
+            assert_eq!(button["disabled"], false);
+            t.mock.dispatch.send(json!({"op":0,"t":"INTERACTION_CREATE","d":{
+                "id":"9379","application_id":bot.to_string(),"type":3,"channel_id":CHANNEL_ID.to_string(),
+                "data":{"component_type":2,"custom_id":button["custom_id"]},
+                "user":discord_mock::discord_user_json(USER_ID,"queue-user",false),
+                "token":"fixture","version":1,"locale":"ko","entitlements":[],"attachment_size_limit":10485760,"message":post
+            }})).unwrap();
+            let outcome = if yes {
+                "설정을 껐습니다"
+            } else {
+                "아니오를 선택했습니다"
+            };
+            t.until(outcome, || {
+                current()["content"].as_str().unwrap().contains(outcome)
+            })
+            .await;
+            let settings = fs::read_to_string(config)
+                .unwrap()
+                .parse::<toml_edit::DocumentMut>()
+                .unwrap();
+            assert_eq!(
+                settings["session"]["resume_agents_on_restore"].as_bool(),
+                Some(!yes)
+            );
+            t.assert_inputs(&[]);
+            if yes {
+                t.send("approved9379");
+                t.visible("accepted9379").await;
+                t.assert_inputs(&["approved9379"]);
+            }
+        }
+
         pub(crate) async fn thread_smoke() {
             let mut t =
                 Self::start("thread", json!({"thread9379":{"answer":"thread-ok9379"}})).await;
@@ -508,13 +648,23 @@ mod scenario {
         }
 
         pub(crate) async fn unregistered(&self) {
-            reqwest::get(format!("{}/api/v10/unregistered", self.origin))
+            reqwest::Client::builder()
+                .no_proxy()
+                .build()
+                .unwrap()
+                .get(format!("{}/api/v10/unregistered", self.origin))
+                .header("authorization", "Bot fake-claude")
+                .send()
                 .await
                 .unwrap();
             self.assert_handled();
         }
 
         pub(crate) fn assert_inputs(&self, markers: &[&str]) {
+            assert!(
+                !self.evidence.join("early-inputs.jsonl").exists(),
+                "input before release"
+            );
             let inputs = self.receipts("inputs");
             let mut actual = Vec::new();
             for input in &inputs {
@@ -571,7 +721,7 @@ mod scenario {
 
         pub(crate) fn count(&self, text: &str) -> usize {
             self.mock
-                .delivered_texts()
+                .visible_texts(self.channel)
                 .iter()
                 .map(|v| v.matches(text).count())
                 .sum()
@@ -611,7 +761,7 @@ mod scenario {
 
         pub(crate) fn summaries(&self) -> usize {
             self.mock
-                .delivered_texts()
+                .visible_texts(self.channel)
                 .iter()
                 .flat_map(|text| text.lines())
                 .filter(|line| line.starts_with("-# ⏱") || line.starts_with("-# ✅"))

@@ -66,17 +66,27 @@ pub fn discord_api_base_url() -> String {
     }
 }
 
+pub fn build_discord_reqwest_client() -> reqwest::Client {
+    let builder = reqwest::Client::builder();
+    let builder = if discord_proxy_origin()
+        .expect("invalid Discord API override")
+        .is_some()
+    {
+        builder
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+    } else {
+        builder
+    };
+    builder.build().expect("Discord HTTP client")
+}
+
 pub fn build_serenity_http(token: &str) -> serenity::http::Http {
     let Some(origin) = discord_proxy_origin().expect("invalid Discord API override") else {
         return serenity::http::Http::new(token);
     };
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .expect("loopback Discord client");
     serenity::http::HttpBuilder::new(token)
-        .client(client)
+        .client(build_discord_reqwest_client())
         .proxy(origin)
         .ratelimiter_disabled(true)
         .build()

@@ -141,8 +141,8 @@ module PrNextestWiring
 
   def self.with_fake_e2e(job, action, jobs, errors)
     {
-      "pr_fake_build" => "c038206a8f0392b1bb444ffdd2297f43f8180a269dc9cf9dc6f2a1c8b7d4f89a",
-      "pr_fake_e2e" => "f1b01777bfe055273de6613257fea45a23ef5f493304ed37e0f45b0a20c75329",
+      "pr_fake_build" => "e408d6ef01209059c54ee7837d08f7536478581397d235b80e471c9dc513e907",
+      "pr_fake_e2e" => "b806eaf3c568b5806a935e3f3b26a571189c85fce95622ab11527f31c10f5155",
     }.each do |id, digest|
       errors << "#{id} must retain its advisory job contract" unless jobs[id] && job_fingerprint(jobs[id]) == digest
     end
