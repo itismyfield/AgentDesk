@@ -8,13 +8,25 @@ use crate::services::claude_tui::busy_inject::Screen;
 use crate::services::claude_tui::owner_input::pre_key_hold_enabled;
 use crate::services::turn_orchestrator::ChannelMailboxHandle;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum StartHold {
+    Observed(Screen),
+    RecoveringRow,
+}
+
+impl From<Screen> for StartHold {
+    fn from(screen: Screen) -> Self {
+        Self::Observed(screen)
+    }
+}
+
 /// Judges the delay clock of a start that waits before any reserve by the read that held it: a
 /// verified active turn ends the original's episode, any other read keeps it on a recorded hold.
 pub async fn start_clock(
     mailbox: &ChannelMailboxHandle,
     channel: u64,
     front: &Front,
-    cause: Screen,
+    cause: StartHold,
 ) {
     if !pre_key_hold_enabled(channel) {
         return;
@@ -26,8 +38,10 @@ pub async fn start_clock(
     let judged = mailbox.v2_request(move |slot| {
         let owner = slot.as_mut().ok_or("V2 not adopted")?;
         match cause {
-            Screen::ActiveTurn => owner.end_episode_for_turn(&front),
-            _ => owner.keep_episode(&front, now),
+            StartHold::RecoveringRow | StartHold::Observed(Screen::ActiveTurn) => {
+                owner.end_episode_for_turn(&front)
+            }
+            StartHold::Observed(_) => owner.keep_episode(&front, now),
         }
     });
     if let Err(error) = judged.await {
@@ -43,7 +57,12 @@ pub fn start_clock_blocking(
     cause: Screen,
 ) {
     if pre_key_hold_enabled(channel) {
-        tokio::runtime::Handle::current().block_on(start_clock(mailbox, channel, front, cause));
+        tokio::runtime::Handle::current().block_on(start_clock(
+            mailbox,
+            channel,
+            front,
+            cause.into(),
+        ));
     }
 }
 
