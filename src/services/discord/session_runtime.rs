@@ -86,6 +86,7 @@ pub async fn rebind_channel_session(
         .or_insert_with(|| DiscordSession {
             session_id: None,
             memento_context_loaded: false,
+            selector_generation: 0,
             memento_reflected: false,
             current_path: None,
             history: Vec::new(),
@@ -1151,6 +1152,7 @@ mod engine_session_value_tests {
         DiscordSession {
             session_id: Some("session-a".into()),
             memento_context_loaded: true,
+            selector_generation: 0,
             memento_reflected: true,
             current_path: Some("worktree".into()),
             history: vec![HistoryItem {

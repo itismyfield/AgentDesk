@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::future::Future;
 use std::str::FromStr;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use sqlx::migrate::Migrator;
@@ -13,7 +13,7 @@ use crate::config::Config;
 
 mod advisory_lock;
 mod agent_sync;
-mod backpressure;
+pub(crate) mod backpressure;
 #[cfg(test)]
 use backpressure::should_yield_for_counters;
 pub use backpressure::{PressureSnapshot, pressure_snapshot};
@@ -39,14 +39,6 @@ const STARTUP_INITIALIZATION_LOCK_WAIT_TIMEOUT: Duration = Duration::from_secs(1
 const STARTUP_INITIALIZATION_LOCK_RETRY_INTERVAL: Duration = Duration::from_millis(250);
 const STARTUP_INITIALIZATION_LOCK_LOG_INTERVAL: Duration = Duration::from_secs(5);
 
-/// #3651: process-global count of runtime-pool connections reserved for
-/// foreground turn ingestion. Set once when the runtime pool is built
-/// (`connect`) from `config.database.foreground_reserve`. `0` (the initial
-/// value, and the value left in place for the boot-only startup warmup pool)
-/// disables background backpressure entirely — `background_should_yield` then
-/// always returns `false`, preserving pre-#3651 behaviour.
-static FOREGROUND_RESERVE: AtomicU32 = AtomicU32::new(0);
-
 /// #3651: minimum interval between "yielding under pool pressure" log lines in
 /// a single background loop. The predicate is stateless, so each loop holds its
 /// own `Instant` and consults this to avoid log spam during sustained pressure.
@@ -68,17 +60,17 @@ pub const BACKPRESSURE_LOG_THROTTLE: Duration = Duration::from_secs(30);
 /// budget. Foreground-visible delivery paths (e.g. the message outbox drain)
 /// must NOT call this — they are never backpressured.
 ///
-/// Pure, stateless, O(1), no locks / awaits / allocation — throttled logging of
-/// the yield is the caller's responsibility. When the reserve is `0` the
-/// function short-circuits to `false`, so every background loop behaves exactly
-/// as it did before #3651.
-///
 /// `size()`/`num_idle()` are momentary sqlx counter snapshots and may be
 /// slightly inconsistent under churn; a one-connection error at the `>=`
 /// boundary is harmless because a false-positive yield self-heals on the next
 /// tick once `in_flight < budget` again.
-pub(crate) fn background_should_yield(pool: &PgPool) -> bool {
-    pressure_snapshot(pool).should_yield()
+pub fn background_should_yield(pool: &PgPool) -> bool {
+    let snapshot = pressure_snapshot(pool);
+    let yielding = snapshot.should_yield();
+    if yielding {
+        crate::logging::pg_census::record_yield(pool, snapshot);
+    }
+    yielding
 }
 
 /// #3651: clamp a configured `foreground_reserve` so the background budget
@@ -290,7 +282,7 @@ fn install_foreground_reserve(config: &Config) {
             "#3651: foreground_reserve >= pool_max; clamped to preserve a background budget"
         );
     }
-    FOREGROUND_RESERVE.store(effective, Ordering::Release);
+    backpressure::FOREGROUND_RESERVE.store(effective, Ordering::Release);
 }
 
 pub async fn connect(config: &Config) -> Result<Option<PgPool>, String> {

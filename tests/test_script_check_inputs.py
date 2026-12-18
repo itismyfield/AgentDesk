@@ -503,6 +503,7 @@ class ScriptCheckInputSelection(unittest.TestCase):
                 self.assertTrue(lexer_users.isdisjoint(
                     self.cli(SCRIPT_CHECK_CHANGED_FILES=json.dumps([path]))))
         owned = {
+            "scripts/ci/tmux_boundary.py": "Destructive call-site per-file ratchet (#5071 T3-A4)",
             "scripts/destructive_call_site_baseline.json": "Destructive call-site per-file ratchet (#5071 T3-A4)",
             "scripts/crate_cfg_test_baseline.txt": "Dependency crate test-only cfg ratchet",
             "scripts/production_cfg_baseline.json": "Dependency crate test-only cfg ratchet",

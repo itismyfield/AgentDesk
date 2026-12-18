@@ -30,30 +30,6 @@ impl RoutineStore {
         .await
     }
 
-    pub async fn close_command_run(
-        &self,
-        run_id: &str,
-        status: &str,
-        error: Option<&str>,
-        result_json: Value,
-    ) -> Result<bool> {
-        self.close_run(
-            run_id,
-            CloseRun {
-                run_status: status,
-                action: Some("command"),
-                result_json: Some(result_json),
-                error,
-                checkpoint: None,
-                last_result: error.or(Some(status)),
-                next_due_at: NextDueAtUpdate::from_optional_preserve(None),
-                pause_routine: false,
-                pause_reason: None,
-            },
-        )
-        .await
-    }
-
     pub async fn skip_run(
         &self,
         run_id: &str,
@@ -153,6 +129,52 @@ impl RoutineStore {
         .await
     }
 
+    pub(in crate::services::routines) fn validate_agent_input_checkpoint(
+        &self,
+        checkpoint: Option<&Value>,
+    ) -> Result<()> {
+        use crate::services::routines::action::checkpoint;
+        let checkpoint = checkpoint
+            .cloned()
+            .map(checkpoint::after_confirmed_delivery);
+        let evidence = serde_json::json!({"completion_evidence": "input_enqueued"});
+        let (settled, _) = checkpoint::settled_checkpoint(checkpoint, Some(&evidence));
+        if let Some(settled) = settled
+            && let Some(error) = super::checkpoint_size_error(&settled, self.max_checkpoint_bytes)?
+        {
+            anyhow::bail!(error);
+        }
+        Ok(())
+    }
+
+    pub(in crate::services::routines) async fn enqueue_agent_input(
+        &self,
+        run_id: &str,
+        input: crate::services::message_outbox::OutboxMessage<'_>,
+        result: Value,
+        checkpoint: Option<Value>,
+        next_due_at: Option<DateTime<Utc>>,
+    ) -> Result<bool> {
+        self.close_run_guarded(
+            run_id,
+            CloseRun {
+                run_status: "succeeded",
+                action: Some("agent"),
+                result_json: Some(result),
+                error: None,
+                checkpoint: checkpoint
+                    .map(crate::services::routines::action::checkpoint::after_confirmed_delivery),
+                last_result: Some("input_enqueued"),
+                next_due_at: NextDueAtUpdate::from_optional_preserve(next_due_at),
+                pause_routine: false,
+                pause_reason: None,
+            },
+            Some(input),
+        )
+        .await
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn complete_agent_run(
         &self,
         run_id: &str,
@@ -183,7 +205,7 @@ impl RoutineStore {
         run_id: &str,
         error: &str,
         result_json: Option<Value>,
-        next_due_at: Option<DateTime<Utc>>,
+        pause: bool,
     ) -> Result<bool> {
         self.close_run(
             run_id,
@@ -194,9 +216,13 @@ impl RoutineStore {
                 error: Some(error),
                 checkpoint: None,
                 last_result: Some(error),
-                next_due_at: NextDueAtUpdate::from_optional_preserve(next_due_at),
-                pause_routine: false,
-                pause_reason: None,
+                next_due_at: if pause {
+                    NextDueAtUpdate::Clear
+                } else {
+                    NextDueAtUpdate::from_optional_preserve(None)
+                },
+                pause_routine: pause,
+                pause_reason: pause.then_some(PAUSE_REASON_FAILURE),
             },
         )
         .await

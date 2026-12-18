@@ -97,3 +97,21 @@ it("rejects an invalid public response when authenticated health is unavailable"
     : json(200, { ...summary, status: false }));
   await expect(getHealthDetail()).rejects.toThrow();
 });
+
+it("PATCHes only touched keys and returns the merged runtime snapshot", async () => {
+  const { patchRuntimeConfig } = await load();
+  const snapshot = {
+    current: { rateLimitStaleSec: 900, rateLimitWarningPct: 80, dispatchRateLimitGateEnabled: false },
+    defaults: { rateLimitStaleSec: 600, rateLimitWarningPct: 80, dispatchRateLimitGateEnabled: true },
+    explicit_keys: ["dispatchRateLimitGateEnabled", "rateLimitStaleSec"],
+    key_metadata: {},
+  };
+  fetchMock.mockResolvedValueOnce(json(200, snapshot));
+
+  await expect(patchRuntimeConfig({ rateLimitStaleSec: 900, rateLimitWarningPct: null })).resolves.toEqual(snapshot);
+  expect(urls()).toEqual(["/api/settings/runtime-config"]);
+  expect(fetchMock.mock.calls[0][1]).toMatchObject({
+    method: "PATCH",
+    body: JSON.stringify({ rateLimitStaleSec: 900, rateLimitWarningPct: null }),
+  });
+});

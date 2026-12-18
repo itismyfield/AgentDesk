@@ -837,3 +837,5 @@ I21의 일반 handoff/recovery는 등록된 agent binding/catalog에서 대상�
 위 [U]는 구현·배포 증거로 닫을 항목이다. FreshAfterKill의 의미, S3 제외, 배치 방식, 복구·해제 책임, 범위와 분할에 남은 제품 결정은 없다.
 
 VERDICT: DESIGN_READY
+
+<!-- doc-path-refs: removed routines/agent_executor/launch.rs -->

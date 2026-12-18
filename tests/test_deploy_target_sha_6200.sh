@@ -364,6 +364,13 @@ check_runtime_guide_deploy() (
         prompts/context-compression.md
         prompts/shared-agent-rules-index.md
         prompts/adk-api-usage.md
+        prompts/review-rules.md
+        prompts/review-tuning.md
+        prompts/lite-channel-rules.md
+        prompts/shared-agent-rules.md
+        prompts/channel-role-binding.md
+        prompts/longterm-memory.md
+        prompts/queued-turn-rules.md
     )
     local tool=prompts/tool-output-efficiency.md tool_source
     local guide=prompts/agentdesk-runtime-guide.md leader_root="$TMP_ROOT/leader release"

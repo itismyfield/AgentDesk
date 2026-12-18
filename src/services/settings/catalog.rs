@@ -4,10 +4,10 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use super::{
-    RUNTIME_CONFIG_EXPLICIT_KEYS_META, config_entry_baseline_source, config_entry_default,
-    config_entry_effective_value, config_entry_override_active, config_entry_restart_behavior,
-    explicit_runtime_config_keys, is_read_only_config_key, runtime_config_defaults_map,
-    runtime_config_put::RUNTIME_KEYS,
+    config_entry_baseline_source, config_entry_default, config_entry_effective_value,
+    config_entry_override_active, config_entry_restart_behavior, explicit_runtime_config_keys,
+    is_read_only_config_key, runtime_config_defaults_map,
+    runtime_config_put::{RUNTIME_KEYS, accepts_runtime_value},
 };
 
 pub(super) struct ConfigKey {
@@ -161,10 +161,9 @@ pub(super) fn runtime_config(
     let mut current = defaults.clone();
     if let Some(saved_obj) = saved.as_object() {
         for (key, value) in saved_obj {
-            if key == RUNTIME_CONFIG_EXPLICIT_KEYS_META {
-                continue;
+            if accepts_runtime_value(key, value) {
+                current.insert(key.clone(), value.clone());
             }
-            current.insert(key.clone(), value.clone());
         }
     }
     let mut explicit_keys = saved
@@ -181,7 +180,7 @@ pub(super) fn runtime_config(
         explicit_keys,
         key_metadata: RUNTIME_KEYS
             .iter()
-            .map(|&(key, label_ko)| (key, RuntimeConfigKeyMetadata { label_ko }))
+            .map(|&(key, label_ko, _)| (key, RuntimeConfigKeyMetadata { label_ko }))
             .collect(),
     }
 }

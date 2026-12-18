@@ -23,10 +23,9 @@ LAUNCHD_LABEL="${AGENTDESK_LAUNCHD_LABEL:-}"
 INSTALL_PORT="${AGENTDESK_INSTALL_PORT:-}"
 CODESIGN_IDENTITY="${AGENTDESK_CODESIGN_IDENTITY:-}"
 CONFIG_PATH="$INSTALL_DIR/config/agentdesk.yaml"
-INSTALL_SUPPORT_REF="a313023be8154ba2d3fa3d618aa33cdc5e1717ba"
+INSTALL_SUPPORT_REF="ac7c686e30943b1883938d5f224fd2d7a0599174"
 INSTALL_SUPPORT_HELPER_SHA256="e9fd618c9739c2065554bba1bb833e7b54e919d6064ce857e1ec241a005c1f45"
-INSTALL_SUPPORT_CONTRACT_SHA256="64023ddf5da737e1382df8e0b261de828ddf7bffbd37b006a59901ff15636ece"
-INSTALL_SUPPORT_PINNED_CONTRACT_SHA256="a9d3488ae53d1f723d3c7e15396e9bcb997356cea8aee99797deb12384376f20"
+INSTALL_SUPPORT_CONTRACT_SHA256="dad4eaf592c0614a8ae034bc7ab2e56e0d41fe6afec5034c47486cfda7a323d2"
 READINESS_TIMEOUT_SECONDS=60
 
 # Read defaults from defaults.json if available (single source of truth)
@@ -269,34 +268,28 @@ try:
 except OSError:
     valid = False
 sys.exit(0 if valid else 1)
-' "$1" "$INSTALL_SUPPORT_HELPER_SHA256" "$2"
+' "$1" "$INSTALL_SUPPORT_HELPER_SHA256" "$INSTALL_SUPPORT_CONTRACT_SHA256"
 }
 
 prepare_install_support() {
-  local installer="${BASH_SOURCE[0]:-}" local_support="" name expected="$INSTALL_SUPPORT_CONTRACT_SHA256"
+  local installer="${BASH_SOURCE[0]:-}" local_support="" name
   INSTALL_SUPPORT_DIR="$INSTALL_SCRATCH/installer-support"
   mkdir -p "$INSTALL_SUPPORT_DIR"
   if [ -n "$installer" ]; then
     local_support=$(cd "$(dirname "$installer")" && pwd -P)
   fi
-  if [ -n "$local_support" ] && verify_install_support "$local_support" "$expected"; then
+  if [ -n "$local_support" ] && verify_install_support "$local_support"; then
     cp "$local_support/install_runtime_assets.py" "$INSTALL_SUPPORT_DIR/"
     cp "$local_support/runtime-assets.txt" "$INSTALL_SUPPORT_DIR/"
   else
-    expected="$INSTALL_SUPPORT_PINNED_CONTRACT_SHA256"
     for name in install_runtime_assets.py runtime-assets.txt; do
       curl -fSL --connect-timeout 10 --max-time 30 \
         "https://raw.githubusercontent.com/$REPO/$INSTALL_SUPPORT_REF/scripts/$name" \
         -o "$INSTALL_SUPPORT_DIR/$name" || fail "Cannot fetch installer support: $name"
     done
   fi
-  verify_install_support "$INSTALL_SUPPORT_DIR" "$expected" ||
+  verify_install_support "$INSTALL_SUPPORT_DIR" ||
     fail "Installer support checksum mismatch"
-  sed '/^scripts\/launchd-migrated$/d' "$INSTALL_SUPPORT_DIR/runtime-assets.txt" \
-    > "$INSTALL_SUPPORT_DIR/runtime-assets.active"
-  mv "$INSTALL_SUPPORT_DIR/runtime-assets.active" "$INSTALL_SUPPORT_DIR/runtime-assets.txt"
-  verify_install_support "$INSTALL_SUPPORT_DIR" "$INSTALL_SUPPORT_CONTRACT_SHA256" ||
-    fail "Installer asset contract checksum mismatch"
 }
 
 select_release_tag() {

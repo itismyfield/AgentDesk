@@ -274,6 +274,7 @@ Usage: `agentdesk send-to-agent [OPTIONS]`
 | `--no-prefix` | flag |  | Send the body without the automatic handoff prefix |
 | `--expect-reply <EXPECT_REPLY>` (required) | `true`, `false` |  | Required: `true` → 회신 필수, `false` → 회신 불필요. |
 | `--start-turn` | flag |  | #3556 — reserve a headless turn on the target mailbox instead of posting an announce message. Authoritative wake-up: exits non-zero on 409 (mailbox busy). Mutually exclusive with the default announce-post behavior. |
+| `--delivery-id <DELIVERY_ID>` | `String` |  | Operation ID to reuse only when retrying the same announce message (not with --start-turn) (conflicts with `start_turn`) |
 
 ## `agentdesk docs`
 

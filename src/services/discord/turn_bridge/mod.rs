@@ -138,7 +138,6 @@ use current_message_anchor::{
     optional_durable_current_msg_id_from_detached, unbound_current_message_candidate,
 };
 use guards::{make_bridge_guards, resolve_guard_owner_channel};
-pub use headless_delivery::recover_routine_process_body;
 use headless_delivery::{
     cleanup_headless_streaming_placeholder_after_delivery, enqueue_claimed_headless_delivery,
     is_synthetic_headless_message_id,
@@ -493,6 +492,7 @@ pub fn spawn_turn_bridge_with_pin(
 
         let stream_loop_output = stream_loop::run_stream_loop(
             stream_loop::StreamLoopContext {
+                had_prior_session_id_at_turn_start,
                 shared_owned: shared_owned.clone(),
                 gateway: gateway.clone(),
                 channel_id,
@@ -806,6 +806,7 @@ pub fn spawn_turn_bridge_with_pin(
                 is_external_input_tui_direct,
                 context_window_tokens,
                 context_compact_percent,
+                selector_generation: bridge.selector_generation,
                 clear_fence: clear_fence.into_inner().expect("bridge captured fence"),
                 turn_start,
             },

@@ -216,7 +216,7 @@ async fn terminal_error_round_trip_and_notice_ack_fences() {
         shared: f.shared.clone(),
         state,
         actor: Some(actor),
-        quiet_restart_generation: None,
+
         delivery: CapturedRecoveryDelivery::without_anchor(outcome, true),
     };
     let ack = |payload| commit(&mailbox, payload);

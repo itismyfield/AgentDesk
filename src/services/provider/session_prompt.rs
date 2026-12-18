@@ -44,7 +44,7 @@ pub fn arm(
     turn: &str,
     anchors: Vec<AnchorRecord>,
 ) {
-    if matches!(provider, ProviderKind::Claude | ProviderKind::Codex) {
+    if provider.is_supported() {
         let _ = token.prompt_capture.set(Arc::new(Capture {
             pool,
             provider: provider.as_str().into(),
@@ -68,6 +68,13 @@ pub fn arm_fallback(
 
 #[cfg(unix)]
 impl CancelToken {
+    pub(crate) fn record_admitted_prompt(&self, session: &str, prompt: Option<&str>, fresh: bool) {
+        let scope = Scope::enter(self);
+        record(prompt, !fresh);
+        observe(self, session);
+        scope.success();
+    }
+
     pub(crate) fn claude_fallback_instructions(
         &self,
         system: Option<&str>,

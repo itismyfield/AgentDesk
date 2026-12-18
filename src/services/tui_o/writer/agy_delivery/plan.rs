@@ -29,7 +29,7 @@ pub(super) const STEERING_NOTICE: &str =
 pub struct Piece {
     pub source: Range<usize>,
     pub payload: String,
-    pub correlation: String,
+    pub nonce: String,
     pub payload_hash: Hash,
     pub output_origin: Option<Artifact>,
 }
@@ -174,16 +174,11 @@ impl Plan {
     }
 }
 
-impl Piece {
-    pub fn echo_hash(&self) -> Hash {
-        let echo = self.payload.trim_end();
-        if echo.len() == self.payload.len() {
-            self.payload_hash
-        } else {
-            hash(echo)
-        }
-    }
+pub fn hash_echo(content: &str) -> Hash {
+    hash(super::super::confirm::echo_text(content))
+}
 
+impl Piece {
     pub(super) fn new(
         key: Sha256,
         source: Range<usize>,
@@ -196,7 +191,7 @@ impl Piece {
             payload_hash: hash(&payload),
             output_origin: origin.map(|origin| origin.seal(&payload)),
             payload,
-            correlation: format!("agy:{}", &key[..32]),
+            nonce: format!("agy:{}", &key[..21]),
         }
     }
 }

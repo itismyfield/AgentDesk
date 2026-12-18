@@ -134,8 +134,6 @@ pub(super) use delivery_rewind::{
 pub(super) enum RetryReset {
     Cleared,
     KeptByHostGuard,
-    /// An isolated routine run reset its own session; its request is never rerun on the channel.
-    NoRerun,
 }
 
 /// What the auto-retry resets of one turn did. Only the scheduling point records it,
@@ -159,7 +157,6 @@ impl AutoRetry {
                 self.kept_by_host_guard = true;
                 None
             }
-            RetryReset::NoRerun => None,
             RetryReset::Cleared => {
                 self.queued |= user_msg_id.is_some();
                 user_msg_id
@@ -211,18 +208,13 @@ pub(super) async fn reset_session_for_auto_retry(
         None => None,
     };
 
-    let shares_channel_session = !inflight_state.routine_presentation.isolated_run();
-    let stale_sid = if shares_channel_session {
-        let fallback = inflight_state
-            .session_id
-            .as_deref()
-            .or(new_session_id.as_deref())
-            .or(new_raw_provider_session_id.as_deref());
-        let reset = previous_provider_session::reset_shared_for_retry;
-        reset(shared, &provider, channel_id, adk_session_key, fallback).await
-    } else {
-        None
-    };
+    let fallback = inflight_state
+        .session_id
+        .as_deref()
+        .or(new_session_id.as_deref())
+        .or(new_raw_provider_session_id.as_deref());
+    let reset = previous_provider_session::reset_shared_for_retry;
+    let stale_sid = reset(shared, &provider, channel_id, adk_session_key, fallback).await;
     clear_local_session_state(new_session_id, new_raw_provider_session_id, inflight_state);
     let _ = crate::services::discord::inflight::save_inflight_state_if_identity_unchanged(
         inflight_state,
@@ -241,10 +233,7 @@ pub(super) async fn reset_session_for_auto_retry(
     if let Some(session) = cleared {
         kill_session_before_retry(&session, reason);
     }
-    match shares_channel_session {
-        true => RetryReset::Cleared,
-        false => RetryReset::NoRerun,
-    }
+    RetryReset::Cleared
 }
 
 /// Kills the turn's tmux session the host guard admitted, for a fresh retry.
@@ -328,7 +317,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn shared_retry_retains_the_failed_session_but_isolated_retry_does_not_pg() {
+    async fn shared_retry_retains_the_failed_session_pg() {
         let _root = crate::config::TestRuntimeRootGuard::new();
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
@@ -337,7 +326,7 @@ mod tests {
         exercise_retry_reset(shared).await;
         let rows = sqlx::query_as::<_, (String, serde_json::Value)>(
             "SELECT channel_id, recent_context FROM channel_session_clear_boundaries
-             WHERE channel_id IN ('8117301', '8117302')",
+             WHERE channel_id = '8117302'",
         )
         .fetch_all(&pool)
         .await
@@ -351,21 +340,17 @@ mod tests {
     }
 
     async fn exercise_retry_reset(shared: Arc<SharedData>) {
-        for (channel, isolated, expected) in [
-            (8_117_301, true, RetryReset::NoRerun),
-            (8_117_302, false, RetryReset::Cleared),
-        ] {
+        let channel = 8_117_302;
+        {
             let channel_id = ChannelId::new(channel);
             let mut state = inflight("", 0);
             (state.channel_id, state.tmux_session_name) = (channel, None);
-            if isolated {
-                state.routine_presentation = state.routine_presentation.clone().isolate_run();
-            }
             shared.core.lock().await.sessions.insert(
                 channel_id,
                 DiscordSession {
                     session_id: Some("channel-sid".into()),
                     memento_context_loaded: true,
+                    selector_generation: 0,
                     memento_reflected: false,
                     current_path: None,
                     history: Vec::new(),
@@ -392,16 +377,14 @@ mod tests {
                 "test",
             )
             .await;
-            // Only the shared turn's request may be rerun with history as a channel turn.
             let rerun = AutoRetry::default().queue(reset, Some(MessageId::new(9)));
-            assert_eq!((reset, rerun.is_some()), (expected, !isolated));
-            assert_eq!(run_sid, None, "the run's own session is reset either way");
+            assert_eq!((reset, rerun.is_some()), (RetryReset::Cleared, true));
+            assert_eq!(run_sid, None);
             let core = shared.core.lock().await;
             let kept = &core.sessions[&channel_id];
             assert_eq!(
                 (kept.session_id.is_some(), kept.memento_context_loaded),
-                (isolated, isolated),
-                "isolated={isolated}"
+                (false, false)
             );
         }
     }

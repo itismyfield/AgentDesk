@@ -8,6 +8,7 @@ import {
   formatScheduleAbsolute,
   MARKER_TARGET_PX,
   routineTimelineMarkers,
+  runSummaryLabel,
   timelineHourTicks,
 } from "./routineModel";
 
@@ -23,14 +24,12 @@ function routine(patch: Partial<RoutineRecord> & Pick<RoutineRecord, "id">): Rou
     ...routineDefaults, script_ref: `${patch.id}.js`,
     name: patch.id,
     status: "enabled",
-    execution_strategy: "fresh",
     schedule: null,
     next_due_at: null,
     last_run_at: null,
     last_result: null,
     checkpoint: null,
     discord_thread_id: null,
-    timeout_secs: null,
     in_flight_run_id: null,
     created_at: iso(-24 * HOUR),
     updated_at: iso(-HOUR),
@@ -110,4 +109,11 @@ describe("routine timeline markers", () => {
     expect(timelineHourTicks(NOW, 600).map((tick) => new Date(tick).getHours())).toEqual([10, 12, 14, 16, 18]);
     expect(timelineHourTicks(NOW, 360).map((tick) => new Date(tick).getHours())).toEqual([12, 16]);
   });
+});
+
+it("labels queued channel input without mistaking it for a delivered turn", () => {
+  const run = { ...lastRun("channel", "succeeded", 0), action: "agent" };
+  expect(runSummaryLabel(run, koT)).toBe("최근 성공");
+  expect(runSummaryLabel({ ...run, result_json: { reason: "input_enqueued" } }, koT)).toBe("입력 적재됨");
+  expect(runSummaryLabel({ ...run, status: "failed", result_json: { reason: "input_enqueued" } }, koT)).toBe("최근 실패");
 });

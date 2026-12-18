@@ -186,7 +186,31 @@ mod retired_selector {
         let key = key(&shared, channel, &ProviderKind::Claude, None)
             .await
             .unwrap();
-        let switches = rig.bind(&pool, &shared.token_hash, &key, state).await;
+        use crate::services::tui_prompt_dedupe::binding_context::{
+            BindingContext, PreparedIncarnation,
+        };
+        let identity = (shared.token_hash.as_str(), key.as_str());
+        let record = rig.record_as(identity, state, "claude");
+        let launch = PreparedIncarnation::create(BindingContext {
+            schema: 1,
+            provider: "claude".into(),
+            created_at: chrono::Utc::now(),
+            execution_nonce: record.execution_nonce.clone(),
+            tmux_session: record.owner.logical_key.clone(),
+            channel_id: Some(channel.get()),
+            owner_runtime_root: record.owner.runtime_root,
+            host: Some(record.owner.owner_node),
+            expected_native_session_id: Some(SELECTOR.into()),
+            launch_mode: "fresh".into(),
+            provider_root: None,
+            first_prompt_digest: None,
+            source_policy: None,
+            resume_start: None,
+        })
+        .unwrap();
+        let switches = rig
+            .bind_as(&pool, identity, state, "claude", &launch.path)
+            .await;
         let root = crate::config::runtime_root().unwrap().display().to_string();
         sqlx::query("UPDATE sessions SET hosted_execution = jsonb_set(jsonb_set(hosted_execution, '{owner,runtime_root}', to_jsonb($2::text)), '{source_ref,runtime_root}', to_jsonb($2::text)), claude_session_id = $3, raw_provider_session_id = $3 WHERE session_key = $1")
             .bind(&key).bind(root).bind(SELECTOR).execute(&pool).await.unwrap();
@@ -203,6 +227,60 @@ mod retired_selector {
     }
 
     impl Seeded {
+        async fn bind_source(&self) -> crate::config::TestEnvVarGuard {
+            use crate::services::tui_prompt_dedupe::binding_events as p5;
+            let (_, record) = self.record().await;
+            let host = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
+                "AGENTDESK_INSTANCE_ID",
+                std::ffi::OsStr::new(&record.owner.owner_node),
+            );
+            let channel = self.channel.get();
+            let root = crate::config::runtime_root().unwrap();
+            p5::set_test_root(Some(&root));
+            let path = root.join("transcript.jsonl");
+            std::fs::write(&path, "{}\n").unwrap();
+            let source =
+                crate::services::tui_o::shadow::binding_reader::source_id_for(SELECTOR, &path)
+                    .unwrap();
+            let now = chrono::Utc::now();
+            let event = p5::BindingEvent {
+                seq: 1,
+                channel_id: channel,
+                provider: "claude".into(),
+                tmux_session: record.owner.logical_key,
+                execution_nonce: Some(record.execution_nonce),
+                old: None,
+                new: p5::BindingTarget::Source(source),
+                cause: p5::BindingCause::Startup,
+                parent_hint: None,
+                evidence: p5::BindingEvidence {
+                    hook_event: Some("SessionStart".into()),
+                    received_at: now,
+                },
+                committed_at: now,
+            };
+            let log = p5::log_path(channel).unwrap().unwrap();
+            std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+            std::fs::write(log, format!("{}\n", serde_json::to_string(&event).unwrap())).unwrap();
+            host
+        }
+
+        fn assert_ends(&self, expected: &[&str]) {
+            let root = crate::config::runtime_root().unwrap();
+            let ends =
+                crate::services::tui_o::store::clear_end::read(&root, self.channel.get()).unwrap();
+            assert_eq!(
+                ends.iter()
+                    .map(|end| end.basis.as_str())
+                    .collect::<Vec<_>>(),
+                expected
+            );
+            for end in ends {
+                assert_eq!(end.execution_nonce, herdr::EXECUTION);
+                assert_eq!(end.source.session_id, SELECTOR);
+            }
+        }
+
         /// The selector the provider-session route hands a turn whose clear flag is gone.
         async fn selected(&self) -> Option<String> {
             let load = crate::db::dispatched_sessions::load_provider_session_ids_pg;
@@ -331,6 +409,7 @@ mod retired_selector {
         runtime(&rig).block_on(async {
             let _root = crate::config::TestRuntimeRootGuard::new();
             let seeded = seeded(&rig, REPLACED, herdr::HostedState::Bound).await;
+            let _host = seeded.bind_source().await;
             seeded
                 .shared
                 .core
@@ -346,6 +425,7 @@ mod retired_selector {
 
             let cleared = format!("{SESSION_CLEARED_RESPONSE}\n대기 메시지 0건을 비웠어요.");
             assert_eq!(report.reply(), cleared, "{report:?}");
+            seeded.assert_ends(&["confirmed_clear"]);
             assert!(rig.writes().is_empty(), "the restored shell is not closed");
             assert_eq!(herdr::row(&seeded.pool, &seeded.key).await, retired());
             assert!(seeded.take_clear_flag().await, "the clear set its flag");
@@ -381,6 +461,7 @@ mod retired_selector {
         runtime(&rig).block_on(async {
             let _root = crate::config::TestRuntimeRootGuard::new();
             let seeded = seeded(&rig, HELD, herdr::HostedState::Retired).await;
+            let _host = seeded.bind_source().await;
             let (_, record) = seeded.record().await;
             crate::services::tui_prompt_dedupe::admit_herdr_execution(
                 &record.owner.logical_key,
@@ -401,6 +482,7 @@ mod retired_selector {
                 reply,
                 "대화는 초기화했어요.\n대기 메시지 0건을 비웠어요.\n이전 Herdr 실행은 정리하지 못했어요. Herdr execution is admitted"
             );
+            seeded.assert_ends(&[]);
             let rows: Vec<(String, String, String, serde_json::Value)> = sqlx::query_as(
                 "SELECT entity_type, entity_id, actor, detail
                  FROM audit_logs WHERE action = 'reset'",
@@ -489,6 +571,22 @@ mod retired_selector {
                     }),
                 ),
             );
+            crate::services::tui_prompt_dedupe::release_herdr_execution(
+                &record.owner.logical_key,
+                &record.execution_nonce,
+            );
+            let marker = crate::services::session_host::session_temp_path(
+                &record.owner.logical_key,
+                crate::services::tmux_common::TMUX_RUNTIME_KIND_TEMP_EXT,
+            );
+            std::fs::write(&marker, "codex_tui").unwrap();
+            let pending = seeded.clear().await;
+            assert!(matches!(pending.execution, Some(ExecutionCleanup::Pending(_))), "{pending:?}");
+            seeded.assert_ends(&[]);
+            std::fs::remove_file(marker).unwrap();
+            let recovered = seeded.clear().await;
+            assert_eq!(recovered.execution, Some(ExecutionCleanup::Retired));
+            seeded.assert_ends(&["confirmed_clear"]);
             seeded.done().await;
         });
     }
@@ -737,6 +835,7 @@ mod retired_selector {
         runtime(&rig).block_on(async {
             let _root = crate::config::TestRuntimeRootGuard::new();
             let seeded = seeded(&rig, CHANNEL, herdr::HostedState::Retired).await;
+            let _host = seeded.bind_source().await;
             let (_, record) = seeded.record().await;
             crate::services::tui_prompt_dedupe::admit_herdr_execution(
                 &record.owner.logical_key,
@@ -751,20 +850,36 @@ mod retired_selector {
                 .lock(seeded.channel)
                 .lock_owned()
                 .await;
-            let clear = start_clear(&seeded);
-            wait_for_clear_epoch(&record, &clear).await;
-            drop(startup);
-            drop(transition);
-            let report = tokio::time::timeout(std::time::Duration::from_secs(10), clear)
-                .await
-                .unwrap()
-                .unwrap();
+            let contender = async {
+                assert!(
+                    crate::services::herdr_launch::clear_epoch::Launching::for_launch(
+                        &record.owner
+                    )
+                    .is_err()
+                );
+                drop(startup);
+                drop(transition);
+                let _guard = seeded
+                    .shared
+                    .session_transition_locks
+                    .lock(seeded.channel)
+                    .lock_owned()
+                    .await;
+                tokio::task::yield_now().await;
+            };
+            let report = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                let (report, ()) = tokio::join!(biased; seeded.clear(), contender);
+                report
+            })
+            .await
+            .unwrap();
+            seeded.assert_ends(&["confirmed_clear"]);
             assert!(
                 seeded.take_clear_flag().await,
                 "a launching clear must use the ordinary clear: {report:?}"
             );
             assert!(
-                !matches!(&report.execution, Some(ExecutionCleanup::Held(_))),
+                matches!(&report.execution, Some(ExecutionCleanup::Retired)),
                 "{report:?}"
             );
             assert_eq!(

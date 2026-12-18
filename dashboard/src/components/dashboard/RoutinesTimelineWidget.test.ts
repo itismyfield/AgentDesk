@@ -20,14 +20,12 @@ function routineFixture(
     agent_id: null,
     ...routineDefaults, script_ref: `${patch.id}.js`,
     status: "enabled",
-    execution_strategy: "fresh",
     schedule: null,
     next_due_at: null,
     last_run_at: null,
     last_result: null,
     checkpoint: null,
     discord_thread_id: null,
-    timeout_secs: null,
     in_flight_run_id: null,
     created_at: "2026-05-17T00:00:00Z",
     updated_at: "2026-05-17T00:00:00Z",
@@ -196,14 +194,12 @@ describe("RoutinesTimelineWidget helpers", () => {
           id: "later",
           name: "afternoon-sync",
           next_due_at: "2026-12-01T06:00:00Z", // 15:00 KST (900m)
-          timeout_secs: 1800,
         }),
         routineFixture({
           id: "soon",
           name: "lunch-check",
           agent_id: "personal-obiseo",
           next_due_at: "2026-12-01T03:30:00Z", // 12:30 KST (750m)
-          timeout_secs: 1200,
         }),
       ],
       now,
@@ -215,13 +211,13 @@ describe("RoutinesTimelineWidget helpers", () => {
     expect(model!.range).toEqual([0, 1440]);
     expect(model!.nowMin).toBe(620);
     expect(model!.startMin).toBe(750);
-    expect(model!.endMin).toBe(770);
+    expect(model!.endMin).toBe(780);
     expect(model!.agent?.name).toBe("원비서");
 
     const selectedModel = buildRoutineRunWindowModel(
       [
         routineFixture({ id: "soon", name: "lunch-check", next_due_at: "2026-12-01T03:30:00Z" }),
-        routineFixture({ id: "later", name: "afternoon-sync", next_due_at: "2026-12-01T06:00:00Z", timeout_secs: 2400 }),
+        routineFixture({ id: "later", name: "afternoon-sync", next_due_at: "2026-12-01T06:00:00Z" }),
       ],
       now,
       "ko",
@@ -231,7 +227,7 @@ describe("RoutinesTimelineWidget helpers", () => {
     expect(selectedModel?.routine.id).toBe("later");
     expect(selectedModel?.isSelected).toBe(true);
     expect(selectedModel?.startMin).toBe(900);
-    expect(selectedModel?.endMin).toBe(940);
+    expect(selectedModel?.endMin).toBe(930);
   });
 
   it("extracts differing name tokens for routines that share the same purpose", () => {

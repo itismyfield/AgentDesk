@@ -193,7 +193,6 @@ pub(super) async fn handle_stream_content_message(
                             // `\n\n` separator + a chunk that itself begins with
                             // blank lines does not accumulate into `\n\n\n\n`.
                             chunk_compose::append_streamed_text_chunk(&mut full_response, &content);
-                            inflight_state.routine_presentation.observe_message(&content);
                             if (watcher_owns_assistant_relay && watcher_relay_available_for_turn)
                                 || standby_relay_owns_output
                             {
@@ -279,9 +278,6 @@ pub(super) async fn handle_stream_content_message(
                         } => {
                             if let Some(ref sid) = sid { crate::services::provider::session_prompt::observe(ctx.cancel_token, sid); }
                             let session_died_retry = result == "__session_died_retry__";
-                            if !session_died_retry && !ctx.herdr_aborted {
-                                inflight_state.routine_presentation.observe_terminal(&result);
-                            }
                             if !session_died_retry { ctx.cancel_token.native_stop.completed(); }
                             if session_died_retry {
                                 // Recovery reader requests the generic Discord-history
@@ -409,7 +405,7 @@ pub(super) async fn handle_stream_content_message(
                                             truncate_str(&result, 120).to_string()
                                         }),
                                         content: result,
-                                        status: Some(inflight_state.routine_presentation.result_status().to_string()),
+                                        status: Some("success".into()),
                                         ..SessionTranscriptEvent::new(SessionTranscriptEventKind::Result)
                                     },
                                 );
@@ -456,12 +452,20 @@ pub(super) async fn handle_stream_content_message(
                             terminal_control_drain_until = None;
                         }
         StreamContentArmMessage::Error { message, stderr } => {
-                            let is_stale_resume =
-                                stream_error_has_stale_resume_error(&message, &stderr);
+                            let budget = provider == ProviderKind::Antigravity
+                                && stale_resume::inline_media_budget_exceeded(&message, &stderr);
+                            let recover_budget = budget && ctx.resumed && !done && !any_tool_used && !inflight_state.any_tool_used
+                                && active_background_child_session_ids.is_empty() && full_response.is_empty()
+                                && !crate::services::provider::cancel_requested(Some(ctx.cancel_token));
+                            let is_stale_resume = if budget {
+                                recover_budget
+                            } else {
+                                stream_error_has_stale_resume_error(&message, &stderr)
+                            };
                             // A protected attempt is judged before provider recovery, presentation or reset; a held body stays.
                             let ordinary = crate::services::discord::replay_policy::error_is_ordinary(shared_owned.pg_pool.as_ref(), ctx.cancel_token, inflight_state, is_stale_resume).await;
-                            recovery_retry = recovery_retry || (ordinary && super::provider_recovery::on_error(&shared_owned, &provider, channel_id, ctx.recovery_lease, expected_identity, inflight_state, !done, any_tool_used || !active_background_child_session_ids.is_empty(), &full_response, &message, &stderr).await);
-                            let session_reset_required = ordinary && stream_error_requires_terminal_session_reset(&message, &stderr);
+                            recovery_retry = recovery_retry || (ordinary && !budget && super::provider_recovery::on_error(&shared_owned, &provider, channel_id, ctx.recovery_lease, expected_identity, inflight_state, !done, any_tool_used || !active_background_child_session_ids.is_empty(), &full_response, &message, &stderr).await);
+                            let session_reset_required = ordinary && ((budget && !recover_budget) || stream_error_requires_terminal_session_reset(&message, &stderr));
                             let error_resolution = resolve_tui_error(&provider, &message, &stderr, || {
                                 inflight_state.tui_terminal_error.as_ref()?;
                                 if let Some(generation) = inflight_state.tui_terminal_generation_mtime_ns {

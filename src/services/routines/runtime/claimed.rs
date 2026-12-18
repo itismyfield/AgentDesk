@@ -1,48 +1,25 @@
 use super::*;
 use crate::services::routines::action::checkpoint;
-use crate::services::routines::execution_mode::RunnerSpec;
-use crate::services::routines::{check_window, command_runner, run_diagnostics, trigger};
-
-pub(super) async fn detach_command_run(
-    store: &RoutineStore,
-    claimed: ClaimedRoutineRun,
-) -> Result<Option<ClaimedRoutineRun>> {
-    let Some(RunnerSpec::Command { program, args, cwd }) = store.run_runner(&claimed).await? else {
-        return Ok(Some(claimed));
-    };
-    let store = store.clone();
-    tokio::spawn(async move {
-        match command_runner::execute(&store, claimed, program, args, cwd).await {
-            Ok(Some(outcome)) => run_diagnostics::outcome(&store, &outcome).await,
-            Ok(None) => {}
-            Err(error) => tracing::warn!(error = %error, "routine command run close failed"),
-        }
-    });
-    Ok(None)
-}
+use crate::services::routines::{check_window, run_diagnostics, trigger};
 
 pub async fn execute_claimed_script_run(
     store: &RoutineStore,
     loader: &RoutineScriptLoader,
-    agent_executor: Option<&RoutineAgentExecutor>,
+    bot_http: Option<&dyn RoutineBotHttpPort>,
     claimed: ClaimedRoutineRun,
     pause_on_terminal_failure: bool,
     hook_trigger: Option<Value>,
 ) -> Result<Option<RoutineRunOutcome>> {
-    let script = match store.run_runner(&claimed).await? {
-        Some(RunnerSpec::Command { program, args, cwd }) => {
-            return command_runner::execute(store, claimed, program, args, cwd).await;
-        }
-        Some(RunnerSpec::Quickjs { .. }) => {
-            loader.get_script(&claimed.script_ref).and_then(|script| {
-                script.ok_or_else(|| {
-                    anyhow::anyhow!("routine script {} is not loaded", claimed.script_ref)
-                })
+    let script = if store.run_has_quickjs_runner(&claimed).await? {
+        loader.get_script(&claimed.script_ref).and_then(|script| {
+            script.ok_or_else(|| {
+                anyhow::anyhow!("routine script {} is not loaded", claimed.script_ref)
             })
-        }
-        None => Err(anyhow::anyhow!(
+        })
+    } else {
+        Err(anyhow::anyhow!(
             "unsupported routine runner or delivery target"
-        )),
+        ))
     };
     let from_hook = hook_trigger.is_some();
     let mut trigger = hook_trigger;
@@ -70,14 +47,8 @@ pub async fn execute_claimed_script_run(
             }
             Err(reason) => {
                 let action = RoutineAction::validate(json!({"action": "skip", "reason": reason}))?;
-                return close_action(
-                    store,
-                    agent_executor,
-                    claimed,
-                    action,
-                    pause_on_terminal_failure,
-                )
-                .await;
+                return close_action(store, bot_http, claimed, action, pause_on_terminal_failure)
+                    .await;
             }
         }
     }
@@ -85,7 +56,6 @@ pub async fn execute_claimed_script_run(
         .checkpoint
         .clone()
         .and_then(checkpoint::script_checkpoint);
-    let fresh_context_guaranteed = pre_provider_fresh_context_guaranteed();
     let agent = load_tick_agent_context(store, claimed.agent_id.as_deref()).await?;
     let observations = match store
         .fetch_recent_run_observations(
@@ -164,8 +134,6 @@ pub async fn execute_claimed_script_run(
             agent_id: claimed.agent_id.clone(),
             script_ref: claimed.script_ref.clone(),
             name: claimed.name.clone(),
-            execution_strategy: claimed.execution_strategy.clone(),
-            fresh_context_guaranteed,
         },
         run: RoutineTickRun {
             id: claimed.run_id.clone(),
@@ -180,7 +148,9 @@ pub async fn execute_claimed_script_run(
         limits: ObservationLimits::default(),
     };
 
-    store.heartbeat_run(&claimed.run_id).await?;
+    if !store.heartbeat_run(&claimed.run_id).await? {
+        return Ok(None);
+    }
     let action = script.and_then(|script| {
         if from_hook && script.metadata["hook"].as_bool() != Some(true) {
             return RoutineAction::validate(
@@ -225,7 +195,6 @@ pub async fn execute_claimed_script_run(
                 status: "failed".to_string(),
                 result_json,
                 error: Some(public_reason),
-                fresh_context_guaranteed: pre_provider_fresh_context_guaranteed(),
             }));
         }
     };
@@ -240,12 +209,5 @@ pub async fn execute_claimed_script_run(
     .await;
 
     check_window::stage_agent_checkpoint(&mut action, quiet_until);
-    close_action(
-        store,
-        agent_executor,
-        claimed,
-        action,
-        pause_on_terminal_failure,
-    )
-    .await
+    close_action(store, bot_http, claimed, action, pause_on_terminal_failure).await
 }

@@ -11,7 +11,7 @@ from threading import Thread
 import unittest
 from unittest.mock import Mock, patch
 
-from scripts.prompt_eval import extract_candidates, pr_watch, run_eval
+from scripts.prompt_eval import assembler, extract_candidates, pr_watch, run_eval
 from scripts.prompt_eval.dataset import EvalError, external_file_path, load_dataset
 
 EXAMPLES = (
@@ -183,6 +183,37 @@ class PromptEvalTests(unittest.TestCase):
         with patch.object(pr_watch, "api", side_effect=lambda path, **_: routes[path]):
             return execute(pr_watch.main, ["--dry-run", "--repo", repo, "--dataset", str(self.dataset),
                                            "--state-file", str(self.root / "state")])
+
+    def test_registered_rule_templates_reuse_framed_audit_and_opaque_bindings(self):
+        queued, shared = "prompts/queued-turn-rules.md", "prompts/shared-agent-rules.md"
+        before = {queued: "[Old queued]\nOld rule\n", shared: "[Old shared]\n{{rules}}\n"}
+        value = "Korean 예시 <&> {{never_expand}}"
+        audit = dict(origin="current_session", sections=[
+            dict(name="queued_turn_rules", text="<adk:queued-turn-rules>\n[Old queued]\nOld rule\n</adk:queued-turn-rules>"),
+            dict(name="shared_agent_rules", text=f"<adk:shared-agent-rules>\n[Old shared]\n{value}\n</adk:shared-agent-rules>"),
+        ])
+        self.assertEqual(assembler.changes([dict(filename=p, status="modified") for p in before]),
+                         {p: (True, True) for p in before})
+        self.assertEqual(assembler.assemble(audit, before, before),
+                         "\n\n".join(section["text"] for section in audit["sections"]))
+        after = {queued: "[New queued]\nNew rule\n", shared: "[New shared]\n{{rules}}\n"}
+        rendered = assembler.assemble(audit, after, before)
+        self.assertIn("<adk:queued-turn-rules>\n[New queued]\nNew rule\n</adk:queued-turn-rules>", rendered)
+        self.assertIn(f"<adk:shared-agent-rules>\n[New shared]\n{value}\n</adk:shared-agent-rules>", rendered)
+        with self.assertRaisesRegex(assembler.PullRequestError, "unsupported binding"):
+            assembler.assemble(audit, {shared: "{{#if rules}}x{{/if}}"}, before)
+        with self.assertRaisesRegex(assembler.PullRequestError, "does not match"):
+            assembler.assemble(audit, {shared: after[shared]}, {shared: "[Different]\n{{rules}}"})
+        self.assertEqual(assembler.assemble(audit, {queued: None}, before), audit["sections"][1]["text"])
+        with self.assertRaisesRegex(assembler.PullRequestError, "does not match"):
+            assembler.assemble(audit, {queued: after[queued]}, {queued: "[Stale queued]\nDifferent rule"})
+        shared_capture = audit["sections"][1]
+        shared_capture["text"] = "\n\n" + shared_capture["text"]
+        self.assertEqual(assembler.assemble(audit | {"sections": [shared_capture]}, {shared: after[shared]}, before),
+                         f"\n\n<adk:shared-agent-rules>\n[New shared]\n{value}\n</adk:shared-agent-rules>")
+        shared_capture["text"] = f"[Old shared]\n{value}"
+        with self.assertRaisesRegex(assembler.PullRequestError, "unframed; capture a current session"):
+            assembler.assemble(audit, {shared: after[shared]}, before)
 
     def test_watch_counts_skill_changes_but_not_manifest_only(self):
         manifest = "skills/manifest.json"

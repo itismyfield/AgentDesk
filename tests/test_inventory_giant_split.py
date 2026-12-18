@@ -44,17 +44,6 @@ def _write(root: Path, rel: str, body: str) -> None:
 
 
 class RoutineStoreSplitTest(unittest.TestCase):
-    def test_owned_session_recording_is_defined_once_in_agent_start(self) -> None:
-        parent = REPO_ROOT / "src/services/routines/store.rs"
-        children = parent.with_suffix("")
-        definition = re.compile(r"\bfn\s+set_run_owned_tmux_session\s*\(")
-        definitions = [
-            path.relative_to(REPO_ROOT)
-            for path in (parent, *sorted(children.rglob("*.rs")))
-            for _ in definition.finditer(path.read_text(encoding="utf-8"))
-        ]
-        self.assertEqual(definitions, [Path("src/services/routines/store/agent_start.rs")])
-
     def test_run_discord_log_sql_lives_in_store_submodule(self) -> None:
         store = REPO_ROOT / "src/services/routines/store.rs"
         methods = {

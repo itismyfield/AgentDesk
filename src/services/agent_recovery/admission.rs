@@ -15,6 +15,10 @@ pub async fn with_recovery_start<F: Future>(lease: RecoveryLease, future: F) -> 
     RECOVERY_START.scope(lease, future).await
 }
 
+pub fn recovery_start_active() -> bool {
+    RECOVERY_START.try_with(|_| ()).is_ok()
+}
+
 pub async fn with_turn_identity<F: Future>(
     provider: ProviderKind,
     agent: Option<String>,

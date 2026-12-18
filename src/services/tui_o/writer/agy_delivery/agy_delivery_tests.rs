@@ -101,8 +101,8 @@ impl Fixture {
 }
 
 #[derive(Default)]
-struct Wire {
-    messages: Mutex<Vec<Evidence>>,
+pub(super) struct Wire {
+    pub(super) messages: Mutex<Vec<Evidence>>,
     calls: Arc<AtomicUsize>,
     edits: AtomicUsize,
     history_access_denied: AtomicBool,
@@ -121,7 +121,6 @@ impl Wire {
             channel,
             bot: 8,
             content: "unrelated Discord message".into(),
-            correlation: None,
         }));
     }
 }
@@ -150,7 +149,6 @@ impl Transport for Wire {
                 channel,
                 bot: 9,
                 content: piece.payload.clone(),
-                correlation: Some(piece.correlation.clone()),
             });
             message
         };
@@ -180,8 +178,7 @@ impl Transport for Wire {
                 id: item.id,
                 channel: item.channel,
                 bot: item.bot,
-                content: item.content.clone(),
-                correlation: item.correlation.clone(),
+                content: item.content.trim().to_owned(),
             })
             .collect())
     }
@@ -207,8 +204,7 @@ impl LiveTransport for Wire {
                 id: item.id,
                 channel: item.channel,
                 bot: item.bot,
-                content: item.content.trim_end().to_owned(),
-                correlation: item.correlation.clone(),
+                content: item.content.trim().to_owned(),
             }))
     }
 
@@ -225,7 +221,6 @@ impl LiveTransport for Wire {
             item.channel == channel
                 && item.id == id
                 && item.bot == 9
-                && item.correlation.as_deref() == Some(before.correlation.as_str())
                 && item.content == before.payload
         }) else {
             return Post::NotSent("mismatch".into());
@@ -239,7 +234,7 @@ impl LiveTransport for Wire {
     }
 }
 
-struct Delivery;
+pub(super) struct Delivery;
 
 impl DeliveryLease for Delivery {
     type Held = ();
@@ -249,7 +244,7 @@ impl DeliveryLease for Delivery {
 }
 
 #[derive(Default)]
-struct Effects {
+pub(super) struct Effects {
     session: Cell<Option<TurnLease>>,
     active: Cell<Option<TurnLease>>,
     queued: Cell<bool>,
@@ -471,14 +466,8 @@ async fn journal_reopens_only_the_recorded_delivery_plan() {
             "{pointer}"
         );
     }
-    assert_eq!(
-        plan.body[0].correlation,
-        "agy:d1b1bc77844b20fbd5014fdad725cd98"
-    );
-    assert_eq!(
-        plan.footer.correlation,
-        "agy:263db32850725de60bbcb098ddb2ad1c"
-    );
+    assert_eq!(plan.body[0].nonce, "agy:d1b1bc77844b20fbd5014");
+    assert_eq!(plan.footer.nonce, "agy:263db32850725de60bbcb");
     let wire = Wire::default();
     let effects = Effects::default();
     for (version, mut legacy) in [(2, handed), (1, complete)] {
@@ -508,6 +497,98 @@ async fn journal_reopens_only_the_recorded_delivery_plan() {
     assert_eq!(wire.calls.load(Ordering::Relaxed), 0);
     assert!(effects.calls.borrow().is_empty());
     assert_eq!(effects.wake_requests.get(), 0);
+}
+
+#[tokio::test]
+async fn acp_display_switches_survive_replay_and_post_only_finished_thoughts() {
+    use crate::services::agy_acp::relay::output::{
+        Activity, RecordedTerminal, StopReason, Tool, TurnOutput,
+    };
+    use crate::services::tui_o::store::tool_card_switch::ToolCardSwitch;
+
+    let config = crate::config_live_reload::test_live_guard(
+        crate::config::test_env_lock::acquire_shared_test_env_lock(),
+    );
+    crate::config_live_reload::install(crate::config::Config::default());
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let key = TurnKey {
+        destination: id(7),
+        id: id(100),
+        nonce: Uuid::new_v4(),
+    };
+    let lease = TurnLease {
+        key,
+        revision: id(1),
+    };
+    let gate = OwnershipGate::default();
+    let epoch = gate.acquired();
+    let execution = Uuid::new_v4();
+    let wire = Wire::default();
+    let observe = || {
+        wire.messages
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|item| (item.id, item.content.clone()))
+            .collect::<Vec<_>>()
+    };
+    let mut live =
+        LiveReplay::reserve_recorded(root, &gate, epoch, lease, (execution, &[], None), None)
+            .unwrap();
+    let mut output = TurnOutput::default();
+    let tool = || Tool {
+        kind: Some("execute".into()),
+        command: Some("pwd".into()),
+        ..Default::default()
+    };
+    output.activity.extend([
+        (0, Activity::Thought("hidden".into())),
+        (0, Activity::Tool("visible".into())),
+    ]);
+    output.tools.insert("visible".into(), tool());
+    ToolCardSwitch::Thinking.set(root, 7, false, 456).unwrap();
+    live.capture(root, &output, None).unwrap();
+    live.drain_all(&wire, &Delivery).await.unwrap();
+    let pending = observe();
+    assert_eq!(pending.len(), 1);
+    assert!(pending[0].1.ends_with('?'));
+    drop(live);
+
+    ToolCardSwitch::Thinking.set(root, 7, true, 456).unwrap();
+    ToolCardSwitch::Tool.set(root, 7, false, 456).unwrap();
+    let mut live = LiveReplay::open_recorded(root, &gate, epoch, lease, execution, None).unwrap();
+    output.tools.get_mut("visible").unwrap().status = Some("completed".into());
+    output.tools.insert("hidden".into(), tool());
+    output.activity.extend([
+        (0, Activity::Tool("hidden".into())),
+        (0, Activity::Thought("display ".into())),
+    ]);
+    live.capture(root, &output, None).unwrap();
+    live.drain_all(&wire, &Delivery).await.unwrap();
+    let completed = observe();
+    assert_eq!(completed.len(), 1);
+    assert_eq!(completed[0].0, pending[0].0);
+    assert!(completed[0].1.ends_with('✓'));
+
+    ToolCardSwitch::Tool.set(root, 7, true, 456).unwrap();
+    output
+        .activity
+        .push((0, Activity::Thought("summary".into())));
+    live.capture(root, &output, None).unwrap();
+    live.drain_all(&wire, &Delivery).await.unwrap();
+    assert_eq!(observe(), completed);
+    let end = Some((51, RecordedTerminal::Stop(StopReason::EndTurn)));
+    for _ in 0..2 {
+        live.capture(root, &output, end.as_ref()).unwrap();
+        live.drain_all(&wire, &Delivery).await.unwrap();
+    }
+    let published = observe();
+    assert_eq!(published.len(), 2);
+    assert_eq!(published[0], completed[0]);
+    assert_eq!(published[1].1, "-# 💭 생각\ndisplay summary");
+    assert_eq!(wire.edits.load(Ordering::Relaxed), 1);
+    drop(config);
 }
 
 #[tokio::test]
@@ -563,14 +644,17 @@ async fn recorded_activity_keeps_prepared_post_then_edits_its_single_message() {
     );
     assert!(!root.join("o_store/o_era").exists());
     assert!(!root.join("o_store/7/init").exists());
-    assert_eq!(live.queue(revision("thinking")).unwrap(), Progress::More);
+    assert_eq!(
+        live.queue(revision("thinking"), true).unwrap(),
+        Progress::More
+    );
     *port.next.lock().unwrap() = Some(Post::Unknown("missing ACK".into()));
     assert!(matches!(
         live.advance(0, &port, &Delivery).await.unwrap(),
         Progress::Held(_)
     ));
     assert_eq!(
-        live.queue(revision("final card\n")).unwrap(),
+        live.queue(revision("final card\n"), true).unwrap(),
         Progress::More
     );
     drop(live);
@@ -589,7 +673,10 @@ async fn recorded_activity_keeps_prepared_post_then_edits_its_single_message() {
         live.advance(0, &port, &Delivery).await.unwrap(),
         Progress::Held(_)
     ));
-    assert_eq!(live.queue(revision("latest card")).unwrap(), Progress::More);
+    assert_eq!(
+        live.queue(revision("latest card"), true).unwrap(),
+        Progress::More
+    );
     drop(live);
     assert_eq!(port.calls.load(Ordering::Relaxed), 1);
     assert_eq!(port.edits.load(Ordering::Relaxed), 1);
@@ -1231,8 +1318,7 @@ esac"#])
     }, WAIT_CAP).await;
 }
 
-#[tokio::test]
-async fn recorded_finish_reports_held_then_delivers_all_twenty_chunks_once() {
+fn recorded_twenty_chunk_turn() -> (tempfile::TempDir, TurnLease, String, Plan) {
     use crate::services::tui_o::store::agy_delivery::Journal;
 
     let root = tempfile::tempdir().unwrap();
@@ -1245,9 +1331,9 @@ async fn recorded_finish_reports_held_then_delivers_all_twenty_chunks_once() {
         },
     };
     let execution = Uuid::new_v4();
-    let gate = OwnershipGate::default();
-    let epoch = gate.acquired();
-    let body = "x".repeat(39_000);
+    let body: String = ('A'..='T')
+        .flat_map(|marker| std::iter::repeat_n(marker, 1_950))
+        .collect();
     let plan = Plan::record(
         Seal {
             key: lease.key,
@@ -1268,6 +1354,14 @@ async fn recorded_finish_reports_held_then_delivers_all_twenty_chunks_once() {
         .unwrap()
         .seal(plan.stamp())
         .unwrap();
+    (root, lease, body, plan)
+}
+
+#[tokio::test]
+async fn recorded_finish_reports_held_then_delivers_all_twenty_chunks_once() {
+    let (root, lease, body, plan) = recorded_twenty_chunk_turn();
+    let gate = OwnershipGate::default();
+    let epoch = gate.acquired();
     let port = Wire::default();
     let effects = Effects::default();
     effects.session.set(Some(lease));
@@ -1297,6 +1391,90 @@ async fn recorded_finish_reports_held_then_delivers_all_twenty_chunks_once() {
         body
     );
     assert_eq!(messages[20].content, DONE_FOOTER);
+    assert_eq!(effects.releases.get(), 1);
+    assert_eq!(effects.claims.get(), 1);
+}
+
+#[tokio::test]
+async fn restart_after_long_send_debt_clear_before_terminal_mirror_does_not_repost() {
+    let (root, lease, body, plan) = recorded_twenty_chunk_turn();
+    let wire = Wire::default();
+    let effects = Effects {
+        session: Cell::new(Some(lease)),
+        active: Cell::new(Some(lease)),
+        queued: Cell::new(true),
+        ..Effects::default()
+    };
+    {
+        let gate = OwnershipGate::default();
+        let epoch = gate.acquired();
+        let mut replay = Replay::recover_recorded(root.path(), &gate, epoch, &plan).unwrap();
+        for _ in 0..(plan.body.len() * 2 + 8) {
+            if replay.journal.state().receipts.len() == plan.body.len() {
+                break;
+            }
+            assert_eq!(
+                replay.advance(&wire, &Delivery, &effects).await.unwrap(),
+                Progress::More
+            );
+        }
+    }
+    drop(plan);
+
+    let states = crate::services::tui_o::store::agy_delivery::survey(
+        root.path(),
+        lease.key.destination.get(),
+    )
+    .unwrap();
+    let [cut] = states.as_slice() else {
+        panic!("expected one persisted turn")
+    };
+    assert_eq!(cut.receipts.len(), 20);
+    assert!(cut.attempt.is_none() && cut.ended.is_none() && cut.footer.is_none());
+    assert!(effects.calls.borrow().is_empty());
+    assert_eq!(effects.wake_requests.get(), 0);
+    assert_eq!(wire.calls.load(Ordering::Relaxed), 20);
+    {
+        let posts = wire.messages.lock().unwrap();
+        assert!(
+            cut.receipts
+                .iter()
+                .map(|r| r.message)
+                .eq(posts.iter().map(|p| p.id))
+        );
+        assert!(posts.iter().all(|p| p.content != DONE_FOOTER));
+    }
+
+    let restored = cut.restore_plan().unwrap();
+    let gate = OwnershipGate::default();
+    let epoch = gate.acquired();
+    let mut replay = Replay::recover_recorded(root.path(), &gate, epoch, &restored).unwrap();
+    assert_eq!(
+        replay.advance(&wire, &Delivery, &effects).await.unwrap(),
+        Progress::More
+    );
+    assert_eq!(replay.journal.state().ended, Some(Stage::Footer));
+    finish(&mut replay, &wire, &effects).await;
+    assert_eq!(replay.journal.state().ended, Some(Stage::Complete));
+    let posts = wire.messages.lock().unwrap();
+    assert_eq!(wire.calls.load(Ordering::Relaxed), 21);
+    assert_eq!(posts.len(), 21);
+    assert_eq!(
+        posts[..20]
+            .iter()
+            .map(|p| p.content.as_str())
+            .collect::<String>(),
+        body
+    );
+    assert_eq!(posts[20].content, DONE_FOOTER);
+    assert_eq!(
+        effects.calls.borrow().as_slice(),
+        &[
+            Effect::SettleSession(Some(cut.live.as_ref().unwrap().execution_nonce)),
+            Effect::ReleaseLease,
+        ]
+    );
+    assert_eq!(effects.session.get(), None);
     assert_eq!(effects.releases.get(), 1);
     assert_eq!(effects.claims.get(), 1);
 }
@@ -1460,12 +1638,27 @@ async fn restart_confirms_first_synthetic_turn_piece_in_busy_discord_history() {
 #[tokio::test]
 async fn confirm_accepts_discord_trimmed_trailing_newline_piece() {
     let fixture = Fixture::new();
-    let plan = fixture.plan(&format!("{}\n{}", "a".repeat(1939), "b".repeat(975)));
+    let plan = fixture.plan(&format!(
+        "{}\n  {}\n{}",
+        "a".repeat(1939),
+        "b".repeat(1804),
+        "c".repeat(975)
+    ));
+    assert_eq!(plan.body.len(), 3);
+    assert!(plan.body[1].payload.starts_with("  b"));
     let piece = &plan.body[0];
     assert!(piece.payload.ends_with('\n'));
     assert_eq!(piece.payload_hash, hash(&piece.payload));
     let wire = Wire::default();
+    let echo = |number| Evidence {
+        id: id(number),
+        channel: 7,
+        bot: 9,
+        content: piece.payload.trim_end().into(),
+    };
+    wire.messages.lock().unwrap().push(echo(999));
     let effects = Effects::default();
+    effects.active.set(Some(fixture.lease));
     let mut store = fixture.open_store();
     let mut replay = Replay::open(
         &mut store,
@@ -1489,20 +1682,47 @@ async fn confirm_accepts_discord_trimmed_trailing_newline_piece() {
         Some(Attempt::HandedOffWithHistory { .. })
     ));
     assert_eq!(replay.journal.state().restore_plan().unwrap(), plan);
-    wire.messages.lock().unwrap()[0].content.insert(0, ' ');
+    drop(replay);
+    let mut replay = Replay::recover(&mut store, &fixture.gate, fixture.epoch(), &plan).unwrap();
+    wire.messages.lock().unwrap()[1].content.insert(1, ' ');
     assert!(matches!(
         replay.advance(&wire, &Delivery, &effects).await.unwrap(),
-        Progress::Held(reason) if reason == "agy receipt correlation conflict"
+        Progress::Held(reason) if reason == "agy POST remains unconfirmed"
     ));
     assert!(replay.journal.state().receipts.is_empty());
-    wire.messages.lock().unwrap()[0].content = piece.payload.trim_end().to_owned();
+    wire.messages.lock().unwrap()[1].content = piece.payload.trim_end().to_owned();
+    wire.messages.lock().unwrap().push(echo(1002));
+    assert!(matches!(
+        replay.advance(&wire, &Delivery, &effects).await.unwrap(),
+        Progress::Held(reason) if reason == "agy POST has ambiguous matching messages"
+    ));
+    assert!(replay.journal.state().receipts.is_empty());
+    wire.messages.lock().unwrap().pop();
     assert_eq!(
         replay.advance(&wire, &Delivery, &effects).await.unwrap(),
         Progress::More
     );
-    assert_eq!(replay.journal.state().receipts[0].message, id(1000));
+    assert_eq!(replay.journal.state().receipts[0].message, id(1001));
     assert_eq!(replay.confirmed_bytes(), 1940);
     assert_eq!(wire.calls.load(Ordering::Relaxed), 1);
+    *wire.next.lock().unwrap() = Some(Post::Unknown("missing ACK".into()));
+    assert_eq!(
+        replay.advance(&wire, &Delivery, &effects).await.unwrap(),
+        Progress::More
+    );
+    assert!(matches!(
+        replay.advance(&wire, &Delivery, &effects).await.unwrap(),
+        Progress::Held(reason) if reason.ends_with("missing ACK")
+    ));
+    drop(replay);
+    let mut replay = Replay::recover(&mut store, &fixture.gate, fixture.epoch(), &plan).unwrap();
+    finish(&mut replay, &wire, &effects).await;
+    assert_eq!(replay.journal.state().ended, Some(Stage::Complete));
+    assert_eq!(effects.active.get(), None);
+    let messages = wire.messages.lock().unwrap();
+    assert_eq!(messages.len(), 5);
+    assert_eq!(messages[3].content, plan.body[2].payload);
+    assert_eq!(messages[4].content, DONE_FOOTER);
 }
 
 #[tokio::test]
@@ -1557,7 +1777,6 @@ async fn restart_confirms_first_post_minted_below_floor_in_same_millisecond() {
         channel: fixture.key.destination.get(),
         bot: 8,
         content: "latest message before the first POST".into(),
-        correlation: None,
     });
     let posted = id(millisecond | 3);
     *wire.minted.lock().unwrap() = Some(posted);

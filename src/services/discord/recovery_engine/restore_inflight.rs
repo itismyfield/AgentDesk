@@ -32,12 +32,8 @@ mod output_paths;
 pub(super) use output_paths::detect_live_tmux_output_path;
 #[path = "restore_inflight/replay_hold.rs"]
 mod replay_hold;
-#[path = "restore_inflight/routine_presentation.rs"]
-mod routine_presentation;
 #[path = "restore_inflight/runtime_kind_skip.rs"]
 mod runtime_kind_skip;
-pub(super) use routine_presentation::adopt_quiet_drain_restart;
-pub use routine_presentation::settle_routine_no_visible;
 use runtime_kind_skip::SkipReason;
 
 #[path = "restore_inflight/replay_decision.rs"]
@@ -134,9 +130,6 @@ pub async fn restore_inflight_states(
         {
             continue;
         }
-        if settle_routine_no_visible(shared, provider, &state).await {
-            continue;
-        }
         // An unverified projected receipt waits for another pass without persisting a read error.
         if !replay_hold::hydrate_replay_hold(
             shared.pg_pool.as_ref(),
@@ -208,7 +201,6 @@ pub async fn restore_inflight_states(
             || (state
                 .recorded_runtime_kind()
                 .is_some_and(RuntimeHandoffKind::is_retired_pipe)
-                && state.routine_presentation.process_thread.is_none()
                 && !state.agy_drain())
         {
             let reason = if runtime_kind_skew_detected {
@@ -342,6 +334,7 @@ pub async fn restore_inflight_states(
                             .or_insert_with(|| DiscordSession {
                                 session_id: seed,
                                 memento_context_loaded: false,
+                                selector_generation: 0,
                                 memento_reflected: false,
                                 current_path: None,
                                 history: Vec::new(),
@@ -958,6 +951,7 @@ pub async fn restore_inflight_states(
                     .or_insert_with(|| DiscordSession {
                         session_id: seed,
                         memento_context_loaded: false,
+                        selector_generation: 0,
                         memento_reflected: false,
                         current_path: None,
                         history: Vec::new(),
@@ -1233,6 +1227,7 @@ pub async fn restore_inflight_states(
                 .or_insert_with(|| DiscordSession {
                     session_id: seed,
                     memento_context_loaded: false,
+                    selector_generation: 0,
                     memento_reflected: false,
                     current_path: None,
                     history: Vec::new(),
@@ -1372,6 +1367,7 @@ pub async fn restore_inflight_states(
                 response_sent_offset: state.response_sent_offset,
                 full_response: state.full_response.clone(),
                 tmux_last_offset: Some(state.last_offset),
+                selector_generation: None,
                 new_session_id: state.session_id.clone(),
                 defer_watcher_resume: false,
                 reuse_status_panel_message: true,

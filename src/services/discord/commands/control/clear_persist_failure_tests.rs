@@ -41,6 +41,7 @@ pub(super) async fn seed_session(shared: &Arc<SharedData>, channel_id: ChannelId
         DiscordSession {
             session_id: Some(SESSION_ID.to_string()),
             memento_context_loaded: false,
+            selector_generation: 0,
             memento_reflected: false,
             current_path: None,
             history: Vec::new(),

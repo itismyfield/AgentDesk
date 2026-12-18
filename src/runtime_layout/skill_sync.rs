@@ -684,7 +684,7 @@ fn managed_skill_has_extra_files(
     Ok(false)
 }
 
-fn provider_target_dir(provider: &str, base: &Path) -> PathBuf {
+pub fn provider_target_dir(provider: &str, base: &Path) -> PathBuf {
     match provider {
         "antigravity" => base.join(".agents").join("skills"),
         "claude" => base.join(".claude").join("commands"),

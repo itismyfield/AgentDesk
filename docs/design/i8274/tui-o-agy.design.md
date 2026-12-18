@@ -38,7 +38,7 @@
 | 26 | `src/services/discord/turn_bridge/stream_tick/output.rs:71,193,214,305,454`; `src/services/discord/turn_bridge/stream_tick/rollover_guard.rs:14,74` | #8160의 이미 게시된 rollover 동결, W14 계열 gate. 새 경로는 `AgyReceipt`로 조각을 확정하고 `AgyRepeatDone`에서도 유지한다. |
 | 27 | `src/services/discord/inflight/store.rs:497,502,516`; `src/services/discord/turn_bridge/stream_tick/guarded_persist.rs:57,77`; `src/services/discord/turn_bridge/stream_tick/runtime.rs:194,221` | #8160의 역행·저장 거부·권한 상실 중단. 새 경로는 `AgyRejectFinish` 또는 `AgyLoseAuthority` 뒤 `AgyRestore`. |
 | 28 | `src/services/discord/turn_bridge/mod.rs:771,890`; `src/services/discord/turn_bridge/completion_postlude.rs:16,1057`; `src/services/discord/turn_bridge/finalize_epilogue.rs:44`; `src/services/discord/turn_bridge/terminal_controller_cutover/o_body.rs:20,52,63` | 기존 본문·정리·다음 입력 개시의 경계. 채널 agy는 단일 종료 의무로 `AgyFinish`, `AgyApplyEnd`, `AgyNextInput`; 실패는 `AgyNotifyFailure`. |
-| 29 | `src/services/routines/agent_executor.rs:112,549,1550,1702`; `src/services/routines/agent_executor/launch.rs:5,213`; `src/services/routines/agent_executor/reliability.rs:76,147` | 가족 프로필을 포함한 루틴 실행·재시도·완료·체크포인트. `AgyHeadlessAnswer`. |
+| 29 | `src/services/routines/agent_executor.rs`; `src/services/routines/agent_executor/launch.rs:5,213`; `src/services/routines/agent_executor/reliability.rs:76,147` | 가족 프로필을 포함한 루틴 실행·재시도·완료·체크포인트. `AgyHeadlessAnswer`. |
 | 30 | `src/services/discord/health/headless_turn.rs:100,246,295,351`; `src/services/discord/router/message_handler/headless_turn/entrypoints.rs:4,200,227`; `src/services/discord/router/message_handler/headless_turn.rs:35,1135,1198` | 이름·DM·owner별 explicit headless 입구와 종료. 루틴과 인증된 HTTP 모두 기존 경로(`AgyHeadlessAnswer`)를 사용하며 조각 1의 foreground 입장과 분리한다. |
 | 31 | `src/services/provider_exec.rs:35,81,102,130` | 별도 simple/headless 실행은 스풀 인자 없이 Text/Done/Error를 수집한다. `AgyHeadlessAnswer`. |
 | 32 | `src/services/discord/turn_bridge/headless_delivery.rs:315,503,588`; `src/services/discord/turn_bridge/terminal_outcome_delivery.rs:909,914` | W17 outbox/direct 및 복구. 기존 루틴과 인증된 HTTP는 `AgyHeadlessAnswer`. 인증된 HTTP의 W17 경계는 조각 1b 설계 보강이 필요하다. |
@@ -119,3 +119,5 @@
 - 조각 1b의 인증된 HTTP headless starter 분기, 같은 destination의 routine/비선택 origin, 재시작 후 원본 타입의 내구성. 24시간 DoD의 provider 전체 분모 해석.
 - 정확한 POST 수신증 및 영구적으로 결과를 증명할 수 없을 때의 보류. footer correlation token 노출, 본문 byte 일치, 외부 Discord 확인 포트와 기존 ledger의 차이.
 - 새 writer가 부팅·권한 전환 뒤 종료 의무를 이어받는지, 오래된 child/lease가 후속 턴을 종료할 수 없는지, 스풀·ledger tombstone이 같은 정리 경계에 들어가는지.
+
+<!-- doc-path-refs: removed src/services/routines/agent_executor/launch.rs src/services/routines/agent_executor/reliability.rs -->

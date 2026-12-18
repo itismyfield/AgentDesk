@@ -12,7 +12,8 @@ pub use live::{LiveReplay, LiveTransport};
 mod producer;
 #[cfg(unix)]
 pub use producer::{
-    ApprovedTurn, Placement, ProduceFailure, can_reattach, prepare_recorded, produce_recorded,
+    ApprovedTurn, Placement, ProduceFailure, can_reattach, footer_quota, prepare_recorded,
+    produce_recorded,
 };
 
 #[cfg(unix)]
@@ -27,7 +28,7 @@ use std::future::{Future, poll_fn};
 use std::num::NonZeroU64;
 use std::task::Poll;
 
-pub use plan::{DONE_FOOTER, Piece, Plan, hash};
+pub use plan::{DONE_FOOTER, Piece, Plan, hash, hash_echo};
 
 use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::store::agy_delivery::{
@@ -67,7 +68,6 @@ pub struct Evidence {
     pub channel: u64,
     pub bot: u64,
     pub content: String,
-    pub correlation: Option<String>,
 }
 
 pub trait Transport {
@@ -90,6 +90,8 @@ pub enum Effect {
 }
 
 pub trait Projection {
+    fn recorded_prompt_ended(&self, _: TurnLease) {}
+
     fn steering_members(
         &self,
         _: crate::services::tui_o::store::agy_delivery::TurnKey,
@@ -320,14 +322,9 @@ impl<'a> Replay<'a> {
                 } else {
                     None
                 };
-                let gate = self.gate;
-                let epoch = self.epoch;
-                let post = guarded(
-                    gate,
-                    epoch,
-                    async { port.post(channel, piece).await },
-                    || Ok(self.journal.commit(|state| state.hand_off(floor, bot))?),
-                );
+                let post = guarded(self.gate, self.epoch, port.post(channel, piece), || {
+                    Ok(self.journal.commit(|state| state.hand_off(floor, bot))?)
+                });
                 let outcome = tokio::time::timeout(super::deliver::POST_TIMEOUT, post)
                     .await
                     .unwrap_or_else(|error| Ok(Post::Unknown(error.to_string())))?;
@@ -344,20 +341,37 @@ impl<'a> Replay<'a> {
                     }
                 }
             }
-            Some(Attempt::HandedOff | Attempt::HandedOffWithHistory { .. }) => {
-                match self.confirm(port, piece, bot).await {
+            Some(attempt) => {
+                let state = self.journal.state();
+                let floor = match attempt {
+                    Attempt::HandedOffWithHistory { floor, bot: saved } if saved == bot => {
+                        (floor, true)
+                    }
+                    Attempt::HandedOffWithHistory { .. } => {
+                        return Ok(Progress::Held(
+                            "agy delivery bot differs from saved attempt".into(),
+                        ));
+                    }
+                    _ => (
+                        HistoryFloor::After(
+                            state
+                                .receipts
+                                .last()
+                                .map_or(self.plan.key.id, |receipt| receipt.message),
+                        ),
+                        false,
+                    ),
+                };
+                let confirmed =
+                    confirm_piece((self.gate, self.epoch), port, piece, bot, floor, state);
+                match confirmed.await {
                     Ok(id) => id,
                     Err(Error::Unconfirmed(reason)) => return Ok(Progress::Held(reason)),
                     Err(error) => return Err(error),
                 }
             }
         };
-        let state = self.journal.state();
-        if state
-            .receipts
-            .iter()
-            .any(|receipt| receipt.message == message)
-        {
+        if self.journal.state().has_receipt(message) {
             return Ok(Progress::Held(
                 "agy receipt belongs to an earlier piece".into(),
             ));
@@ -372,49 +386,6 @@ impl<'a> Replay<'a> {
                 state.receipts.push(receipt);
             }
         })
-    }
-
-    async fn confirm(
-        &self,
-        port: &impl Transport,
-        piece: &Piece,
-        bot: NonZeroU64,
-    ) -> Result<NonZeroU64, Error> {
-        let channel = self.plan.key.destination.get();
-        let state = self.journal.state();
-        let (from, anchored) = match state.attempt {
-            Some(Attempt::HandedOffWithHistory { floor, bot: saved }) => {
-                if saved != bot {
-                    return Err(Error::Unconfirmed(
-                        "agy delivery bot differs from saved attempt".into(),
-                    ));
-                }
-                let from = match floor {
-                    HistoryFloor::Empty => 0,
-                    HistoryFloor::After(id) => snowflake_millisecond_start(id.get()),
-                };
-                (from, true)
-            }
-            _ => (
-                state
-                    .receipts
-                    .last()
-                    .map_or(self.plan.key.id.get().saturating_add(1), |receipt| {
-                        snowflake_millisecond_start(receipt.message.get())
-                    }),
-                false,
-            ),
-        };
-        confirm_piece(
-            (self.gate, self.epoch),
-            port,
-            channel,
-            piece,
-            bot,
-            from,
-            anchored,
-        )
-        .await
     }
 
     async fn project(
@@ -441,15 +412,19 @@ impl<'a> Replay<'a> {
 async fn confirm_piece(
     (gate, epoch): (&OwnershipGate, u64),
     port: &impl Transport,
-    channel: u64,
     piece: &Piece,
     bot: NonZeroU64,
-    from: u64,
-    anchored: bool,
+    (after, anchored): (HistoryFloor, bool),
+    state: &State,
 ) -> Result<NonZeroU64, Error> {
+    let (from, floor) = match after {
+        HistoryFloor::Empty => (0, None),
+        HistoryFloor::After(id) => (snowflake_millisecond_start(id.get()), Some(id)),
+    };
+    let channel = state.lease().key.destination.get();
     let mut before = None;
     let mut candidate = None;
-    let echo_hash = piece.echo_hash();
+    let echo_hash = hash_echo(&piece.payload);
     loop {
         let page = guarded(
             gate,
@@ -467,15 +442,15 @@ async fn confirm_piece(
         for evidence in page.iter().filter(|evidence| evidence.id.get() >= from) {
             if evidence.channel != channel
                 || evidence.bot != bot.get()
-                || evidence.correlation.as_deref() != Some(piece.correlation.as_str())
+                || Some(evidence.id) == floor
+                || hash_echo(&evidence.content) != echo_hash
+                || state.has_receipt(evidence.id)
             {
                 continue;
             }
-            if hash(evidence.content.trim_end()) != echo_hash
-                || candidate.is_some_and(|id| id != evidence.id)
-            {
+            if candidate.is_some_and(|id| id != evidence.id) {
                 return Err(Error::Unconfirmed(
-                    "agy receipt correlation conflict".into(),
+                    "agy POST has ambiguous matching messages".into(),
                 ));
             }
             candidate = Some(evidence.id);
@@ -545,3 +520,78 @@ async fn guarded<T>(
 
 #[cfg(all(test, unix))]
 mod agy_delivery_tests;
+
+#[cfg(all(test, unix))]
+pub(crate) mod recovery_tests {
+    use super::*;
+
+    pub(crate) async fn check_recovered_delivery(
+        root: &std::path::Path,
+        launch: &crate::services::agy_acp::relay::launch::RelayLaunch,
+        request: crate::services::agy_acp::relay::launch::RecordedRequest<'_>,
+        gate: &OwnershipGate,
+        answered: bool,
+    ) {
+        use crate::services::agy_acp::relay::launch::{RecordedObserver, prompt_recorded};
+        use crate::services::agy_acp::relay::output::RecordedPrompt;
+        use agy_delivery_tests::{Delivery, Effects, Wire};
+
+        struct Observer<'a> {
+            live: LiveReplay<'a>,
+            plan: Option<Plan>,
+        }
+        impl RecordedObserver for Observer<'_> {
+            fn may_recover(&self) -> bool {
+                self.live.may_recover()
+            }
+
+            async fn discard(&mut self, _: &str) -> Result<(), String> {
+                Ok(())
+            }
+
+            async fn bind(&mut self, _: &str) -> Result<(), String> {
+                Ok(())
+            }
+
+            async fn observed(&mut self, prompt: &RecordedPrompt) -> Result<(), String> {
+                if prompt.terminal.is_some() {
+                    self.plan = Some(self.live.seal(prompt, None, &[], None).unwrap());
+                }
+                Ok(())
+            }
+        }
+        let lease = TurnLease {
+            key: request.key,
+            revision: NonZeroU64::MIN,
+        };
+        let epoch = gate.acquired();
+        let execution = launch.header().execution_nonce;
+        let live =
+            LiveReplay::reserve_recorded(root, gate, epoch, lease, (execution, &[], None), None)
+                .unwrap();
+        let mut observer = Observer { live, plan: None };
+        prompt_recorded(launch, request, (gate, epoch), &mut observer)
+            .await
+            .unwrap();
+        let plan = observer.plan.unwrap();
+        drop(observer.live);
+        let port = Wire::default();
+        let effects = Effects::default();
+        for _ in 0..2 {
+            assert!(
+                finish_recorded(root, gate, epoch, &plan, &port, &Delivery, &effects)
+                    .await
+                    .unwrap()
+            );
+        }
+        assert_eq!(
+            port.messages
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|m| m.content == "answer")
+                .count(),
+            usize::from(answered)
+        );
+    }
+}

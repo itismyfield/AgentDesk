@@ -1,17 +1,18 @@
 use sqlx::PgPool;
 
 const SOURCE: &str = "routine-runtime";
-const REASON_CODE: &str = "routine_failure_incident";
 /// A `posting` row whose worker is gone after this long is closed as `unknown`.
 const ABANDONED_POSTING_SECS: i64 = 10 * 60;
 
 pub const DECISION_FOLLOWUP: &str = "decision_followup";
+const FENCED: [(&str, &str); 3] = [
+    (SOURCE, "routine_failure_incident"),
+    (SOURCE, "routine_input"),
+    (DECISION_FOLLOWUP, DECISION_FOLLOWUP),
+];
 
-pub fn posts_once(source: &str, reason_code: Option<&str>) -> bool {
-    matches!(
-        (source, reason_code),
-        (SOURCE, Some(REASON_CODE)) | (DECISION_FOLLOWUP, Some(DECISION_FOLLOWUP))
-    )
+pub fn is_fenced(source: &str, reason_code: Option<&str>) -> bool {
+    reason_code.is_some_and(|reason| FENCED.contains(&(source, reason)))
 }
 
 /// One claimed row's lease; every transition is a CAS on it.
@@ -22,7 +23,6 @@ pub struct Lease<'a> {
     pub claimed_at: chrono::DateTime<chrono::Utc>,
 }
 
-/// Moves a claimed incident row out of the worker queue before its post; false if the lease was lost.
 pub async fn begin_posting(pool: &PgPool, lease: Lease<'_>) -> Result<bool, sqlx::Error> {
     let changed = sqlx::query(
         "UPDATE message_outbox SET status = 'held', transport_state = 'posting', error = NULL

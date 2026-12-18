@@ -491,7 +491,7 @@ pub(super) async fn handle_text_message(
         session_id = runtime.1;
         memento_context_loaded = runtime.2;
         session_strategy_reason = runtime.3;
-        let (channel_name, tmux_session_name) = (runtime.4, runtime.5);
+        let (channel_name, tmux_session_name, mut selector_generation) = (runtime.4, runtime.5, runtime.6);
         let adk_session_key = super::super::super::adk_session::turn_session_key;
         let adk_session_key = adk_session_key(shared, channel_id, &provider).await;
         let pre_admission_control::PreAdmission::Continue =
@@ -519,6 +519,7 @@ pub(super) async fn handle_text_message(
         super::input_payload::restore_session(
             shared, &provider, channel_id,
             super::input_payload::SessionRestore {
+                selector_generation,
                 session_id: &mut session_id,
                 memento_context_loaded: &mut memento_context_loaded,
                 reason: &mut session_strategy_reason,
@@ -622,14 +623,13 @@ pub(super) async fn handle_text_message(
                 cancel_token.clone(),
                 request_owner,
                 user_msg_id,
-                intake_claim_context(
-                    adk_session_key.as_deref(),
-                    &provider,
-                    &mut current_path,
-                    &mut session_id,
-                    &mut memento_context_loaded,
-                    &mut session_strategy_reason,
-                ),
+                (adk_session_key.as_deref(), &provider, LaunchState {
+                    path: &mut current_path,
+                    session_id: &mut session_id,
+                    loaded: &mut memento_context_loaded,
+                    reason: &mut session_strategy_reason,
+                    selector_generation: &mut selector_generation,
+                }),
                 owner.as_ref().map(|owner| owner.front().clone()),
             ))
             .await;
@@ -1726,7 +1726,7 @@ pub(super) async fn handle_text_message(
             crate::services::tui_o::cutover::admit_codex_first(channel_id.get(), &provider, session_id.as_deref(), &context_prompt, &cancel_token, tmux_session_name.as_deref())
         }).flatten();
         crate::logging::intake_stage::mark(user_msg_id.get(), "turn_start", None);
-        super::typing_indicator::start_launched_turn(shared, http.clone(), &provider, &inflight_state, &turn_host, true);
+        super::typing_indicator::start_launched_turn(shared, http.clone(), &provider, &inflight_state, &turn_host);
         #[cfg(unix)]
         if let Some(recorded) = recorded {
             intake_latency.mark_input_written();
@@ -1734,7 +1734,7 @@ pub(super) async fn handle_text_message(
             let shared = shared.clone();
             return Ok(agy_recorded::Start::intake(wait_for_completion, move |entry| async move {
                 let materialized_uploads = materialized_uploads;
-                let result = recorded.run(shared, replay_start, entry).await;
+                let result = Box::pin(recorded.run(shared, replay_start, entry)).await;
                 drop(materialized_uploads);
                 if let Err(error) = &result {
                     tracing::warn!(channel_id=channel_id.get(), %error, "agy recorded turn did not settle");
@@ -1843,6 +1843,7 @@ pub(super) async fn handle_text_message(
                 response_sent_offset: 0,
                 full_response: String::new(),
                 tmux_last_offset: Some(inflight_offset),
+                selector_generation,
                 new_session_id: session_id.clone(),
                 defer_watcher_resume,
                 reuse_status_panel_message: false,

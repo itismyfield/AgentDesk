@@ -126,7 +126,7 @@ use composer_content::{
 };
 #[allow(unused_imports)]
 pub use composer_lock::try_with_composer_mutation_lock;
-use composer_lock::with_composer_mutation_lock;
+pub(crate) use composer_lock::with_composer_mutation_lock;
 pub(crate) use composer_status::pane_shows_codex_interactive_modal;
 use composer_status::{
     SCAN_ROWS as PROMPT_READY_SCAN_LINES,

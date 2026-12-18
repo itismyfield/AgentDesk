@@ -14,6 +14,7 @@ pub fn resumable_session() -> crate::services::discord::DiscordSession {
     crate::services::discord::DiscordSession {
         session_id: Some("sid-core".to_string()),
         memento_context_loaded: false,
+        selector_generation: 0,
         memento_reflected: false,
         current_path: None,
         history: Vec::new(),

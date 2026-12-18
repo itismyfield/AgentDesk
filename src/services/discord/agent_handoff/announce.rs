@@ -4,6 +4,7 @@ use super::{
 };
 use crate::domain::agent_handoff::AgentHandoffChannelKind;
 use crate::domain::bot_role::UtilityBotRole;
+use crate::domain::outbound::key::ManualOutboundDeliveryId;
 use crate::services::discord::announce_audit::AnnounceActor;
 use crate::services::discord::outbound::send_gate::{
     ManualOutboundOptions, send_message_with_backends_and_delivery_options,
@@ -18,6 +19,7 @@ pub(crate) struct AgentAnnounceRequest<'a> {
     pub(crate) channel_kind: AgentHandoffChannelKind,
     pub(crate) prefix: bool,
     pub(crate) expect_reply: Option<bool>,
+    pub(crate) delivery_id: Option<ManualOutboundDeliveryId<'a>>,
 }
 
 pub(crate) async fn send_agent_handoff(
@@ -33,6 +35,7 @@ pub(crate) async fn send_agent_handoff(
         channel_kind,
         prefix,
         expect_reply,
+        delivery_id,
     } = request;
     let from_agent_id = from_agent_id.trim();
     if from_agent_id.is_empty() {
@@ -84,7 +87,7 @@ pub(crate) async fn send_agent_handoff(
         from_agent_id,
         UtilityBotRole::Announce.alias(),
         None,
-        None,
+        delivery_id,
         ManualOutboundOptions {
             announce_audit_actor: Some(audit_actor),
             ..Default::default()

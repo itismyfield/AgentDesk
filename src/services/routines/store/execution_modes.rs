@@ -22,25 +22,6 @@ impl RoutineStore {
         Ok(run)
     }
 
-    /// Checks the scheduler's claim against the turn assigned at launch.
-    pub async fn owns_scheduled_turn(
-        pool: &PgPool,
-        routine_id: &str,
-        run_id: &str,
-        turn_id: &str,
-    ) -> sqlx::Result<bool> {
-        sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM routine_runs
-             WHERE id = $1 AND routine_id = $2 AND turn_id = $3
-               AND run_spec -> 'scheduled_start' = 'true'::jsonb)",
-        )
-        .bind(run_id)
-        .bind(routine_id)
-        .bind(turn_id)
-        .fetch_one(pool)
-        .await
-    }
-
     /// Pins the definition the claiming transaction already locked onto the new run.
     pub(super) async fn pin_run_spec(
         tx: &mut Transaction<'_, Postgres>,
@@ -50,8 +31,7 @@ impl RoutineStore {
     ) -> Result<()> {
         let row: ClaimDefinitionRow = sqlx::query_as(
             "SELECT id, execution_mode, runner, execution_strategy, script_ref,
-                    headless_failure_notice_limit, agent_id, fallback_agent_id, max_retries,
-                    discord_thread_id, timeout_secs, provider, model
+                    headless_failure_notice_limit, agent_id, discord_thread_id
              FROM routines WHERE id = $1",
         )
         .bind(routine_id)
@@ -123,36 +103,26 @@ impl RoutineStore {
         mode.ok_or_else(|| anyhow!("routine run {run_id} not found while reading its mode"))
     }
 
-    pub(in crate::services::routines) async fn run_runner(
+    pub(in crate::services::routines) async fn run_has_quickjs_runner(
         &self,
         claimed: &ClaimedRoutineRun,
-    ) -> Result<Option<RunnerSpec>> {
+    ) -> Result<bool> {
         let spec: Option<Value> =
             sqlx::query_scalar("SELECT run_spec FROM routine_runs WHERE id = $1")
                 .bind(&claimed.run_id)
                 .fetch_one(&*self.pool)
                 .await?;
         let spec = spec.unwrap_or_default();
-        if super::super::action::retired_target(&spec) {
-            return Ok(None);
+        if claimed.script_ref.is_empty()
+            || spec["execution_mode"] == "headless"
+            || super::super::action::retired_target(&spec)
+        {
+            return Ok(false);
         }
         Ok(match spec.get("runner") {
-            None | Some(Value::Null) => Some(RunnerSpec::quickjs(&claimed.script_ref)),
-            Some(runner) => RunnerSpec::deserialize(runner).ok(),
+            None | Some(Value::Null) => true,
+            Some(runner) => RunnerSpec::deserialize(runner).is_ok(),
         })
-    }
-
-    /// The provider and model pinned at claim; a run claimed before the pin inherits the primary.
-    pub async fn run_provider_choice(&self, run_id: &str) -> Result<ProviderChoice> {
-        let choice: Option<ProviderChoice> = sqlx::query_as(
-            "SELECT run_spec ->> 'provider' AS provider, run_spec ->> 'model' AS model
-             FROM routine_runs WHERE id = $1",
-        )
-        .bind(run_id)
-        .fetch_optional(&*self.pool)
-        .await
-        .map_err(|e| anyhow!("read routine run {run_id} provider choice: {e}"))?;
-        choice.ok_or_else(|| anyhow!("routine run {run_id} not found while reading its provider"))
     }
 
     pub async fn load_provider_choices(
@@ -184,36 +154,10 @@ impl RoutineStore {
         .map_err(|e| anyhow!("read routine run {run_id} retry policy: {e}"))?;
         Ok(forbidden.unwrap_or(false))
     }
-
-    /// Whether the claim pinned "no primary fallback" for a thread that cannot be prepared.
-    pub async fn run_forbids_primary_fallback(&self, run_id: &str) -> Result<bool> {
-        let forbidden: Option<bool> = sqlx::query_scalar(
-            "SELECT COALESCE(run_spec ->> 'primary_fallback' = 'false', FALSE)
-             FROM routine_runs WHERE id = $1",
-        )
-        .bind(run_id)
-        .fetch_optional(&*self.pool)
-        .await
-        .map_err(|e| anyhow!("read routine run {run_id} fallback policy: {e}"))?;
-        Ok(forbidden.unwrap_or(false))
-    }
 }
 
 fn apply_run_spec(routine: &mut RoutineRecord, spec: &Value) {
     let text = |key: &str| spec.get(key).and_then(Value::as_str).map(str::to_string);
-    let int = |key: &str| {
-        spec.get(key)
-            .and_then(Value::as_i64)
-            .and_then(|value| i32::try_from(value).ok())
-    };
-    if let Some(strategy) = text("execution_strategy") {
-        routine.execution_strategy = strategy;
-    }
     routine.agent_id = text("agent_id");
-    routine.fallback_agent_id = text("fallback_agent_id");
     routine.discord_thread_id = text("discord_thread_id");
-    routine.timeout_secs = int("timeout_secs");
-    if let Some(max_retries) = int("max_retries") {
-        routine.max_retries = max_retries;
-    }
 }
