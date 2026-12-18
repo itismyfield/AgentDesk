@@ -143,6 +143,8 @@ enum Read {
     Unlooked,
     UnsettledBootInput,
     IdleBootWake,
+    LiveWake,
+    LiveDiscord,
     RestartedRow,
     MarkedRow,
     CancelledBootFront,
@@ -155,7 +157,18 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    let mut rig = if case == Read::IdleBootWake {
+    let mut rig = if case == Read::LiveDiscord {
+        IntakeRig::build(
+            id,
+            true,
+            ProviderKind::Claude,
+            Some(pool.clone()),
+            None,
+            None,
+            None,
+        )
+        .await
+    } else if matches!(case, Read::IdleBootWake | Read::LiveWake) {
         IntakeRig::build_with_source(
             id,
             true,
@@ -202,7 +215,7 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
         rig.mock.fail_channel(id);
     }
     let initial = match case {
-        Read::Armed => BUSY.to_string(),
+        Read::Armed | Read::LiveWake | Read::LiveDiscord => BUSY.to_string(),
         Read::Early => {
             let mode = json!({"type":"mode","mode":"normal"});
             format!("{IDLE}{mode}\n{PERMISSION_MODE}")
@@ -229,6 +242,35 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
         Read::LateBusy => shim.park_second_read(),
         Read::CachedSource => shim.guard_cached_source(),
         _ => {}
+    }
+    if matches!(case, Read::LiveWake | Read::LiveDiscord) {
+        let _gate = discord::router::busy_inject_support::open_gate(rig.channel.get());
+        let _debt = BootDebt::submit(&rig, None, false).await;
+        shim.composer_ready();
+        let (drive, mut settled) = rig.drive();
+        wake(drive.clone());
+        let result = next_settle(&mut settled, &rig.trace).await;
+        assert_eq!(result, Ok(()), "{}", rig.trace.text());
+        assert_eq!(
+            events(&rig.renderer)
+                .iter()
+                .filter(|e| *e == "Enter")
+                .count(),
+            1,
+            "{}",
+            rig.trace.text()
+        );
+        assert!(
+            fs::read_to_string(rig.renderer.join("body"))
+                .unwrap()
+                .contains(PROMPT)
+        );
+        assert!(rig.state().await["items"].as_array().unwrap().is_empty());
+        drop(drive);
+        drop(rig);
+        pool.close().await;
+        db.drop().await;
+        return;
     }
     let channels = [OriginChannel {
         provider: "claude".into(),
@@ -807,6 +849,10 @@ struct BootDebt {
 
 impl BootDebt {
     async fn seed(rig: &IntakeRig, target: Option<Value>) -> Self {
+        Self::submit(rig, target, true).await
+    }
+
+    async fn submit(rig: &IntakeRig, target: Option<Value>, restart: bool) -> Self {
         use crate::services::claude_tui::owner_input as scope;
         use crate::services::discord::queue_io::input_owner::{effect, pump};
         use crate::services::tui_input::human_frame::history::v2::{Source, native::Intent};
@@ -918,8 +964,13 @@ impl BootDebt {
                 .may_have_sent()
         );
         drop(owner);
-        drop(previous);
-        let restored = ChannelOwners::new(activate()).unwrap();
+        let restored = if restart {
+            drop(previous);
+            ChannelOwners::new(activate()).unwrap()
+        } else {
+            Arc::try_unwrap(previous)
+                .unwrap_or_else(|_| panic!("live channel owners still borrowed"))
+        };
         assert!(
             rig.shared
                 .restart
@@ -1179,6 +1230,26 @@ async fn restarted_idle_pane_delivers_wake_watch_without_waiting_for_prior_settl
         "restarted_idle_pane_delivers_wake_watch_without_waiting_for_prior_settlement_pg",
         8_705_100,
         Read::IdleBootWake,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn live_unsettled_input_does_not_delay_queued_wake_pg() {
+    native_read_pg(
+        "live_unsettled_input_does_not_delay_queued_wake_pg",
+        8705111,
+        Read::LiveWake,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn live_unsettled_input_does_not_delay_queued_discord_pg() {
+    native_read_pg(
+        "live_unsettled_input_does_not_delay_queued_discord_pg",
+        8705112,
+        Read::LiveDiscord,
     )
     .await;
 }
