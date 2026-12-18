@@ -42,7 +42,6 @@ vi.mock("../src/api/httpClient", () => ({
   },
   readCachedGet: vi.fn(() => null),
   readCachedSnapshot: vi.fn(() => null),
-  get requestUnchecked() { return request; },
   request: vi.fn(async (path: string) => {
     if (String(path).includes("/api/health/detail")) {
       return {
@@ -99,6 +98,7 @@ afterEach(async () => {
   await act(async () => root.unmount());
   container.remove();
   vi.clearAllMocks();
+  vi.unstubAllGlobals();
 });
 
 function renderWithProviders(ui: React.ReactNode) {
@@ -479,7 +479,12 @@ describe("Slice 1 — TopBar RunningNow, Responsive Shell, inert, Mobile Stats t
     const runRow = Array.from(container.querySelectorAll<HTMLButtonElement>(".aui-command-menu-row")).find((r) =>
       r.textContent?.includes("지금 실행: 야간 헬스체크"),
     )!;
+    const client = await vi.importActual<typeof import("../src/api/httpClient")>("../src/api/httpClient");
+    vi.mocked(request).mockImplementationOnce(client.request);
+    const send = vi.fn(async () => Response.json({ outcome: { status: "running" } }));
+    vi.stubGlobal("fetch", send);
     await act(async () => { runRow.click(); });
-    expect(request).toHaveBeenCalledWith("/api/routines/rt-1/run-now", expect.objectContaining({ method: "POST" }));
+    expect(send).toHaveBeenCalledWith("/api/routines/rt-1/run-now", expect.objectContaining({ method: "POST" }));
+    expect(onNotify).toHaveBeenCalledWith("야간 헬스체크 루틴을 지금 실행했어요.", "success");
   });
 });

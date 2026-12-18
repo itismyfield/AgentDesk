@@ -251,7 +251,7 @@ describe("onboarding wizard under token authentication", () => {
     serve({
       "GET /api/onboarding/status": ok({ setup_mode: "fresh", bot_tokens: { provider: "server-command-token" } }),
       "GET /api/onboarding/draft": ok({ draft: null }),
-      "PUT /api/onboarding/draft": ok({ ok: true }),
+      "PUT /api/onboarding/draft": ok({ ok: true, available: true }),
     });
     const view = await render(<OnboardingWizard isKo={false} onComplete={() => {}} />);
     expectBearer("GET /api/onboarding/status");
