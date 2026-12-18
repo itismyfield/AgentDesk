@@ -386,6 +386,18 @@ mod tests {
     use std::collections::BTreeSet;
 
     #[test]
+    fn compact_preflight_allows_codex_and_claude_but_not_antigravity() {
+        let command = ClaudeSlashPassthrough::Compact;
+        assert_eq!(provider_preflight_notice(&ProviderKind::Codex, command), None);
+        assert_eq!(provider_preflight_notice(&ProviderKind::Claude, command), None);
+        let provider = ProviderKind::Antigravity;
+        assert_eq!(
+            provider_preflight_notice(&provider, command),
+            Some(unsupported_notice(&provider, command))
+        );
+    }
+
+    #[test]
     fn compact_readiness_timeout_explains_how_to_retry() {
         let notice = prompt_ready_timeout_notice(ClaudeSlashPassthrough::Compact);
         assert!(
