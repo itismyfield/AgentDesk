@@ -533,10 +533,12 @@ pub(super) mod tests {
 
         pub(crate) async fn restore_boot(shared: &Shared) -> Option<String> {
             let root = crate::services::discord::runtime_store::runtime_root().unwrap();
-            let plan =
-                native_prepare::BootInputs::prepare_off_worker(root, shared.restart.current_generation)
-                    .await
-                    .unwrap();
+            let plan = native_prepare::BootInputs::prepare_off_worker(
+                root,
+                shared.restart.current_generation,
+            )
+            .await
+            .unwrap();
             let held = plan.held();
             plan.restore(shared).await.unwrap();
             held

@@ -274,10 +274,10 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
         return;
     }
     if let Some(host) = host {
+        use super::super::super::start_wait::tests::Orphan;
         use super::super::super::{
             RootRecoveryDriveEvent, claimed_root_recovery_launch, install_root_recovery_drive_probe,
         };
-        use super::super::super::start_wait::tests::Orphan;
         let (orphan, _session) = Orphan::install_bound(&rig.shared, rig.channel, host).await;
         let original = rig
             .mailbox
