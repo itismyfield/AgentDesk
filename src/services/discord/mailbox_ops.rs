@@ -1,6 +1,6 @@
 //! Mailbox and idle-queue operations the Discord runtime runs against a channel's actor.
 
-use std::time::{Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use super::shared_state::catch_up_retry::{
     should_trigger_catch_up_retry, take_catch_up_retry_checkpoint_after_queue_drain,
@@ -18,7 +18,9 @@ use super::{
     schedule_deferred_idle_queue_kickoff, schedule_deferred_idle_queue_kickoff_immediate,
     task_supervisor, tui_direct_pending_start, turn_stop,
 };
-use crate::services::turn_orchestrator::pending_queue_item_to_intervention;
+use crate::services::turn_orchestrator::{MailboxUnreachable, pending_queue_item_to_intervention};
+
+pub const MAILBOX_READ_DEADLINE: Duration = Duration::from_secs(10);
 
 pub async fn mailbox_snapshot(
     shared: &SharedData,
@@ -28,6 +30,19 @@ pub async fn mailbox_snapshot(
         Some(handle) => handle.snapshot().await,
         None => ChannelMailboxSnapshot::no_actor(channel_id),
     }
+}
+
+pub async fn mailbox_active_user_msg_within_deadline(
+    shared: &SharedData,
+    channel_id: ChannelId,
+) -> Result<Option<u64>, MailboxUnreachable> {
+    let Some(handle) = shared.mailbox_peek(channel_id) else {
+        return Ok(None);
+    };
+    let snapshot = tokio::time::timeout(MAILBOX_READ_DEADLINE, handle.try_snapshot())
+        .await
+        .unwrap_or(Err(MailboxUnreachable))?;
+    Ok(snapshot.active_user_message_id.map(MessageId::get))
 }
 
 pub fn infer_inflight_tmux_session_for_channel(channel_id: ChannelId) -> Option<String> {
