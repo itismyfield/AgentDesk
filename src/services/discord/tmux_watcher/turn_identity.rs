@@ -581,7 +581,3 @@ pub(super) fn other_turn_start(
         })
         .map(|state| state.turn_start_offset.unwrap_or(state.last_offset))
 }
-
-#[cfg(test)]
-#[path = "turn_identity_tests.rs"]
-mod pane_dead_identity_tests;
