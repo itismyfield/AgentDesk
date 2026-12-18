@@ -917,7 +917,9 @@ mod tests {
             .collect::<std::collections::BTreeSet<_>>();
         let expected = std::iter::once(original.get())
             .chain(bot)
-            .filter(|id| answered && *id < crate::services::tui_input::input_key::SYNTHETIC_KEY_BASE)
+            .filter(|id| {
+                answered && *id < crate::services::tui_input::input_key::SYNTHETIC_KEY_BASE
+            })
             .map(|id| (channel.get(), id))
             .collect::<std::collections::BTreeSet<_>>();
         assert_eq!(completed, expected);
