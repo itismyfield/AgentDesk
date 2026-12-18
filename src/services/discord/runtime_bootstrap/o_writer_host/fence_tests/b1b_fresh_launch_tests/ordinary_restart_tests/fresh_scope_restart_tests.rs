@@ -137,7 +137,7 @@ pub(super) async fn install(
         || prepared,
     );
     assert_eq!(handles.len(), 1);
-    let result = std::panic::AssertUnwindSafe(async {
+    let install = async {
         eventually(
             || readiness.is_ready(CANARY_CHANNEL) && readiness.accepts(CANARY_CHANNEL),
             "the original N1 writer to resume",
@@ -237,9 +237,10 @@ pub(super) async fn install(
             bytes,
             watch: old_io.unwrap(),
         }
-    })
-    .catch_unwind()
-    .await;
+    };
+    let result = std::panic::AssertUnwindSafe(Box::pin(install))
+        .catch_unwind()
+        .await;
     if let Some(token) = fixture
         .shared
         .mailbox(serenity::ChannelId::new(CANARY_CHANNEL))
