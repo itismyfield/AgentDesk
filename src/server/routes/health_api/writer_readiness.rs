@@ -96,6 +96,123 @@ mod tests {
     }
 
     #[cfg(unix)]
+    #[test]
+    fn writer_readiness_projects_acp_admission_in_detail_only() {
+        use super::super::super::{db_deadline_tests::resource_regression_tests::rerun_alone, tests::health_body};
+        use crate::services::agy_acp::relay::steering_tests;
+        use crate::services::discord::{
+            health::HealthRegistry, make_shared_data_for_tests_with_storage,
+        };
+        use crate::services::provider::ProviderKind;
+        use crate::services::tui_o::{
+            channel_policy::{Adoption, BootChannels},
+            ownership,
+            writer::agy_delivery::record_custody_scan,
+        };
+        use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+        use std::sync::{Arc, atomic::Ordering};
+
+        if rerun_alone(concat!(
+            module_path!(),
+            "::writer_readiness_projects_acp_admission_in_detail_only"
+        )) {
+            return;
+        }
+        let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+        let _acp = steering_tests::enable();
+        let (claude, codex, agy) = (829_701u64, 829_702u64, 829_703u64);
+        let provider = ProviderKind::Antigravity;
+        let _hosts = crate::config::session_hosts::force_for_test(
+            Some("health-fixture"),
+            &[(agy, "health-fixture")],
+        )
+        .with_mode(crate::config::session_hosts::EndpointMode::UserDefault);
+        let config = serde_json::from_value(json!({
+            "server": {},
+            "agents": [{
+                "id": "health-fixture",
+                "name": "Health fixture",
+                "channels": {
+                    "claude": {"id": claude.to_string(), "runtime": "tui"},
+                    "codex": {"id": codex.to_string(), "runtime": "tui"},
+                    "antigravity": {"id": agy.to_string(), "runtime": "tui"}
+                }
+            }],
+            "tui_o": {"writer": {"channels": [claude, codex, agy], "all_tui": false}}
+        }))
+        .unwrap();
+        let boot = BootChannels::validate(&config).unwrap();
+        assert!(boot.agy_target(agy).is_some());
+        let _boot = test_override::force_boot(boot.adopted(Adoption::Committed));
+        let _probe = intake_route::test_probe::answer_with(move |channel| channel == claude);
+        record_custody_scan(root.path(), [agy]);
+        let gate = ownership::gate(provider.as_str());
+        gate.acquired();
+
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let pool = PgPoolOptions::new()
+                    .min_connections(0)
+                    .connect_lazy_with(PgConnectOptions::new().socket(root.path()));
+                for (case, owners, accepts) in [
+                    ("ready", Some(&[(Some(agy), true)][..]), true),
+                    ("owner_not_first", Some(&[(Some(agy+1), false), (Some(agy), true)][..]), true),
+                    ("reconciling", Some(&[(Some(agy), false)][..]), false),
+                    ("missing", Some(&[][..]), false),
+                    ("ambiguous", Some(&[(Some(agy), true), (Some(agy), true)][..]), false),
+                    ("unbound", Some(&[(None, true)][..]), false),
+                    ("standalone", None, false),
+                ] {
+                    let registry = if let Some(owners) = owners {
+                        let registry = Arc::new(HealthRegistry::new());
+                        for &(channel, reconciled) in owners {
+                            let mut shared =
+                                make_shared_data_for_tests_with_storage(Some(pool.clone()));
+                            Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
+                            shared.settings.write().await.allowed_channel_ids =
+                                channel.into_iter().collect();
+                            shared.restart.reconcile_done.store(reconciled, Ordering::Release);
+                            registry.register(provider.as_str().to_owned(), shared).await;
+                        }
+                        Some(registry)
+                    } else {
+                        None
+                    };
+                    let detail = health_body("/health/detail", registry.clone()).await;
+                    let rows = detail["tui_o_writer_readiness"].as_array().unwrap();
+                    assert_eq!(rows.len(), 3, "{case}: {rows:?}");
+                    assert_eq!(
+                        rows[0],
+                        json!({"provider": "claude", "channel_id": claude.to_string(),
+                            "accepts": true, "hold_reason": null, "notice_pending_count": 0,
+                            "notice_pending_oldest_age_secs": null}),
+                        "{case}"
+                    );
+                    assert_eq!(rows[1]["provider"], "codex", "{case}");
+                    assert_eq!(rows[1]["channel_id"], codex.to_string(), "{case}");
+                    assert_eq!(rows[1]["accepts"], false, "{case}");
+                    let row = &rows[2];
+                    assert_eq!(row["provider"], "antigravity", "{case}");
+                    assert_eq!(row["channel_id"], agy.to_string(), "{case}");
+                    assert_eq!(row["accepts"], accepts, "{case}");
+                    assert_eq!(row["notice_pending_count"], 0, "{case}");
+                    assert_eq!(row["notice_pending_oldest_age_secs"], Value::Null, "{case}");
+                    if accepts {
+                        assert_eq!(row["hold_reason"], Value::Null, "{case}");
+                    } else {
+                        assert!(row["hold_reason"].as_str().is_some_and(|reason| !reason.is_empty()), "{case}");
+                    }
+
+                    let public = health_body("/health", registry).await;
+                    assert!(public.get("tui_o_writer_readiness").is_none(), "{case}");
+                }
+            });
+    }
+
+    #[cfg(unix)]
     #[tokio::test]
     async fn writer_readiness_reports_current_late_adoption_reason() {
         use crate::services::discord::krx_tui_o_test_host::host_start_support::TestIo;
