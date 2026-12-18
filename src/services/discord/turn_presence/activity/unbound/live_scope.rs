@@ -1,13 +1,13 @@
 //! Scope of read-only Unbound observations.
 use super::*;
 
-pub(super) fn checked_claude_child_parent(
+pub(super) fn checked_child_parent(
     provider: &ProviderKind,
     channel: ChannelId,
     registration: Option<u64>,
 ) -> Option<u64> {
     use crate::services::session_host::surface_policy::{self, Relation};
-    if *provider != ProviderKind::Claude {
+    if !matches!(provider, ProviderKind::Claude | ProviderKind::Codex) {
         return None;
     }
     let Relation::Child { parent } = surface_policy::relation(channel.get()) else {
@@ -21,6 +21,7 @@ pub(super) fn checked_claude_child_parent(
 }
 
 pub(super) fn pristine_child_init(
+    provider: &ProviderKind,
     channel: u64,
     parent: u64,
 ) -> Option<crate::services::tui_o::store::Initialized> {
@@ -33,10 +34,11 @@ pub(super) fn pristine_child_init(
 
     let root = crate::config::runtime_root()?;
     let init = OStore::existing(&root)?.pristine_child_prelaunch(channel, parent)?;
-    (claude_fold::read_thread_resumes(channel).is_ok_and(|resumes| resumes.is_empty())
-        && tui_direct_pending_start::no_pending_channel_start("claude", channel)
+    ((*provider != ProviderKind::Claude
+        || claude_fold::read_thread_resumes(channel).is_ok_and(|resumes| resumes.is_empty()))
+        && tui_direct_pending_start::no_pending_channel_start(provider.as_str(), channel)
         && terminal_delivery_custody::retains_channel(channel) == Ok(false)
-        && o_pending::no_pending(&ProviderKind::Claude, channel))
+        && o_pending::no_pending(provider, channel))
     .then_some(init)
 }
 
@@ -150,7 +152,7 @@ impl Snapshot {
                     self.canonical_target.as_ref().is_some_and(|target| {
                         target
                             .as_ref()
-                            .is_ok_and(|target| target.disconnected(row.session_id(), name))
+                            .is_ok_and(|target| target.ended_legacy(row.session_id(), name))
                     })
                 })
                 .map(|name| (name, Scope::HerdrHistorical))
