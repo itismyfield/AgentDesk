@@ -91,25 +91,27 @@ impl PromptSection {
         format!("{open}\n{body}\n{close}")
     }
 
+    pub const ALL: [Self; 13] = [
+        Self::Base,
+        Self::Compression,
+        Self::Rules,
+        Self::Api,
+        Self::Memory,
+        Self::Peers,
+        Self::ReviewRules,
+        Self::ReviewTuning,
+        Self::LiteChannelRules,
+        Self::SharedAgentRules,
+        Self::RoleBinding,
+        Self::LongtermMemory,
+        Self::QueuedTurnRules,
+    ];
+
     fn closing_marker(line: &str) -> Option<&'static str> {
-        [
-            Self::Base,
-            Self::Compression,
-            Self::Rules,
-            Self::Api,
-            Self::Memory,
-            Self::Peers,
-            Self::ReviewRules,
-            Self::ReviewTuning,
-            Self::LiteChannelRules,
-            Self::SharedAgentRules,
-            Self::RoleBinding,
-            Self::LongtermMemory,
-            Self::QueuedTurnRules,
-        ]
-        .into_iter()
-        .map(Self::boundary)
-        .find_map(|(open, close)| (line == open).then_some(close))
+        Self::ALL
+            .into_iter()
+            .map(Self::boundary)
+            .find_map(|(open, close)| (line == open).then_some(close))
     }
 }
 

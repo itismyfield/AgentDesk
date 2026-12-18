@@ -183,17 +183,6 @@ pub(in crate::services::discord) fn render_section(
     Some(rendered)
 }
 
-#[cfg(test)]
-pub(super) const RULE_TEMPLATE_SECTIONS: [PromptSection; 7] = [
-    PromptSection::ReviewRules,
-    PromptSection::ReviewTuning,
-    PromptSection::LiteChannelRules,
-    PromptSection::SharedAgentRules,
-    PromptSection::RoleBinding,
-    PromptSection::LongtermMemory,
-    PromptSection::QueuedTurnRules,
-];
-
 pub(super) fn section_template(section: PromptSection) -> (&'static str, Option<&'static str>) {
     match section {
         PromptSection::Base => ("base-discord.md", None),

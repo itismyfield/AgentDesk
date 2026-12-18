@@ -180,20 +180,8 @@ pub(in crate::services::discord) mod template_fixtures {
     }
 
     pub(in crate::services::discord) fn install_prompt_templates(root: &Path) {
-        install(
-            root,
-            &[
-                "base-discord.md",
-                "context-compression.md",
-                "shared-agent-rules-index.md",
-                "adk-api-usage.md",
-                "proactive-memory-guidance.md",
-                "peer-agent-directory.md",
-            ],
-        );
-        let rules = super::templates::RULE_TEMPLATE_SECTIONS
-            .map(|section| super::templates::section_template(section).0);
-        install(root, &rules);
+        let files = PromptSection::ALL.map(|section| super::templates::section_template(section).0);
+        install(root, &files);
     }
 
     pub(in crate::services::discord) fn runtime_with_prompt_templates() -> TestRuntimeRootGuard {
