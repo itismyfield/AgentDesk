@@ -128,6 +128,10 @@ impl TurnViewReconciler {
         if !reaction_lifecycle::is_real_discord_message_id(target.message_id) {
             return;
         }
+        if crate::services::tui_o::cutover::owns_output(target.channel_id.get()) {
+            retry_delivery(|| self.native_marker(shared, target, '📬')).await;
+            return;
+        }
         retry_delivery(|| {
             self.confirmed_injection_attempt(shared, provider, target, identity.clone())
         })

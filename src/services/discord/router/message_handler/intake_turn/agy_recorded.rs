@@ -883,6 +883,19 @@ async fn recorded_sealed_exit(restart: bool, bot: Option<u64>, completion_key: O
     };
     assert_eq!(journal_at(original.get())["ended"], "Complete");
     crate::services::discord::turn_finalizer::native_effects::retry_reactions(&shared).await;
+    let joined = shared
+        .turn_view_reconciler
+        .ops()
+        .into_iter()
+        .filter(|op| op.add && op.emoji == '➕')
+        .map(|op| (op.target.channel_id.get(), op.target.message_id.get()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        joined,
+        bot.map(|id| (channel.get(), id))
+            .into_iter()
+            .collect::<Vec<_>>()
+    );
     let completed = shared
         .turn_view_reconciler
         .ops()

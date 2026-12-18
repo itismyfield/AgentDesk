@@ -238,7 +238,25 @@ impl Port {
             .map_err(|error| match error {
                 StoreError::Refused(Refusal::Contested(_)) => RECEIPT_CONTESTED.into(),
                 error => store_error(error),
-            })
+            })?;
+        let messages: Vec<_> = owner
+            .settlement()
+            .attempt(&id)
+            .and_then(|entry| entry.attribution.as_ref())
+            .filter(|_| evidence.joined)
+            .into_iter()
+            .flat_map(|attr| attr.original_group().1)
+            .flat_map(|item| item.sources)
+            .map(|source| source.message_id)
+            .collect();
+        drop(owner);
+        for message in messages {
+            self.shared
+                .turn_view_reconciler
+                .confirm_joined(&self.shared, self.channel, message)
+                .await;
+        }
+        Ok(())
     }
 
     fn capture_row(

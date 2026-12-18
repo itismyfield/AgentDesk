@@ -421,6 +421,14 @@ pub mod projection {
                 messages,
             };
             let owner = import_delivery(&self.0, &delivery).await?;
+            for &message in &delivery.messages {
+                if message != id {
+                    self.0
+                        .turn_view_reconciler
+                        .confirm_joined(&self.0, channel, message)
+                        .await;
+                }
+            }
             crate::services::agy_acp::steering::delivered(pool, lease.key, execution, &receipt)
                 .await
                 .map_err(|error| error.to_string())?;

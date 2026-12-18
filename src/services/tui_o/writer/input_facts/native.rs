@@ -554,7 +554,7 @@ mod projection {
             if self.binding.provider == ShadowProvider::Codex {
                 return self.rollout.receipts(&self.binding, registrations);
             }
-            receipt::candidates(
+            let mut receipts: Vec<_> = receipt::candidates(
                 &self.binding,
                 &self
                     .facts
@@ -600,7 +600,21 @@ mod projection {
                 }
                 confirmed
             })
-            .collect()
+            .collect();
+            if !receipts.is_empty()
+                && let Ok(runs) = self.memberships(registrations)
+            {
+                for receipt in &mut receipts {
+                    let id = receipt.identity().1.key["identity"]["primary"].as_u64();
+                    receipt.joined = runs.iter().any(|run| {
+                        !run.contested
+                            && run.joined.iter().any(|(message, at)| {
+                                Some(*message) == id && *at == receipt.record().2.0
+                            })
+                    });
+                }
+            }
+            receipts
         }
         pub fn idle(&self) -> bool {
             self.state == super::super::TurnState::Idle

@@ -509,6 +509,7 @@ fn codex_consumption_needs_the_matching_named_close_after_restart() {
     let second = f.reopen().receipts(&registrations());
     assert_eq!(second.len(), 1);
     assert_eq!(second[0].identity().1, &b);
+    assert!(!second[0].joined);
     f.receipt(&b, second[0].record().1, "nonce-b same");
     let result = f
         .reopen()

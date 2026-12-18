@@ -180,11 +180,22 @@ impl Rollout {
         binding: &SourceBinding,
         registrations: &[Registration],
     ) -> Vec<MembershipReceipt> {
-        receipt::candidates(
-            binding,
-            &self.bound().map(|(fact, _, _)| fact).collect::<Vec<_>>(),
-            registrations,
-        )
+        let mut seen = std::collections::HashSet::new();
+        let mut joined = std::collections::HashSet::new();
+        let facts = self
+            .bound()
+            .map(|(fact, id, _)| {
+                if !seen.insert(id) {
+                    joined.insert(fact.range);
+                }
+                fact
+            })
+            .collect::<Vec<_>>();
+        let mut receipts = receipt::candidates(binding, &facts, registrations);
+        for receipt in &mut receipts {
+            receipt.joined = joined.contains(&receipt.record().2);
+        }
+        receipts
     }
 
     pub(super) fn analyze(

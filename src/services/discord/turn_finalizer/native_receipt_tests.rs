@@ -434,6 +434,18 @@ async fn native_receipt_includes_only_the_paste_consumed_in_the_primary_run_pg()
     expected.sort();
     assert_eq!(saved, vec![(expected, Some("completed".into()))]);
     crate::services::discord::turn_finalizer::native_effects::retry_reactions(&shared).await;
+    shared
+        .turn_view_reconciler
+        .confirm_joined(&shared, channel, channel + 1)
+        .await;
+    let joined = shared
+        .turn_view_reconciler
+        .ops()
+        .into_iter()
+        .filter(|op| op.add && op.emoji == '➕')
+        .map(|op| (op.target.channel_id.get(), op.target.message_id.get()))
+        .collect::<Vec<_>>();
+    assert_eq!(joined, [(channel, channel + 2)]);
     let mut completed = shared
         .turn_view_reconciler
         .ops()

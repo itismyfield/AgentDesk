@@ -28,6 +28,51 @@ pub(super) fn display_result(target: TurnViewTarget, state: TurnViewState, resul
 
 const CONSUMED: &str = "native_consumed";
 impl TurnViewReconciler {
+    pub(in crate::services::discord) async fn confirm_joined(
+        &self,
+        shared: &SharedData,
+        channel: u64,
+        message: u64,
+    ) {
+        if reaction_lifecycle::is_real_discord_message_id_value(message) {
+            let target = TurnViewTarget::intake_user_message(
+                ChannelId::new(channel),
+                MessageId::new(message),
+            );
+            let _ = self.native_marker(shared, target, '➕').await;
+        }
+    }
+
+    pub(super) async fn native_marker(
+        &self,
+        shared: &SharedData,
+        target: TurnViewTarget,
+        emoji: char,
+    ) -> TurnViewDelivery {
+        let lock = self.target_lock(target);
+        let guard = lock.lock().await;
+        let result = if self
+            .recently_finalized_state(target, shared.restart.current_generation)
+            .is_some()
+        {
+            TurnViewDelivery::Delivered
+        } else if let Some(identity) = self.resolve_identity(
+            shared,
+            target.kind,
+            TurnViewIdentity::IntakeShared,
+            CONSUMED,
+        ) {
+            self.apply_reaction(shared, target, emoji, true, &identity, CONSUMED)
+                .await
+        } else {
+            TurnViewDelivery::Failed
+        };
+        drop(guard);
+        drop(lock);
+        self.prune_target_lock_if_idle(target);
+        result
+    }
+
     pub(in crate::services::discord) async fn confirm_consumed(
         &self,
         shared: &SharedData,

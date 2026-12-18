@@ -4,6 +4,7 @@ use sha2::{Digest, Sha256};
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct MembershipReceipt {
+    pub joined: bool,
     namespace: String,
     ticket: Ticket,
     row: String,
@@ -240,6 +241,7 @@ pub(super) fn candidates(
             continue;
         };
         result.push(MembershipReceipt {
+            joined: false,
             namespace: owner.namespace.clone(),
             ticket: owner.ticket.clone(),
             row: fact.row.clone(),
