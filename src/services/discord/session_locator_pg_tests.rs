@@ -124,7 +124,10 @@ async fn key_promotion_current_primary_force_kill_has_physical_effect_pg() {
         rig.assert_queue(&before).await;
         let name = rig.name.clone();
         rig.start(&name, None);
-        assert!(rig.present(), "alias={alias}: successor can use the same name");
+        assert!(
+            rig.present(),
+            "alias={alias}: successor can use the same name"
+        );
         rig.assert_queue(&before).await;
         rig.finish().await;
     }

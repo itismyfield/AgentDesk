@@ -262,7 +262,6 @@ impl SubmitOutcome {
             _ => KeyOutcome::Failed,
         }
     }
-
 }
 
 pub(super) fn submit(

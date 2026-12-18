@@ -299,7 +299,9 @@ mod tests {
 
 #[cfg(test)]
 mod host_presence_tests {
-    use super::{jsonl_tail_contains_terminal_end_sentinel, terminal_success_output_drained_for_recovery};
+    use super::{
+        jsonl_tail_contains_terminal_end_sentinel, terminal_success_output_drained_for_recovery,
+    };
     use crate::services::session_host::test_support::InjectedPresenceGuard;
     use crate::services::session_host::{HostPresence, HostSessionRef};
 
@@ -308,13 +310,17 @@ mod host_presence_tests {
         let dir = tempfile::tempdir().expect("output dir");
         let path = dir.path().join("session.jsonl");
         std::fs::write(&path, r#"{"type":"result","subtype":"success"}"#).unwrap();
-        assert!(!jsonl_tail_contains_terminal_end_sentinel(path.to_str().unwrap()));
+        assert!(!jsonl_tail_contains_terminal_end_sentinel(
+            path.to_str().unwrap()
+        ));
         std::fs::write(
             &path,
             r#"{"type":"terminal_end","exit":"exit:0","ts":"2026-12-18T00:00:00Z"}"#,
         )
         .unwrap();
-        assert!(jsonl_tail_contains_terminal_end_sentinel(path.to_str().unwrap()));
+        assert!(jsonl_tail_contains_terminal_end_sentinel(
+            path.to_str().unwrap()
+        ));
     }
 
     // Only a confirmed missing tmux session skips the quiet period; a failed probe or another

@@ -408,7 +408,10 @@ mod tests {
     #[test]
     fn historical_frame_and_field_permutation_are_admitted() {
         let frame = admit_raw(&canonical());
-        assert!(matches!(frame, TaskCompletionV1Admission::TypedCandidate(_)));
+        assert!(matches!(
+            frame,
+            TaskCompletionV1Admission::TypedCandidate(_)
+        ));
         assert_eq!(
             frame,
             admit_raw(
