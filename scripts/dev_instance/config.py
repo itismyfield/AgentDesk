@@ -223,18 +223,21 @@ def discover_codex_cli(home):
             continue
         try:
             path = Path(location).resolve(strict=True)
-            if path.name == 'codex.js' and path.parent.name == 'bin' and path.parents[1].name == 'codex' and path.parents[2].name == '@openai':
-                base = path.parents[1]
-                candidates = [parent / 'vendor' / target / subdir / 'codex'
-                              for parent in (base, base / 'node_modules/@openai' / package, base.parent / package)
-                              for subdir in ('bin', 'codex')]
-            else:
-                candidates = [path]
-            for candidate in candidates:
+        except (OSError, RuntimeError):
+            continue
+        if path.name == 'codex.js' and path.parent.name == 'bin' and path.parents[1].name == 'codex' and path.parents[2].name == '@openai':
+            base = path.parents[1]
+            candidates = [parent / 'vendor' / target / subdir / 'codex'
+                          for parent in (base, base / 'node_modules/@openai' / package, base.parent / package)
+                          for subdir in ('bin', 'codex')]
+        else:
+            candidates = [path]
+        for candidate in candidates:
+            try:
                 if candidate.is_file() and _native_codex(candidate):
                     return str(candidate)
-        except (OSError, ValueError, RuntimeError):
-            continue
+            except (OSError, ValueError):
+                continue
     raise InstanceError('Codex native executable is unavailable')
 
 
