@@ -399,7 +399,10 @@ async fn reattach_prompt(
     else {
         return Ok(None);
     };
-    let (prefix, pending, cancelling, ended) = restore_control(relay, controller.barrier().end, Some(prompt)).await.map_err(|error| error.to_string())?;
+    let (prefix, pending, cancelling, ended) =
+        restore_control(relay, controller.barrier().end, Some(prompt))
+            .await
+            .map_err(|error| error.to_string())?;
     if ended {
         return Ok(read_prompt(None, relay).await?.into_result().0);
     }
@@ -455,9 +458,11 @@ async fn restore_control(
             while prefix.next_until(end)?.is_some() {}
             return Ok((prefix, BTreeMap::new(), false, false));
         };
-        let (pending, cancelling, ended) = pending_replies(&mut prefix, end, start, id, &session, key)?;
+        let (pending, cancelling, ended) =
+            pending_replies(&mut prefix, end, start, id, &session, key)?;
         Ok((prefix, pending, cancelling, ended))
-    }).await?
+    })
+    .await?
 }
 
 fn pending_replies(
@@ -742,10 +747,14 @@ impl Driver<'_> {
         let progress = if self.prefix.changed(relay.0).map_err(error)? {
             let reader = read_prompt(None, relay).await?;
             let prompt = reader.admitted();
-            if prompt.is_some_and(|p| p.rpc_id != self.next_id || Some(p.session.as_str()) != self.session.as_deref()) {
+            if prompt.is_some_and(|p| {
+                p.rpc_id != self.next_id || Some(p.session.as_str()) != self.session.as_deref()
+            }) {
                 return Err("agy recovery prompt differs from the relay".into());
             }
-            let (prefix, pending, cancelling, ended) = restore_control(relay, reader.end(), prompt).await.map_err(error)?;
+            let (prefix, pending, cancelling, ended) = restore_control(relay, reader.end(), prompt)
+                .await
+                .map_err(error)?;
             self.cancelling |= cancelling;
             if !ended && !prompt.is_some_and(|p| p.terminal.is_some()) {
                 self.reply_pending(pending).await?;
@@ -782,9 +791,9 @@ impl Driver<'_> {
             .and_then(output::PromptReader::prompt))
     }
 
-    async fn reply_pending(&mut self, pending: PermissionFrames) -> Result<(),String> {
-        for (cause,(id,method,params)) in pending {
-            self.reply(cause,&id,&method,&params).await?;
+    async fn reply_pending(&mut self, pending: PermissionFrames) -> Result<(), String> {
+        for (cause, (id, method, params)) in pending {
+            self.reply(cause, &id, &method, &params).await?;
         }
         Ok(())
     }
