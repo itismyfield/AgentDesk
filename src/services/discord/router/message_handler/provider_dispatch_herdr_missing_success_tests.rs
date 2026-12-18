@@ -45,7 +45,6 @@ async fn imessage_front(intake: &Intake) -> OwnerFront {
         source: Some("imessage"),
         metadata: Some(json!({"human_input":{"origin_id":"lone-shell"}})),
         channel_hint: None,
-        label: None,
         dm: None,
     }
     .json(&turn);

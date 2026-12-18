@@ -107,6 +107,23 @@ class InstanceDeclarationTests(unittest.TestCase):
                        selected if selected is not None else profile(),
                        ambient if ambient is not None else {}, **ports)
 
+    def test_routines_are_optional_and_confined_to_the_instance(self):
+        from scripts.dev_instance.config import build_config
+
+        selected = profile()
+        root = self.base / self.instance_id
+        settings = lambda: build_config(root, selected, 18080, 25432, self.instance_id)["routines"]
+        default = settings()
+        self.assertFalse(default["enabled"])
+        self.assertNotIn("headless_fresh_agents", default)
+        selected["features"]["routines"] = "true"
+        with self.assertRaises(InstanceError):
+            validate_profile(selected)
+        selected["features"]["routines"] = True
+        validate_profile(selected)
+        self.assertEqual(settings(), {**default, "enabled": True})
+        self.assertEqual(settings()["dir"], str(root / "routines"))
+
     def test_prepare_places_worktree_pipeline_policy_and_requires_it(self):
         fixture = InstanceDeclarationTests()
         self.addCleanup(fixture.doCleanups)

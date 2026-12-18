@@ -3,7 +3,6 @@
 
 use sqlx::PgPool;
 
-use super::inflight::{KeyedTeardown, teardown_for_lookup};
 use crate::db::dispatched_session_canonical_identity::{
     CanonicalSessionIdentity, SessionIdentityConflictKind, SessionIdentityKind,
     resolve_session_row_pg,
@@ -12,7 +11,6 @@ use crate::db::dispatched_sessions::hosted_execution::{
     HostedLookup, HostedLookupKey, load_hosted_execution_pg,
 };
 use crate::services::provider::ProviderKind;
-use crate::services::session_host::HostLiveness;
 
 /// Reads each hash's namespaced key and its `(provider, hash, channel)` tuple, then merges.
 pub async fn derive_hosted_lookup(
@@ -148,38 +146,6 @@ pub(super) async fn derive_channel_session_key(
         ));
     }
     Ok(key.clone())
-}
-
-/// Whether a routine probe's failure on `tmux_name` may stand: the row behind a registered
-/// hash is a found legacy row and no marker or inflight row names another host.
-pub async fn routine_session_failure_admitted(
-    registered_hashes: impl Future<Output = Vec<String>> + Send,
-    pool: &PgPool,
-    provider: &ProviderKind,
-    channel_id: Option<u64>,
-    tmux_name: &str,
-    observed: HostLiveness,
-) -> bool {
-    // The inflight row is keyed by channel, so without one its host evidence is unread.
-    let Some(channel_id) = channel_id else {
-        tracing::warn!(
-            tmux_name,
-            "routine run has no turn channel; failure deferred"
-        );
-        return false;
-    };
-    let hashes = registered_hashes.await;
-    let lookup = derive_hosted_lookup(pool, &hashes, provider, channel_id, tmux_name).await;
-    let teardown = teardown_for_lookup(
-        lookup,
-        provider,
-        channel_id,
-        None,
-        tmux_name,
-        Some(observed),
-        "routine_fresh_session_probe",
-    );
-    matches!(teardown, KeyedTeardown::Cleared(_))
 }
 
 #[cfg(any(test, feature = "test-support"))]

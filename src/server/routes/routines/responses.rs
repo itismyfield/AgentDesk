@@ -4,7 +4,6 @@ use serde_json::{Value, json};
 use super::super::respond::{Reply, ok};
 use crate::error::{AppError, AppResult, ErrorCode};
 use crate::services::routines::execution_mode::is_definition_constraint_violation;
-use crate::services::routines::provider_choice;
 use crate::services::routines::store::RoutineRecord;
 use crate::services::routines::{
     DeleteRoutineResult, RoutineStore, is_resume_routine_requires_next_due_at,
@@ -73,32 +72,53 @@ pub(super) async fn routine_view(store: &RoutineStore, routine: RoutineRecord) -
         .map_err(store_error)?
         .remove(&routine.id)
         .map(|row| row.projection());
-    let choice = store
-        .load_provider_choices(std::slice::from_ref(&routine.id))
-        .await
-        .map_err(store_error)?
-        .remove(&routine.id)
-        .unwrap_or_default();
-    let inherited = match routine.agent_id.as_deref() {
-        Some(agent_id) => crate::db::agents::load_agent_channel_bindings_pg(store.pool(), agent_id)
-            .await
-            .map_err(|error| store_error(error.into()))?
-            .and_then(|bindings| bindings.resolved_primary_provider_kind()),
-        None => None,
-    };
-    let mut view = json!(routine);
+    let mut view = json!(public_record(routine));
     if let (Some(object), Some(execution)) = (view.as_object_mut(), execution)
         && let Value::Object(fields) = json!(execution)
     {
         object.extend(fields);
     }
-    if let (Some(object), Value::Object(fields)) = (
-        view.as_object_mut(),
-        json!(provider_choice::projection(&choice, inherited.as_ref())),
-    ) {
-        object.extend(fields);
-    }
     Ok(view)
+}
+
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(serde::Serialize)]
+pub(super) struct PublicRoutineRecord {
+    id: String,
+    agent_id: Option<String>,
+    script_ref: Option<String>,
+    name: String,
+    status: String,
+    schedule: Option<String>,
+    next_due_at: Option<chrono::DateTime<chrono::Utc>>,
+    last_run_at: Option<chrono::DateTime<chrono::Utc>>,
+    last_result: Option<String>,
+    checkpoint: Option<Value>,
+    discord_thread_id: Option<String>,
+    in_flight_run_id: Option<String>,
+    pause_reason: Option<String>,
+    created_at: chrono::DateTime<chrono::Utc>,
+    updated_at: chrono::DateTime<chrono::Utc>,
+}
+
+pub(super) fn public_record(routine: RoutineRecord) -> PublicRoutineRecord {
+    PublicRoutineRecord {
+        id: routine.id,
+        agent_id: routine.agent_id,
+        script_ref: routine.script_ref,
+        name: routine.name,
+        status: routine.status,
+        schedule: routine.schedule,
+        next_due_at: routine.next_due_at,
+        last_run_at: routine.last_run_at,
+        last_result: routine.last_result,
+        checkpoint: routine.checkpoint,
+        discord_thread_id: routine.discord_thread_id,
+        in_flight_run_id: routine.in_flight_run_id,
+        pause_reason: routine.pause_reason,
+        created_at: routine.created_at,
+        updated_at: routine.updated_at,
+    }
 }
 
 pub(super) fn store_error(error: anyhow::Error) -> AppError {
@@ -106,19 +126,4 @@ pub(super) fn store_error(error: anyhow::Error) -> AppError {
         return AppError::conflict(error.to_string());
     }
     AppError::internal(error.to_string()).with_code(ErrorCode::Database)
-}
-
-pub(super) fn session_control_error(error: anyhow::Error) -> AppError {
-    let message = error.to_string();
-    if message.contains("not found") {
-        AppError::not_found(message)
-    } else if message.contains("not configured")
-        || message.contains("not attached")
-        || message.contains("invalid")
-        || message.contains("requires execution_strategy")
-    {
-        AppError::conflict(message)
-    } else {
-        AppError::internal(message)
-    }
 }
