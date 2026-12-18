@@ -200,7 +200,13 @@ async fn drive(
             .map_err(error)?;
     }
     let prompt_id = driver.next_id + 1;
-    let (params, changed) = wire::foreground_prompt(&id, request.prompt, system, applied);
+    let (params, changed) = wire::foreground_prompt(
+        &id,
+        request.prompt,
+        system,
+        applied,
+        crate::services::stream_json_cli::dialects::agy::compose_envelope,
+    );
     let message = rpc::request(prompt_id, "session/prompt", params);
     let mut intent = output::prompt_intent(request.key);
     if let Some(hash) = changed {

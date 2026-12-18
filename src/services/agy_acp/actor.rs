@@ -453,6 +453,7 @@ impl Actor {
             &open.request.text,
             open.request.system.as_deref(),
             resident.system_hash,
+            crate::services::stream_json_cli::dialects::agy::compose_envelope,
         );
         resident.system_hash = changed.or(resident.system_hash);
         open.prompts += 1;

@@ -72,13 +72,13 @@ pub(super) fn foreground_prompt(
     text: &str,
     system: Option<&str>,
     applied: Option<blake3::Hash>,
+    envelope: fn(&str, &str) -> String,
 ) -> (Value, Option<blake3::Hash>) {
     if let Some((system, hash)) = system
         .map(|s| (s, system_hash(s)))
         .filter(|(_, hash)| Some(*hash) != applied)
     {
-        let text = crate::services::stream_json_cli::dialects::agy::compose_envelope(system, text);
-        (prompt_params(session, &text), Some(hash))
+        (prompt_params(session, &envelope(system, text)), Some(hash))
     } else {
         (prompt_params(session, text), None)
     }

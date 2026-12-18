@@ -848,7 +848,11 @@ pub fn load_inflight_states(provider: &ProviderKind) -> Vec<InflightTurnState> {
     load_inflight_states_from_root(&root, provider)
 }
 
-pub use super::shared_data::InflightSignal;
+#[derive(Debug, Clone)]
+pub enum InflightSignal {
+    Completed { channel_id: u64, turn_id: u64 },
+    RecordedPromptEnded(crate::services::tui_o::store::agy_delivery::TurnKey),
+}
 
 #[cfg(any(test, feature = "test-support"))]
 #[path = "inflight/synthetic_carry_forward_fixture_test_support.rs"]

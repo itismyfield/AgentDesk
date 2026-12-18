@@ -7,7 +7,7 @@ use tokio::sync::broadcast;
 use tokio::time::{Duration, MissedTickBehavior};
 
 use super::super::SharedData;
-use super::super::shared_data::InflightSignal;
+use super::super::inflight::InflightSignal;
 use super::super::turn_completion_events::TurnCompletionEvent;
 use crate::services::provider::ProviderKind;
 

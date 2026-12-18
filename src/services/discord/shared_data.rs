@@ -9,20 +9,15 @@ use super::{
     Arc, CHANNEL_ROSTER_MAX_USERS, ChannelId, ChannelMailboxHandle, DiscordBotSettings,
     DispatchRoutingState, EngineRuntime, Ordering, PlaceholderState, QueuedPlaceholderState,
     RestartLifecycle, RuntimeHttpCache, SessionOverrideState, TmuxRelayCoord, TmuxWatcherRegistry,
-    UserId, UserRecord, answer_flush_barrier, delivery_lease_cell, readopted_mailbox_ledger,
-    shared_state, turn_completion_events, turn_finalizer, turn_view_reconciler,
+    UserId, UserRecord, answer_flush_barrier, delivery_lease_cell, inflight,
+    readopted_mailbox_ledger, shared_state, turn_completion_events, turn_finalizer,
+    turn_view_reconciler,
 };
 #[cfg(any(test, feature = "test-support"))]
 use super::{
     ChannelMailboxRegistry, CoreState, ProviderKind, placeholder_cleanup, placeholder_controller,
     placeholder_live_events,
 };
-
-#[derive(Debug, Clone)]
-pub enum InflightSignal {
-    Completed { channel_id: u64, turn_id: u64 },
-    RecordedPromptEnded(crate::services::tui_o::store::agy_delivery::TurnKey),
-}
 
 /// Shared state for the Discord bot — split into independently-lockable groups.
 ///
@@ -124,7 +119,7 @@ pub struct SharedData {
     /// `/`-prefixed user text that should fall through to the AI provider.
     pub known_slash_commands: tokio::sync::OnceCell<std::collections::HashSet<String>>,
     /// Broadcasts terminal inflight lifecycle signals to local observers.
-    pub inflight_signals: tokio::sync::broadcast::Sender<InflightSignal>,
+    pub inflight_signals: tokio::sync::broadcast::Sender<inflight::InflightSignal>,
     /// #4048 S3: canonical finalize-completion edge bus for idle-queue drain.
     /// The TurnFinalizer publishes after the mailbox token release point, so this
     /// is not coupled to visible status-panel/footer rendering.
@@ -189,6 +184,15 @@ pub(super) struct CapturedMailboxTurn {
 }
 
 impl SharedData {
+    pub fn signal_recorded_prompt_ended(
+        &self,
+        key: crate::services::tui_o::store::agy_delivery::TurnKey,
+    ) {
+        let _ = self
+            .inflight_signals
+            .send(inflight::InflightSignal::RecordedPromptEnded(key));
+    }
+
     pub fn has_runtime_storage(&self) -> bool {
         self.pg_pool.is_some()
     }
