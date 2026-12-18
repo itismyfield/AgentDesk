@@ -18,7 +18,7 @@ const POLLER_TTL_MS: i64 = 30_000;
 const NOTIFIED_POLLER_TTL_MS: i64 = 60_000 + POLLER_TTL_MS;
 const NOTIFIED_POLLER: &str = "intake_poller_pg_wakeup";
 // Refresh four times within the readiness TTL without extending stale evidence.
-const PROBE_INTERVAL: Duration = Duration::from_millis(PROBE_TTL_MS as u64 / 4);
+pub(super) const PROBE_INTERVAL: Duration = Duration::from_millis(PROBE_TTL_MS as u64 / 4);
 static SNAPSHOT: LazyLock<RwLock<Option<ExecutionProbe>>> = LazyLock::new(|| RwLock::new(None));
 static POLLERS: LazyLock<RwLock<BTreeMap<String, i64>>> =
     LazyLock::new(|| RwLock::new(BTreeMap::new()));
@@ -586,31 +586,6 @@ pub async fn refresh(config: Arc<Config>) -> Result<ProviderObservation, ProbeEr
         .as_ref()
         .cloned();
     result.ok_or(ProbeError::Unavailable)?
-}
-
-pub(crate) fn spawn_probe(config: Config, pool: sqlx::PgPool, instance_id: String) {
-    let config = Arc::new(config);
-    tokio::spawn(async move {
-        let mut published = false;
-        loop {
-            match refresh(config.clone()).await {
-                Ok(_) if !published => {
-                    published = super::node_registry::refresh_worker_node_runtime_capabilities(
-                        &pool,
-                        &instance_id,
-                    )
-                    .await
-                    .inspect_err(
-                        |error| tracing::warn!(%error, "execution evidence publish failed"),
-                    )
-                    .is_ok();
-                }
-                Ok(_) => {}
-                Err(error) => tracing::warn!(?error, "cluster execution probe failed"),
-            }
-            tokio::time::sleep(PROBE_INTERVAL).await;
-        }
-    });
 }
 
 fn collect(config: &Config, start: std::time::Instant) -> Result<ExecutionProbe, ProbeError> {
