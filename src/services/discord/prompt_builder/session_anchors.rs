@@ -16,7 +16,11 @@ impl BuiltSystemPrompt {
         });
         let pool = shared.pg_pool.clone();
         let fallback = recent
-            .filter(|input| input.allow_launch_previous && *provider == ProviderKind::Claude)
+            .filter(|input| match provider {
+                ProviderKind::Claude => input.allow_launch_previous,
+                ProviderKind::Codex => input.codex_restart_pairs.is_some(),
+                _ => false,
+            })
             .zip(token);
         let Some((recent, token)) = fallback else {
             if let Some(manifest) = self.manifest {
@@ -29,18 +33,18 @@ impl BuiltSystemPrompt {
             let Some(input) = recent.with_launch_previous(previous) else {
                 return String::new();
             };
-            let text = input.rendered_context[..input.pair_context_offset].to_owned();
-            let _ = candidate.send(Some(input));
+            let appended_bytes = input.rendered_context.len() - recent.rendered_context.len();
+            let text = input.rendered_context[..appended_bytes].to_owned();
+            let _ = candidate.send(Some((input, appended_bytes)));
             text
         });
         if let (Some(pool), Some(mut manifest)) = (pool, self.manifest) {
             let (confirmed, launch) = tokio::sync::oneshot::channel();
             session_prompt::on_fresh_launch(token, move |instructions| {
-                if let Some(context) = pending.borrow().as_ref()
-                    && instructions
-                        .ends_with(&context.rendered_context[..context.pair_context_offset])
+                if let Some((context, appended_bytes)) = pending.borrow().as_ref()
+                    && instructions.ends_with(&context.rendered_context[..*appended_bytes])
                 {
-                    let _ = confirmed.send(context.clone());
+                    let _ = confirmed.send((context.clone(), *appended_bytes));
                 }
             });
             let separator = if self.system_prompt.is_empty() { 0 } else { 2 };
@@ -48,7 +52,7 @@ impl BuiltSystemPrompt {
                 if let Err(error) = save_prompt_manifest(Some(&pool), &manifest).await {
                     tracing::warn!("[prompt-manifest] save failed: {error}");
                 }
-                if let Ok(context) = launch.await
+                if let Ok((context, appended_bytes)) = launch.await
                     && let Some(layer) = manifest.layers.iter_mut().find(|layer| {
                         layer.layer_name == super::manifest::CHANNEL_RECENT_CONTEXT_LAYER_NAME
                     })
@@ -56,7 +60,7 @@ impl BuiltSystemPrompt {
                     let total = manifest
                         .total_input_bytes
                         .saturating_add(separator)
-                        .saturating_add(context.pair_context_offset as i64);
+                        .saturating_add(appended_bytes as i64);
                     *layer = super::channel_recent_context_manifest_layer(Some(&context));
                     manifest.recompute_totals();
                     manifest.total_input_bytes = total;

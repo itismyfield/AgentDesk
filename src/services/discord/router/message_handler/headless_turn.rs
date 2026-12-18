@@ -556,6 +556,13 @@ async fn start_reserved_headless_turn_admitted(
 
     let memory_injection_plan =
         build_memory_injection_plan(&provider, session_id.is_some(), dispatch_profile);
+    let codex_restart = provider == ProviderKind::Codex
+        && owner
+            .as_ref()
+            .is_some_and(|owner| owner.restart_operation().is_some())
+        && !replay_start::retrying()
+        && !fresh_recovery
+        && !session_was_cleared;
     let channel_recent_context = load_channel_recent_context(
         shared.pg_pool.as_ref(),
         channel_id,
@@ -566,6 +573,7 @@ async fn start_reserved_headless_turn_admitted(
         dispatch_profile,
         None,
         session_retry_context.as_ref(),
+        codex_restart,
     )
     .await;
     let selected_strategy = super::turn_context::panel_strategy(

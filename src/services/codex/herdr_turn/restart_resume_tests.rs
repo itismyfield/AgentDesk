@@ -143,7 +143,7 @@ mod greeting {
             channel_id: CHANNEL.to_string(),
             logical_key: "greeting-herdr-resume".into(),
             owner_node: "test".into(),
-            runtime_root: "/test".into(),
+            runtime_root: crate::services::session_host::current_tmux_owner_marker(),
         }
     }
 
@@ -231,8 +231,9 @@ mod greeting {
     ) -> (SourceId, Vec<u8>) {
         let native = uuid::Uuid::new_v4().to_string();
         let root = runtime.join("codex/sessions");
-        std::fs::create_dir_all(&root).unwrap();
-        let path = root.join(format!("rollout-{native}.jsonl"));
+        let day = root.join("2026/12/18");
+        std::fs::create_dir_all(&day).unwrap();
+        let path = day.join(format!("rollout-{native}.jsonl"));
         let now = chrono::Utc::now();
         let line = serde_json::to_vec(&serde_json::json!({
             "type":"session_meta","timestamp":now,"payload":{
@@ -251,7 +252,7 @@ mod greeting {
             tmux_session: owner().logical_key,
             channel_id: Some(CHANNEL),
             owner_runtime_root: crate::services::session_host::current_tmux_owner_marker(),
-            host: None,
+            host: dedupe::binding_context::stable_host_identity(),
             launch_mode: "fresh".into(),
             expected_native_session_id: None,
             provider_root: Some(root),
@@ -311,17 +312,9 @@ mod greeting {
         launch_owing(row, greeting, None).unwrap()
     }
 
-    pub(super) fn launch_owing(
-        row: &HostedRecord,
-        greeting: bool,
-        effort: Option<restart_intent::EffortResume>,
-    ) -> Result<HerdrLaunch, String> {
-        let _bindings = BindingRoot::enter(&crate::config::runtime_root().unwrap());
-        let pool = sqlx::postgres::PgPoolOptions::new()
-            .connect_lazy("postgres://unused@127.0.0.1/unused")
-            .unwrap();
-        let turn = CodexHerdrTurn {
-            pool: &pool,
+    fn turn_with_row<'a>(pool: &'a sqlx::PgPool, row: &'a HostedRecord) -> CodexHerdrTurn<'a> {
+        CodexHerdrTurn {
+            pool,
             owner: owner(),
             channel_id: CHANNEL,
             endpoint: HerdrLaunchEndpoint {
@@ -342,7 +335,19 @@ mod greeting {
             compact_token_limit: None,
             cancel: None,
             bootstrap: false,
-        };
+        }
+    }
+
+    pub(super) fn launch_owing(
+        row: &HostedRecord,
+        greeting: bool,
+        effort: Option<restart_intent::EffortResume>,
+    ) -> Result<HerdrLaunch, String> {
+        let _bindings = BindingRoot::enter(&crate::config::runtime_root().unwrap());
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://unused@127.0.0.1/unused")
+            .unwrap();
+        let turn = turn_with_row(&pool, row);
         let operation = greeting.then(|| "restart-operation".to_string());
         let ports = super::Owed(effort);
         restart_intent::scope(operation, || {
@@ -384,6 +389,239 @@ mod greeting {
             !after.resume,
             "the intent ends with the greeting's own turn"
         );
+    }
+
+    #[tokio::test]
+    async fn codex_restart_fresh_injects_verified_previous() -> anyhow::Result<()> {
+        use crate::db::prompt_manifests::fetch_prompt_manifest;
+        use crate::services::discord::prompt_builder::{
+            DispatchProfile, PromptProfiles, build_system_prompt_with_manifest,
+            load_channel_recent_context,
+        };
+        use crate::services::provider::{CancelToken, ProviderKind, session_prompt};
+        use dedupe::binding_context;
+        use poise::serenity_prelude::ChannelId;
+        use std::io::Write;
+        use std::sync::Arc;
+
+        let env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
+        let (root, env) = binding_context::tests::fixture_after_shared_test_env_lock();
+        let host_id = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
+            "AGENTDESK_INSTANCE_ID",
+            "test".as_ref(),
+        );
+        let tmux = binding_context::tests::fake_tmux(root.path());
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool: sqlx::PgPool = db.connect_and_migrate().await;
+        let shared =
+            crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        let channel = ChannelId::new(CHANNEL);
+        sqlx::query("INSERT INTO session_transcripts (turn_id, channel_id, user_message, assistant_message) VALUES ('history', $1, 'previous question 8452', 'previous answer 8452')")
+            .bind(CHANNEL.to_string()).execute(&pool).await?;
+        sqlx::raw_sql("CREATE FUNCTION report_layer() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN PERFORM pg_notify('manifest_8452', (SELECT turn_id FROM prompt_manifests WHERE id = NEW.manifest_id) || ':' || NEW.enabled::text); RETURN NEW; END; $$;
+            CREATE TRIGGER saved_layer AFTER INSERT ON prompt_manifest_layers FOR EACH ROW
+            WHEN (NEW.layer_name = 'channel_recent_context') EXECUTE FUNCTION report_layer()").execute(&pool).await?;
+        let mut signals = sqlx::postgres::PgListener::connect_with(&pool).await?;
+        signals.listen("manifest_8452").await?;
+        let binding = BindingRoot::enter(root.path());
+        let source = ended_source(true, false);
+        let home = root.path().join("codex");
+        let binary = crate::services::codex::CodexHerdrLaunchable::for_tests("/usr/bin/true");
+        let overlay = crate::services::provider_auth_profile::ProviderAuthOverlay::default_for(
+            ProviderKind::Codex,
+        );
+        for case in [
+            "vacant",
+            "resume",
+            "behind",
+            "ordinary",
+            "owner",
+            "nonce",
+            "snapshot",
+            "unplanned",
+            "missing",
+            "pruned",
+            "replaced",
+        ] {
+            if case == "behind" {
+                writeln!(
+                    std::fs::OpenOptions::new()
+                        .append(true)
+                        .open(&source.path)?,
+                    "{{}}"
+                )?;
+            }
+            if case == "missing" {
+                std::fs::rename(&source.path, source.path.with_extension("held"))?;
+            }
+            if case == "pruned" {
+                std::fs::rename(source.path.parent().unwrap(), home.join("held-day"))?;
+            }
+            if case == "replaced" {
+                std::fs::rename(home.join("held-day"), source.path.parent().unwrap())?;
+                std::fs::copy(source.path.with_extension("held"), &source.path)?;
+            }
+            let mut row = retired();
+            if case == "owner"
+                && let HostedRecord::Known(record) = &mut row
+            {
+                record.owner.owner_node = "another-owner".into();
+            }
+            if case == "nonce"
+                && let HostedRecord::Known(record) = &mut row
+            {
+                record.execution_nonce = "12341234123412341234123412341234".into();
+            }
+            let recent = load_channel_recent_context(
+                Some(&pool),
+                channel,
+                (!matches!(case, "unplanned" | "vacant")).then_some(source.session_id.as_str()),
+                false,
+                false,
+                case == "snapshot",
+                DispatchProfile::Full,
+                None,
+                None::<&()>,
+                case != "ordinary",
+            )
+            .await
+            .unwrap();
+            let token = Arc::new(CancelToken::new());
+            let built = build_system_prompt_with_manifest(
+                "restart fixture",
+                &[],
+                root.path().to_str().unwrap(),
+                channel,
+                channel,
+                "test",
+                None,
+                false,
+                PromptProfiles::headless(DispatchProfile::Full),
+                None,
+                None,
+                None,
+                false,
+                false,
+                None,
+                Some(&recent),
+                Some(case),
+            );
+            let system = built.for_launch(
+                (&shared, &ProviderKind::Codex, channel, case),
+                Some((&token, None)),
+                Some(recent),
+            );
+            let turn = CodexHerdrTurn {
+                working_dir: root.path().to_str().unwrap(),
+                system_prompt: Some(&system),
+                cancel: Some(token.clone()),
+                row: (case != "vacant").then_some(&row),
+                ..turn_with_row(&pool, &row)
+            };
+            let scope = session_prompt::Scope::enter(&token);
+            let nonce = restart_intent::scope(
+                (case != "ordinary").then(|| "restart-operation".into()),
+                || {
+                    let _endpoint_lock =
+                        crate::services::claude_tui::hook_server::ENDPOINT_TEST_LOCK
+                            .lock()
+                            .unwrap_or_else(|error| error.into_inner());
+                    let _hook = crate::services::claude_tui::hook_server::publish_hook_endpoint(
+                        "http://127.0.0.1:9".into(),
+                    );
+                    let launch = launch_of_for_test(
+                        &turn,
+                        Some(&home),
+                        &super::Owed(None),
+                        crate::services::discord::HERDR_OWNER_PORT,
+                    )
+                    .unwrap();
+                    assert_eq!(launch.resume, case == "resume", "{case}");
+                    let mut prepared = PreparedIncarnation::prepare_at(
+                        "codex",
+                        &turn.owner.logical_key,
+                        Some(CHANNEL),
+                        launch.expected_native_session_id.as_deref(),
+                        launch.resume,
+                        launch.provider_root,
+                    )
+                    .unwrap();
+                    prepared.context.resume_start = launch.resume_start;
+                    pane_command_for_test(&turn, &prepared, (&binary, &overlay, &home)).unwrap();
+                    prepared.context.execution_nonce
+                },
+            );
+            let script = std::fs::read_to_string(
+                crate::services::session_host::session_temp_path(&turn.owner.logical_key, "sh"),
+            )?;
+            let argv = script
+                .lines()
+                .find(|line| line.starts_with("exec "))
+                .unwrap();
+            let fallback = matches!(case, "behind" | "unplanned" | "missing" | "pruned");
+            let history = fallback || case == "vacant";
+            assert_eq!(argv.contains("[직전 세션"), fallback, "{case}");
+            assert_eq!(
+                argv.matches("previous question 8452").count(),
+                usize::from(history),
+                "{case}"
+            );
+            assert_eq!(
+                argv.matches("previous answer 8452").count(),
+                usize::from(history),
+                "{case}"
+            );
+            if fallback {
+                assert!(argv.contains(&source.session_id));
+                assert_eq!(
+                    argv.contains(source.path.to_str().unwrap()),
+                    !matches!(case, "missing" | "pruned")
+                );
+                if !matches!(case, "missing" | "pruned") {
+                    assert!(argv.contains("provider=codex"));
+                }
+            }
+            options_kept_for_test(&turn, &nonce).unwrap();
+            session_prompt::observe(&token, "new-turn-session");
+            drop(scope);
+            let expected = format!("{case}:{history}");
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                while signals.recv().await?.payload() != expected {}
+                Ok::<_, sqlx::Error>(())
+            })
+            .await??;
+            let manifest = fetch_prompt_manifest(Some(&pool), case).await?.unwrap();
+            let layer = manifest
+                .layers
+                .iter()
+                .find(|l| l.layer_name == "channel_recent_context")
+                .unwrap();
+            assert_eq!(layer.enabled, history, "{case}");
+            if case == "vacant" {
+                assert_eq!(
+                    layer.reason.as_deref(),
+                    Some("fresh_session;pairs=1;previous_session=false")
+                );
+            }
+            if fallback {
+                assert_eq!(
+                    layer.reason.as_deref(),
+                    Some("resume_failed;pairs=1;previous_session=true")
+                );
+                let preview = layer.redacted_preview.as_deref().unwrap_or_default();
+                assert!(
+                    !preview.contains(&source.session_id)
+                        && !preview.contains(source.path.to_str().unwrap())
+                );
+                assert!(layer.full_content.is_none());
+            }
+        }
+        drop((signals, shared));
+        pool.close().await;
+        db.drop().await;
+        drop((binding, tmux, host_id, env, root, env_lock));
+        Ok(())
     }
 
     #[tokio::test]
