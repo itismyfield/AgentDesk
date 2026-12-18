@@ -55,7 +55,6 @@ async fn a_repeated_headless_start_is_admitted_once_under_its_reservation() {
             source: Some("http"),
             metadata: Some(json!({"k":"v"})),
             channel_hint: Some("adk-cc"),
-            label: None,
             dm: Some(false),
         }
         .json(&turn_id);

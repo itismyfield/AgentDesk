@@ -4,7 +4,7 @@ export type { RoutineRecord, RoutineRunRecord, RoutineMetrics, RoutineLifecycleR
 export type { RoutineRunArchive } from "./generated/dashboardResponses";
 import { request } from "./httpClient";
 
-export const runNowResponse = z.object({ outcome: z.object({ status: z.string(), error: z.string().nullish() }) });
+export const runNowResponse = z.object({ outcome: z.object({ status: z.string(), action: z.string().optional(), result_json: z.json().optional(), error: z.string().nullish() }) });
 
 export type RoutineStatus = "enabled" | "paused" | "detached";
 export type RoutineRunStatus =

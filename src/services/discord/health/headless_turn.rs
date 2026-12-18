@@ -43,12 +43,6 @@ pub struct HeadlessAgentTurnReservation {
     inner: router::HeadlessTurnReservation,
 }
 
-impl HeadlessAgentTurnReservation {
-    pub fn turn_id(&self) -> &str {
-        &self.turn_id
-    }
-}
-
 pub fn reserve_headless_agent_turn(channel_id: ChannelId) -> HeadlessAgentTurnReservation {
     let inner = router::reserve_headless_turn();
     HeadlessAgentTurnReservation {
@@ -90,51 +84,6 @@ pub async fn start_reserved_headless_agent_turn(
         metadata,
         channel_name_hint,
         None,
-        None,
-        reservation,
-    )
-    .await
-}
-
-#[allow(clippy::too_many_arguments)]
-pub async fn start_reserved_headless_agent_turn_with_owner_channel(
-    registry: &HealthRegistry,
-    owner_channel_id: ChannelId,
-    turn_channel_id: ChannelId,
-    owner_provider: ProviderKind,
-    prompt: String,
-    source: Option<String>,
-    metadata: Option<serde_json::Value>,
-    channel_name_hint: Option<String>,
-    // #5: When set, this synthetic label drives the routine's DISTINCT tmux
-    // session while `channel_name_hint` carries the agent's REAL primary
-    // channel/alias so workspace resolution succeeds. Non-routine callers pass
-    // `None` for identical behavior.
-    tmux_session_label: Option<String>,
-    reservation: HeadlessAgentTurnReservation,
-) -> Result<router::HeadlessTurnStartOutcome, router::HeadlessTurnStartError> {
-    if reservation.channel_id != turn_channel_id {
-        return Err(router::HeadlessTurnStartError::Internal(format!(
-            "headless turn reservation channel mismatch: reserved {} but starting {}",
-            reservation.channel_id.get(),
-            turn_channel_id.get()
-        )));
-    }
-
-    let shared = resolve_direct_channel_shared(registry, owner_channel_id, &owner_provider)
-        .await
-        .map_err(router::HeadlessTurnStartError::Internal)?;
-
-    start_reserved_headless_agent_turn_with_shared(
-        shared,
-        turn_channel_id,
-        owner_provider,
-        prompt,
-        source,
-        metadata,
-        channel_name_hint,
-        tmux_session_label,
-        Some(false),
         reservation,
     )
     .await
@@ -149,11 +98,6 @@ async fn start_reserved_headless_agent_turn_with_shared(
     source: Option<String>,
     metadata: Option<serde_json::Value>,
     channel_name_hint: Option<String>,
-    // #5: synthetic tmux-session label for routine turns; forwarded to the
-    // router so the routine keeps a distinct tmux session while
-    // `channel_name_hint` stays the real channel for workspace resolution.
-    // `None` for non-routine callers.
-    tmux_session_label: Option<String>,
     is_dm_hint: Option<bool>,
     reservation: HeadlessAgentTurnReservation,
 ) -> Result<router::HeadlessTurnStartOutcome, router::HeadlessTurnStartError> {
@@ -203,7 +147,6 @@ async fn start_reserved_headless_agent_turn_with_shared(
         source.as_deref(),
         metadata,
         channel_name_hint,
-        tmux_session_label,
         is_dm_hint,
         reservation.inner,
     )
@@ -252,7 +195,6 @@ impl ThreadTurnRuntime {
             prompt,
             source,
             metadata,
-            None,
             None,
             Some(false),
             reserve_headless_agent_turn(channel),
