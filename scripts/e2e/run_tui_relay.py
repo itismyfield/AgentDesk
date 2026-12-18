@@ -301,6 +301,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--transcript-root", type=Path, help="Local provider transcript root for native evidence.")
     parser.add_argument("--output", default=None)
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--cli-cell-smoke", action="store_true", help="Run only the isolated CLI send/kill scenario.")
+    parser.add_argument("--dev-instance-base", type=Path, help="Private dev-instance parent directory for CLI smoke.")
+    parser.add_argument("--dev-instance-id", help="Canonical UUID of the verified Full instance for CLI smoke.")
     parser.add_argument(
         "--allow-destructive",
         action="store_true",
@@ -5385,12 +5388,62 @@ def coverage_class_violations(results: list[dict[str, Any]]) -> list[dict[str, A
     return violations
 
 
+def run_cli_cell_smoke(args, *, admit=None, run=None) -> int:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    from tui_relay import cli_cell_context
+
+    scenario = cli_cell_context.SCENARIO
+    if (cell_runtime(args.cell) != "herdr" or args.filter or args.midturn_kill
+            or args.herdr_restart_observe_only or args.hard_reset_session_each):
+        print("[e2e] CLI smoke is a standalone Herdr cell scenario", file=sys.stderr)
+        return 2
+    if args.dry_run:
+        print(f"[e2e] would run {scenario} cell={args.cell}: announce true/false, long send, start-turn, owned force-kill")
+        return 0
+    if not args.allow_destructive or os.environ.get("AGENTDESK_E2E_ALLOW_DESTRUCTIVE") != "1":
+        print("[e2e] CLI smoke requires both destructive opt-ins", file=sys.stderr)
+        return 2
+
+    import fcntl
+    from scripts.dev_instance.files import InstanceError, _open_dir
+
+    if run is None:
+        from tui_relay import cli_cell_smoke
+        run = cli_cell_smoke.run
+    output_dir = resolve_output_dir(args.output, args.cell)
+    try:
+        context = (admit or cli_cell_context.admit_cli_cell)(
+            args, provider=cell_provider(args.cell), kind=cell_channel_kind(args.cell))
+        fd = _open_dir(context.root)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            context.verify()
+            result = run(context, driver=sys.modules[__name__], timeout=args.turn_start_timeout_s)
+        finally:
+            os.close(fd)
+    except (InstanceError, OSError, ValueError, KeyError, TypeError, RuntimeError) as error:
+        reason = str(error) if isinstance(error, InstanceError) else type(error).__name__
+        result = {"status": "fail", "reason": reason}
+    result = {**result, "id": scenario, "cell": args.cell, "provider": cell_provider(args.cell)}
+    summary_path = output_dir / f"report.{args.cell}.json"
+    summary_path.write_text(json.dumps({
+        "schema_version": feature_accounting.SCHEMA_VERSION,
+        "run_id": args.run_id, "cell": args.cell, "provider": cell_provider(args.cell),
+        "runtime": cell_runtime(args.cell), "channel_id": args.channel_id,
+        "scenarios": [result], "totals": feature_accounting.totals([result]),
+    }, indent=2), encoding="utf-8")
+    print(f"[e2e] {scenario}: {result['status']} report → {summary_path}")
+    return 0 if result["status"] == "pass" else 1
+
+
 def main() -> int:
     if sys.argv[1:2] == ["cell-release"]:
         from tui_relay import cell_release
 
         return cell_release.main(sys.argv[2:])
     args = parse_args()
+    if getattr(args, "cli_cell_smoke", False):
+        return run_cli_cell_smoke(args)
     if getattr(args, "herdr_restart_observe_only", None):
         return herdr_restart.run(sys.modules[__name__], args)
     cell = args.cell
