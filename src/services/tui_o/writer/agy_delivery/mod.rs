@@ -586,7 +586,8 @@ pub(crate) async fn check_recovered_delivery(
     };
     let epoch = gate.acquired();
     let execution = launch.header().execution_nonce;
-    let live = LiveReplay::reserve_recorded(root, gate, epoch, lease, execution, None).unwrap();
+    let live = LiveReplay::reserve_recorded(root, gate, epoch, lease, (execution, &[], None), None)
+        .unwrap();
     let mut observer = Observer { live, plan: None };
     prompt_recorded(launch, request, (gate, epoch), &mut observer)
         .await
@@ -594,7 +595,10 @@ pub(crate) async fn check_recovered_delivery(
     assert!(!observer.live.may_recover());
     let plan = observer.plan.unwrap();
     drop(observer.live);
-    assert!(LiveReplay::reserve_recorded(root, gate, epoch, lease, execution, None).is_err());
+    assert!(
+        LiveReplay::reserve_recorded(root, gate, epoch, lease, (execution, &[], None), None)
+            .is_err()
+    );
     let port = Wire::default();
     let effects = Effects::default();
     for _ in 0..2 {

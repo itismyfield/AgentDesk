@@ -750,7 +750,13 @@ mod tests {
                     .unwrap_err();
                 assert_eq!(failure.kind(), std::io::ErrorKind::NotFound);
             } else {
-                drop(Relay::create(launch.dir(), launch.header().clone()).unwrap());
+                drop(
+                    crate::services::agy_acp::relay::Relay::create(
+                        launch.dir(),
+                        launch.header().clone(),
+                    )
+                    .unwrap(),
+                );
             }
             let owner = &launch.plan().owner;
             let source = launch.cancel_source().unwrap();
