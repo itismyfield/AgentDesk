@@ -555,8 +555,8 @@ async fn read_now(
             let watch = lock(&WATCHES).entry(channel.get()).or_default().clone();
             #[cfg(unix)]
             {
-                let (observed, stamp) =
-                    unbound::live::read(shared, provider, channel, watch.clone()).await;
+                let read = unbound::live::read(shared, provider, channel, watch.clone());
+                let (observed, stamp) = Box::pin(read).await;
                 return Reading {
                     observed,
                     notice: stamp.notice.clone(),
