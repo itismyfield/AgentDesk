@@ -152,20 +152,6 @@ interface ServerOnboardingDraft {
   confirm_rerun_overwrite?: boolean;
 }
 
-export interface ServerOnboardingDraftResponse {
-  available?: boolean;
-  draft?: ServerOnboardingDraft | null;
-  setup_mode?: OnboardingSetupMode;
-  resume_state?: OnboardingResumeState;
-  completion_state?: OnboardingCompletionState;
-  secret_policy?: {
-    stores_raw_tokens?: boolean;
-    returns_raw_tokens_in_draft?: boolean;
-    masked_in_status_after_completion?: boolean;
-    cleared_on_complete?: boolean;
-    cleared_on_delete?: boolean;
-  };
-}
 
 export const ONBOARDING_DRAFT_STORAGE_KEY = STORAGE_KEYS.onboardingDraft;
 

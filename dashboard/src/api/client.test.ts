@@ -13,7 +13,7 @@ import {
   getSkillRanking,
   onApiError,
   readCachedGet,
-  request,
+  request, requestUnchecked,
 } from "./client";
 
 function mockJsonResponse(body: unknown): Response {
@@ -146,8 +146,7 @@ function indexDefinitions(checker: ts.TypeChecker, sources: ts.SourceFile[]) {
   };
 }
 
-function requestResolver(checker: ts.TypeChecker, target: ts.Symbol, sources: ts.SourceFile[]) {
-  const definitionsAt = indexDefinitions(checker, sources);
+function requestResolver(checker: ts.TypeChecker, target: ts.Symbol, definitionsAt: ReturnType<typeof indexDefinitions>) {
 
   function combine(values: RequestValue[], uncertain = false): RequestValue {
     if (values.includes("Request")) {
@@ -270,7 +269,7 @@ function hasResponseParser(checker: ts.TypeChecker, parser: ts.Expression): bool
   return hasParse(checker.getTypeAtLocation(parser));
 }
 
-function apiFiles(root: string) {
+function productionFiles(root: string) {
   return ts.sys
     .readDirectory(
       root,
@@ -281,9 +280,10 @@ function apiFiles(root: string) {
 }
 
 function compileRequestTrees(examples: string[]) {
-  const api = apiFiles(import.meta.dirname);
-  const program = ts.createProgram([...api, ...examples], {
+  const sources = productionFiles(join(import.meta.dirname, ".."));
+  const program = ts.createProgram([...sources, ...examples], {
     target: ts.ScriptTarget.ES2022,
+    jsx: ts.JsxEmit.ReactJSX,
     lib: ["lib.es2022.d.ts", "lib.dom.d.ts", "lib.dom.iterable.d.ts"],
     module: ts.ModuleKind.ESNext,
     moduleResolution: ts.ModuleResolutionKind.Bundler,
@@ -291,55 +291,69 @@ function compileRequestTrees(examples: string[]) {
     types: [],
     strictNullChecks: true,
   });
-  return { api, program, checker: program.getTypeChecker() };
+  const checker = program.getTypeChecker();
+  const definitions = indexDefinitions(checker, [...sources, ...examples].map(file => program.getSourceFile(file)!));
+  const generated = program.getSourceFile(join(import.meta.dirname, "generated/dashboardResponses.ts"))!;
+  const responses = generated.statements.find(
+    node => ts.isInterfaceDeclaration(node) && node.name.text === "DashboardResponses",
+  )!;
+  const responseKeys = new Set(checker.getTypeAtLocation(responses).getProperties().map(key => key.name));
+  return { sources, program, checker, definitions, responseKeys };
 }
 
 type RequestBaseline = { files: Record<string, number>; total: number };
 
-function unparsedRequestChanges(
-  { program, checker }: ReturnType<typeof compileRequestTrees>,
+function unparsedRequests(
+  { program, checker, definitions, responseKeys }: ReturnType<typeof compileRequestTrees>,
   root: string,
   files: string[],
-  baseline: RequestBaseline,
+  targets: string[],
 ) {
   const httpClient = program.getSourceFile(join(root, "httpClient.ts"));
   const moduleSymbol = httpClient && checker.getSymbolAtLocation(httpClient);
-  const requestSymbol = moduleSymbol && checker
-    .getExportsOfModule(moduleSymbol)
-    .find((symbol) => symbol.name === "request");
-  if (!requestSymbol) throw new Error("Missing httpClient.ts request export");
+  const exports = moduleSymbol && checker.getExportsOfModule(moduleSymbol);
+  const scans = targets.map(target => {
+    const symbol = exports?.find(entry => entry.name === target);
+    if (!symbol) throw new Error(`Missing httpClient.ts ${target} export`);
+    return { target, resolve: requestResolver(checker, symbol, definitions), calls: new Map<string, number[]>() };
+  });
 
   const sources = files.map((file) => {
     const source = program.getSourceFile(file);
     if (!source) throw new Error(`Cannot read API source ${file}`);
     return source;
   });
-  const requestValue = requestResolver(checker, requestSymbol, sources);
-  const calls = new Map<string, number[]>();
-  let total = 0;
   for (const source of sources) {
     const file = relative(root, source.fileName).split(sep).join("/");
-    const lines: number[] = [];
-    const visit = (node: ts.Node) => {
-      if (ts.isCallExpression(node)) {
-        const parser = node.arguments[2];
-        if (!parser || !hasResponseParser(checker, parser)) {
-          const { line } = source.getLineAndCharacterOfPosition(node.getStart(source));
-          const value = requestValue(node.expression);
-          if (value === "Unresolved") {
-            throw new Error(
-              `${file}:${line + 1} unresolved request: external reassignment with unknown call order`,
-            );
-          }
-          if (value === "Request") lines.push(line + 1);
-        }
-      }
+    const visit = (node: ts.Node): void => {
       ts.forEachChild(node, visit);
+      if (!ts.isCallExpression(node)) return;
+      for (const { target, resolve, calls } of scans) {
+        const value = resolve(node.expression);
+        if (value === "Other") continue;
+        const parser = node.arguments[2];
+        if (target === "request" && parser) {
+          if (ts.isStringLiteralLike(parser) && responseKeys.has(parser.text)) continue;
+          if (hasResponseParser(checker, parser)) continue;
+        }
+        const { line } = source.getLineAndCharacterOfPosition(node.getStart(source));
+        if (value === "Unresolved") {
+          throw new Error(
+            `${file}:${line + 1} unresolved request: external reassignment with unknown call order`,
+          );
+        }
+        const lines = calls.get(file) ?? [];
+        lines.push(line + 1);
+        calls.set(file, lines);
+      }
     };
     visit(source);
-    calls.set(file, lines);
-    total += lines.length;
   }
+  return scans.map(scan => scan.calls);
+}
+
+function unparsedRequestChanges(calls: Map<string, number[]>, baseline: RequestBaseline) {
+  const total = [...calls.values()].reduce((sum, lines) => sum + lines.length, 0);
 
   const changes: string[] = [];
   for (const file of new Set([...Object.keys(baseline.files), ...calls.keys()])) {
@@ -477,7 +491,7 @@ describe("runtime response parsing", () => {
         const client = { bound };
         client["bound"]("/bound");
       `);
-      const examples = apiFiles(root);
+      const examples = productionFiles(root);
       const invalid = join(root, "invalidParsers.ts");
       const capture = join(root, "capture.ts");
       writeFileSync(invalid, `
@@ -492,6 +506,8 @@ describe("runtime response parsing", () => {
         request("/optional-method", {}, optional);
         request("/parsed", {}, absent ?? { parse: String });
         request("/lying-cast", {}, undefined as unknown as { parse(value: unknown): string });
+        request("/unsafe-cast", {}, undefined as any);
+        request("/unknown-key", {}, "MissingResponse");
       `);
       writeFileSync(capture, `
         import { request } from "./httpClient";
@@ -555,11 +571,21 @@ describe("runtime response parsing", () => {
     expect(await getAuditLogs(3, { entityType: "task_dispatch" })).toMatchObject([preferred, owner, legacy].map(decision_trace => ({ decision_trace })));
   });
 
-  it("ratchets requests without response parsers per API file and in total", () => {
-    const changes = unparsedRequestChanges(
-      project, import.meta.dirname, project.api, unparsedRequestBaseline,
-    );
-    expect(changes).toEqual([]);
+  describe("dashboard request contracts", () => {
+    let unchecked: Map<string, number[]>;
+    let missing: Map<string, number[]>;
+
+    beforeAll(() => {
+      [unchecked, missing] = unparsedRequests(project, import.meta.dirname, project.sources, ["requestUnchecked", "request"]);
+    });
+
+    it("ratchets requests without response parsers per dashboard file and in total", () => {
+      expect(unparsedRequestChanges(unchecked, unparsedRequestBaseline)).toEqual([]);
+    });
+
+    it("requires a generated response key or parser for every dashboard request", () => {
+      expect(unparsedRequestChanges(missing, { files: {}, total: 0 })).toEqual([]);
+    });
   });
 
   it("tracks aliases, re-exports, parser types and ambiguous request assignments", () => {
@@ -568,7 +594,7 @@ describe("runtime response parsing", () => {
       total: 3,
     };
     const scan = (files: string[], baseline: RequestBaseline = { files: {}, total: 0 }) =>
-      unparsedRequestChanges(project, fixtures.root, files, baseline);
+      unparsedRequestChanges(unparsedRequests(project, fixtures.root, files, ["request"])[0], baseline);
     expect.soft(scan(fixtures.examples, previous)).toEqual([
       "old.ts:- current=0 allowed=2",
       "lazy.ts:4 current=1 allowed=0",
@@ -580,8 +606,8 @@ describe("runtime response parsing", () => {
       "total current=23 allowed=3",
     ]);
     expect(scan([fixtures.invalid])).toEqual([
-      "invalidParsers.ts:6,7,8,9,10,12 current=6 allowed=0",
-      "total current=6 allowed=0",
+      "invalidParsers.ts:6,7,8,9,10,12,13,14 current=8 allowed=0",
+      "total current=8 allowed=0",
     ]);
     expect(() => scan([fixtures.capture])).toThrow(
       "capture.ts:5 unresolved request: external reassignment with unknown call order",
@@ -624,7 +650,7 @@ describe("global API error reporting", () => {
     const listener = vi.fn();
     onApiError(listener);
 
-    await expect(request("/api/failing", { maxRetries: 0 })).rejects.toThrow(
+    await expect(requestUnchecked("/api/failing", { maxRetries: 0 })).rejects.toThrow(
       "boom",
     );
 
