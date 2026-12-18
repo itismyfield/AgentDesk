@@ -151,32 +151,21 @@ pub(in crate::services::discord::router::message_handler) async fn defer_unsettl
     error: String,
 ) -> Result<IntakeExecution, Error> {
     use crate::services::discord::gateway::{DiscordGateway, TurnGateway};
-    let gateway = DiscordGateway::new(
-        http.clone(),
-        shared.clone(),
-        ProviderKind::Antigravity,
-        None,
-    );
-    hand_back_setup(
-        shared,
-        state,
-        cancel,
-        elapsed,
-        error,
-        |destination, existing, text| async move {
-            if let Some(message) = existing {
-                gateway.edit_message(destination, message, &text).await?;
-                Ok(message)
-            } else {
-                let id = state.effective_busy_followup_retry_user_msg_id();
-                gateway
-                    .send_notice_with_nonce(destination, &text, &format!("agy-{id}"))
-                    .await
-                    .map_err(|_| "agy preservation notice failed".to_string())
-            }
-        },
-    )
-    .await
+    use crate::services::discord::placeholder_controller::update_placeholder_once;
+    let provider = ProviderKind::Antigravity;
+    let gateway = DiscordGateway::new(http.clone(), shared.clone(), provider, None);
+    let notify = |destination, existing, text: String| async move {
+        if let Some(message) = existing {
+            update_placeholder_once(&gateway, destination, message, &text).await
+        } else {
+            let id = state.effective_busy_followup_retry_user_msg_id();
+            gateway
+                .send_notice_with_nonce(destination, &text, &format!("agy-{id}"))
+                .await
+                .map_err(|_| "agy preservation notice failed".to_string())
+        }
+    };
+    hand_back_setup(shared, state, cancel, elapsed, error, notify).await
 }
 
 #[cfg(unix)]
