@@ -230,7 +230,6 @@ impl Hold {
             | Cause::PriorPending
             | Cause::IdleUnobserved => Some(Self::ScreenMissing),
             Cause::CustodyRetry
-            | Cause::StartWaiting
             | Cause::BootstrapWaiting
             | Cause::WriterBoot
             | Cause::RemotePlacement

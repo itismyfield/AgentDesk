@@ -1011,14 +1011,12 @@ async fn execute_cold_retry_for_test(
 }
 
 impl OwnerTurn {
-    pub(in super::super) async fn start_wait_screen_for_test(
+    pub(in super::super) async fn recover_dead_for_test(
         shared: &Shared,
         channel: ChannelId,
         context: &Value,
-    ) -> Option<Screen> {
-        super::start_wait::observe(shared, channel, context)
-            .await
-            .native()
+    ) {
+        let _ = super::start_wait::recover_dead(shared, channel, context).await;
     }
 }
 

@@ -617,13 +617,7 @@ async fn start_reserved_headless_turn_admitted(
     }
     #[cfg(unix)]
     let owner = owner.map(|mut owner| {
-        let channel_pane = channel_name
-            .as_deref()
-            .map(|name| provider.build_tmux_session_name(name));
-        let own = start_key.is_thread()
-            || (tmux_session_name.is_some()
-                && (canonical_registration || channel_pane == tmux_session_name));
-        owner.read_late(own, force_fresh_provider_session || turn_local_session);
+        owner.read_late(force_fresh_provider_session || turn_local_session);
         owner
     });
     if session_id.is_none() {

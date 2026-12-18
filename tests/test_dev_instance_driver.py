@@ -140,7 +140,7 @@ class DriverTests(unittest.TestCase):
             def create_thread(self,channel,name):
                 self.parent=channel;return '900008'
             def send_prompt(self,channel,text):
-                self.sent+=1;self.marker=text.split('Reply with exactly: ',1)[1].split()[0]
+                self.sent+=1;self.marker=text.split('ADK_INSTANCE_',1)[1].split()[0];self.marker='ADK_INSTANCE_'+self.marker
                 path=root/'runtime/discord_inflight/claude';path.mkdir(parents=True,mode=0o700,exist_ok=True)
                 fixture_json(root,'runtime/discord_inflight/claude/'+channel+'.json',{
                     'provider':'claude','channel_id':int(channel),'logical_channel_id':int(parent),
@@ -152,6 +152,42 @@ class DriverTests(unittest.TestCase):
                 return [{'id':'900010','channel_id':channel,'type':0,
                          'author':{'id':ids['claude_bot_token'],'bot':True},'content':self.marker}]
         return Fake()
+
+    def test_busy_wake_requires_direct_handoffs_before_terminal(self):
+        driver, _, _ = self.modules()
+        def factory(admitted, deadline):
+            client = self.client(admitted, deadline)
+            send = client.send_prompt
+            def start(channel, text):
+                message = send(channel, text)
+                fixture_json(self.root, 'outputs/owned.jsonl', dict(type='user', sessionId='native-session', text=text))
+                return message
+            client.send_prompt = start
+            messages = client.messages
+            def observe(channel, after):
+                rows = messages(channel, after)
+                if posted:
+                    rows.append(dict(rows[0], id='900012', content=posted[0]['origin_id']))
+                return rows
+            client.messages = observe
+            return client
+        for held in ('false','true'):
+            posted = []
+            def request(method, path, body, headers):
+                self.assertEqual((method, path), ('POST','/api/agents/claude/turn/start'))
+                posted.append(json.loads(body))
+            log = ('owner front handoff channel_id=900008 message_id=900009 delivered=true held=false at_ms=1\n'
+                   f'owner front handoff channel_id=900008 message_id=900011 delivered=true held={held} at_ms=3')
+            with mock.patch.object(driver.http.client, 'HTTPConnection') as http, \
+                 mock.patch.object(driver, 'instance_log', return_value=log.encode()), \
+                 mock.patch.object(driver.time, 'time_ns', return_value=2000000):
+                http.return_value.request.side_effect = request
+                response = http.return_value.getresponse.return_value
+                response.status = 200
+                response.read.return_value = b'{"ok":true,"turn_id":"discord:900008:900011"}'
+                result = self.execute(rest_factory=factory, busy_wake=True)
+            self.assertEqual([item['source'] for item in posted], ['wake-watch'])
+            self.assertEqual(result['status']=='OBSERVED', held=='false', result)
 
     def test_one_allowed_bot_turn_uses_current_instance_and_author_adapter(self):
         driver,_,_=self.modules()

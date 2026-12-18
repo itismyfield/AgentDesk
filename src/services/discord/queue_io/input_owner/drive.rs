@@ -498,6 +498,14 @@ async fn run_pass(drive: Arc<Drive>, pass: Pass) -> Option<Held> {
                 }
             }
         }
+        tracing::info!(
+            channel_id = drive.channel,
+            message_id = message,
+            delivered = result.is_ok(),
+            held = is_held,
+            at_ms = chrono::Utc::now().timestamp_millis(),
+            "owner front handoff"
+        );
         let episode = match &result {
             Err(error) if is_held => {
                 held_front = Some((

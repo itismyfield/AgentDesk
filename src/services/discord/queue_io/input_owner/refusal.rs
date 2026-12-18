@@ -28,7 +28,6 @@ pub enum Cause {
     PriorPending,
     IdleUnobserved,
     CustodyRetry,
-    StartWaiting,
     WriterBoot,
     RemotePlacement,
     ProviderUnsupported,
