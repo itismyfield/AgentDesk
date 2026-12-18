@@ -533,7 +533,7 @@ async fn close_action(
             last_result,
             next_due_at,
         } => {
-            let Some(input) = super::channel_input::dispatch(
+            let enqueued = super::channel_input::enqueue(
                 store,
                 bot_http,
                 &claimed,
@@ -541,15 +541,23 @@ async fn close_action(
                 checkpoint,
                 last_result,
                 next_due_at,
-                pause_on_terminal_failure,
             )
-            .await?
-            else {
-                return Ok(None);
-            };
-            let (status, result_json, error) = match input {
-                Ok(result) => ("succeeded", result, None),
-                Err(error) => ("failed", json!({ "error": error }), Some(error)),
+            .await;
+            let (status, result_json, error) = match enqueued {
+                Ok(Some(result)) => ("succeeded", result, None),
+                Ok(None) => return Ok(None),
+                Err(error) => {
+                    let error = error.to_string();
+                    let result_json = json!({ "error": error });
+                    let pause = terminal_failure_should_pause(pause_on_terminal_failure);
+                    if !store
+                        .fail_agent_run(&claimed.run_id, &error, Some(result_json.clone()), pause)
+                        .await?
+                    {
+                        return Ok(None);
+                    }
+                    ("failed", result_json, Some(error))
+                }
             };
             Ok(Some(RoutineRunOutcome {
                 run_id: claimed.run_id,

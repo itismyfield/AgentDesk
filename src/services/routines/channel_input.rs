@@ -5,10 +5,10 @@ use serde_json::{Value, json};
 
 use super::discord_port::RoutineBotHttpPort;
 use super::provider_choice::{AgentProviderChannels, ProviderChoice, channel_snowflake};
-use super::store::{ClaimedRoutineRun, RoutineStore, terminal_failure_should_pause};
+use super::store::{ClaimedRoutineRun, RoutineStore};
 use crate::services::message_outbox::OutboxMessage;
 
-pub(super) async fn dispatch(
+pub(super) async fn enqueue(
     store: &RoutineStore,
     bot_http: Option<&dyn RoutineBotHttpPort>,
     claimed: &ClaimedRoutineRun,
@@ -16,59 +16,38 @@ pub(super) async fn dispatch(
     checkpoint: Option<Value>,
     last_result: Option<String>,
     next_due_at: Option<DateTime<Utc>>,
-    pause_on_terminal_failure: bool,
-) -> Result<Option<Result<Value, String>>> {
-    let enqueued = async {
-        let Some((target, content, mut result)) =
-            prepare(store, bot_http, claimed, &prompt, checkpoint.as_ref()).await?
-        else {
-            return Ok::<_, anyhow::Error>(None);
-        };
+) -> Result<Option<Value>> {
+    let Some((target, content, mut result)) =
+        prepare(store, bot_http, claimed, &prompt, checkpoint.as_ref()).await?
+    else {
+        return Ok(None);
+    };
 
-        if let Some(last_result) = last_result {
-            result["script_last_result"] = json!(last_result);
-        }
-        let session_key = format!("routine:{}:run:{}", claimed.routine_id, claimed.run_id);
-        let input = OutboxMessage {
-            target: &target,
-            content: &content,
-            bot: "announce",
-            source: "routine-runtime",
-            reason_code: Some("routine_input"),
-            session_key: Some(&session_key),
-        };
-        if !store
-            .enqueue_agent_input(
-                &claimed.run_id,
-                input,
-                result.clone(),
-                checkpoint,
-                next_due_at,
-            )
-            .await?
-        {
-            return Ok(None);
-        }
-        Ok(Some(result))
+    if let Some(last_result) = last_result {
+        result["script_last_result"] = json!(last_result);
     }
-    .await;
-    match enqueued {
-        Ok(Some(result)) => Ok(Some(Ok(result))),
-        Ok(None) => Ok(None),
-        Err(error) => {
-            let error = error.to_string();
-            let pause = terminal_failure_should_pause(pause_on_terminal_failure);
-            let closed = store
-                .fail_agent_run(
-                    &claimed.run_id,
-                    &error,
-                    Some(json!({"error": error})),
-                    pause,
-                )
-                .await?;
-            Ok(closed.then_some(Err(error)))
-        }
+    let session_key = format!("routine:{}:run:{}", claimed.routine_id, claimed.run_id);
+    let input = OutboxMessage {
+        target: &target,
+        content: &content,
+        bot: "announce",
+        source: "routine-runtime",
+        reason_code: Some("routine_input"),
+        session_key: Some(&session_key),
+    };
+    if !store
+        .enqueue_agent_input(
+            &claimed.run_id,
+            input,
+            result.clone(),
+            checkpoint,
+            next_due_at,
+        )
+        .await?
+    {
+        return Ok(None);
     }
+    Ok(Some(result))
 }
 
 async fn prepare(
