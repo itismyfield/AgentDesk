@@ -100,6 +100,7 @@ impl TurnViewReconciler {
         }
         let owner = TurnViewOwner::for_message(channel, message, shared.restart.current_generation);
         let applied = Self::applied_target(owner, TurnViewState::Completed, identity, None);
+        self.targets.insert(target, applied.clone());
         self.finalize_target_locked(target, &applied, CONSUMED, &lock);
         TurnViewDelivery::Delivered
     }
