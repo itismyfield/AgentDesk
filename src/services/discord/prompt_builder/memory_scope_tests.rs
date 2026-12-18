@@ -200,6 +200,13 @@ fn registered_template_binding_rejects_missing_context() {
             ("{{>agentdesk-runtime-guide.md}}", None),
             ("{{>../other.md}}", None),
             ("{{channel_id + 1}}", None),
+            ("{{#if agent.id}}{{>unregistered.md}}{{/if}}", None),
+            (
+                "{{#if agent.id}}{{lookup this \"channel_id\"}}{{/if}}",
+                None,
+            ),
+            ("{{> (lookup this \"part\")}}", None),
+            ("{{{channel_id}}}", None),
         ] {
             fs::write(
                 &guide,
@@ -223,6 +230,24 @@ fn registered_template_binding_rejects_missing_context() {
                 assert!(built.system_prompt.contains("role {{custom.value}}"));
             }
         }
+        fs::write(&guide, "## Keep\nvisible neighbor\n## Invalid\n{{missing}}").unwrap();
+        let adjacent = build(None);
+        assert!(adjacent.system_prompt.contains("visible neighbor"));
+        assert!(!adjacent.system_prompt.contains("## Invalid"));
+        fs::write(&guide, "## Begin\n{{#if agent.id}}\n## Guarded\nmust remain guarded\n## End\n{{missing}}{{/if}}").unwrap();
+        let guarded = build(None);
+        assert!(!guarded.system_prompt.contains("must remain guarded"));
+        assert!(guarded.system_prompt.contains("normal adjacent tool"));
+        fs::write(
+            &guide,
+            format!("{}{}", "{{#if agent.id}}".repeat(33), "{{/if}}".repeat(33)),
+        )
+        .unwrap();
+        assert!(
+            !build(None)
+                .system_prompt
+                .contains("[AgentDesk Runtime Guide]")
+        );
         fs::write(&guide, valid).unwrap();
         for body in [
             "{{sendfile_key}}",
@@ -278,7 +303,8 @@ fn channel_templates_preserve_context_and_echo() {
     let build = |context: ChannelContext,
                  participants: &[UserRecord],
                  profiles: PromptProfiles,
-                 claude: bool| {
+                 claude: bool,
+                 queued: bool| {
         let built = build_system_prompt_with_manifest(
             context,
             participants,
@@ -287,7 +313,7 @@ fn channel_templates_preserve_context_and_echo() {
             channel,
             "tok",
             Some(&role),
-            false,
+            queued,
             profiles,
             None,
             None,
@@ -328,6 +354,13 @@ fn channel_templates_preserve_context_and_echo() {
             "headless channel 7378904 (no bound channel name)",
         ),
         (
+            ProviderKind::Antigravity,
+            Some("general"),
+            false,
+            full,
+            "channel #general",
+        ),
+        (
             ProviderKind::Codex,
             Some("topic"),
             true,
@@ -336,7 +369,7 @@ fn channel_templates_preserve_context_and_echo() {
         ),
     ] {
         let ctx = ChannelContext::new(name, Some("team"), &provider, false, thread);
-        let built = build(ctx, &[], profiles, provider == ProviderKind::Claude);
+        let built = build(ctx, &[], profiles, provider == ProviderKind::Claude, false);
         let prompt = &built.system_prompt;
         assert!(prompt.contains(&format!("Discord context: {expected}")));
         assert_eq!(prompt.contains("(category: team)"), name.is_some());
@@ -363,7 +396,45 @@ fn channel_templates_preserve_context_and_echo() {
     }
     fs::write(docs.join("memory-scope.md"), "").unwrap();
     let dm = || ChannelContext::new(None, None, &ProviderKind::Claude, true, false);
-    let normal = build(dm(), one, full, true);
+    let override_body = "[이 채널의 대기 규칙]\nApply only the current request: 대기 규칙 표본.";
+    fs::write(config.join("queued-turn-rules.md"), override_body).unwrap();
+    for (provider, queued) in [
+        (ProviderKind::Claude, true),
+        (ProviderKind::Codex, true),
+        (ProviderKind::Claude, false),
+    ] {
+        let ctx = ChannelContext::new(Some("queue"), None, &provider, false, false);
+        let built = build(ctx, one, full, provider == ProviderKind::Claude, queued);
+        let prompt = &built.system_prompt;
+        assert_eq!(prompt.contains(override_body), queued);
+        let manifest = built.manifest.as_ref().unwrap();
+        let layer = manifest
+            .layers
+            .iter()
+            .find(|l| l.layer_name == "queued_turn_rules");
+        assert_eq!(layer.is_some(), queued);
+        if let Some(layer) = layer {
+            assert!(layer.full_content.is_none());
+            assert!(
+                !layer
+                    .redacted_preview
+                    .as_deref()
+                    .unwrap_or("")
+                    .contains("표본")
+            );
+            let before = prompt.find(override_body).unwrap();
+            let start = prompt[..before].rfind("\n\n").map_or(0, |i| i + 2);
+            let echo = &prompt[start..];
+            let answer = "실제 답변입니다.\n\n```text\n[이 채널의 대기 규칙]\n```";
+            assert_eq!(
+                sanitize_hidden_context(&format!("{echo}\n\n{answer}")),
+                answer
+            );
+            let quoted = format!("```text\n{echo}\n```");
+            assert_eq!(sanitize_hidden_context(&quoted), quoted);
+        }
+    }
+    let normal = build(dm(), one, full, true, false);
     assert!(normal.system_prompt.contains("Discord context: DM"));
     assert!(
         normal
@@ -375,22 +446,33 @@ fn channel_templates_preserve_context_and_echo() {
         UserRecord::new(UserId::new(19), "one"),
         UserRecord::new(UserId::new(20), "two"),
     ];
-    let multi = build(dm(), &two, full, true).system_prompt;
+    let multi = build(dm(), &two, full, true, false).system_prompt;
     assert!(!multi.contains("[DM requester]"));
     assert!(multi.contains("- one (ID: 19)\n- two (ID: 20)"));
     for profile in [DispatchProfile::Lite, DispatchProfile::ReviewLite] {
-        let built = build(dm(), one, PromptProfiles::foreground(profile), true);
+        let built = build(dm(), one, PromptProfiles::foreground(profile), true, false);
         assert!(!built.system_prompt.contains("[Context Compression]"));
         assert!(!built.system_prompt.contains("[ADK API Usage]"));
     }
     let base = config.join("base-discord.md");
     let template = fs::read_to_string(root.path().join("prompts/base-discord.md")).unwrap();
+    fs::write(
+        &base,
+        "한글\n{{#if channel.name}}\npresent\n{{/if}}\n{{#each participants}}[{{channel_id}}:{{participant.label}}]{{/each}}",
+    )
+    .unwrap();
+    let literal = UserRecord::new(UserId::new(21), r#"<a&b> {"k":"{{channel_id}}"}"#);
+    let empty = ChannelContext::new(Some(""), None, &ProviderKind::Claude, false, false);
+    let snapshot = build(empty, &[literal], full, true, false).system_prompt;
+    assert!(
+        snapshot.contains("한글\n\npresent\n\n[7378904:<a&b> {\"k\":\"{{channel_id}}\"} (ID: 21)]")
+    );
     let custom = template
         .replace(template.lines().next().unwrap(), "새 서문")
         .replace("Discord context:", "대화:")
         .replace("[DM requester]", "[요청자]");
     fs::write(&base, &custom).unwrap();
-    let edited = build(dm(), one, full, true);
+    let edited = build(dm(), one, full, true, false);
     let (block, _) = edited
         .system_prompt
         .split_once("\n\n[Tool Output Efficiency]")
@@ -412,7 +494,7 @@ fn channel_templates_preserve_context_and_echo() {
     stage_restore_packet_for_test(&id, packet);
     fs::write(&base, "{{#each participants}}{{participant.bad}}{{/each}}").unwrap();
     for profiles in [inspecting, full] {
-        let broken = build(dm(), &[], profiles, true);
+        let broken = build(dm(), &[], profiles, true, false);
         assert!(broken.system_prompt.contains(packet));
         assert!(broken.system_prompt.contains("[Context Compression]"));
         assert!(
@@ -427,11 +509,152 @@ fn channel_templates_preserve_context_and_echo() {
     }
     fs::write(&base, custom).unwrap();
     assert!(
-        build(dm(), one, inspecting, true)
+        build(dm(), one, inspecting, true, false)
             .system_prompt
             .contains(packet)
     );
     assert_eq!(peek_restore_packet(&id).as_deref(), Some(packet));
-    assert!(build(dm(), one, full, true).system_prompt.contains(packet));
+    assert!(
+        build(dm(), one, full, true, false)
+            .system_prompt
+            .contains(packet)
+    );
     assert!(peek_restore_packet(&id).is_none());
+    fs::remove_file(base).unwrap();
+    fs::remove_file(config.join("queued-turn-rules.md")).unwrap();
+    assert_rule_snapshots(root.path(), channel);
+}
+
+fn assert_rule_snapshots(root: &Path, channel: ChannelId) {
+    use crate::services::provider::ProviderKind;
+
+    let mut role = test_role_binding("fixture-role");
+    let role_file = root.join("fixture-role.md");
+    fs::write(&role_file, "Synthetic role {{agent.id}}.").unwrap();
+    role.prompt_file = role_file.display().to_string();
+    role.peer_agents_enabled = false;
+    fs::copy(
+        Path::new(crate::runtime_layout::REPO_ROOT).join("prompts/agentdesk-runtime-guide.md"),
+        root.join("prompts/agentdesk-runtime-guide.md"),
+    )
+    .unwrap();
+    let shared = crate::runtime_layout::shared_prompt_path(root);
+    fs::create_dir_all(shared.parent().unwrap()).unwrap();
+    fs::write(shared, "<!-- profile: full -->\nSynthetic shared for full.\n<!-- /profile -->\n<!-- profile: headless -->\nSynthetic shared for headless.\n<!-- /profile -->").unwrap();
+    fs::create_dir_all(root.join("runtime")).unwrap();
+    fs::write(
+        root.join("runtime/review-tuning-guidance.txt"),
+        "Synthetic review guidance.",
+    )
+    .unwrap();
+    let full = PromptProfiles::foreground(DispatchProfile::Full);
+    let foreground = "shared_agent_rules role_binding_contract longterm_memory_contract";
+    for (provider, name, thread, queued, profile, snapshot) in [
+        (
+            ProviderKind::Claude,
+            Some("general"),
+            false,
+            false,
+            full,
+            foreground,
+        ),
+        (
+            ProviderKind::Codex,
+            Some("general"),
+            false,
+            true,
+            full,
+            "shared_agent_rules role_binding_contract longterm_memory_contract queued_turn_rules",
+        ),
+        (
+            ProviderKind::Codex,
+            None,
+            false,
+            false,
+            PromptProfiles::headless(DispatchProfile::ReviewLite),
+            "review_rules review_tuning shared_agent_rules role_binding_contract",
+        ),
+        (
+            ProviderKind::Codex,
+            Some("topic"),
+            true,
+            false,
+            full,
+            foreground,
+        ),
+        (
+            ProviderKind::Antigravity,
+            Some("general"),
+            false,
+            false,
+            full,
+            foreground,
+        ),
+        (
+            ProviderKind::Claude,
+            Some("general"),
+            false,
+            false,
+            PromptProfiles::foreground(DispatchProfile::Lite),
+            "lite_channel_rules",
+        ),
+    ] {
+        let built = build_system_prompt_with_manifest(
+            ChannelContext::new(name, Some("team"), &provider, false, thread),
+            &[],
+            "/fixture/i8690",
+            channel,
+            channel,
+            "tok",
+            Some(&role),
+            queued,
+            profile,
+            None,
+            Some("- note.md"),
+            None,
+            false,
+            provider == ProviderKind::Claude,
+            None,
+            None,
+            Some("registered-rule-snapshot"),
+        );
+        let manifest = built.manifest.unwrap();
+        let actual = manifest
+            .layers
+            .iter()
+            .map(|layer| layer.layer_name.as_str())
+            .filter(|name| {
+                matches!(
+                    *name,
+                    "review_rules"
+                        | "review_tuning"
+                        | "lite_channel_rules"
+                        | "shared_agent_rules"
+                        | "role_binding_contract"
+                        | "longterm_memory_contract"
+                        | "queued_turn_rules"
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert_eq!(actual, snapshot);
+        assert_eq!(
+            manifest.total_input_bytes,
+            i64::try_from(built.system_prompt.len()).unwrap()
+        );
+        assert_eq!(
+            built.system_prompt.contains("Synthetic role fixture-role."),
+            snapshot != "lite_channel_rules"
+        );
+        assert_eq!(
+            built
+                .system_prompt
+                .contains("Synthetic shared for headless."),
+            name.is_none()
+        );
+        println!(
+            "{provider:?} name={name:?} profile={profile:?} thread={thread} queued={queued} prompt_manifest.total_input_bytes={}",
+            manifest.total_input_bytes
+        );
+    }
 }

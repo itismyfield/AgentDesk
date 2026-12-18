@@ -25,6 +25,51 @@ class InstallBootstrapPortableTests(unittest.TestCase):
     def read_script(self) -> str:
         return INSTALL_SCRIPT.read_text(encoding="utf-8")
 
+    def test_install_support_local_and_pinned_paths_verify_the_same_contract(self):
+        source = self.read_script()
+        section = source[source.index("verify_install_support() {"):source.index("select_release_tag() {")]
+        pins = "\n".join(line for line in source.splitlines() if line.startswith("INSTALL_SUPPORT_"))
+        with tempfile.TemporaryDirectory(prefix="agentdesk-install-support-") as temp:
+            root = Path(temp)
+            pinned = root / "pinned"
+            local = root / "local"
+            for directory in (pinned, local):
+                directory.mkdir()
+                for name in ("install_runtime_assets.py", "runtime-assets.txt"):
+                    shutil.copyfile(ROOT / "scripts" / name, directory / name)
+            harness = pins + "\n" + section + r"""
+set -eu
+REPO=fixture/repo
+INSTALL_SCRATCH="$1"
+fail() { echo "$1" >&2; exit 1; }
+curl() {
+  while [ "$1" != '-o' ]; do
+    url="$1"
+    shift
+  done
+  [[ "$url" == "https://raw.githubusercontent.com/$REPO/$INSTALL_SUPPORT_REF/scripts/"* ]]
+  echo "${url##*/}" >>"$INSTALL_SCRATCH/curl.calls"
+  cp "$PINNED_DIR/${url##*/}" "$2"
+}
+prepare_install_support
+cmp "$INSTALL_SUPPORT_DIR/runtime-assets.txt" "$PINNED_DIR/runtime-assets.txt"
+cmp "$INSTALL_SUPPORT_DIR/install_runtime_assets.py" "$PINNED_DIR/install_runtime_assets.py"
+"""
+            env = {**os.environ, "PINNED_DIR": str(pinned)}
+            for directory, expected_calls in ((local, []), (root, ["install_runtime_assets.py", "runtime-assets.txt"])):
+                script = directory / "installer-fixture.sh"
+                work = directory / "scratch"
+                script.write_text(harness, encoding="utf-8")
+                run = subprocess.run(["bash", str(script), str(work)], env=env, text=True, capture_output=True)
+                self.assertEqual(run.returncode, 0, run.stderr)
+                calls = work / "curl.calls"
+                self.assertEqual(calls.read_text().splitlines() if calls.exists() else [], expected_calls)
+            (pinned / "runtime-assets.txt").write_text("invalid contract\n", encoding="utf-8")
+            run = subprocess.run(["bash", str(root / "installer-fixture.sh"), str(root / "tampered")],
+                                 env=env, text=True, capture_output=True)
+            self.assertEqual(run.returncode, 1)
+            self.assertIn("Installer support checksum mismatch", run.stderr)
+
     def test_signed_install_and_rollback_keep_a_matching_source_record(self):
         with tempfile.TemporaryDirectory(prefix="agentdesk-install-source-") as temp:
             root = Path(temp)
@@ -419,10 +464,7 @@ INSTALL_COMMITTED=1
         pinned_support = temp / "pinned-support"
         pinned_support.mkdir()
         shutil.copyfile(ROOT / "scripts/install_runtime_assets.py", pinned_support / "install_runtime_assets.py")
-        pinned_contract = manifest.read_bytes().replace(
-            b"scripts/_defaults.sh\n", b"scripts/launchd-migrated\nscripts/_defaults.sh\n", 1,
-        )
-        (pinned_support / "runtime-assets.txt").write_bytes(pinned_contract)
+        shutil.copyfile(manifest, pinned_support / "runtime-assets.txt")
         contract = manifest.read_text(encoding="utf-8").splitlines()
         for relative in contract:
             if not relative or relative.startswith("#"):
@@ -1133,6 +1175,16 @@ else:
         self.assertEqual({url.rsplit("/", 1)[1] for url in requests},
                          {"runtime-assets.txt", "install_runtime_assets.py"})
         self.assertEqual(len({url.split("/")[-3] for url in requests}), 1)
+        for template in (
+            "prompts/review-rules.md",
+            "prompts/review-tuning.md",
+            "prompts/lite-channel-rules.md",
+            "prompts/shared-agent-rules.md",
+            "prompts/channel-role-binding.md",
+            "prompts/longterm-memory.md",
+            "prompts/queued-turn-rules.md",
+        ):
+            self.assertEqual((runtime / template).read_bytes(), (fixture / template).read_bytes())
         print("LEGACY_RELEASE", "first=true reinstall=true pinned_support=true flags=2")
 
     @unittest.skipUnless(sys.platform == "darwin" and shutil.which("node"), "macOS flags and Node required")
