@@ -470,7 +470,7 @@ fn normalized_channel(value: Option<&str>) -> Option<String> {
         .map(str::to_string)
 }
 
-fn map_send_failure(status: StatusCode, body: Value) -> AgentHandoffError {
+fn map_send_failure(status: StatusCode, mut body: Value) -> AgentHandoffError {
     let error = body
         .get("error")
         .and_then(Value::as_str)
@@ -478,14 +478,18 @@ fn map_send_failure(status: StatusCode, body: Value) -> AgentHandoffError {
         .to_string();
     let lowered = error.to_ascii_lowercase();
 
-    if lowered.contains("announce bot not configured") {
+    let detail = error.strip_prefix("Discord send failed:").map(str::trim);
+    if status == StatusCode::CONFLICT {
+        if let Some(detail) = detail {
+            body["error"] = json!(detail);
+        }
+    } else if lowered.contains("announce bot not configured") {
         return AgentHandoffError::announce_bot_not_configured();
-    }
-    if lowered.contains("discord send failed") {
+    } else if (status.is_server_error() || status == StatusCode::UNPROCESSABLE_ENTITY)
+        && lowered.contains("discord send failed")
+    {
         return AgentHandoffError::discord_send_failed(
-            error
-                .strip_prefix("Discord send failed:")
-                .map(str::trim)
+            detail
                 .filter(|value| !value.is_empty())
                 .unwrap_or(&error)
                 .to_string(),
@@ -671,12 +675,54 @@ mod tests {
 
     #[test]
     fn discord_failure_maps_to_bad_gateway_with_status_when_available() {
-        let error = map_send_failure(
+        let detail = r#"HTTP 403 {"message":"Missing Permissions"}"#;
+        for status in [
+            StatusCode::UNPROCESSABLE_ENTITY,
             StatusCode::INTERNAL_SERVER_ERROR,
-            json!({"error": "Discord send failed: HTTP 403 {\"message\":\"Missing Permissions\"}"}),
+            StatusCode::SERVICE_UNAVAILABLE,
+        ] {
+            let error = map_send_failure(
+                status,
+                json!({"ok": false, "error": format!("Discord send failed: {detail}")}),
+            );
+            assert_eq!(error.status(), StatusCode::BAD_GATEWAY);
+            assert_eq!(
+                error.body(),
+                json!({"error":"Discord send failed","detail":detail,"discord_status":403})
+            );
+            assert_eq!(error.one_line(), "Discord send failed: HTTP 403");
+        }
+        let reason = "delivery ID already bound to another plan";
+        let error = map_send_failure(
+            crate::utils::http_status::parse_health_status_code("409 Conflict"),
+            json!({"ok":false,"error":format!("Discord send failed: {reason}")}),
         );
-        assert_eq!(error.status(), StatusCode::BAD_GATEWAY);
-        assert_eq!(error.body()["discord_status"], 403);
+        assert_eq!(error.status(), StatusCode::CONFLICT);
+        assert_eq!(error.body(), json!({"ok":false,"error":reason}));
+        for (status, body) in [
+            (
+                StatusCode::FORBIDDEN,
+                json!({"error":"source not allowed for this caller","ok":false}),
+            ),
+            (
+                StatusCode::CONFLICT,
+                json!({"error":"withheld","status":"conflict"}),
+            ),
+            (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                json!({"error":"channel_kind unset","available_kinds":["cc"]}),
+            ),
+        ] {
+            let error = map_send_failure(status, body.clone());
+            assert_eq!(error.status(), status);
+            assert_eq!(error.body(), body);
+        }
+        let error = map_send_failure(
+            StatusCode::SERVICE_UNAVAILABLE,
+            json!({"ok":false,"error":"announce bot not configured"}),
+        );
+        assert_eq!(error.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(error.body(), json!({"error":"announce bot not configured"}));
     }
 
     // ── #3556 turn-trigger handoff ────────────────────────────────────────
