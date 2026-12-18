@@ -56,14 +56,14 @@ mod work_dispatch {
             refusal_case(&fixture, "same-generation-successor").await,
             (0, 0)
         );
-        fixture.close().await;
-    }
-
-    pub(super) async fn classifier_refusal(fixture: &CompletionFixture) -> (usize, usize) {
-        for case in ["replaced", "observe", "large"] {
-            assert_eq!(refusal_case(fixture, case).await, (1, 0), "{case}");
+        for case in ["replaced", "observe", "large", "original"] {
+            assert_eq!(
+                refusal_case(&fixture, case).await,
+                (1, 0),
+                "{case}: classifier refusal must retire only the waiting view"
+            );
         }
-        refusal_case(fixture, "original").await
+        fixture.close().await;
     }
 
     async fn refusal_case(fixture: &CompletionFixture, case: &str) -> (usize, usize) {
@@ -1673,13 +1673,7 @@ async fn native_completion_keeps_the_input_checkmark_across_reconciliation_pg() 
             visible.remove(&op.emoji);
         }
     }
-    let refusal = work_dispatch::classifier_refusal(&fixture).await;
     fixture.close().await;
-    assert_eq!(
-        refusal,
-        (1, 0),
-        "classifier refusal must retire only the waiting view"
-    );
     assert!(
         cleared,
         "the restored turn completed and released its inflight row"
