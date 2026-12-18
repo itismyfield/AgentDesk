@@ -203,7 +203,7 @@ pub async fn bootstrap(config: &Config, pg_pool: Option<PgPool>) -> ClusterRunti
     {
         tracing::warn!("[cluster] worker node registration failed: {error}");
     }
-    super::readiness::spawn_probe(config.clone());
+    super::readiness::spawn_probe(config.clone(), pool.clone(), instance_id.clone());
     crate::services::resident_loops::spawn_resident(
         "cluster_db_probe",
         run_db_probe(
