@@ -376,7 +376,7 @@ pub mod fixtures {
     pub fn activate(shared: &SharedData, base: &Path) {
         use crate::services::discord::shared_state::ChannelOwners;
         let root = adk_runtime::services::dcserver_singleton::acquire_for_tests(base).unwrap();
-        let namespace = format!("claude/{}", shared.token_hash);
+        let namespace = format!("{}/{}", shared.provider.as_str(), shared.token_hash);
         let active = ActivationRoot::activate(&root, base, &namespace, || Ok(())).unwrap();
         assert!(
             shared

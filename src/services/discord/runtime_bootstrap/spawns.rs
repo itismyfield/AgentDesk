@@ -639,6 +639,8 @@ pub(super) fn run_bot_spawn_periodic_catch_up(
                     {
                         super::super::inflight::removal::recover_pending(&http, &shared).await;
                         super::super::session_idle_cleanup::cleanup_idle_agy(&shared).await;
+                        super::super::turn_finalizer::native_effects::retry_reactions(&shared)
+                            .await;
                     }
                 },
             )

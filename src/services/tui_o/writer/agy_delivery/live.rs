@@ -246,7 +246,12 @@ impl<'a> LiveReplay<'a> {
             }
             _ => (Terminal::Failed, FAILED_FOOTER.into()),
         };
-        self.save_seal(*last_seq, terminal, with_notice(footer))
+        let registered = members
+            .iter()
+            .filter_map(|id| id.parse::<u64>().ok())
+            .collect::<std::collections::BTreeSet<_>>();
+        let steered = prompt.steered.intersection(&registered).copied().collect();
+        self.save_seal(*last_seq, terminal, with_notice(footer), steered)
     }
 
     pub(super) fn seal_unsent(&mut self) -> Result<Plan, Error> {
@@ -260,7 +265,7 @@ impl<'a> LiveReplay<'a> {
         if self.slots() != 0 {
             return Err(damage("agy observed custody cannot be sealed unsent").into());
         }
-        self.save_seal(0, Terminal::Failed, FAILED_FOOTER.into())
+        self.save_seal(0, Terminal::Failed, FAILED_FOOTER.into(), Vec::new())
     }
 
     fn save_seal(
@@ -268,9 +273,11 @@ impl<'a> LiveReplay<'a> {
         last_seq: u64,
         terminal: Terminal,
         footer: String,
+        steered: Vec<u64>,
     ) -> Result<Plan, Error> {
         let plan = Plan::record(
             Seal {
+                steered,
                 key: self.lease.key,
                 last_seq,
                 terminal,

@@ -14,6 +14,7 @@ type Channel = Arc<ChannelOwner>;
 
 pub struct ChannelOwner {
     store: tokio::sync::Mutex<ChannelStore>,
+    pub(in crate::services::discord) reactions: tokio::sync::Mutex<()>,
     pub(in crate::services::discord) drive: tokio::sync::Mutex<()>,
 }
 
@@ -133,6 +134,14 @@ impl<C, R> ChannelOwners<C, R> {
         self.recovered.contains(&channel) || self.channels.contains_key(&channel)
     }
 
+    pub(in crate::services::discord) fn delivery_channels(
+        &self,
+    ) -> std::collections::BTreeSet<u64> {
+        self.recovery_channels()
+            .chain(self.channels.iter().map(|entry| *entry.key()))
+            .collect()
+    }
+
     pub fn recovery_channels(&self) -> impl Iterator<Item = u64> + '_ {
         self.recovered.iter().copied()
     }
@@ -148,6 +157,7 @@ impl<C, R> ChannelOwners<C, R> {
             Ok(Arc::new(ChannelOwner {
                 store: tokio::sync::Mutex::new(store),
                 drive: Default::default(),
+                reactions: Default::default(),
             }))
         })
         .await

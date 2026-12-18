@@ -173,7 +173,7 @@ impl MigrationDrain {
             SettlementEvent::RecordObservedBarrier { attempt, .. } => {
                 self.attempts.contains(attempt)
             }
-            SettlementEvent::CompactDrain => true,
+            SettlementEvent::CompactDrain | SettlementEvent::Delivery(_) => true,
             #[cfg(unix)]
             SettlementEvent::StageSourceGrant { .. }
             | SettlementEvent::BindExactSource { .. }

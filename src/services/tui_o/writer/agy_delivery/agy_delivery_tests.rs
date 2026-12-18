@@ -81,6 +81,7 @@ impl Fixture {
     fn plan(&self, body: &str) -> Plan {
         Plan::derive(
             Seal {
+                steered: Vec::new(),
                 key: self.key,
                 last_seq: 8,
                 terminal: Terminal::Done {
@@ -371,6 +372,7 @@ async fn journal_reopens_only_the_recorded_delivery_plan() {
     let body = "short answer";
     let plan = Plan::derive(
         Seal {
+            steered: Vec::new(),
             key,
             last_seq: 8,
             terminal: Terminal::Done {
@@ -597,6 +599,7 @@ async fn recorded_activity_keeps_prepared_post_then_edits_its_single_message() {
 
     let plan = Plan::record(
         Seal {
+            steered: Vec::new(),
             key,
             last_seq: 51,
             terminal: Terminal::Done {
@@ -707,6 +710,7 @@ async fn boot_recovers_a_sealed_nonzero_journal_after_its_session_disappears_pg(
         let execution = Uuid::new_v4();
         let plan = Plan::record(
             Seal {
+                steered: Vec::new(),
                 key,
                 last_seq: 42,
                 terminal: Terminal::Failed,
@@ -1250,6 +1254,7 @@ async fn recorded_finish_reports_held_then_delivers_all_twenty_chunks_once() {
     let body = "x".repeat(39_000);
     let plan = Plan::record(
         Seal {
+            steered: Vec::new(),
             key: lease.key,
             last_seq: 80,
             terminal: Terminal::Done {
@@ -1308,6 +1313,7 @@ async fn exact_replay_keeps_v4_footer_bytes_after_custody_is_reopened() {
     let footer = "-# 완료 · Gemini · 5h 27%";
     let plan = Plan::record(
         Seal {
+            steered: vec![101],
             key: fixture.key,
             last_seq: 80,
             terminal: Terminal::Done {
@@ -1345,6 +1351,15 @@ async fn exact_replay_keeps_v4_footer_bytes_after_custody_is_reopened() {
     let restored = state.restore_plan().unwrap();
     assert_eq!(restored.footer.payload.as_bytes(), footer.as_bytes());
     assert_eq!(restored.fingerprint, plan.fingerprint);
+    assert_eq!(restored.stamp().recorded.steered, [101]);
+    let mut changed = first.clone();
+    changed["recorded"]["steered"] = serde_json::json!([102]);
+    assert!(
+        serde_json::from_value::<State>(changed)
+            .unwrap()
+            .restore_plan()
+            .is_err()
+    );
     let mut altered = first;
     altered["recorded"]["footer"] = "-# 완료 · Gemini · 5h 99%".into();
     assert!(
@@ -1695,6 +1710,7 @@ fn derive(body: &str) -> Plan {
     let id = NonZeroU64::new(7).unwrap();
     Plan::derive(
         Seal {
+            steered: Vec::new(),
             key: TurnKey {
                 destination: id,
                 id,

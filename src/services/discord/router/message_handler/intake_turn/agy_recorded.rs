@@ -9,7 +9,7 @@ use crate::services::discord::outbound::o_writer_io::{
 };
 use crate::services::discord::replay_policy::permit::EffectTarget;
 use crate::services::discord::router::intake_dispatch::replay_admission::ReplayStart;
-use crate::services::discord::{HERDR_OWNER_PORT, inflight, session_transition::UnplacedLease};
+use crate::services::discord::{HERDR_OWNER_PORT, session_transition::UnplacedLease};
 use crate::services::provider_cli::ProviderExecutionContext;
 use crate::services::stream_json_cli::{ConfiguredToolPolicy, ProviderTurnRequest};
 use crate::services::tui_o::writer::host::agy_host::AgyShadowHost;
@@ -158,10 +158,7 @@ impl Candidate {
         let gate = self.gate.clone();
         let target = self.target;
         let handoff = tokio::task::spawn_blocking(move || {
-            let settled =
-                inflight::load_inflight_state_read_only_result(&ProviderKind::Antigravity, channel)
-                    .is_ok_and(|state| state.is_none())
-                    && !custody_open(channel);
+            let settled = !custody_open(channel);
             AgyShadowHost::start(root, target, gate)?
                 .map(|host| host.adopt(&Default::default(), settled))
                 .transpose()
@@ -633,6 +630,10 @@ async fn recorded_sealed_exit(restart: bool, bot: Option<u64>, completion_key: O
         assert!(shared.restart.current_generation < process_generation());
         shared = fixture(process_generation());
     }
+    crate::services::discord::turn_finalizer::native_prepare::fixtures::activate(
+        &shared,
+        root.path(),
+    );
     boot_recovery::scan_before_reap(&provider).unwrap();
     if restart {
         assert!(!idle_clear(root.path(), channel.get(), execution));
@@ -651,7 +652,11 @@ async fn recorded_sealed_exit(restart: bool, bot: Option<u64>, completion_key: O
             std::future::ready(Some(sink.clone())),
             &leases,
             &projection,
-            |channel| inflight::removal::observe_recorded_recovery_turn(&shared, channel),
+            |channel| {
+                crate::services::discord::inflight::removal::observe_recorded_recovery_turn(
+                    &shared, channel,
+                )
+            },
             |destination| {
                 let transition =
                     crate::services::discord::session_transition::UnplacedLease::try_acquire(

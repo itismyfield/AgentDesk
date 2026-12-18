@@ -1,6 +1,8 @@
 #[cfg(unix)]
 pub mod boot;
 mod control;
+mod delivery;
+pub use delivery::{Delivery, DeliveryEvent};
 mod effects;
 mod evidence;
 mod phase;
@@ -115,6 +117,7 @@ pub enum SettlementEvent {
     CloseSource {
         ordinal: u64,
     },
+    Delivery(DeliveryEvent),
     Effect(EffectEvent),
     Clear(ClearEvent),
     NativeControl(NativeControlEvent),
@@ -168,6 +171,8 @@ struct State {
         with = "store::pairs"
     )]
     effects: BTreeMap<AttemptId, EffectDebt>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    deliveries: BTreeMap<u64, delivery::PendingDelivery>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     clear: Option<ClearProgress>,
     #[serde(default, skip_serializing_if = "NativeControls::is_empty")]
@@ -582,6 +587,7 @@ impl ChannelSettlement {
                 release,
             } => retention::release_route(&mut next, &id, release)?,
             SettlementEvent::CloseSource { ordinal } => close_source(&mut next, ordinal)?,
+            SettlementEvent::Delivery(event) => next.delivery_event(self.channel, event)?,
             SettlementEvent::Effect(event) => self.apply_effect(&mut next, event)?,
             SettlementEvent::Clear(event) => self.apply_clear(&mut next, event)?,
             SettlementEvent::NativeControl(event) => self.apply_native_control(&mut next, event)?,

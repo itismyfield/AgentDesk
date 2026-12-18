@@ -898,3 +898,99 @@ fn discard_projection(
         flush(base, path)
     })
 }
+
+pub async fn import_delivery(
+    shared: &Arc<SharedData>,
+    delivery: &crate::services::turn_orchestrator::native_settlement::Delivery,
+) -> Result<Arc<ChannelOwner>, String> {
+    use crate::services::turn_orchestrator::native_settlement::DeliveryEvent;
+    let owners = shared
+        .restart
+        .native_channel_owners
+        .get()
+        .ok_or("native delivery owner missing")?;
+    let owner = owners.channel(delivery.channel).await?;
+    let mut store = owner.lock().await;
+    if store.namespace() != format!("{}/{}", shared.provider.as_str(), shared.token_hash) {
+        return Err("native delivery namespace changed".into());
+    }
+    store
+        .delivery_event(DeliveryEvent::Import(delivery.clone()))
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+    drop(store);
+    Ok(owner)
+}
+
+pub async fn receipt_committed(
+    shared: &Arc<SharedData>,
+    owner: Arc<ChannelOwner>,
+    delivery: crate::services::turn_orchestrator::native_settlement::Delivery,
+) -> Result<(), String> {
+    use crate::services::turn_orchestrator::native_settlement::DeliveryEvent;
+    owner
+        .lock()
+        .await
+        .delivery_event(DeliveryEvent::Receipt(delivery))
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+    let shared = shared.clone();
+    tokio::spawn(async move {
+        drain_reactions(&shared, &owner).await;
+    });
+    Ok(())
+}
+
+pub async fn retry_reactions(shared: &Arc<SharedData>) {
+    let Some(owners) = shared.restart.native_channel_owners.get() else {
+        return;
+    };
+    for channel in owners.delivery_channels() {
+        if let Ok(Some(owner)) = owners.existing(channel).await {
+            drain_reactions(shared, &owner).await;
+        }
+    }
+}
+
+async fn drain_reactions(shared: &Arc<SharedData>, owner: &ChannelOwner) {
+    use crate::services::discord::turn_view_reconciler::TurnViewDelivery;
+    use crate::services::turn_orchestrator::native_settlement::DeliveryEvent;
+    let Ok(_driver) = owner.reactions.try_lock() else {
+        return;
+    };
+    let work = owner.lock().await.pending_reactions();
+    for (delivery, id) in work {
+        let channel = ChannelId::new(delivery.channel);
+        let message = MessageId::new(id);
+        match shared
+            .turn_view_reconciler
+            .confirm_consumed(shared, channel, message)
+            .await
+        {
+            TurnViewDelivery::Failed => continue,
+            TurnViewDelivery::FailedPermanent => {
+                tracing::warn!(
+                    channel_id = channel.get(),
+                    message = id,
+                    "native reaction unavailable"
+                );
+                continue;
+            }
+            TurnViewDelivery::Delivered => {}
+        }
+        if let Err(error) = owner
+            .lock()
+            .await
+            .delivery_event(DeliveryEvent::Ack(delivery, id))
+            .await
+        {
+            tracing::warn!(
+                channel_id = channel.get(),
+                message = id,
+                ?error,
+                "native reaction acknowledgement failed"
+            );
+            return;
+        }
+    }
+}

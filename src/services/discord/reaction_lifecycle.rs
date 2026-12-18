@@ -220,7 +220,7 @@ async fn thread_parent_channel_from_http(
     is_thread.then_some(channel.parent_id).flatten()
 }
 
-async fn try_reaction_raw_once_on_channel_detailed(
+pub(in crate::services::discord) async fn try_reaction_raw_once_on_channel_detailed(
     http: &serenity::Http,
     at: (ChannelId, ChannelId, serenity::MessageId),
     request: ReactionRequest,

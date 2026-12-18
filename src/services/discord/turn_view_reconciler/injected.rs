@@ -244,7 +244,10 @@ impl TurnViewReconciler {
             .unwrap_or_else(|error| error.into_inner())
             .remove(&channel)
             .unwrap_or_default();
-        if aborted || messages.is_empty() {
+        if aborted
+            || messages.is_empty()
+            || crate::services::tui_o::cutover::owns_output(channel.get())
+        {
             return;
         }
         super::super::task_supervisor::spawn_observed("busy_inject_reaction_cleanup", async move {

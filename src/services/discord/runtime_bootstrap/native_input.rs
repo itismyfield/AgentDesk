@@ -29,7 +29,10 @@ pub(in crate::services::discord::runtime_bootstrap) async fn prepare_native_boot
         -> adk_discord::services::discord::shared_state::NativeClearPorts,
 ) -> bool {
     #[cfg(unix)]
-    if *provider == ProviderKind::Claude {
+    if matches!(
+        provider,
+        ProviderKind::Claude | ProviderKind::Codex | ProviderKind::Antigravity
+    ) {
         use adk_discord::services::discord::shared_state::ChannelOwners;
 
         let sigterm = super::super::boot_sigterm::watch();
@@ -44,10 +47,15 @@ pub(in crate::services::discord::runtime_bootstrap) async fn prepare_native_boot
                 return NativeBoot::Refused("native boot root unavailable".into());
             };
             let namespace = format!("{}/{}", provider.as_str(), shared.token_hash);
+            let legacy = *provider == ProviderKind::Claude;
             let activated = tokio::task::spawn_blocking(move || {
                 use crate::services::turn_orchestrator::native_settlement::boot::ActivationRoot;
                 let root = ActivationRoot::activate(&owned, &base, &namespace, || {
-                    settlement_boot::legacy_quiescent(&owned, &base, &namespace)
+                    if legacy {
+                        settlement_boot::legacy_quiescent(&owned, &base, &namespace)
+                    } else {
+                        Ok(())
+                    }
                 })?;
                 let protected = root.protected_channels()?;
                 Ok::<_, crate::services::turn_orchestrator::native_settlement::StoreError>((

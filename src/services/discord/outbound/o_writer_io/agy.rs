@@ -277,6 +277,7 @@ pub mod projection {
             ),
             outcome: crate::db::turns::TerminalOutcome,
             body: Option<&str>,
+            (steered, fingerprint): (&[u64], [u8; 32]),
         ) -> Result<(), String> {
             use super::serenity::MessageId;
             use crate::db::session_transcripts::{
@@ -374,9 +375,26 @@ pub mod projection {
                     return Err("agy completion transcript was not stored".into());
                 }
             }
+            use discord::turn_finalizer::native_effects::{import_delivery, receipt_committed};
+            let messages = std::iter::once(id)
+                .chain(steered.iter().copied())
+                .filter(|id| {
+                    outcome == crate::db::turns::TerminalOutcome::Completed
+                        && discord::reaction_lifecycle::is_real_discord_message_id_value(*id)
+                })
+                .collect();
+            let delivery = crate::services::turn_orchestrator::native_settlement::Delivery {
+                channel,
+                primary: id,
+                execution: execution.to_string(),
+                evidence: format!("{}:{fingerprint:?}", lease.key.nonce),
+                messages,
+            };
+            let owner = import_delivery(&self.0, &delivery).await?;
             crate::services::agy_acp::steering::delivered(pool, lease.key, execution, &receipt)
                 .await
-                .map_err(|error| error.to_string())
+                .map_err(|error| error.to_string())?;
+            receipt_committed(&self.0, owner, delivery).await
         }
 
         async fn apply(&self, lease: TurnLease, effect: Effect) -> Result<(), String> {
@@ -438,7 +456,9 @@ pub mod projection {
                     shared
                         .turn_finalizer
                         .note_mailbox_released(key, shared.clone());
-                    if discord::reaction_lifecycle::is_real_discord_message_id_value(id) {
+                    if !crate::services::tui_o::cutover::owns_output(channel.get())
+                        && discord::reaction_lifecycle::is_real_discord_message_id_value(id)
+                    {
                         discord::turn_view_reconciler::note_intake_turn_cleared_via_shared(
                             shared,
                             channel,
