@@ -91,6 +91,155 @@ async fn deliver_gateway(f: &Fixture, event: &serenity::FullEvent) {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn ready_writer_keeps_first_input_until_worker_placement_ready_pg() {
+    use crate::config::{Config, TestEnvVarGuard};
+    use crate::services::cluster::{
+        intake_worker::{IntakeTurnPort, TickOutcome, run_intake_worker_tick},
+        node_registry, readiness,
+    };
+    use crate::services::discord::{queue_io::input_owner::ingress, runtime_store};
+    use crate::test_support::wait::{WAIT_CAP, poll_within};
+    use std::ffi::OsStr;
+
+    scenario(
+        "boot_input_gateway_tests::ready_writer_keeps_first_input_until_worker_placement_ready_pg",
+        73_369_578,
+        "mac-a",
+        |f| {
+            Box::pin(async move {
+                prepare_gateway(f).await;
+                let _routing = TestEnvVarGuard::set_value_after_shared_test_env_lock(
+                    "ADK_INTAKE_ROUTING_MODE",
+                    OsStr::new("enforce"),
+                );
+                let _instance = TestEnvVarGuard::set_value_after_shared_test_env_lock(
+                    "AGENTDESK_INSTANCE_ID",
+                    OsStr::new("mac-a"),
+                );
+                let _probe = readiness::ScopedExecutionProbe::install(&[("claude", true)]);
+                let pool = f.shared.pg_pool.as_ref().unwrap();
+                let mut config = Config::default();
+                config.cluster.instance_id = Some("mac-a".into());
+                node_registry::register_intake_worker_provider("claude");
+                node_registry::register_boot_for_tests(pool, &config, config.cluster.role)
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    sqlx::query(
+                        "UPDATE agents SET discord_channel_id=$1, default_execution_node_id='mac-a'
+                         WHERE id='custody-agent'",
+                    )
+                    .bind(f.channel.to_string())
+                    .execute(pool)
+                    .await
+                    .unwrap()
+                    .rows_affected(),
+                    1,
+                );
+
+                assert_eq!(
+                    sqlx::query(
+                        "UPDATE intake_outbox SET status='done', completed_at=NOW()
+                         WHERE channel_id=$1 AND routing_state='admitted'",
+                    )
+                    .bind(f.channel.to_string())
+                    .execute(pool)
+                    .await
+                    .unwrap()
+                    .rows_affected(),
+                    1,
+                );
+
+                f.release.add_permits(1);
+                poll_within(
+                    async || {
+                        host::channel_accepts(f.channel)
+                            .then_some(())
+                            .ok_or_else(|| "writer still starting".into())
+                    },
+                    WAIT_CAP,
+                    "writer hosts the channel before the first placement",
+                )
+                .await
+                .unwrap();
+                assert_eq!(
+                    for_input_placement("claude", f.channel).await,
+                    IntakeRoute::Gateway
+                );
+
+                let _generation =
+                    runtime_store::allocate_and_publish_process_generation_for_tests(true);
+                let channel = serenity::ChannelId::new(f.channel);
+                assert_eq!(
+                    ingress::ADOPTS
+                        .scope(
+                            true,
+                            ingress::adopt(&f.shared, &ProviderKind::Claude, channel)
+                        )
+                        .await,
+                    Ok(true),
+                );
+
+                let expected = f.request();
+                let effects = f.effects.clone();
+                let _effect = boot_probe::override_boot_effect_for_tests(move |request| {
+                    assert_eq!(request.user_msg_id, expected.user_msg_id);
+                    assert_eq!(request.user_text, expected.user_text);
+                    effects.fetch_add(1, Ordering::SeqCst);
+                    Ok(crate::services::cluster::intake_turn::IntakeExecution::Executed)
+                });
+                let event = gateway_message(f);
+                deliver_gateway(f, &event).await;
+                assert_one_custody(f);
+                assert!(
+                    f.gateway_posts
+                        .written_texts()
+                        .iter()
+                        .all(|text| !text.starts_with("⛔"))
+                );
+
+                assert_eq!(
+                    run_intake_worker_tick(
+                        pool,
+                        &f.shared,
+                        "mac-a",
+                        "claude",
+                        "boot-placement-worker",
+                        &|| false,
+                        IntakeTurnPort {
+                            checkpoint_waits: |_| false,
+                            execute: |_, _, _, _, _| panic!("an empty intake poll cannot execute"),
+                            resolve_runtime: |_, _| panic!("an empty intake poll has no runtime"),
+                        },
+                    )
+                    .await
+                    .unwrap(),
+                    TickOutcome::QueueEmpty,
+                );
+                poll_within(
+                    async || {
+                        (f.effects.load(Ordering::SeqCst) == 1 && f.disk().is_empty())
+                            .then_some(())
+                            .ok_or_else(|| {
+                                "waiting for the original to drain after the first poll".into()
+                            })
+                    },
+                    WAIT_CAP,
+                    "current-boot readiness releases the original without a heartbeat",
+                )
+                .await
+                .unwrap();
+                deliver_gateway(f, &event).await;
+                assert_eq!(f.checkpoint(), Some(f.message));
+                assert_eq!(f.effects.load(Ordering::SeqCst), 1);
+                assert!(f.disk().is_empty());
+            })
+        },
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn deferred_writer_needs_local_custody_at_commit_pg() {
     const CASE: &str = "boot_input_gateway_tests::deferred_writer_needs_local_custody_at_commit_pg";
     if !cutover::test_override::isolated_binding_case(&format!(
