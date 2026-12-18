@@ -23,11 +23,7 @@ use serenity::model::id::ChannelId;
 use std::io::{Read, Seek, SeekFrom};
 use std::sync::Arc;
 
-async fn pin_source(
-    shared: &Arc<SharedData>,
-    namespace: &str,
-    ticket: &Ticket,
-) -> Result<(), NoKey> {
+async fn pin_source(shared: &Arc<SharedData>, ticket: &Ticket) -> Result<(), NoKey> {
     if ticket.source.is_some() {
         return Ok(());
     }
@@ -142,7 +138,7 @@ pub(in crate::services::discord) async fn pin_channel_source(
             .map_err(NoKey::from);
     }
     let Some(source) = ticket.source.as_ref() else {
-        pin_source(shared, namespace, ticket).await?;
+        pin_source(shared, ticket).await?;
         let bindings = ChannelBindingLog::new(ticket.channel_id, ShadowProvider::Claude);
         return bind_channel_pending(shared, &bindings, &id, ticket, true)
             .await

@@ -467,10 +467,7 @@ pub async fn expire_before_resume(
         id,
         expiry,
     };
-    let ready = turn.cached_selector_matches().await && turn.quiet().await;
-    #[cfg(unix)]
-    let ready = ready && super::turn_finalizer::native_prepare::boot_ready(shared, channel).await;
-    if !ready {
+    if !turn.cached_selector_matches().await || !turn.quiet().await {
         return Err("expired_session_has_unresolved_input_or_new_selector");
     }
     let host =

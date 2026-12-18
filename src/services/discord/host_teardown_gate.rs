@@ -74,7 +74,7 @@ pub async fn shared_teardown(
 
 pub fn expiry_inflight_empty(provider: &ProviderKind, channel: ChannelId) -> bool {
     matches!(
-        super::inflight::load_inflight_state_read_only_result(provider, channel.get()),
+        super::inflight::legacy_channel_state_result(provider, channel.get()),
         Ok(None)
     )
 }
