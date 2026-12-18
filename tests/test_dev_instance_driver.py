@@ -1,7 +1,9 @@
 """Instance-only Discord adapter; credentials and remote effects are synthetic."""
+import contextlib
 import copy
 import importlib
 import importlib.util
+import io
 import json
 from pathlib import Path
 import time
@@ -65,6 +67,22 @@ class DriverTests(unittest.TestCase):
         driver, _, _ = self.modules()
         return driver.run(self.fixture.base,self.root.name,'claude',10,
                           identity_request=self.request, **kwargs)
+
+    def test_codex_identity_refusal_reports_safe_reason(self):
+        driver, _, _ = self.modules()
+
+        def unavailable(url, deadline, token=None):
+            if url.endswith('/api/health'):
+                raise ConnectionRefusedError(self.tokens['codex_bot_token'])
+            return self.request(url, deadline, token)
+
+        with contextlib.redirect_stderr(io.StringIO()) as errors:
+            result = driver.run(self.fixture.base, self.root.name, 'codex', 10, identity_request=unavailable)
+        self.assertEqual(result, {'status': 'UNEVALUABLE(identity)', 'transmissions': 0})
+        self.assertEqual(len(errors.getvalue().splitlines()), 1)
+        self.assertIn('health', errors.getvalue())
+        self.assertIn('ConnectionRefusedError', errors.getvalue())
+        self.assertNotIn('FAKE_SENTINEL', errors.getvalue())
 
     def test_id_gate_precedes_assertion_import_and_first_post(self):
         driver, admission, _ = self.modules()
@@ -411,7 +429,6 @@ class DriverTests(unittest.TestCase):
 
     def test_inline_secret_arguments_are_rejected_without_echo(self):
         driver,_,_=self.modules()
-        import contextlib,io
         output,error=io.StringIO(),io.StringIO()
         with contextlib.redirect_stdout(output),contextlib.redirect_stderr(error):
             code=driver.main(['--instance',self.root.name,'--provider','claude','--token','SENTINEL_INLINE_SECRET'])

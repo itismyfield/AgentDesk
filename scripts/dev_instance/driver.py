@@ -149,7 +149,8 @@ def run(base, instance_id, provider, timeout, *, identity_request=None, rest_fac
     deadline = time.monotonic()+timeout
     try:
         admitted = admit(base,instance_id,deadline,request=identity_request)
-    except IdentityRefused:
+    except IdentityRefused as error:
+        print(f"instance identity admission refused: {error}", file=sys.stderr)
         return {'status':'UNEVALUABLE(identity)','transmissions':0}
     manifest = admitted.manifest
     profile_name = AGY_ACP_PROFILE if provider == "agy" else "tui-live"

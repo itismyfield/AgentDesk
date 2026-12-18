@@ -1,5 +1,6 @@
 """Remove a canonical instance only after its existing owners confirm shutdown."""
 
+from contextlib import closing
 import json
 import os
 from pathlib import Path
@@ -117,6 +118,19 @@ def _retired_owner(owner):
         return False
 
 
+def _contact(root, owner, action, timeout):
+    if owner is None or not (root / keeper.SOCKET_FILE).exists():
+        return owner
+    try:
+        return keeper.request(root, owner.get('nonce'), action, timeout=timeout)
+    except ConnectionRefusedError:
+        if _retired_owner(owner):
+            return owner
+        raise lifecycle.CleanupPending(None) from None
+    except EOFError:
+        raise lifecycle.CleanupPending(None) from None
+
+
 def _quiesce(manifest, owner, run, deadline):
     root = Path(manifest['root'])
     if owner is None and (root / host.OWNER_FILE).exists():
@@ -130,11 +144,7 @@ def _quiesce(manifest, owner, run, deadline):
     if owner is not None:
         if owner.get('root') != str(root) or not isinstance(owner.get('nonce'), str) or not owner['nonce']:
             raise InstanceError("cleanup owner identity mismatch")
-        if (root / keeper.SOCKET_FILE).exists():
-            try:
-                owner = keeper.request(root, owner['nonce'], 'down', timeout=max(.01, deadline-time.monotonic()))
-            except EOFError:
-                raise lifecycle.CleanupPending(None) from None
+        owner = _contact(root, owner, 'down', max(.01, deadline-time.monotonic()))
         if owner.get('root') != str(root):
             raise lifecycle.CleanupPending(None)
         if owner.get('purpose') == 'measure':
@@ -174,11 +184,7 @@ def remove(base, instance_id, ambient, *, held=None, until=None):
         if (root != held.root or not owner or owner.get('nonce') != held.nonce
                 or owner.get('purpose') != 'measure' or run is not None):
             raise lifecycle.CleanupPending(None)
-    if owner is not None and (root / keeper.SOCKET_FILE).exists():
-        try:
-            owner = keeper.request(root, owner.get('nonce'), 'witness', timeout=lifecycle.MAX_STOP_GRACE_SECONDS)
-        except EOFError:
-            raise lifecycle.CleanupPending(None) from None
+    owner = _contact(root, owner, 'witness', lifecycle.MAX_STOP_GRACE_SECONDS)
     try:
         sockets = {path: tuple(token) for path, token in (owner or {}).get('sockets', {}).items()
                    if Path(path).exists()}
@@ -202,17 +208,24 @@ def remove(base, instance_id, ambient, *, held=None, until=None):
                 if time.monotonic() >= deadline:
                     raise lifecycle.CleanupPending(None) from None
                 time.sleep(.02)
-        # The shared close-only lease excludes new up while every existing owner is gone.
-        if (root.parent / keeper.MARKER_NAME).exists() or (root.parent / keeper.MARKER_NAME).is_symlink():
-            raise lifecycle.CleanupPending(None)
+        retired = owner and owner.get('purpose', 'gateway') == 'gateway' and _retired_owner(owner)
+        remaining = {path: token for path, token in sockets.items() if retired and Path(path).exists()}
         validate(base, instance_id, ambient, check_ports=False, check_head=False, allow_missing_directories=True,
-                 teardown=True)
-        entries = _scan(descriptor, root=root)
+                 teardown=True, live_sockets=remaining)
+        entries = _scan(descriptor, relative_sockets if retired else None, root=root)
         if (root_identity != _inode(os.stat(root.name, dir_fd=parent, follow_symlinks=False))
                 or root_identity != _inode(os.stat(root, follow_symlinks=False))):
             raise InstanceError("cleanup root changed")
         if held is not None:
             held.verify()
+        if os.path.lexists(root.parent / keeper.MARKER_NAME):
+            if not retired:
+                raise lifecycle.CleanupPending(None)
+            try:
+                with closing(keeper.ResourceLock(root, owner['nonce'], retired=True)) as lock:
+                    lock.finish()
+            except (OSError, InstanceError):
+                raise lifecycle.CleanupPending(None) from None
         _erase(descriptor, entries, root=root)
         os.rmdir(root.name, dir_fd=parent)
         os.fsync(parent)

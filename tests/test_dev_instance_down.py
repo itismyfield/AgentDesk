@@ -399,6 +399,31 @@ class InstanceDownTests(unittest.TestCase):
         self.assertEqual(self.down()[0],0)
         self.assertFalse(self.root.exists())
 
+    def test_down_reclaims_crashed_keeper_after_resources_exit(self):
+        process, parent = self._fixture_keeper(r'''
+import socket, sys, uuid
+from pathlib import Path
+from scripts.dev_instance import keeper, resources
+from scripts.dev_instance.manifest import read_json
+class Owner(resources.ResourceOwner):
+    def start(self):
+        self._startup, self._started = self.deadline, True
+        for kind in ('postgres', 'herdr', 'tmux'):
+            self._spawn(kind, [sys.executable, '-c', 'pass']).wait(timeout=5)
+        return self
+resources.ResourceOwner = Owner
+with socket.socket(fileno=int(sys.argv[1])) as lifeline:
+    root = Path(sys.argv[2])
+    keeper.serve(lifeline, read_json(root/'manifest.json'), read_json(Path(sys.argv[3])), str(uuid.uuid4()))
+''')
+        self.assertEqual(keeper.receive(parent)['state'], 'RUNNING')
+        process.kill()
+        process.wait(timeout=5)
+        code, result = self.down()
+        self.assertEqual((code, result['status']), (0, 'REMOVED'), result)
+        self.assertFalse(self.root.exists())
+        self.assertFalse((self.root.parent / keeper.MARKER_NAME).exists())
+
     def test_stale_full_owner_is_removed_only_after_all_pids_and_lease_are_gone(self):
         import uuid
         dead = subprocess.Popen([sys.executable,'-c','pass'])
