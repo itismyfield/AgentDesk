@@ -1,5 +1,4 @@
 use std::collections::{HashMap, HashSet};
-use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -118,7 +117,7 @@ struct Resident {
     child: Owned,
     next_id: u64,
     session: Option<String>,
-    system_hash: Option<u64>,
+    system_hash: Option<blake3::Hash>,
     append_system: bool,
     executing: HashSet<String>,
     model_options: ModelOptions,
@@ -271,12 +270,11 @@ impl Actor {
         ) {
             Ok(child) => {
                 self.recorded = self.incarnation;
-                let (next_id, session, system_hash) = (0, None, None);
                 self.resident = Some(Resident {
                     child,
-                    next_id,
-                    session,
-                    system_hash,
+                    next_id: 0,
+                    session: None,
+                    system_hash: None,
                     append_system: false,
                     executing: HashSet::new(),
                     model_options: ModelOptions::default(),
@@ -368,7 +366,7 @@ impl Actor {
             .system
             .as_deref()
             .filter(|_| resident.append_system);
-        resident.system_hash = append.map(hash);
+        resident.system_hash = append.map(wire::system_hash);
         let params = wire::new_session_params(&open.request.launch.cwd.to_string_lossy(), append);
         self.request(Step::NewSession(rejected), "session/new", params);
     }
@@ -522,24 +520,21 @@ impl Actor {
         let _ = open.request.events.send(TurnEvent::Attached {
             session: session.clone(),
         });
-        let mut text = open.request.text.clone();
-        if let Some(system) = &open.request.system
-            && resident.system_hash != Some(hash(system))
-        {
-            text = crate::services::stream_json_cli::dialects::agy::compose_envelope(system, &text);
-            resident.system_hash = Some(hash(system));
-        }
+        let (params, changed) = wire::foreground_prompt(
+            &session,
+            &open.request.text,
+            open.request.system.as_deref(),
+            resident.system_hash,
+            crate::services::stream_json_cli::dialects::agy::compose_envelope,
+        );
+        resident.system_hash = changed.or(resident.system_hash);
         open.prompts += 1;
         let baseline = resident
             .child
             .transcript_profile
             .as_deref()
             .and_then(|profile| turn_outcome::prompt_baseline(profile, &session));
-        self.request(
-            Step::Prompt(baseline),
-            "session/prompt",
-            wire::prompt_params(&session, &text),
-        );
+        self.request(Step::Prompt(baseline), "session/prompt", params);
     }
 
     fn cancel(&mut self) {
@@ -581,12 +576,6 @@ impl Actor {
             let _ = open.request.events.send(TurnEvent::Finished(result));
         }
     }
-}
-
-fn hash(text: &str) -> u64 {
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    text.hash(&mut hasher);
-    hasher.finish()
 }
 
 #[cfg(unix)]

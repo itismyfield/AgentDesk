@@ -262,12 +262,9 @@ pub(super) fn prompt_failure(
     baseline: Option<&PromptBaseline>,
     result: Result<&super::wire::StopReason, &str>,
 ) -> Option<TurnFailure> {
-    use super::wire::StopReason;
     let step = baseline.and_then(|before| read_prompt_step(before, None));
     match result {
-        Ok(StopReason::EndTurn | StopReason::MaxTokens | StopReason::MaxTurnRequests) => {
-            turn_failure("end_turn", step.as_ref(), None)
-        }
+        Ok(stop) if stop.completed() => turn_failure("end_turn", step.as_ref(), None),
         Ok(_) => None,
         Err(message) => media_failure(message, step.is_some_and(|step| step.reached_model)),
     }

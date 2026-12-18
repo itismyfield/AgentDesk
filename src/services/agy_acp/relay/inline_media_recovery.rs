@@ -55,10 +55,12 @@ pub(super) async fn drive(
     };
     driver.next_id = setup.last_id;
     let mut initialized = setup.initialized;
-    let mut resident = setup.session.map(|id| (id, None, setup.models, false));
+    let mut resident = setup
+        .session
+        .map(|id| (id, setup.system_hash, setup.models, false));
     let mut recovery_intent = None;
     for recover in [false, true] {
-        let (id, append, mut models, context_lost) = if let Some(existing) = resident.take() {
+        let (id, applied, mut models, context_lost) = if let Some(existing) = resident.take() {
             existing
         } else {
             let init = match initialized.take() {
@@ -106,7 +108,7 @@ pub(super) async fn drive(
             initialized = Some(init);
             let mut models = ModelOptions::default();
             models.update(&result);
-            (id, append, models, context_lost)
+            (id, append.map(wire::system_hash), models, context_lost)
         };
         if !session_files::is_native_session_id(&id) {
             return Err("agy returned no durable native selector".into());
@@ -128,15 +130,6 @@ pub(super) async fn drive(
             return Err("agy prompt was cancelled before admission".into());
         }
 
-        let text = match (system, append) {
-            (Some(system), None) => {
-                crate::services::stream_json_cli::dialects::agy::compose_envelope(
-                    system,
-                    request.prompt,
-                )
-            }
-            _ => request.prompt.to_owned(),
-        };
         if context_lost {
             driver
                 .controller
@@ -146,14 +139,25 @@ pub(super) async fn drive(
         }
         driver.next_id += 1;
         let prompt_id = driver.next_id;
-        let message = rpc::request(prompt_id, "session/prompt", wire::prompt_params(&id, &text));
+        let (params, changed) = wire::foreground_prompt(
+            &id,
+            request.prompt,
+            system,
+            applied,
+            crate::services::stream_json_cli::dialects::agy::compose_envelope,
+        );
+        let message = rpc::request(prompt_id, "session/prompt", params);
         let mut action = output::prompt_action(request.key);
         if recover {
             action.push_str(":media");
         }
-        let intent = recovery_intent
-            .take()
-            .unwrap_or_else(|| output::prompt_intent(request.key));
+        let intent = recovery_intent.take().unwrap_or_else(|| {
+            let mut intent = output::prompt_intent(request.key);
+            if let Some(hash) = changed {
+                intent["system_hash"] = hash.to_string().into();
+            }
+            intent
+        });
         let admitted = driver.controller.intent(intent).await.map_err(error)?;
         let control = driver.controller.prompt_control(
             launch.header(),

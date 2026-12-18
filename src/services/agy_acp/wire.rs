@@ -63,6 +63,27 @@ pub(super) fn parse_session_id(result: &Value) -> Result<String, String> {
         .ok_or_else(|| "agy acp session/new returned no sessionId".to_string())
 }
 
+pub(super) fn system_hash(text: &str) -> blake3::Hash {
+    blake3::hash(text.as_bytes())
+}
+
+pub(super) fn foreground_prompt(
+    session: &str,
+    text: &str,
+    system: Option<&str>,
+    applied: Option<blake3::Hash>,
+    envelope: fn(&str, &str) -> String,
+) -> (Value, Option<blake3::Hash>) {
+    if let Some((system, hash)) = system
+        .map(|s| (s, system_hash(s)))
+        .filter(|(_, hash)| Some(*hash) != applied)
+    {
+        (prompt_params(session, &envelope(system, text)), Some(hash))
+    } else {
+        (prompt_params(session, text), None)
+    }
+}
+
 pub(super) fn prompt_params(session: &str, text: &str) -> Value {
     json!({"sessionId": session, "prompt": [{"type": "text", "text": text}]})
 }
@@ -80,6 +101,15 @@ pub enum StopReason {
     Refusal,
     Cancelled,
     Other(String),
+}
+
+impl StopReason {
+    pub(super) fn completed(&self) -> bool {
+        matches!(
+            self,
+            Self::EndTurn | Self::MaxTokens | Self::MaxTurnRequests
+        )
+    }
 }
 
 pub(super) fn parse_stop_reason(result: &Value) -> StopReason {
