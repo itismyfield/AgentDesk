@@ -273,15 +273,23 @@ pub(super) fn pane_has_interactive_modal(pane: &str) -> bool {
     header.is_some_and(|line| modal_header(line))
 }
 
+const BLOCKING_ACTION_HINTS: &[&str] = &[
+    "Press a number to choose",
+    "Press enter to confirm or esc to cancel",
+];
+
 pub(super) fn action_banner_above(lines: &[&str], at: usize) -> bool {
     lines[..at]
         .iter()
         .rev()
-        .filter(|line| !line.trim().is_empty())
+        .map(|line| line.trim())
+        .filter(|line| !line.is_empty())
         .take(2)
         .any(|line| {
             line.contains("esc to dismiss")
-                || line.trim_start().starts_with("Press a number to choose")
+                || BLOCKING_ACTION_HINTS
+                    .iter()
+                    .any(|hint| line.starts_with(hint))
         })
 }
 
@@ -339,16 +347,6 @@ const DISMISSIBLE_ACTION_BANNER_HINT: &str =
 
 pub(super) fn pane_has_dismissible_action_banner(pane: &str) -> bool {
     pane_has_action_hint(pane, &[DISMISSIBLE_ACTION_BANNER_HINT])
-}
-
-fn pane_has_blocking_action_menu(pane: &str) -> bool {
-    pane_has_action_hint(
-        pane,
-        &[
-            "Press a number to choose",
-            "Press enter to confirm or esc to cancel",
-        ],
-    )
 }
 
 fn pane_has_action_hint(pane: &str, hints: &[&str]) -> bool {
@@ -503,7 +501,9 @@ pub(super) fn guarded_modal(pane: &str, composer: Option<usize>) -> bool {
 }
 
 pub(super) fn owned_overlay(plain: &str) -> bool {
-    pane_has_blocking_action_menu(plain) || completion_popup(plain) || overlay(plain.lines())
+    pane_has_action_hint(plain, BLOCKING_ACTION_HINTS)
+        || completion_popup(plain)
+        || overlay(plain.lines())
 }
 
 fn overlay<'a>(rows: impl DoubleEndedIterator<Item = &'a str>) -> bool {

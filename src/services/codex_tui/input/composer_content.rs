@@ -60,7 +60,6 @@ pub(crate) fn pane_has_codex_active_turn_in_pane(pane: &str) -> bool {
 pub enum ComposerContent {
     Empty,
     Draft,
-    /// Not one compact composer this reader can prove whole, such as any boxed screen.
     Unread,
 }
 
@@ -73,19 +72,43 @@ fn compact_content(pane: &str, plain: &str) -> ComposerContent {
         .take(3)
         .collect();
     let rows: Vec<&str> = shown.iter().map(|&i| lines[i]).collect();
-    let Some(prompt) = compact_composer_prompt(&rows) else {
+    let prompt_at = if let Some(prompt) = compact_composer_prompt(&rows) {
+        let at = shown[prompt];
+        if at > 0 && !lines[at - 1].trim_matches(blank).is_empty() {
+            return ComposerContent::Unread;
+        }
+        at
+    } else {
+        let Some((footer, status)) = composer_footer(shown.iter().map(|&at| (at, lines[at]))) else {
+            return ComposerContent::Unread;
+        };
+        if footer < 3
+            || !line_is_codex_fast_context_status(status)
+            || guarded_modal(plain, Some(footer - 3))
+            || action_banner_above(&lines, footer - 3)
+        {
+            return ComposerContent::Unread;
+        }
+        let preceding: Vec<_> = lines[..footer - 3]
+            .iter()
+            .rev()
+            .copied()
+            .filter(|line| !line.is_empty())
+            .take(ACTIVE_TURN_ROWS)
+            .collect();
+        let edge = lines[footer - 1];
+        if active_turn_marker(&preceding).is_some()
+            || edge != lines[footer - 3]
+            || !line_is_codex_composer_edge(edge)
+            || !edge.chars().all(|ch| ch == '─')
+        {
+            return ComposerContent::Unread;
+        }
+        footer - 2
+    };
+    let Some(input) = lines[prompt_at].strip_prefix('›') else {
         return ComposerContent::Unread;
     };
-    let prompt_at = shown[prompt];
-    let blank_above = prompt_at
-        .checked_sub(1)
-        .is_none_or(|above| lines[above].trim_matches(blank).is_empty());
-    let Some(input) = rows[prompt].strip_prefix('›') else {
-        return ComposerContent::Unread;
-    };
-    if !blank_above {
-        return ComposerContent::Unread;
-    }
     if input.trim_matches(blank).is_empty()
         || pane
             .lines()

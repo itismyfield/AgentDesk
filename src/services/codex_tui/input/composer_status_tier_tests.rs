@@ -146,3 +146,47 @@ fn agent_shortcut_footer_keeps_owned_modal_and_blocking_action_visible() {
         assert_eq!(screen::delivery_veto(&draft), None);
     }
 }
+
+#[test]
+fn framed_codex_idle_requires_one_empty_prompt_between_matching_rules() {
+    use ComposerContent::{Draft, Empty, Unread};
+    let rule = "─".repeat(59);
+    let hint = "\x1b[0m\x1b[1m›\x1b[0m \x1b[0m\x1b[2mAsk Codex to do anything\x1b[0m";
+    let footer = "  GPT-6.3-Astra medium · weekly 75% left · Standard · Cont…";
+    let tail = "  ← for agents · ? for shortcuts ⚠ 2 warnings · f2 to view";
+    let pane = format!("{rule}\n{hint}\n{rule}\n{footer}\n{tail}");
+    let read = active_composer_content_in_pane;
+    assert_eq!(read(&pane), Empty);
+    assert_eq!(read(&pane.replace(hint, "› ")), Empty);
+    assert_eq!(
+        read(&pane.replace(hint, "› Ask Codex to do anything")),
+        Draft
+    );
+    assert_eq!(read(&pane.replace(hint, "› work in progress")), Draft);
+    assert_eq!(read(&pane.replace(hint, "› draft\ncontinued")), Unread);
+    assert_eq!(read(&pane.replace(footer, "plain output")), Unread);
+    assert_eq!(read(&pane.replacen(&rule, "────────", 1)), Unread);
+    assert_eq!(
+        read(&format!("• Working (esc to interrupt)\n{pane}")),
+        Unread
+    );
+    assert_eq!(
+        read(&format!("Approval required\n› 1. Yes\n{pane}")),
+        Unread
+    );
+    let confirm = "Press enter to confirm or esc to cancel";
+    let answer = "• Users must sign in again after token expiry.\n\n  Worked for 4s • 3:40 AM";
+    assert_eq!(
+        [
+            read(&format!(
+                "Run command?\n› 1. Yes\n  2. No\n{confirm}\n{pane}"
+            )),
+            read(&format!("{confirm}\n\n{pane}")),
+            read(&format!("Select an option\n{pane}")),
+            read(&format!("› 1. Yes\n  2. No\n{pane}")),
+            read(&format!("{answer}\n{pane}")),
+            read(&pane.replace(hint, "› sign in to see this plain draft")),
+        ],
+        [Unread, Unread, Unread, Unread, Empty, Draft]
+    );
+}
