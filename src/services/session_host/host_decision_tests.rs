@@ -370,20 +370,21 @@ async fn codex_child_fresh_and_own_pending_never_fall_back_to_tmux_pg() {
     #[cfg(unix)]
     {
         use crate::services::agent_protocol::RuntimeHandoffKind::CodexTui;
-        use crate::services::herdr_admission::{Admission, force_for_test};
+        use crate::services::herdr_admission::{Admission, force_for_test, stop_file_path};
         use crate::services::herdr_launch::{force_writer_accepts, o_store_for_test};
         use crate::services::turn_host::{HerdrRefusal, TurnHost};
         let _on = turn_host::force_codex_switch_for_test(Some(true));
-        let _open = force_for_test(Admission::new(true, None));
+        let _open = force_for_test(Admission::new(true, stop_file_path()));
         let _selected =
             crate::services::tui_o::cutover::test_override::force_channels(&[(child, CodexTui)]);
         let _writer = force_writer_accepts(Some(true));
         let (store, era) = o_store_for_test(_root.path(), &[child]);
         let judge = || turn_host::for_turn(Some(&pool), &provider, child, Some(key));
-        assert!(matches!(
-            judge().await,
-            TurnHost::Refused(HerdrRefusal::OWriterNotReady)
-        ));
+        let before = judge().await;
+        assert!(
+            matches!(before, TurnHost::Refused(HerdrRefusal::OWriterNotReady)),
+            "{before:?}"
+        );
         store
             .open_channel(&era, child)
             .unwrap()
