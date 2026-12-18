@@ -172,6 +172,8 @@ pub(in crate::services::discord) async fn handle_event(
             Ok(())
         }).await,
         serenity::FullEvent::Message { new_message } => scope_intake_reads(true, Box::pin(async {
+            let mut backlog = None;
+            let route = async {
             if new_message.guild_id.is_none() {
                 return Ok(());
             }
@@ -1054,66 +1056,30 @@ pub(in crate::services::discord) async fn handle_event(
                 return Ok(());
             }
 
-            // Idle backlog guard: if older queued messages are still pending on an
-            // otherwise-idle channel, keep FIFO order by queuing this message behind
-            // them and re-triggering idle queue kickoff instead of letting this turn
-            // jump ahead.
-            let queued_behind_idle_backlog = {
-                let has_active_turn = mailbox_has_active_turn(&data.shared, channel_id).await;
-                let has_pending_backlog =
-                    mailbox_has_pending_soft_queue(&data.shared, &data.provider, channel_id)
-                        .await
-                        .has_pending;
-                if has_active_turn || !has_pending_backlog {
-                    None
-                } else {
-                    let mut queue_effects = IntakeGateQueueEffects { ctx, data };
-                    Some(
-                        commit_soft_intervention_transaction(
-                            &mut queue_effects,
-                            SoftInterventionCommitRequest {
-                                source: IntakeQueueCommitSource::IdleBacklog,
-                                author_class: IntakeQueueAuthorClass::from_flags(
-                                    new_message.author.bot,
-                                    is_allowed_bot,
-                                ),
-                                intervention: SoftInterventionSpec {
-                                    channel_id,
-                                    author_id: user_id,
-                                    author_is_bot: new_message.author.bot,
-                                    author_is_allowed_automation:
-                                        author_excluded_from_cancel_preservation,
-                                    message_id: new_message.id,
-                                    text: text.to_string(),
-                                    reply_context: reply_context.clone(),
-                                    has_reply_boundary,
-                                    merge_consecutive,
-                                    pending_uploads: upload_records.clone(),
-                                },
-                                options: IntakeQueueCommitOptions::idle_backlog(),
-                            },
-                        )
-                        .await,
-                    )
-                }
-            };
-            if let Some(commit) = queued_behind_idle_backlog {
-                let ts = chrono::Local::now().format("%H:%M:%S");
-                if commit.accepted() {
-                    tracing::info!(
-                        "  [{ts}] 📬 IDLE-QUEUE: queued message from [{user_name}] in channel {} behind pending backlog",
-                        channel_id
-                    );
-                } else {
-                    super::enqueue_loss::notify_if_lost(
-                        &ctx.http,
-                        &data.shared,
-                        (channel_id, new_message.id),
-                        &commit.mailbox_outcome,
-                        "idle_backlog",
-                    )
-                    .await;
-                }
+            let active = mailbox_has_active_turn(&data.shared, channel_id).await;
+            let pending = mailbox_has_pending_soft_queue(&data.shared, &data.provider, channel_id).await;
+            if !active && pending.has_pending {
+                backlog = Some(SoftInterventionCommitRequest {
+                    source: IntakeQueueCommitSource::IdleBacklog,
+                    author_class: IntakeQueueAuthorClass::from_flags(
+                        new_message.author.bot,
+                        is_allowed_bot,
+                    ),
+                    intervention: SoftInterventionSpec {
+                        channel_id,
+                        author_id: user_id,
+                        author_is_bot: new_message.author.bot,
+                        author_is_allowed_automation:
+                            author_excluded_from_cancel_preservation,
+                        message_id: new_message.id,
+                        text: text.to_string(),
+                        reply_context: reply_context.clone(),
+                        has_reply_boundary,
+                        merge_consecutive,
+                        pending_uploads: upload_records.clone(),
+                    },
+                    options: IntakeQueueCommitOptions::idle_backlog(),
+                });
                 return Ok(());
             }
 
@@ -1247,6 +1213,31 @@ pub(in crate::services::discord) async fn handle_event(
                 super::dispatch_text_intake(&deps, submission)
                     .instrument(trace)
                     .await?;
+            }
+            Ok::<_, Error>(())
+            };
+            Box::pin(route).await?;
+            if let Some(request) = backlog {
+                let mut effects = IntakeGateQueueEffects { ctx, data };
+                let commit = commit_soft_intervention_transaction(&mut effects, request).await;
+                let channel_id = new_message.channel_id;
+                let user_name = &new_message.author.name;
+                let ts = chrono::Local::now().format("%H:%M:%S");
+                if commit.accepted() {
+                    tracing::info!(
+                        "  [{ts}] 📬 IDLE-QUEUE: queued message from [{user_name}] in channel {} behind pending backlog",
+                        channel_id
+                    );
+                } else {
+                    super::enqueue_loss::notify_if_lost(
+                        &ctx.http,
+                        &data.shared,
+                        (channel_id, new_message.id),
+                        &commit.mailbox_outcome,
+                        "idle_backlog",
+                    )
+                    .await;
+                }
             }
             Ok(())
         })).await,
