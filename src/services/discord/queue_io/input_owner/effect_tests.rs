@@ -498,16 +498,23 @@ fn warm_pre_key_hold(runtime: &tokio::runtime::Runtime, channel: u64, moved: boo
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn input_behind_a_running_claude_turn_goes_into_that_turn_at_once() {
     for (channel, staged) in [(8_323_001, false), (8_323_002, true)] {
-        running_turn_takes_input_at_once(channel, staged).await;
+        running_turn_takes_input_at_once(channel, staged, 11_001).await;
     }
 }
 
-async fn running_turn_takes_input_at_once(channel: u64, staged: bool) {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn running_claude_turn_keeps_input_across_the_idle_deadline() {
+    for (channel, staged) in [(8_323_003, false), (8_323_004, true)] {
+        running_turn_takes_input_at_once(channel, staged, 9_500).await;
+    }
+}
+
+async fn running_turn_takes_input_at_once(channel: u64, staged: bool, now: u64) {
     use super::super::drive::{self, Drive, Front};
     use crate::services::claude_tui::input::submission::tests::{ScriptedTmux, view};
     use crate::services::claude_tui::readiness::tests::Rig;
     use adk_test_support::test_support::wait::await_within;
-    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
 
     const MESSAGE: u64 = 8_000_000_000_008_323;
@@ -540,7 +547,16 @@ async fn running_turn_takes_input_at_once(channel: u64, staged: bool) {
         .v2_admit_ticket(original, TICKET.into())
         .await
         .unwrap();
-    assert_eq!(owner_input::pre_key_hold_enabled(channel), staged);
+    mailbox
+        .v2_request(|slot| {
+            let owner = slot.as_mut().unwrap();
+            let front = owner.front().unwrap();
+            owner
+                .hold_readiness(&front, "idle_evidence_pending", START)
+                .map(drop)
+        })
+        .await
+        .unwrap();
 
     let pane = busy_inject::BusyTarget::with_program(
         &rig.session,
@@ -549,8 +565,8 @@ async fn running_turn_takes_input_at_once(channel: u64, staged: bool) {
         ),
     )
     .unwrap();
-    let clock = Arc::new(AtomicU64::new(START));
-    let attempts = Arc::new(AtomicUsize::new(0));
+
+    let first = Arc::new(AtomicBool::new(true));
     let routed_busy = Arc::new(std::sync::Mutex::new(Vec::new()));
     let (settled, mut passes) = tokio::sync::mpsc::unbounded_channel();
     let drive = Arc::new(Drive {
@@ -562,17 +578,16 @@ async fn running_turn_takes_input_at_once(channel: u64, staged: bool) {
             Box::pin(async {})
         })),
         handoff: {
-            let (mailbox, session, nonce, root, clock) = (
+            let (mailbox, session, nonce, root) = (
                 mailbox.clone(),
                 rig.session.clone(),
                 rig.ctx.execution_nonce.clone(),
                 rig.ctx.owner_runtime_root.clone(),
-                clock.clone(),
             );
-            let (attempts, routed_busy) = (attempts.clone(), routed_busy.clone());
+            let (first, routed_busy) = (first.clone(), routed_busy.clone());
             Arc::new(move |front: Front| {
                 let mailbox = mailbox.clone();
-                let clock = clock.clone();
+
                 let prepared = PreparedPayload {
                     frame: front.1.text.clone(),
                     sources: vec![],
@@ -584,7 +599,7 @@ async fn running_turn_takes_input_at_once(channel: u64, staged: bool) {
                             "expected_transcript":null, "binding_watermark":null},
                     }),
                 };
-                let leaf: Leaf = if attempts.fetch_add(1, Ordering::SeqCst) == 0 {
+                let leaf: Leaf = if first.swap(false, Ordering::SeqCst) {
                     let send = idle_claude(
                         pane.clone(),
                         session.clone(),
@@ -602,35 +617,43 @@ async fn running_turn_takes_input_at_once(channel: u64, staged: bool) {
                     })
                 } else {
                     let running = crate::services::claude_tui::readiness::running_turn(&session);
-                    routed_busy.lock().unwrap().push(running.is_some());
-                    Box::new(|_| Ok(Completion::Submitted))
+                    let delivered = routed_busy.clone();
+                    Box::new(move |frame| {
+                        if running.is_some() {
+                            delivered.lock().unwrap().push(frame);
+                        }
+                        Ok(Completion::Submitted)
+                    })
                 };
                 Box::pin(async move {
                     let claim = drive::claim_turn(&mailbox, front.1.message_id, &front).await?;
                     let claim = claim.ok_or("front not granted")?;
-                    pump::submit_front(
+                    let outcome = pump::submit_front(
                         &mailbox,
                         Some(claim),
                         prepared,
-                        Arc::new(move || clock.load(Ordering::SeqCst)),
+                        Arc::new(move || now),
                         leaf,
                     )
-                    .await?
-                    .for_handoff()
+                    .await?;
+                    if matches!(outcome, Completion::NotSent(_)) {
+                        mailbox
+                            .v2_request(|slot| slot.as_mut().unwrap().tick(11_001))
+                            .await?;
+                    }
+                    outcome.for_handoff()
                 })
             })
         },
     });
     drive::test_clock::pin(channel, START);
     drive::wake(drive.clone());
-    for _ in 0..2 {
-        await_within(passes.recv(), Duration::from_secs(8))
-            .await
-            .unwrap();
-    }
+    await_within(passes.recv(), Duration::from_secs(8))
+        .await
+        .unwrap();
     assert_eq!(
         *routed_busy.lock().unwrap(),
-        [true],
+        [TEXT],
         "routed into the running turn"
     );
     assert!(
@@ -644,7 +667,6 @@ async fn running_turn_takes_input_at_once(channel: u64, staged: bool) {
     assert_eq!(snapshot["items"], json!([]), "{snapshot}");
     assert_eq!(snapshot["retained_inputs"], json!([]), "{snapshot}");
     assert!(snapshot["head_injection"].is_null(), "{snapshot}");
-    assert_eq!(attempts.load(Ordering::SeqCst), 2, "delivered once");
 }
 
 // Under the staged policy a refusal a later look may clear holds its original past the hold's due,
