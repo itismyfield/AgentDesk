@@ -37,36 +37,10 @@ fn digest(bytes: &[u8]) -> u64 {
     u64::from_le_bytes(head)
 }
 
-#[cfg(all(test, unix))]
-mod digest_observation {
-    pub(super) use super::read_stamp::tests::{IndexWork, record_digest};
-}
-
-#[cfg(all(not(test), unix))]
-mod digest_observation {
-    #[inline(always)]
-    pub(super) fn record_digest(_: &blake3::Hasher) {}
-
-    #[cfg(unix)]
-    #[derive(Default)]
-    pub(super) struct IndexWork;
-
-    #[cfg(unix)]
-    impl IndexWork {
-        #[inline(always)]
-        pub(super) fn visit(&mut self, _: u64, _: impl FnOnce() -> bool) {}
-        #[inline(always)]
-        pub(super) fn rebuild(&mut self) {}
-        #[inline(always)]
-        pub(super) fn channel_digest(&mut self, _: u64, _: usize) {}
-    }
-}
-
 #[cfg(unix)]
 fn encoded_digest(value: &impl Serialize) -> Result<u64, String> {
     let mut hasher = blake3::Hasher::new();
     serde_json::to_writer(&mut hasher, value).map_err(|e| e.to_string())?;
-    digest_observation::record_digest(&hasher);
     let mut head = [0; 8];
     head.copy_from_slice(&hasher.finalize().as_bytes()[..8]);
     Ok(u64::from_le_bytes(head))
