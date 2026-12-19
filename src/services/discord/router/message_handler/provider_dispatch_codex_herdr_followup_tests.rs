@@ -252,6 +252,19 @@ fn model_selection_replaces_bound_once_and_delivers_both_inputs_pg() {
     assert_eq!(results, [Ok(()), Ok(()), Ok(())]);
 }
 
+fn replacement_shared(fx: &Fixture, name: &str) -> Arc<SharedData> {
+    let mut shared = discord::make_shared_data_for_tests();
+    let data = Arc::get_mut(&mut shared).unwrap();
+    data.provider = ProviderKind::Codex;
+    data.token_hash = TOKEN.into();
+    fx.rt.block_on(discord::host_defer_gate::tests::map_channel(
+        &shared,
+        ChannelId::new(CHANNEL),
+        name,
+    ));
+    shared
+}
+
 fn model_selection(terminate: Option<bool>) -> Result<(), String> {
     let fx = Fixture::with_root("model-change", crate::config::TestRuntimeRootGuard::new());
     let (_config, _home, _live) = fx.model_selection_env(terminate);
@@ -265,15 +278,7 @@ fn model_selection(terminate: Option<bool>) -> Result<(), String> {
     cache_window(272000);
     let local = crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
     let channel = ChannelId::new(CHANNEL);
-    let mut shared = discord::make_shared_data_for_tests();
-    let data = Arc::get_mut(&mut shared).unwrap();
-    data.provider = ProviderKind::Codex;
-    data.token_hash = TOKEN.into();
-    fx.rt.block_on(discord::host_defer_gate::tests::map_channel(
-        &shared,
-        channel,
-        "model-change",
-    ));
+    let shared = replacement_shared(&fx, "model-change");
     let select = |model: &str| {
         let _hosts =
             crate::config::session_hosts::force_for_test(Some(&local), &[(CHANNEL, &local)]);
@@ -473,7 +478,9 @@ fn codex_bound_child_replaces_changed_options_in_parent_workspace_pg() {
         parent: Some(parent),
         ..Default::default()
     });
-    let ports = fx.ports(&launcher);
+    let shared = replacement_shared(&fx, "child-options");
+    let mut ports = fx.ports(&launcher);
+    ports.boot.shared = Some(&shared);
     let _effort = fx.reasoning_effort("medium");
     fx.rig.show_panes(&[PANE]);
     let (first, messages) = fx.turn(&HostedRecord::Legacy, &ports, || {
