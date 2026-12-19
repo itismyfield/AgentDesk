@@ -2,7 +2,7 @@
 //! open gate; a failed write leaves that head Unknown before the same queue.
 use crate::services::discord::health::inject_hook;
 use crate::services::provider::ProviderKind;
-use crate::services::turn_orchestrator::pending_queue_persistence::pending_queue_file_path;
+use crate::services::turn_orchestrator::pending_queue_file_path;
 use crate::services::turn_orchestrator::queued_head::mend::GateCheck;
 use crate::services::turn_orchestrator::queued_head::mend::*;
 use crate::services::turn_orchestrator::queued_head::{

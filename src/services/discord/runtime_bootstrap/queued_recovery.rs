@@ -20,7 +20,7 @@ pub(in crate::services::discord) fn register_candidates(
     provider: &ProviderKind,
     checkpoints: Vec<ChannelId>,
 ) {
-    use crate::services::turn_orchestrator::pending_queue_persistence::boot_queue_channels;
+    use crate::services::turn_orchestrator::boot_queue_channels;
     if shared.restart.channel_recovery.get().is_some() {
         return;
     }
@@ -30,6 +30,14 @@ pub(in crate::services::discord) fn register_candidates(
         .map(|id| (id, RestartWork::History))
         .collect();
     candidates.extend(queues.into_iter().map(|id| (id, RestartWork::Queue)));
+    #[cfg(unix)]
+    if let Some(native) = shared.restart.native_channel_owners.get() {
+        candidates.extend(
+            native
+                .recovery_channels()
+                .map(|id| (ChannelId::new(id), RestartWork::Owner)),
+        );
+    }
     candidates.extend(owners.into_iter().map(|id| (id, RestartWork::Owner)));
     candidates.extend(
         load_pending_dispatch_markers(provider, &shared.token_hash)
@@ -107,12 +115,39 @@ pub(super) async fn restore_queued_and_inflight_work(
         let channels: std::collections::HashSet<_> =
             crate::services::turn_orchestrator::v2_channels(provider, &shared.token_hash)
                 .into_iter()
+                .chain(
+                    shared
+                        .restart
+                        .native_channel_owners
+                        .get()
+                        .into_iter()
+                        .flat_map(|owners| owners.recovery_channels())
+                        .map(ChannelId::new),
+                )
                 .filter(|channel| shared.restart_work_in_scope(*channel, RestartWork::Owner))
                 .collect();
-        for &channel in &channels {
+        let (native, ordinary): (Vec<_>, Vec<_>) = channels.iter().copied().partition(|channel| {
+            *provider == ProviderKind::Claude
+                && (crate::services::tui_o::writer::host::channel_accepts(channel.get())
+                    || shared
+                        .restart
+                        .native_channel_owners
+                        .get()
+                        .is_some_and(|owners| owners.knows(channel.get())))
+        });
+        let recover = |channel| async move {
             super::super::router::message_handler::owner_recover(shared, channel).await;
             shared.finish_restart_work(channel, RestartWork::Owner);
-        }
+        };
+        futures::future::join(
+            futures::future::join_all(native.into_iter().map(recover)),
+            async {
+                for channel in ordinary {
+                    recover(channel).await;
+                }
+            },
+        )
+        .await;
         for channel in shared.remaining_restart_work(RestartWork::Owner) {
             shared.finish_restart_work(channel, RestartWork::Owner);
         }

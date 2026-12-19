@@ -467,10 +467,7 @@ pub async fn expire_before_resume(
         id,
         expiry,
     };
-    let ready = turn.cached_selector_matches().await && turn.quiet().await;
-    #[cfg(unix)]
-    let ready = ready && super::turn_finalizer::native_prepare::boot_ready(shared, channel).await;
-    if !ready {
+    if !turn.cached_selector_matches().await || !turn.quiet().await {
         return Err("expired_session_has_unresolved_input_or_new_selector");
     }
     let host =
@@ -956,17 +953,6 @@ impl StoredExpiry {
         self.0.iter().all(|(_, old)| old.path().is_some())
     }
 
-    #[cfg(unix)]
-    async fn from_ids(
-        ids: ProviderSessionIds,
-        provider: ProviderKind,
-        channel: ChannelId,
-        logical: String,
-    ) -> Option<Self> {
-        let native = selected_provider_session(Some(provider.as_str()), &ids, None)?.to_owned();
-        Self::capture(provider, ids.cwd?, native, channel, logical).await
-    }
-
     async fn capture(
         provider: ProviderKind,
         cwd: String,
@@ -1022,72 +1008,6 @@ impl StoredExpiry {
         .await
         .unwrap_or(false)
     }
-}
-
-#[cfg(unix)]
-pub async fn stored_bound_expiry(
-    shared: &SharedData,
-    row: &crate::db::dispatched_sessions::hosted_execution::HostedObservation,
-) -> Option<StoredExpiry> {
-    use crate::db::dispatched_sessions::hosted_execution::{HostedRecord, HostedState};
-    use crate::services::discord::herdr_terminate::root_replaced;
-    let HostedRecord::Known(record) = &row.record else {
-        return None;
-    };
-    let (provider, channel) = root_replaced::local(shared, record).ok()?;
-    let pool = shared
-        .pg_pool
-        .as_ref()
-        .filter(|_| record.state == HostedState::Bound)?;
-    let ids = row.provider_session_ids(pool).await.ok()??;
-    StoredExpiry::from_ids(ids, provider, channel, record.owner.logical_key.clone()).await
-}
-
-#[cfg(unix)]
-pub async fn stored_legacy_idle_expiry(
-    shared: &SharedData,
-    provider: &ProviderKind,
-    channel: ChannelId,
-    key: &str,
-    logical: &str,
-) -> bool {
-    use crate::services::claude_tui::activity::processes;
-    use crate::services::session_host::{
-        HostKind, HostLiveness, HostPresence, HostSessionRef, host_for,
-    };
-    use crate::services::tui_prompt_dedupe::binding_context::{
-        SpawnNonceMarker, observe_spawn_nonce_marker,
-    };
-    let Some(pool) = shared.pg_pool.as_ref() else {
-        return false;
-    };
-    let Some(ids) = legacy_selector(pool, shared, provider, channel, key).await else {
-        return false;
-    };
-    let (provider, logical) = (provider.clone(), logical.to_owned());
-    let Some(expiry) =
-        StoredExpiry::from_ids(ids, provider.clone(), channel, logical.clone()).await
-    else {
-        return false;
-    };
-    tokio::task::spawn_blocking(move || match tmux_presence(&logical) {
-        HostPresence::Missing => expiry.still_expired(),
-        HostPresence::Present => {
-            let SpawnNonceMarker::Known(nonce) = observe_spawn_nonce_marker(&logical) else {
-                return false;
-            };
-            host_for(HostKind::Tmux).liveness(HostSessionRef::tmux(&logical)) == HostLiveness::Live
-                && recorded_idle(
-                    &provider,
-                    &expiry,
-                    (&logical, channel.get(), &nonce),
-                    ExpiryForeground::Tmux(&|| processes::observe(&logical)),
-                )
-        }
-        _ => false,
-    })
-    .await
-    .unwrap_or(false)
 }
 
 #[cfg(unix)]

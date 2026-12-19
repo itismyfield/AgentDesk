@@ -186,6 +186,23 @@ impl Drop for Fixture {
 }
 
 #[test]
+fn codex_rollout_accepts_the_verified_resume_origin() {
+    let f = Fixture::new();
+    let (anchor, _) = f.settle();
+    ChannelBindingLog::new(CHANNEL, ShadowProvider::Codex)
+        .verify_native_origin(
+            CHANNEL,
+            (
+                anchor,
+                &f.context.tmux_session,
+                &f.context.execution_nonce,
+                &f.source,
+            ),
+        )
+        .unwrap();
+}
+
+#[test]
 fn native_index_keeps_the_first_original_for_each_execution_and_first_resolution() {
     let source = SourceId {
         session_id: "original".into(),

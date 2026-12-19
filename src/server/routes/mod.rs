@@ -66,7 +66,6 @@ pub mod stats;
 mod telemetry_latency;
 pub mod termination_events;
 mod transcript_rotation;
-mod turn_lease;
 // Herdr hosting exists only on unix; elsewhere the route is absent.
 #[cfg(unix)]
 mod herdr_terminate;

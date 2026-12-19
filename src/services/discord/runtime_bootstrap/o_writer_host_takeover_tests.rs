@@ -10,7 +10,6 @@ use tokio::sync::watch;
 use super::*;
 use crate::config::Config;
 use crate::services::agent_protocol::RuntimeHandoffKind::CodexTui;
-use crate::services::discord::tui_direct_pending_start::turn_retirement::codex::confirm_codex_channels;
 use crate::services::tui_o::channel_policy::BootChannels;
 use crate::services::tui_o::cutover::{o_owns_tui_output_for_channel_reserving, test_override};
 use crate::services::tui_o::ownership::OwnershipGate;
@@ -313,11 +312,16 @@ async fn gateway_takeover() {
         channels: [fenced_channel].into(),
         all_owned: Some(false),
     };
-    assert!(confirm_codex_channels(Some(&turn), || vec![fenced_channel]).is_empty());
+    assert_eq!(
+        crate::services::discord::tui_direct_pending_start::turn_retirement::confirm_turn_channels(
+            Some(&turn),
+            || vec![fenced_channel]
+        ),
+        [fenced_channel]
+    );
+    assert!(transcript_turns(fenced_channel));
+    drop(crate::services::tui_o::turn_mode::TestConfirmation::confirmed(fenced_channel));
     delete(&record);
-    // With Legacy's start gone the takeover still waits for its turn in the rollout bound now.
-    assert!(confirm_codex_channels(Some(&turn), || vec![fenced_channel]).is_empty());
-    assert!(!transcript_turns(fenced_channel));
 
     let raced_log = Log::new(raced);
     let io = Late {
@@ -536,7 +540,7 @@ async fn busy_takeover() {
     assert!(claimed.await, "the new Discord turn claims the mailbox");
     test_host::save_claude_row(channel);
     assert!(io.intake_busy(channel).await);
-    assert_eq!(io.local_custody(channel, Claude), Ok(Custody::Row));
+    assert_eq!(io.local_custody(channel, Claude), Ok(Custody::Free));
 
     let new_path = transcripts.path().join("claude-new.jsonl");
     std::fs::write(&new_path, prompted()).unwrap();
@@ -561,7 +565,7 @@ async fn busy_takeover() {
         io.intake_busy(channel).await,
         "the Discord turn still holds the mailbox"
     );
-    assert_eq!(io.local_custody(channel, Claude), Ok(Custody::Row));
+    assert_eq!(io.local_custody(channel, Claude), Ok(Custody::Free));
 
     let reply_id = "msg_1";
     let piece = (

@@ -333,7 +333,7 @@ async fn maybe_recover_completed_stale_leak(
 ) -> bool {
     // Operate on a freshly re-loaded row, not the detection-time snapshot, so any
     // relay that advanced state between detection and now is respected.
-    let Some(state) = discord::inflight::load_inflight_state(provider, channel_id.get()) else {
+    let Some(state) = discord::inflight::legacy_channel_state(provider, channel_id.get()) else {
         return false;
     };
     // Planned restart / rebind flows re-deliver the answer themselves.

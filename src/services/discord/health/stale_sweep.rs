@@ -37,6 +37,9 @@ pub(super) async fn automatic_stale_sweep_warrants(
     let Ok(channel_id) = channel.parse::<u64>() else {
         return true;
     };
+    if crate::services::tui_o::cutover::owns_output(channel_id) {
+        return false;
+    }
     if identity_provider != provider {
         return true;
     }

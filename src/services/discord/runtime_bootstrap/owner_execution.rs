@@ -150,14 +150,11 @@ pub(super) fn gateway_transport_lost(shared: &SharedData) {
 }
 
 fn legacy_present(
-    provider: &ProviderKind,
+    _provider: &ProviderKind,
     channel: u64,
     shadow: ShadowProvider,
 ) -> Result<bool, String> {
     use crate::services::tui_prompt_dedupe::binding_context::{self, SpawnNonceMarker};
-    if super::super::inflight::inflight_state_file_exists(provider, channel) {
-        return Ok(true);
-    }
     let events = ChannelBindingLog::new(channel, shadow).binding_events_since(channel, 0)?;
     let Some(event) = events.last() else {
         return Ok(false);
