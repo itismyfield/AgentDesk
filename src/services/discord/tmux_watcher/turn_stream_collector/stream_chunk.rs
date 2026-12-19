@@ -3,11 +3,7 @@ use crate::services::cluster::stream_relay::{SourceFileIdentity, SourceWitness};
 use std::ops::ControlFlow;
 
 pub(super) struct StreamChunkState<'a> {
-    pub(super) shared: &'a Arc<SharedData>,
-    pub(super) watcher_provider: &'a ProviderKind,
-    pub(super) tmux_session_name: &'a str,
-    pub(super) channel_id: ChannelId,
-    pub(super) watcher_instance_id: u64,
+    pub(super) ctx: &'a TurnStreamCollectorContext,
     pub(super) source_authority: WatcherSourceAuthority,
     pub(super) mixed_read_provenance: &'a mut bool,
     pub(super) retained_source: bool,
@@ -55,11 +51,7 @@ pub(super) fn process_stream_chunk(
     phase: StreamChunkState<'_>,
 ) -> ControlFlow<(), (bool, SupervisorRelayForward)> {
     let StreamChunkState {
-        shared,
-        watcher_provider,
-        tmux_session_name,
-        channel_id,
-        watcher_instance_id,
+        ctx,
         source_authority,
         mixed_read_provenance,
         retained_source,
@@ -108,7 +100,7 @@ pub(super) fn process_stream_chunk(
     } else {
         source_authority_for_read(
             source_authority,
-            tmux_session_name,
+            &ctx.tmux_session_name,
             read_witness,
             file_identity,
         )
@@ -119,6 +111,10 @@ pub(super) fn process_stream_chunk(
     let decoded_chunk =
         utf8_decoder.decode_source_for_buffer(chunk, chunk_start, authority, all_data);
     *mixed_read_provenance |= decoded_chunk.mixed_read_provenance;
+    tool_state.set_native_codex_read_source(
+        o_evidence_source(authority, *mixed_read_provenance || !retained_source),
+        authority.relay_epoch(),
+    );
     let authority = authority_for_decoded_text(authority, decoded_chunk.mixed_read_provenance);
     // Defer forwarding until parsing attaches the terminal fence.
     let chunk_buffer_was_empty = all_data.is_empty();
@@ -144,7 +140,11 @@ pub(super) fn process_stream_chunk(
         Some(turn_terminal_start_offset),
     );
     #[cfg(any(test, feature = "test-support"))]
-    o_test::response_inner(watcher_provider.clone(), channel_id, full_response.clone());
+    o_test::response_inner(
+        ctx.watcher_provider.clone(),
+        ctx.channel_id,
+        full_response.clone(),
+    );
     // #3041 P1-3 (Part a, B1): deferred forward of THIS streaming
     // chunk. `outcome.found_result` now tells us whether this is
     // the RESULT-bearing chunk; if so it rides a TERMINAL frame
@@ -157,17 +157,17 @@ pub(super) fn process_stream_chunk(
         chunk_buffer_start_offset,
         outcome.pre_turn_bytes_skipped,
         authority,
-        watcher_instance_id,
+        ctx.watcher_instance_id,
     );
     let streaming_terminal_fence = watcher_terminal_commit_fence(
         outcome.found_result,
         chunk_buffer_start_offset,
         terminal_event_consumed_offset(*current_offset, all_data),
         turn_identity_for_panel.as_ref(),
-        tmux_session_name,
+        &ctx.tmux_session_name,
     );
     let chunk_forwarded_to_session_relay = forward_turn_chunk_to_supervisor_relay(
-        tmux_session_name,
+        &ctx.tmux_session_name,
         &chunk_forward,
         all_data.len(),
         producer_registry,
@@ -191,7 +191,7 @@ pub(super) fn process_stream_chunk(
     *all_data_start_offset =
         advance_buffer_start_offset(chunk_buffer_start_offset, chunk_buffer_len, all_data.len());
     if watcher_live_events_dirty_should_force_status_update(
-        flush_placeholder_live_events(shared, channel_id, tool_state),
+        flush_placeholder_live_events(&ctx.shared, ctx.channel_id, tool_state),
         single_message_panel_footer_mode,
     ) {
         force_next_watcher_status_update(last_status_update);
@@ -225,8 +225,8 @@ pub(super) fn process_stream_chunk(
     *fresh_assistant_text_seen |= outcome.assistant_text_seen;
     #[cfg(any(test, feature = "test-support"))]
     o_test::inner(
-        watcher_provider.clone(),
-        channel_id,
+        ctx.watcher_provider.clone(),
+        ctx.channel_id,
         *task_notification_kind,
     );
     ControlFlow::Continue((outcome.auto_compacted, chunk_forwarded_to_session_relay))

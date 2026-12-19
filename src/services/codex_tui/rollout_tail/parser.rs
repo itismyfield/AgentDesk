@@ -113,6 +113,11 @@ impl RolloutRecordDecoder {
         let started = self.0.started_turn.as_ref().and_then(Option::as_deref);
         same_codex_turn(started, self.0.latest_turn.as_deref())
     }
+
+    pub fn reading_started_turn_named(&self, candidate: &str) -> bool {
+        self.reading_started_turn()
+            && same_codex_turn(self.0.latest_turn.as_deref(), Some(candidate))
+    }
 }
 
 /// Detached terminal recovery uses the native parser and its existing fallback

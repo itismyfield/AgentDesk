@@ -134,7 +134,6 @@ async fn collect_turn_stream_body(
         return CollectOutcome::ContinueWatcherLoop;
     }
     all_data.push_str(&decoded_data.text);
-    let initial_buffer_start_offset = all_data_start_offset;
     let turn_data_start_offset = continuation
         .as_ref()
         .map_or(all_data_start_offset, |turn| turn.turn_data_start_offset);
@@ -346,12 +345,17 @@ async fn collect_turn_stream_body(
         .as_ref()
         .and_then(|identity| identity.turn_start_offset)
         .unwrap_or(turn_data_start_offset);
+    let unverified = mixed_read_provenance || (!initial_buffer_was_empty && continuation.is_none());
+    tool_state.set_native_codex_read_source(
+        o_evidence_source(source_authority, unverified),
+        source_authority.relay_epoch(),
+    );
     let initial_outcome = process_watcher_lines_for_turn(
         &mut all_data,
         &mut state,
         &mut full_response,
         &mut tool_state,
-        Some(initial_buffer_start_offset),
+        Some(all_data_start_offset),
         Some(turn_terminal_start_offset),
     );
     #[cfg(any(test, feature = "test-support"))]
@@ -359,7 +363,7 @@ async fn collect_turn_stream_body(
     let initial_chunk_forward = forwarded_chunk(
         &decoded_data.text,
         initial_buffer_len,
-        initial_buffer_start_offset,
+        all_data_start_offset,
         initial_outcome.pre_turn_bytes_skipped,
         initial_source_authority,
         ctx.watcher_instance_id,
@@ -405,11 +409,8 @@ async fn collect_turn_stream_body(
             supervisor_turn_state.first_forwarded_sequence,
         )
     };
-    all_data_start_offset = advance_buffer_start_offset(
-        initial_buffer_start_offset,
-        initial_buffer_len,
-        all_data.len(),
-    );
+    all_data_start_offset =
+        advance_buffer_start_offset(all_data_start_offset, initial_buffer_len, all_data.len());
     let live_events_dirty = flush_placeholder_live_events(&shared, channel_id, &mut tool_state);
     let mut found_result = initial_outcome.found_result;
     let mut terminal_kind = initial_outcome.terminal_kind;
@@ -580,11 +581,7 @@ async fn collect_turn_stream_body(
                     .await;
                     let (auto_compacted, _chunk_forwarded_to_session_relay) =
                         match stream_chunk::process_stream_chunk(stream_chunk::StreamChunkState {
-                            shared: &shared,
-                            watcher_provider: &watcher_provider,
-                            tmux_session_name: &tmux_session_name,
-                            channel_id,
-                            watcher_instance_id: ctx.watcher_instance_id,
+                            ctx,
                             source_authority,
                             mixed_read_provenance: &mut mixed_read_provenance,
                             retained_source: parser.retained_source.is_some(),

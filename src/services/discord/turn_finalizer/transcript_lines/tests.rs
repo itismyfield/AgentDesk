@@ -950,6 +950,57 @@ fn i9075_native_codex_error_leaves_successor_unread() {
 }
 
 #[test]
+fn native_codex_transcript_only_times_unambiguous_calls_from_one_source() {
+    let first = r#"{"type":"event_msg","payload":{"type":"task_started","turn_id":"ours"}}
+{"type":"response_item","payload":{"type":"function_call","name":"shell","call_id":"run"}}
+{"type":"event_msg","timestamp":"2026-12-12T00:00:01.000500Z","payload":{"type":"exec_command_begin","turn_id":"ours","call_id":"run"}}
+"#;
+    let tail = r#"{"type":"response_item","payload":{"type":"function_call_output","call_id":"run","output":"ok"}}
+{"type":"event_msg","payload":{"type":"task_complete","turn_id":"ours","last_agent_message":"done"}}
+"#;
+    let file = Some((1, 2));
+    let epoch = (10, 0);
+    for (source, generation, micros, duplicate, expected) in [
+        (file, epoch, "000900", false, Some(serde_json::json!(0))),
+        (file, epoch, "000100", false, None),
+        (file, epoch, "080500", true, None),
+        (Some((1, 3)), epoch, "080500", false, None),
+        (file, (10, 1), "080500", false, None),
+        (file, (0, 0), "080500", false, None),
+        (None, epoch, "080500", false, None),
+    ] {
+        let mut tools = WatcherToolState::new();
+        tools.set_provider(&ProviderKind::Codex);
+        let mut state = StreamLineState::new();
+        let mut response = String::new();
+        tools.set_native_codex_read_source(file, epoch);
+        process_watcher_lines(&mut first.to_owned(), &mut state, &mut response, &mut tools);
+        let end = serde_json::json!({
+            "type":"event_msg","timestamp":format!("2026-12-12T00:00:01.{micros}Z"),
+            "payload":{"type":"exec_command_end","turn_id":"ours","call_id":"run"}
+        });
+        let mut rest = format!("{end}\n").repeat(if duplicate { 2 } else { 1 });
+        rest.push_str(tail);
+        tools.set_native_codex_read_source(source, generation);
+        process_watcher_lines(&mut rest, &mut state, &mut response, &mut tools);
+        assert_eq!(response, "done");
+        let events = serde_json::to_value(tools.transcript_events).unwrap();
+        let calls: Vec<_> = events
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|event| event["kind"] == "tool_use")
+            .map(|event| (event["span_id"].as_str(), event.get("exec_ms").cloned()))
+            .collect();
+        assert_eq!(
+            calls,
+            [(Some("run"), expected)],
+            "{source:?} {generation:?} {micros}"
+        );
+    }
+}
+
+#[test]
 fn native_codex_transcript_uses_only_its_own_context_including_replayed_prefix() {
     use crate::services::codex_tui::rollout_tail::RolloutRecordDecoder;
 

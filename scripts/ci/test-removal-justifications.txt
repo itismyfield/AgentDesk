@@ -1416,6 +1416,7 @@ adk-discord services::discord::tmux::tmux_watcher::tests::watcher_terminal_deliv
 adk-discord services::discord::tmux::tmux_watcher::tests::watcher_terminal_delivery_commit_mirrors_bridge_inflight_fields | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-discord services::discord::tmux::tmux_watcher::tests::watcher_terminal_edit_detaches_placeholder_from_later_cleanup | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-discord services::discord::tmux::tmux_watcher::turn_identity::pane_dead_identity_tests::* | removed | #9549: tmux 삭제 예정 경로(doomed-tests-1705) 시험 선삭제
+adk-discord services::discord::tmux::tmux_watcher::turn_stream_collector::stream_chunk::tests::native_codex_exec_ms_requires_one_source_across_utf8_read_boundary | removed | #8556: #9549 삭제 예정 tmux 수집기의 UTF-8 버퍼와 읽기 상태를 고정한 시험을 삭제한다.
 adk-discord services::discord::tmux::tmux_watcher::two_message_panel::tests::* | removed | #9549: tmux 삭제 예정 경로(doomed-tests-1705) 시험 선삭제
 adk-discord services::discord::tmux::tmux_watcher::utf8_chunk_decoder::tests::decoder_mixed_carry_stays_poisoned_until_consumed_and_offset_jump_is_mixed | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-discord services::discord::tmux::tmux_watcher::utf8_chunk_decoder::tests::utf8_decoder_buffers_split_multibyte_scalar_at_chunk_start | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
