@@ -11,7 +11,7 @@ Herdr Idle native 정산/활성화를 끄는 안은 채택하지 않는다(mac-1
 
 일반 Herdr Idle 입력은 실제 paste/Enter 뒤 Submitted가 된다.
 O projection은 같은 source의 own membership + strict closer로 Executed 후보를 만들지만,
-`history/v2/native.rs:633-641`은 그 UUID의 확인 receipt가 없으면 결과 저장을 거절한다.
+`history/v2/native.rs`은 그 UUID의 확인 receipt가 없으면 결과 저장을 거절한다.
 `landprep4-traced-pinless-{0,1}.txt`에서 `native executed receipt unconfirmed`가 반복됐다.
 source/nonce/actor/row 검사를 제거하지 않았으며 fixture-only receipt도 넣지 않았다.
 
@@ -36,7 +36,7 @@ receipt 부재를 foreign-prompt barrier로 간주하거나 일반 Idle abstain�
 | `src/services/tui_input/human_frame/history/v2/native.rs:522` | 분류 snapshot은 outcome/cleanup과 별개로 알려진 등록 유지 | 기존 class hash 옆에 **등록의 exact Frame.hash** 노출. source=None도 불확실한 경쟁 후보로 유지 |
 | `src/services/tui_input/human_frame/history/v2.rs:578-640` `Registry::receipt` | full registration/Entry, event owner, collision, Event 기록의 기존 규칙 | 동일 보호를 새 native receipt transaction에서 지킴. 범용 receipt의 의미·서명 변경 0 |
 | [native_control (묶음 A 기록 L246–319)](https://github.com/itismyfield/AgentDesk/blob/b6f5f0a28ba37156e77c5035eb7f0cba80b88ceb/src/services/tui_input/human_frame/history/v2/native_control.rs#L246-L319) | try-mutex/try-file-lock, unconfirmed publication의 durability 재시도 | 같은 보호를 parent 범위에서 재사용. 다른 registry transaction으로의 범용 try 모드 추가 0 |
-| `src/services/tui_input/human_frame/history/v2/native.rs:587-659` | 결과 CAS의 fingerprint/UUID receipt/first-result 검증 | **변경하지 않음** |
+| `src/services/tui_input/human_frame/history/v2/native.rs` | 결과 CAS의 fingerprint/UUID receipt/first-result 검증 | **변경하지 않음** |
 | `[native_restore (묶음 A 기록 L30)](https://github.com/itismyfield/AgentDesk/blob/b6f5f0a28ba37156e77c5035eb7f0cba80b88ceb/src/services/discord/turn_finalizer/native_restore.rs#L30),72,94` | old-generation full registration adoption 및 saved result 소비 | 새 receipt를 생성한 뒤에도 기존 old-ticket 생성자/정산 경로를 그대로 사용 |
 
 ## typed 값과 확정 조건

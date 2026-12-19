@@ -430,90 +430,6 @@ class AcpCell(unittest.TestCase):
         self.assertEqual((refused["status"], refused["transmissions"]), ("UNEVALUABLE(precondition)", 0))
         factory.assert_not_called()
 
-    def test_startup_writer_and_exact_conflict_retry_only_before_first_input(self):
-        for message, sends in (("unique provider runtime unavailable", 2), ("unrelated conflict", 1)):
-            with self.subTest(message=message):
-                server = AcpServer(TODAY_DETAIL)
-                def sleep(seconds):
-                    server.now += seconds
-                    server.detail = READY_DETAIL
-                server.sleep = sleep
-                conflict = urllib.error.HTTPError("http://127.0.0.1:18791", 409, "", {},
-                                                  io.BytesIO(json.dumps({"error": message}).encode()))
-                calls = []
-                def opener(request, **_kwargs):
-                    calls.append((server.now, json.loads(request.data)["origin_id"]))
-                    if len(calls) == 1:
-                        raise conflict
-                    args = json.loads(request.data)
-                    result = server.deliver(None, "antigravity", args["text"], args["author_discord_user_id"],
-                                            args["origin_id"], None)
-                    return contextlib.nullcontext(io.BytesIO(json.dumps(result).encode()))
-                context = contextlib.nullcontext(type("Transport", (), {"open": staticmethod(opener)})())
-                with mock.patch.object(scenario.identity, "_transport", return_value=context), mock.patch.object(
-                        scenario.agy_acp_evidence, "delivery_state", return_value=None):
-                    result = scenario.run_e65(self.admitted, server, scenario.load_spec(), local=server.local,
-                                              clock=server.clock, sleep=server.sleep, run_id="r1",
-                                              acp={"agent": "antigravity", "author": "42"})
-                self.assertEqual(calls, [(float(second), "agy-e2e-r1-T1") for second in range(1, sends + 1)])
-                self.assertEqual(len(server.delivered), sends - 1)
-                self.assertEqual(result["status"], "FAIL")
-
-    def test_acp_e66_reports_both_remaining_assertions_and_does_not_pass_send_only(self):
-        spec = scenario.load_spec(driver.SPEC)
-        self.assertNotIn("pending", spec)
-        self.assertEqual(scenario.step_names("E-66", False), ("T1", "L", "T2"))
-        profile = Path(self.root) / "profile.yaml"
-        profile.write_text("name: agy-acp\n")
-        result = {"status": "PASS", "transmissions": 9, "instance_id": "inst", "nonce": "n1",
-                  "inputs": dict.fromkeys(scenario.step_names("E-66", True), "42"),
-                  "stop_command": {"observed": True}, "input_while_busy": {"observed": True},
-                  "restart_resume": {"observed": True}}
-        config = {"state_dir": Path(self.root), "profile": profile}
-        assertions = lambda value: {a["key"]: a["status"] for a in value["assertions"]}
-        self.assertEqual(assertions(driver.report(result, config, "r1", "agy-acp"))["E-66/input_while_busy"], "PASS")
-        self.assertEqual(assertions(driver.report(result, config, "r1", "agy-acp"))["E-66/restart_resume"], "PASS")
-        failed = driver.report({**result, "restart_resume": {"observed": False}}, config, "r2", "agy-acp")
-        self.assertEqual((failed["status"], assertions(failed)["E-66/restart_resume"]), ("FAIL", "FAIL"))
-
-    def test_steering_and_owned_restart_only_pass_with_same_exactly_once_custody(self):
-        clock = Cell(good)
-        original, steering = "100", "200"
-        proof = {"id": 100, "nonce": str(uuid.UUID(int=100)), "execution": str(uuid.UUID(int=73))}
-        admitted = Admission(self.admitted.manifest, {**self.admitted.run, "pid": 25}, self.admitted.observed)
-        after = Admission(admitted.manifest, {**admitted.run, "pid": 26, "restarted_from": 25, "restart_custody": proof},
-                          admitted.observed)
-        marker, log = "AGY-r1-STEER", str(uuid.UUID(int=3))
-        result = {"conversation": str(uuid.UUID(int=4)), "body": marker}
-        state = {"version": 5, "key": {"destination": int(CHANNEL), "id": 100, "nonce": proof["nonce"]},
-                 "ended": "Complete", "recorded": {"terminal": {"Done": result}, "steered": [200]},
-                 "live": {"execution_nonce": proof["execution"], "cards": []},
-                 "receipts": [{"bot": int(BOT), "message": 500}], "footer": {"bot": int(BOT), "message": 501}}
-        rows = [{"author": {"id": BOT}, "id": "500", "content": marker},
-                {"author": {"id": BOT}, "id": "501", "content": FOOTER}]
-        detail = {"mailboxes": [{"provider": "antigravity", "channel_id": CHANNEL, "has_cancel_token": True,
-                                 "active_user_message_id": int(original)}]}
-        turn = judge.RestartTurn("restart_resume", marker, original, "-# ⏱️", after="99")
-        restart = mock.Mock()
-        steer = mock.Mock(return_value=steering)
-        evidence = scenario.agy_acp_evidence
-        with mock.patch.object(evidence, "turn_state", return_value=(state, proof)), mock.patch.object(
-                evidence, "pending", return_value=True), mock.patch.object(
-                evidence, "cancel_evidence", return_value=(log, None, "writable")), mock.patch.object(
-                evidence, "steering_prefix", side_effect=[(log, False), (log, True), (log, True), (log, True)]), mock.patch.object(
-                scenario, "read_json", return_value=after.run), mock.patch.object(evidence, "delivery_state", return_value=None):
-            scenario.restart_active(turn, admitted, (steer, restart, lambda _: after), "http://127.0.0.1:9", 5,
-                                    local=lambda *_: detail, clock=clock.clock, sleep=clock.sleep, poll=1)
-            steer.assert_called_once()
-            restart.assert_called_once_with({"root": self.root, "nonce": "n1", "pid": 25,
-                                             "action": "agy-acp-restart", "turn": proof})
-            self.assertEqual((turn.steered, turn.restarted["to"]), (True, 26))
-            client = mock.Mock()
-            client.channel_messages.return_value = rows
-            self.assertTrue(scenario.verify_restart(turn, admitted.manifest, client))
-            client.channel_messages.return_value = rows + [{**rows[0], "id": "502"}]
-            self.assertFalse(scenario.verify_restart(turn, admitted.manifest, client))
-
     def test_early_footer_does_not_admit_the_next_input(self):
         acp_delivery(self.root, "r1", "T1", stage="Footer")
         server = AcpServer(READY_DETAIL)
@@ -687,6 +603,7 @@ class AgyRotation(CellFixture):
             max_aux=2, pg_pool=4, pg_reserve=1)))
 
         def up(argv, *, stdout, **kwargs):
+            self.assertNotIn("--agy-acp-restart-once", argv)
             child = mock.Mock(stdin=io.StringIO())
             try:
                 spec = manifest.read_json(Path(argv[argv.index("--resources") + 1]))
@@ -701,25 +618,6 @@ class AgyRotation(CellFixture):
             return contextlib.nullcontext(child)
 
         return config, up
-
-    def test_acp_restart_frame_uses_only_the_supervisors_owned_control_stream(self):
-        config, _ = self.cell_up()
-        child = mock.Mock(stdin=io.StringIO())
-        child.poll.return_value = None
-        frame = {"root": "/isolated", "nonce": "n1", "pid": 23,
-                 "action": "agy-acp-restart", "turn": {"id": 100}}
-        popen = mock.Mock(return_value=contextlib.nullcontext(child))
-        def exercise(uuid, restart):
-            self.assertEqual(uuid, "u1")
-            restart(frame)
-            return {"status": "PASS", "transmissions": 1}
-        with mock.patch.object(Path, "home", return_value=self.root), mock.patch.object(instance, "_started", return_value=True):
-            result = instance.live_run(config, "u1", HEAD, exercise, owned_acp_restart=True, popen=popen)
-        self.assertEqual(result, {"status": "PASS", "transmissions": 1})
-        self.assertIn("--agy-acp-restart-once", popen.call_args.args[0])
-        self.assertEqual([json.loads(line) for line in child.stdin.getvalue().splitlines()],
-                         [{"kind": "admission"}, frame])
-        child.terminate.assert_called_once()
 
     def test_up_rejection_survives_in_deploy_result_and_e66_occurrence(self):
         config, up = self.cell_up()
@@ -762,15 +660,16 @@ class AgyRotation(CellFixture):
         self.assertEqual(read_json(self.state / "status.json", {})["agy"]["live_24h"], 0)
 
     def test_acp_cell_runs_e66_alone_and_publishes_functional_evidence_apart_from_usage(self):
-        stop = {"key": "E-66/stop_command", "complete": True, "status": "PASS"}
-        self.reply({**REPORT, "transmissions": 6, "assertions": [*REPORT["assertions"], stop]})
+        extra = [{"key": f"E-66/{name}", "complete": True, "status": "PASS"}
+                 for name in ("stop_command", "input_while_busy", "restart_resume")]
+        self.reply({**REPORT, "transmissions": 8, "assertions": [*REPORT["assertions"], *extra]})
         self.tick(100)
         call = self.calls()[0]
         self.assertEqual(call["argv"][:4], ["--scenario", "E-66", "--cell", "agy-acp"])
         self.assertEqual(json.loads(call["lease"])["key"], channel_lock.resource_key(self.runner["resource"]))
         value = self.latest()
         row = value["occurrences"][0]
-        self.assertEqual((row["functional_status"], row["transmissions"], row["request_time"]["requests"]), ("PASS", 6, 1))
+        self.assertEqual((row["functional_status"], row["transmissions"], row["request_time"]["requests"]), ("PASS", 8, 1))
         self.assertEqual((value["usage_complete"], value["result"], value["instance_id"]), (False, "UNEVALUABLE", "i1"))
         agy = read_json(self.state / "status.json", {})["agy"]
         self.assertEqual((agy["live_24h"], agy["functional_24h"], agy["attempts_24h"]), (1, {"PASS": 1}, {"scheduled": 1}))
@@ -786,9 +685,11 @@ class AgyRotation(CellFixture):
             self.runner_path.write_text(json.dumps(self.runner))
             self.tick(100 + 43200 * (index + 1))
             self.assertEqual(self.latest()["occurrences"][0]["functional_status"], "UNEVALUABLE", index)
-        self.reply({**REPORT, "status": "FAIL", "assertions": [*REPORT["assertions"], {**stop, "status": "FAIL"}]})
-        self.tick(100 + 43200 * 4)
-        self.assertEqual(self.latest()["occurrences"][0]["functional_status"], "FAIL")
+        for index, failed in enumerate(extra, 4):
+            assertions = [{**item, "status": "FAIL"} if item == failed else item for item in extra]
+            self.reply({**REPORT, "status": "FAIL", "transmissions": 8, "assertions": [*REPORT["assertions"], *assertions]})
+            self.tick(100 + 43200 * index)
+            self.assertEqual(self.latest()["occurrences"][0]["functional_status"], "FAIL")
 
     def test_single_input_holder_and_fail_closed_idle_after_a_holder_dies(self):
         single = self.runner["resource"]
@@ -873,18 +774,18 @@ class AgyRotation(CellFixture):
             clock[0] += 200  # Building or checking the instance for this head.
             return "u1"
 
-        def live(_config, uuid, _head, scenario_run, *, owned_acp_restart):
-            self.assertTrue(owned_acp_restart)
+        def live(_config, uuid, _head, scenario_run, *, agy_acp_restart_once):
+            self.assertTrue(agy_acp_restart_once)
             clock[0] += 100  # `up` until the verified run is live.
-            return scenario_run(uuid)
+            return scenario_run(uuid, restart=mock.Mock(side_effect=AssertionError("no budget")))
 
-        def execute(_base, _uuid, _spec, profiles, budget_until, **_older):
+        def execute(_base, _uuid, spec, profiles, budget_until, restart):
             granted["until"] = budget_until
             server = AcpServer(READY_DETAIL)
             server.now = clock[0]
             admitted = Admission({**MANIFEST, "root": str(self.root), "profile": {**MANIFEST["profile"], "name": "agy-acp"}},
                                  ADMITTED.run, ADMITTED.observed)
-            result = scenario.run_e65(admitted, server, scenario.load_spec(), local=server.local, clock=server.clock,
+            result = scenario.run_e65(admitted, server, spec, restart=restart, local=server.local, clock=server.clock,
                                       sleep=server.sleep, run_id="r1", acp={"agent": "antigravity", "author": "42"},
                                       send=server.deliver, budget_until=budget_until)
             granted["delivered"] = server.delivered

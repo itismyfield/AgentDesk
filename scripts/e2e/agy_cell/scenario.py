@@ -9,17 +9,16 @@ import uuid
 import yaml
 
 from scripts.dev_instance import agy_acp_evidence, discord_rest, identity
-from scripts.dev_instance.driver import acp_receipt_ids
 from scripts.dev_instance.driver_admission import IdentityRefused, admit
 from scripts.dev_instance.files import InstanceError
 from scripts.dev_instance.manifest import read_json
+from scripts.dev_instance.profile import same_json
 
 from . import judge
 
 SPEC = Path(__file__).with_name("E-65.yaml")
 AGY_PROFILES = ("agy-acp", "agy-headless")
 STOPPING_RESPONSE = "중지하고 있어요..."
-ACP_STEPS = ("stop_command", "stop_followup", "restart_resume", "restart_followup")
 STARTUP_CONFLICT = "unique provider runtime unavailable"
 
 
@@ -28,15 +27,16 @@ class StartingRuntime(InstanceError):
 
 
 def step_names(scenario, acp):
-    return ("T1", "L", "T2") + (ACP_STEPS if scenario == "E-66" and acp else ())
+    extra = ("stop_command", "stop_followup", "input_while_busy", "restart_resume", "restart_followup")
+    return ("T1", "L", "T2") + (extra if scenario == "E-66" and acp else ())
 
 
 def load_spec(path=SPEC):
     spec = yaml.safe_load(Path(path).read_text())
+    kinds = {"T1": "short", "L": "long", "T2": "short", "stop_followup": "short", "restart_followup": "short"}
     if (not isinstance(spec, dict) or spec.get("id") != Path(path).stem
             or tuple(turn.get("name") for turn in spec.get("turns", [])) != step_names(spec["id"], True)
-            or any(step["kind"] != {"L": "long", "stop_command": "stop_command", "restart_resume": "restart_resume"}.get(
-                step["name"], "short") for step in spec["turns"])):
+            or any(step["kind"] != kinds.get(step["name"], step["name"]) for step in spec["turns"])):
         raise ValueError(f"{Path(path).stem} turn sequence differs")
     return spec
 
@@ -179,8 +179,7 @@ def observe(turn, client, channel, bot, health_url, root, *, last, deadline, loc
             if str(row.get("author", {}).get("id")) == bot:
                 turn.observe(row, now)
         try:
-            detail = local(health_url, deadline)
-            busy = mailbox_busy(detail, channel) or isinstance(turn, judge.RestartTurn) and channel_mailbox(detail, channel) is None
+            busy = mailbox_busy(local(health_url, deadline), channel)
         except InstanceError:
             busy = True
         if turn.guid is None:
@@ -220,7 +219,7 @@ def observe_stop(turn, client, manifest, health_url, deadline, *, local, clock, 
         authored = [row for row in rows if str(row.get("author", {}).get("id")) == bot]
         for row in authored:
             content = row.get("content") or ""
-            if any(line.startswith((turn.footer_prefix, "-# ✅", "-# 완료")) for line in content.splitlines()):
+            if any(line.startswith(turn.completion_prefixes()) for line in content.splitlines()):
                 turn.done_at = polled_at
             if (turn.command_id is not None and content != STOPPING_RESPONSE
                     and str((row.get("message_reference") or {}).get("message_id")) == turn.command_id):
@@ -282,86 +281,189 @@ def observe_stop(turn, client, manifest, health_url, deadline, *, local, clock, 
     turn.timed_out = True
 
 
-def restart_active(turn, admitted, backing, health_url, deadline, *, local, clock, sleep, poll):
-    manifest, before = admitted.manifest, admitted.run
-    channel = manifest["profile"]["channels"][0]
-    steer, restart, readmit = backing
-    log_id = None
-    while clock() < deadline:
+def busy_state(turn, manifest):
+    try:
         current = agy_acp_evidence.turn_state(manifest, int(turn.input_id), turn.proof)
-        if current is not None:
-            _, turn.proof = current
-            if not agy_acp_evidence.pending(manifest, turn.proof):
-                return
-            box = channel_mailbox(local(health_url, deadline), channel)
-            active = (box is not None and box.get("has_cancel_token") is True
+    except (ValueError, KeyError, TypeError):
+        turn.failure = "turn_proof_mismatch"
+        raise
+    if current is None:
+        return None
+    state, turn.proof = current
+    turn.identity = {"user_message_id": turn.input_id, "turn_nonce": turn.proof["nonce"]}
+    return state
+
+
+def steering_write(turn, manifest):
+    try:
+        log, written = agy_acp_evidence.steering_prefix(manifest, turn.proof, int(turn.steer_id))
+    except FileNotFoundError:
+        return "steering_write_missing"
+    except InstanceError as error:
+        turn.steering_error = str(error)
+        return "steering_write_invalid"
+    except (ValueError, KeyError, TypeError):
+        return "steering_write_invalid"
+    if log != turn.log_id:
+        return "steering_relay_changed"
+    return None if written else "steering_write_missing"
+
+
+def observe_busy(turn, client, manifest, health_url, text, deadline, *, local, clock, sleep, poll):
+    channel, bot = manifest["profile"]["channels"][0], manifest["profile"]["bots"]["antigravity"]
+    while clock() < deadline:
+        if not turn.attempted:
+            rows = client.channel_messages(channel, turn.after)
+            if len(rows) >= 100:
+                return "observation_truncated"
+            if any(line.startswith(turn.completion_prefixes()) for row in rows if row.get("author", {}).get("id") == bot
+                   for line in (row.get("content") or "").splitlines()):
+                return "turn_ended_before_steer"
+        box = channel_mailbox(local(health_url, deadline), channel)
+        state = busy_state(turn, manifest)
+        if state is not None:
+            if box and box.get("active_user_message_id") is not None and str(box["active_user_message_id"]) != turn.input_id:
+                return "active_input_mismatch"
+            if box and (box.get("queue_depth") or box.get("queue_holds_input")):
+                return "steering_queued"
+            active = (box and box.get("has_cancel_token") is True and box.get("agent_turn_status") == "active"
                       and str(box.get("active_user_message_id")) == turn.input_id)
-            if active:
+            if turn.attempted:
+                if not agy_acp_evidence.pending(manifest, turn.proof):
+                    return "turn_ended_before_restart"
+                if not active:
+                    return "active_input_lost"
+                issue = steering_write(turn, manifest)
+                if issue != "steering_write_missing":
+                    return issue
+            elif active:
                 try:
-                    log, _, phase = agy_acp_evidence.cancel_evidence(manifest, turn.proof)
+                    turn.log_id, _, phase = agy_acp_evidence.cancel_evidence(manifest, turn.proof)
                 except FileNotFoundError:
                     phase = "pending"
-                if phase == "writable" and clock() < deadline:
-                    if turn.steering is None:
-                        turn.steering = steer()
-                        if turn.steering == turn.input_id:
-                            raise InstanceError("steering collided with original input")
-                    log_id, written = agy_acp_evidence.steering_prefix(manifest, turn.proof, int(turn.steering))
-                    if log_id != log:
-                        raise InstanceError("steering relay changed")
-                    if written:
-                        turn.steered = True
-                        break
+                if phase not in ("writable", "pending"):
+                    return "turn_ended_before_steer"
+                if phase == "writable":
+                    if not agy_acp_evidence.pending(manifest, turn.proof):
+                        return "turn_ended_before_steer"
+                    if clock() >= deadline:
+                        return "steering_timeout"
+                    turn.attempted = True
+                    turn.steer_id = client.send_announce(channel, text)
+                    continue
         sleep(min(poll, max(0, deadline - clock())))
-    if not turn.steered or clock() >= deadline or not agy_acp_evidence.pending(manifest, turn.proof):
-        return
-    restart({"root": manifest["root"], "nonce": before["nonce"], "pid": before["pid"],
-             "action": "agy-acp-restart", "turn": turn.proof})
-    run_path = Path(manifest["root"]) / "runtime/instance-run.json"
+    return "steering_write_missing" if turn.attempted else "active_input_unobserved"
+
+
+def restart_mismatch(before, after, proof):
+    if (type(after.get("restarted_from")) is not int or after["restarted_from"] != before["pid"]
+            or after.get("supervisor_pid") != before.get("supervisor_pid")):
+        return "restart_origin_mismatch"
+    if after["pid"] == before["pid"]:
+        return "restart_pid_unchanged"
+    if after["nonce"] != before["nonce"]:
+        return "restart_nonce_mismatch"
+    if after["binary_sha256"] != before["binary_sha256"]:
+        return "restart_binary_mismatch"
+    if after["head"] != before["head"]:
+        return "restart_manifest_mismatch"
+    if not same_json(after.get("restart_custody"), proof):
+        return "restart_custody_mismatch"
+    return None
+
+
+def restarted_client(turn, admitted, readmit, client_factory, deadline, client_until, *, clock, sleep, poll):
+    path = Path(admitted.manifest["root"]) / "runtime/instance-run.json"
+    issue = "restart_unobserved"
     while clock() < deadline:
         try:
-            receipt = read_json(run_path)
-            if receipt.get("restarted_from") == before["pid"]:
-                after = readmit(deadline)
-                if (after.manifest != manifest or after.run["pid"] == before["pid"]
-                        or after.run["restarted_from"] != before["pid"]
-                        or after.run["restart_custody"] != turn.proof
-                        or after.run["nonce"] != before["nonce"] or after.run["binary_sha256"] != before["binary_sha256"]):
-                    raise ValueError("restarted instance differs from admitted turn")
-                turn.restarted = {"from": before["pid"], "to": after.run["pid"], "relay_id": log_id}
-                return
+            receipt = read_json(path)
+            if "restarted_from" in receipt:
+                turn.restart.update(pid_after=receipt["pid"], restarted_from=receipt["restarted_from"],
+                                    restart_custody=receipt.get("restart_custody"))
+                if receipt["restarted_from"] != admitted.run["pid"]:
+                    return None, "restart_origin_mismatch"
+                issue = "restart_readmission_failed"
+                current = readmit(deadline)
+                if current.manifest != admitted.manifest or current.run != receipt:
+                    return None, "restart_manifest_mismatch"
+                mismatch = restart_mismatch(admitted.run, current.run, turn.proof)
+                if mismatch:
+                    return None, mismatch
+                return client_factory(current, client_until), None
         except InstanceError:
             pass
         sleep(min(poll, max(0, deadline - clock())))
+    return None, issue
 
 
-def verify_restart(turn, manifest, client):
+def observe_resume(turn, client, manifest, health_url, deadline, *, local, clock, sleep, poll):
     channel, bot = manifest["profile"]["channels"][0], manifest["profile"]["bots"]["antigravity"]
-    current = agy_acp_evidence.turn_state(manifest, int(turn.input_id), turn.proof)
-    if current is None or not isinstance(agy_acp_evidence.delivery_terminal(current[0]), dict):
-        return False
-    state, _ = current
-    log, written = agy_acp_evidence.steering_prefix(manifest, turn.proof, int(turn.steering))
-    if not written or log != turn.restarted["relay_id"] or state["recorded"].get("steered") != [int(turn.steering)]:
-        return False
-    if agy_acp_evidence.delivery_state(manifest["root"], int(channel), int(turn.steering)) is not None:
-        return False
-    if any(card["pending"] is not None for card in state["live"]["cards"]) or state["footer"] is None:
-        return False
-    body_ids, owned = acp_receipt_ids(state, bot)
-    rows = client.channel_messages(channel, turn.after)
-    posted = [row for row in rows if row.get("author", {}).get("id") == bot]
-    responses = [row["id"] for row in posted if turn.expected in (row.get("content") or "")]
-    footer = str(state["footer"]["message"])
-    completed = any(row["id"] == footer and any(
-        line.startswith((turn.footer_prefix, "-# ✅")) for line in (row.get("content") or "").splitlines())
-                    for row in posted)
-    return (len(rows) < 100 and owned is not None and len(responses) == 1 and responses[0] in body_ids and completed
-            and len(posted) == len(owned) and {row["id"] for row in posted} == owned)
+    issue = "acp_evidence_missing"
+    while clock() < deadline:
+        state = busy_state(turn, manifest)
+        turn.acp = agy_acp_evidence.delivery_terminal(state) if state is not None else None
+        if turn.acp == "Failed":
+            turn.restart["terminal"] = "Failed"
+            return "acp_terminal_failed"
+        if turn.acp is None:
+            if turn.restart.get("terminal"):
+                return "acp_evidence_missing"
+        else:
+            turn.restart["terminal"] = "Done"
+            issue = steering_write(turn, manifest)
+            if issue:
+                return issue
+            if (state["recorded"].get("steered") != [int(turn.steer_id)]
+                    or agy_acp_evidence.delivery_state(manifest["root"], int(channel), int(turn.steer_id)) is not None):
+                return "steering_custody_mismatch"
+            polled_at = clock()
+            rows = client.channel_messages(channel, turn.after)
+            try:
+                box = channel_mailbox(local(health_url, deadline), channel)
+            except InstanceError:
+                box = None
+            turn.idle_at = clock() if box and mailbox_idle(box) and box.get("active_user_message_id") is None else None
+            issue = turn.completion(state, bot, rows, polled_at)
+            if issue is None:
+                if turn.quiet_since is None:
+                    turn.quiet_since = clock()
+                if polled_at >= turn.quiet_since + judge.LATE_WINDOW_S and clock() < deadline:
+                    return None
+                issue = "late_window_unobserved"
+            else:
+                turn.quiet_since = None
+                if issue in ("duplicate_post", "observation_truncated", "unmatched_post", "acp_marker_missing"):
+                    return issue
+        sleep(min(poll, max(0, deadline - clock())))
+    return issue
+
+
+def busy_restart(turn, admitted, client, health_url, text, deadline, budget_until, restart, *,
+                 local, clock, sleep, poll):
+    manifest, before = admitted.manifest, admitted.run
+    turn.restart["pid_before"] = before["pid"]
+    timing = dict(clock=clock, sleep=sleep, poll=poll)
+    issue = observe_busy(turn, client, manifest, health_url, text, deadline, local=local, **timing)
+    if issue is None and not agy_acp_evidence.pending(manifest, turn.proof):
+        return "turn_ended_before_restart"
+    now = clock()
+    if now >= budget_until:
+        return "budget_exhausted"
+    if issue:
+        return issue
+    if now >= deadline:
+        return "steering_timeout"
+    turn.written = True
+    try:
+        restart({"root": manifest["root"], "nonce": before["nonce"], "pid": before["pid"],
+                 "action": "agy-acp-restart", "turn": turn.proof})
+    except (OSError, ValueError):
+        return "restart_send_unconfirmed"
 
 
 def run_e65(admitted, client, spec, *, local=local_json, clock=time.monotonic, sleep=time.sleep, run_id=None,
-            acp=None, budget_until=None, send=None, wall=time.time, restart=None, readmit=None):
+            acp=None, budget_until=None, send=None, wall=time.time, restart=None, readmit=None, client_factory=None):
     """`acp` ({"agent", "author"}) routes inputs through `/turn/deliver`; `budget_until` stops new inputs at that clock."""
     manifest = admitted.manifest
     channel, bot = manifest["profile"]["channels"][0], manifest["profile"]["bots"]["antigravity"]
@@ -371,12 +473,15 @@ def run_e65(admitted, client, spec, *, local=local_json, clock=time.monotonic, s
         send = partial(deliver, channel=channel)
     run_id = run_id or uuid.uuid4().hex[:12]
     steps = [step for step in spec["turns"] if step["name"] in step_names(spec["id"], acp is not None)]
+    resume = next((step for step in steps if step["name"] == "restart_resume"), None)
+    if resume:
+        steps.remove(resume)
+    limit = budget_until if resume and budget_until is not None else float("inf")
     result = {"scenario": spec["id"], "run_id": run_id, "instance_id": manifest["instance_id"],
               "nonce": admitted.run["nonce"], "head": manifest["head"],
               "binary_sha256": admitted.run["binary_sha256"], "transmissions": 0, "inputs": {}}
-    owns_restart = "restart_resume" in [step["name"] for step in steps]
-    if owns_restart and (restart is None or readmit is None or "restarted_from" in admitted.run
-                         or type(admitted.run.get("pid")) is not int or admitted.run["pid"] <= 1):
+    if resume and (restart is None or readmit is None or "restarted_from" in admitted.run
+                   or type(admitted.run.get("pid")) is not int or admitted.run["pid"] <= 1):
         return {**result, "status": "UNEVALUABLE(precondition)", "reasons": {"preflight": ["restart_control_missing"]}}
     preflight_until = clock() + spec["preflight_s"]
     if budget_until is not None:
@@ -385,17 +490,17 @@ def run_e65(admitted, client, spec, *, local=local_json, clock=time.monotonic, s
                               local=local, clock=clock, sleep=sleep)
     if reason is not None:
         return {**result, "status": "UNEVALUABLE(precondition)", "reasons": {"preflight": [reason]}}
-    if owns_restart:
+    if resume:
         result.update(stop_command=None, input_while_busy=None, restart_resume=None)
     turns = []
-    for index, step in enumerate(steps):
-        if turns and not turns[-1][1].terminal():
-            break
+    for step in steps:
         if budget_until is not None and clock() >= budget_until:
             result.setdefault("reasons", {}).setdefault("scenario", []).append("budget_exhausted")
             break
+        if turns and not turns[-1][1].terminal():
+            break
         is_stop = step["kind"] == "stop_command"
-        is_restart = step["kind"] == "restart_resume"
+        is_busy = step["kind"] == "input_while_busy"
         expected = (judge.long_lines(run_id) if step["kind"] == "long"
                     else None if is_stop else step["marker"].format(run=run_id))
         text, guid, after_id = step["prompt"].format(run=run_id), None, None
@@ -407,39 +512,47 @@ def run_e65(admitted, client, spec, *, local=local_json, clock=time.monotonic, s
             else:
                 guid, after_id = f"agy-e2e-{run_id}-{step['name']}", snowflake_at(wall())
                 args = (base, acp["agent"], text, acp["author"], guid)
-                response = (wait_starting(send, args, preflight_until, clock=clock, sleep=sleep) if index == 0
-                            else send(*args, clock() + spec["preflight_s"]))
+                response = (wait_starting(send, args, preflight_until, clock=clock, sleep=sleep) if not turns
+                            else send(*args, min(limit, clock() + spec["preflight_s"])))
                 input_id = turn_message(response, channel)
             result["inputs"][step["name"]] = input_id
-            last = step["name"] in ("T2", "restart_resume") or index == len(steps) - 1
-            turn_type = judge.StopTurn if is_stop else judge.RestartTurn if is_restart else judge.Turn
+            last = step["name"] in ("T2", "stop_followup", "restart_followup")
+            turn_type = judge.StopTurn if is_stop else judge.BusyTurn if is_busy else judge.Turn
             turn = turn_type(step["kind"], expected, input_id, spec["footer_prefix"], guid=guid, after=after_id)
-            deadline = clock() + step["timeout_s"] + (judge.LATE_WINDOW_S if last else 0)
-            if (is_stop or is_restart) and budget_until is not None:
-                deadline = min(deadline, budget_until)
-            if is_stop:
+            deadline = min(limit, clock() + step["timeout_s"] + (judge.LATE_WINDOW_S if last else 0))
+            if is_busy:
+                turn.failure = busy_restart(
+                    turn, admitted, client, health_url, step["steer"].format(marker=expected),
+                    deadline, limit, restart, local=local, clock=clock, sleep=sleep, poll=spec["poll_s"])
+                if turn.failure is None:
+                    deadline = min(limit, clock() + resume["timeout_s"])
+                    timing = dict(clock=clock, sleep=sleep, poll=spec["poll_s"])
+                    client, turn.failure = restarted_client(
+                        turn, admitted, readmit, client_factory, deadline,
+                        min(limit, deadline + steps[-1]["timeout_s"] + spec["judge_s"]), **timing)
+                    if turn.failure is None:
+                        turn.failure = observe_resume(turn, client, manifest, health_url, deadline, local=local, **timing)
+            elif is_stop:
                 observe_stop(turn, client, manifest, health_url, deadline,
                              local=local, clock=clock, sleep=sleep, poll=spec["poll_s"])
             else:
-                if is_restart:
-                    def steer():
-                        result["transmissions"] += 1
-                        response = send(base, acp["agent"], step["steering"].format(run=run_id),
-                                        acp["author"], f"{guid}-steer", deadline)
-                        return turn_message(response, channel)
-                    restart_active(turn, admitted, (steer, restart, readmit), health_url, deadline,
-                                   local=local, clock=clock, sleep=sleep, poll=spec["poll_s"])
-                if not is_restart or turn.restarted:
-                    observe(turn, client, channel, bot, health_url, root, last=last, deadline=deadline,
-                            local=local, clock=clock, sleep=sleep, poll=spec["poll_s"])
-                    if is_restart and turn.terminal():
-                        turn.verified_posts = verify_restart(turn, manifest, client)
+                observe(turn, client, channel, bot, health_url, root, last=last, deadline=deadline,
+                        local=local, clock=clock, sleep=sleep, poll=spec["poll_s"])
         except StartingRuntime:
             failure = "startup_runtime_unavailable"
             result.setdefault("reasons", {}).setdefault(step["name"], []).append(failure)
-        except (InstanceError, OSError, ValueError, KeyError, TypeError, AttributeError):
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
             failure = "observation_failed" if turn is not None else "send_unconfirmed"
-            result.setdefault("reasons", {}).setdefault(step["name"], []).append(failure)
+            if isinstance(turn, judge.BusyTurn):
+                if turn.attempted and turn.steer_id is None:
+                    turn.failure = "steering_send_unconfirmed"
+                elif turn.failure is None:
+                    turn.failure = failure
+            else:
+                result.setdefault("reasons", {}).setdefault(step["name"], []).append(failure)
+        if isinstance(turn, judge.BusyTurn):
+            result["transmissions"] += int(turn.attempted)
+            result.update(turn.evidence())
         if isinstance(turn, judge.StopTurn):
             result["transmissions"] += int(turn.attempted)
             result["stop_command"] = {"observed": turn.terminal(), "message_id": turn.command_id, "consumed": turn.consumed,
@@ -447,19 +560,19 @@ def run_e65(admitted, client, spec, *, local=local_json, clock=time.monotonic, s
                                       "cancel_phase": turn.phase, "terminal": "Failed" if turn.acp == "Failed" else None,
                                       "mailbox_idle": turn.idle_at is not None, "failed_footer": turn.failed_footer,
                                       "rejected": turn.rejected}
-        if isinstance(turn, judge.RestartTurn):
-            result["input_while_busy"] = {"observed": turn.steered, "message_id": turn.steering, "turn": turn.proof}
-            result["restart_resume"] = {"observed": turn.terminal() and turn.verified_posts, "receipt": turn.restarted,
-                                        "duplicate_posts": 0 if turn.verified_posts else None}
         if turn is not None:
             turns.append((step["name"], turn))
             result.setdefault("bodies", {})[step["name"]] = sorted(turn.bodies, key=int)
-        if failure is not None or isinstance(turn, judge.RestartTurn) and not turn.verified_posts:
+        if failure is not None:
             break
     try:
-        after = local(base + "/api/health", clock() + spec["judge_s"])["test_instance"]["nonce"]
-    except (InstanceError, KeyError, TypeError):
-        after = None
+        health = local(base + "/api/health", min(limit, clock() + spec["judge_s"]))["test_instance"]
+        after, pid = health["nonce"], health.get("pid")
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        after, pid = None, None
+    resumed = result.get("restart_resume")
+    if resumed and resumed["observed"] and (pid != resumed["pid_after"] or after != admitted.run["nonce"]):
+        result.setdefault("reasons", {})["restart_resume"] = ["restart_health_mismatch"]
     outcome = judge.verdict(turns, admitted.run["nonce"], after)
     for name, items in (result.pop("reasons", None) or {}).items():
         outcome["status"] = "FAIL"
@@ -474,10 +587,14 @@ def execute(base, instance_id, spec, *, identity_request=None, rest_factory=None
             **options):
     """Admit the instance Driver first; any refusal before the first send is input 0."""
     names = step_names(spec["id"], "agy-acp" in profiles)
-    deadline = (time.monotonic() + spec["admission_s"] + spec["judge_s"]
-                + sum(step["timeout_s"] for step in spec["turns"] if step["name"] in names))
+    admission_end = time.monotonic() + spec["admission_s"]
+    deadline = admission_end + spec["judge_s"] + sum(
+        step["timeout_s"] for step in spec["turns"] if step["name"] in names)
+    if "restart_resume" in names and options.get("budget_until") is not None:
+        deadline = min(deadline, options["budget_until"])
     try:
-        admitted = admit(base, instance_id, deadline, request=identity_request)
+        admitted = admit(base, instance_id, min(admission_end, deadline) if "restart_resume" in names else deadline,
+                         request=identity_request)
     except IdentityRefused:
         return {"scenario": spec["id"], "status": "UNEVALUABLE(identity)", "transmissions": 0}
     if admitted.manifest["profile"]["name"] not in profiles:
@@ -489,11 +606,11 @@ def execute(base, instance_id, spec, *, identity_request=None, rest_factory=None
             return {"scenario": spec["id"], "status": "UNEVALUABLE(precondition)", "transmissions": 0,
                     "reasons": {"preflight": ["human_user_missing"]}}
         options["acp"] = {"agent": "antigravity", "author": author}
-    client = (rest_factory or discord_rest.Client)(admitted, deadline)
-    if "restart" in options:
-        options["readmit"] = lambda end: admit(base, instance_id, end, request=identity_request)
+    factory = rest_factory or discord_rest.Client
+    client = factory(admitted, deadline)
     try:
-        return run_e65(admitted, client, spec, **options)
+        return run_e65(admitted, client, spec, client_factory=factory,
+                       readmit=lambda end: admit(base, instance_id, end, request=identity_request), **options)
     except (InstanceError, OSError, ValueError, KeyError, TypeError):
         return {"scenario": spec["id"], "status": "FAIL", "reasons": {"scenario": ["observation_failed"]},
                 "instance_id": instance_id}
