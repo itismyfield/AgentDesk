@@ -22,8 +22,9 @@ PROFILES = scenario.AGY_PROFILES
 
 
 def assertion(name, complete, reasons):
-    return {"key": f"E-66/{name}", "status": "PASS" if complete and name not in reasons else "FAIL",
-            "complete": complete}
+    passed = complete and name not in reasons and (name != "scenario" or not reasons)
+    return {"key": f"E-66/{name}", "status": "PASS" if passed else "FAIL", "complete": complete,
+            **({"reasons": reasons[name]} if name in reasons else {})}
 
 
 def report(result, config, run_id, cell=None):
@@ -47,6 +48,12 @@ def report(result, config, run_id, cell=None):
     stop = result.get("stop_command")
     if not isinstance(stop, dict) or stop.get("observed") is not True or "stop_followup" not in inputs:
         completed.discard("stop_command")
+    for name in ("input_while_busy", "restart_resume"):
+        phase = result.get(name)
+        if isinstance(phase, dict) and phase.get("observed") is True and "input_while_busy" in inputs:
+            completed.add(name)
+        else:
+            completed.discard(name)
     evidence = config["state_dir"] / "results" / f"e66-{run_id}.json"
     write_json(evidence, result)
     value.update(instance_id=result["instance_id"], boot_id=result["nonce"], head=result.get("head"),
@@ -76,12 +83,19 @@ def run(config_path, head, run_id, cell="agy-acp", *, base=None, idle=None, ensu
     base = base or safe_absolute(Path.home() / ".adk/dev/instances")
     spec = scenario.load_spec(SPEC)
 
-    def scenario_run(uuid):
-        return execute(base, uuid, spec, profiles=(cell,), budget_until=until)
-
     def action():
         try:
-            return live(config, ensure(config, head), head, scenario_run)
+            uuid = ensure(config, head)
+            deadline = until
+
+            def scenario_run(uuid, **options):
+                return execute(base, uuid, spec, profiles=(cell,), budget_until=deadline, **options)
+
+            if cell == "agy-acp":
+                wall_end = clock() + instance.WALL_TIMEOUT_S
+                deadline = wall_end if until is None else min(until, wall_end)
+                return live(config, uuid, head, scenario_run, agy_acp_restart_once=True)
+            return live(config, uuid, head, scenario_run)
         except (InstanceError, OSError, ValueError, KeyError):
             return {"status": "INSTANCE_UNAVAILABLE", "transmissions": 0}
 
