@@ -213,6 +213,7 @@ fn framed_codex_idle_requires_one_empty_prompt_between_matching_rules() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn codex_compact_accepts_framed_and_answered_composers_it_reads_as_empty() {
     let rule = "─".repeat(59);
