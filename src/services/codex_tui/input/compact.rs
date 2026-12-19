@@ -7,7 +7,7 @@ use crate::services::session_host::{AuthorizedHostTarget, HerdrTarget};
 use super::{TuiInputAction, composer_content, composer_status, strip_ansi_escape_sequences};
 
 const COMMAND: &str = "/compact";
-const UNREADY: &str = "현재 Codex 입력창이 비어 있고 안전한지 확인하지 못했습니다";
+const UNREADY: &str = "현재 Codex에 /compact를 전달할 수 없습니다";
 const CHANGED: &str = "채널의 현재 Codex 실행을 확인하지 못했습니다";
 const PARTIAL: &str = "Codex /compact 입력 상태를 확인하지 못해 추가 입력을 중단했습니다";
 

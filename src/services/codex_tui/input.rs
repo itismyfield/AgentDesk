@@ -86,6 +86,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use super::host_input;
+pub(crate) use super::host_input::submit_codex_followup_prompt;
 use crate::services::provider::{CancelToken, cancel_requested};
 use crate::services::session_host::HostKey;
 pub use crate::services::tui_input::ansi::strip_ansi_escape_sequences;

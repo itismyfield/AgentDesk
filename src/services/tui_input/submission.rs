@@ -73,6 +73,7 @@ pub(crate) fn run_prompt_submission_using(
     let Some(after) = observed else {
         return late_refusal(Refusal::CaptureUnavailable);
     };
+    let plain = super::ansi::strip_ansi_escape_sequences(&after);
     let busy = super::actor::gate::submission_busy(submission.provider, &plain);
     if busy
         || super::actor::gate::judge_pane(submission.provider, &after)

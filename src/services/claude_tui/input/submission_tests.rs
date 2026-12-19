@@ -1,9 +1,9 @@
 use super::*;
 #[cfg(test)]
-use crate::services::claude_tui::submission_fence::with_scope;
-use crate::services::claude_tui::submission_fence::{PreSubmitPersistenceRefused, SubmissionFence};
+use crate::services::claude_tui::submission_fence::{
+    PreSubmitPersistenceRefused, SubmissionFence, with_scope,
+};
 use crate::services::tui_input::submission_tmux::guarded::transport_tests::Fixture;
-use std::cell::Cell;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -229,15 +229,6 @@ exit 0
 fn events_in(file: &Path) -> Vec<String> {
     let text = fs::read_to_string(file).unwrap_or_default();
     text.lines().map(str::to_string).collect()
-}
-
-struct Authority {
-    admitted: Cell<bool>,
-}
-impl StashAuthority for Authority {
-    fn admits(&self, _: &str) -> bool {
-        self.admitted.get()
-    }
 }
 
 pub fn renderer(f: &Fixture, name: &str, mode: &str) -> PathBuf {

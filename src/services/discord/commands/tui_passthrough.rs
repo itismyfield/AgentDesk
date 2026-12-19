@@ -576,10 +576,7 @@ mod host_guard_tests {
             .build()
             .unwrap();
         let codex_ready = "› \n\n  gpt-5.4 · Fast off · Context 100% left";
-        let codex_staged = concat!(
-            "› /compact        summarize conversation to prevent hitting the context limit",
-            "\n\n› /compact\n\n  gpt-5.4 · Fast off · Context 100% left",
-        );
+        let codex_staged = "› my unsent draft/compact\n\n  gpt-5.4 · Fast off · Context 100% left";
         let ready = view("", false);
         let tmux = ScriptedTmux::new(&ready);
         tmux.set_dead(false);
@@ -692,20 +689,13 @@ mod host_guard_tests {
                 assert!(foreign.starts_with("/compact를 전달하지 않았어요"), "{foreign}");
                 assert!(compact::prepare(&shared, &provider, parent, &logical).await.is_err());
                 assert!(rig.sends().is_empty());
-                for screen in [
-                    "Approval required\n› 1. Yes\ngpt-5.4 xhigh · /work",
-                ] {
-                    set_screen(screen);
-                    let refusal = compact::notice(&shared, &provider, thread, &logical, command).await;
-                    assert!(!refusal.contains("전달했습니다"), "{refusal}");
-                    assert!(rig.sends().is_empty());
-                    assert!(tmux.sends().is_empty());
-                }
-set_screen("\n› my unsent draft\ngpt-5.4 xhigh · /work");
-                rig.answer_after_send(
-                    "pane.read",
-                    screen_reply(codex_staged),
-                );
+                set_screen("Approval required\n› 1. Yes\ngpt-5.4 xhigh · /work");
+                let refusal = compact::notice(&shared, &provider, thread, &logical, command).await;
+                assert!(!refusal.contains("전달했습니다"), "{refusal}");
+                assert!(rig.sends().is_empty());
+                assert!(tmux.sends().is_empty());
+                set_screen("› my unsent draft\n\n  gpt-5.4 · Fast off · Context 100% left");
+                rig.answer_after_send("pane.read", screen_reply(codex_staged));
                 rig.answer_after_key("enter", "pane.read", screen_reply(codex_ready));
             }
             let notice = compact::notice(&shared, &provider, thread, &logical, ClaudeSlashPassthrough::Compact).await;
@@ -724,18 +714,15 @@ set_screen("\n› my unsent draft\ngpt-5.4 xhigh · /work");
             }
 
             if codex {
-                for staged in [
-                    "Approval required\n› 1. Yes\n\n  gpt-5.4 · Fast off · Context 100% left",
-                ] {
-                    set_screen(codex_ready);
-                    rig.answer_after_send("pane.read", screen_reply(staged));
-                    let before = rig.sends().len();
-                    let approved = compact::prepare(&shared, &provider, thread, &logical).await.unwrap();
-                    assert!(matches!(approved.send(&shared, thread).await, Outcome::Indeterminate(_)));
-                    let sent = rig.sends();
-                    assert_eq!(sent.len(), before + 1);
-                    assert_eq!(sent[before]["text"], "\x1b[200~/compact\x1b[201~");
-                }
+                let staged = "Approval required\n› 1. Yes\n\n  gpt-5.4 · Fast off · Context 100% left";
+                set_screen(codex_ready);
+                rig.answer_after_send("pane.read", screen_reply(staged));
+                let before = rig.sends().len();
+                let approved = compact::prepare(&shared, &provider, thread, &logical).await.unwrap();
+                assert!(matches!(approved.send(&shared, thread).await, Outcome::Indeterminate(_)));
+                let sent = rig.sends();
+                assert_eq!(sent.len(), before + 1);
+                assert_eq!(sent[before]["text"], "\x1b[200~/compact\x1b[201~");
                 set_screen(codex_ready);
             }
             let sends = rig.sends();

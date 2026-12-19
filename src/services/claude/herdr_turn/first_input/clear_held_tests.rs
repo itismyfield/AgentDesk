@@ -148,10 +148,11 @@ enum Case {
     Dialog,
     ChangedPath = 2,
 }
-fn capture(draft: &str) -> Value {
+fn capture(text: &str) -> Value {
     json!({"type":"pane_read","read":{"pane_id":PANE,"source":"recent_unwrapped",
-        "text":format!("✻ Baked for 2s\n\n{}\n❯ {draft}\n{}\n  🤖 Opus(H) │ 7% │ MCP: 2\n  ⏵⏵ bypass permissions on (shift+tab to cycle)","─".repeat(52),"─".repeat(52)),"revision":1,"truncated":false}})
+        "text":text,"revision":1,"truncated":false}})
 }
+
 fn run(case: Case) {
     let root = tempfile::tempdir().unwrap();
     let _root = crate::config::set_agentdesk_root_for_test(root.path());
@@ -201,7 +202,10 @@ fn run(case: Case) {
             channel,
         ))
         .unwrap();
-    rig.answer("pane.read",serde_json::json!({"type":"pane_read","read":{"pane_id":PANE,"source":"recent_unwrapped","text":"Do you want to proceed?\n❯ 1. Yes\nEnter to confirm","revision":1,"truncated":false}}));
+    rig.answer(
+        "pane.read",
+        capture("Bash command\nDo you want to proceed?\n❯ 1. Yes\n  2. No\n\nEsc to cancel"),
+    );
     let writer = format!("{}#{PANE}", rig.socket().display());
     let watched_path = source.path.clone();
     let leaf = effect::created(
@@ -231,7 +235,11 @@ fn run(case: Case) {
     assert!(rig.sends().is_empty());
     let message = snapshot["items"][0]["message_id"].as_u64().unwrap();
     let attached = source.attached(target);
-    rig.answer("pane.read", capture(""));
+    let border = "─".repeat(52);
+    rig.answer(
+        "pane.read",
+        capture(&format!("✻ Baked for 2s\n\n{border}\n❯ \n{border}\n  🤖 Opus(H) │ 7% │ MCP: 2\n  ⏵⏵ bypass permissions on (shift+tab to cycle)")),
+    );
     if matches!(case, Case::ChangedPath) {
         source.clear();
         assert!(readiness::observe(logical, Some(&source.path)).is_some());

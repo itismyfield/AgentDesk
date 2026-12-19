@@ -94,12 +94,12 @@ input-single-path/InputPathReadySharedExpiryBefore.cfg	InputPath	-	ReadySharedEx
 input-single-path/InputPathReadySuppressedCompact.cfg	InputPath	-	-
 input-single-path/InputPathReadySuppressedStop.cfg	InputPath	-	-
 input-single-path/InputPathStopBusyNoGate.cfg	InputPath	StoppedBeforeKey	-
-input-single-path/InputPathStopBusyNoGateLive.cfg	InputPath	-	StoppedLeaves
+input-single-path/InputPathStopBusyNoGateLive.cfg	InputPath	-	-
 input-single-path/InputPathStopGate.cfg	InputPath	-	-
 input-single-path/InputPathStopGateLive.cfg	InputPath	-	-
 input-single-path/InputPathStopNoGate.cfg	InputPath	StoppedBeforeKey	-
-input-single-path/InputPathStopNoGateLive.cfg	InputPath	-	StoppedLeaves
+input-single-path/InputPathStopNoGateLive.cfg	InputPath	-	-
 input-single-path/InputPathStopNotSent.cfg	InputPath	StoppedBeforeKey	-
-input-single-path/InputPathStopNotSentLive.cfg	InputPath	-	StoppedLeaves
+input-single-path/InputPathStopNotSentLive.cfg	InputPath	-	-
 input-single-path/InputPathStopProofOverStop.cfg	InputPath	StoppedBeforeKey	-
-input-single-path/InputPathStopProofOverStopLive.cfg	InputPath	-	StoppedLeaves
+input-single-path/InputPathStopProofOverStopLive.cfg	InputPath	-	-
