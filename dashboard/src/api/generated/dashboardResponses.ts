@@ -1,8 +1,13 @@
 export type AgentDeleteResponse = { ok: boolean, };
+export type AgentDuplicateResponse = { ok: boolean, duplicate: boolean, source_agent_id: string, new_agent_id: string, setup: AgentSetupResponse, agent?: ManagedAgent, };
 export type AgentIdentityResponse = { agent_id: string, provider: string, model: string | null, model_short: string, auth_profile: string, label: string, short: string, };
 export type AgentListItem = { id: string, name: string, name_ko: string | null, provider: string | null, cli_provider: string | null, identity: AgentIdentityResponse, avatar_emoji: string | null, discord_channel_id: string | null, discord_channel_alt: string | null, discord_channel_cc: string | null, discord_channel_cdx: string | null, discord_channel_id_codex: string | null, status: string | null, visual_status: string, visual_status_emoji: string, visual_status_code: string, stats_tasks_done: number, stats_tokens: number, sprite_number: number | null, created_at: string | null, alias: null, role_id: string | null, personality: null, current_task_id: string | null, current_thread_channel_id: string | null, };
 export type AgentListResponse = { agents: Array<AgentListItem>, };
 export type AgentResponse = { agent: ManagedAgent, };
+export type AgentSetupError = { step: string, message: string, kind: string, };
+export type AgentSetupRecord = { step: string, idempotency_key: string, target: string, action: string, status: string, rollback_available: boolean, validation: string, };
+export type AgentSetupResponse = { ok: boolean, dry_run: boolean, created: Array<AgentSetupRecord>, skipped: Array<AgentSetupRecord>, rolled_back: Array<AgentSetupRecord>, errors: Array<AgentSetupError>, planned: Array<AgentSetupRecord>, transaction: AgentSetupTransaction, };
+export type AgentSetupTransaction = { audit_log: string | null, };
 export type AgentSkillView = { id: string, name: string | null, description: string | null, source_path: string | null, trigger_patterns: string | null, updated_at: string | null, };
 export type AgentSkillsResponse = { skills: Array<AgentSkillView>, sharedSkills: Array<AgentSkillView>, totalCount: number, };
 export type AgentUpdateResponse = { agent: ManagedAgent, prompt: JsonValue | null, };
@@ -125,6 +130,8 @@ export interface DashboardResponses {
   AgentResponse: AgentResponse;
   AgentUpdateResponse: AgentUpdateResponse;
   AgentDeleteResponse: AgentDeleteResponse;
+  AgentSetupResponse: AgentSetupResponse;
+  AgentDuplicateResponse: AgentDuplicateResponse;
   SessionListResponse: SessionListResponse;
   DispatchedSessionListResponse: DispatchedSessionListResponse;
   CampaignListResponse: CampaignListResponse;

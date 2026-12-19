@@ -222,7 +222,6 @@ describe("settings under token authentication", () => {
     serve({
       "GET /api/settings/config": ok({ entries: [entry] }),
       "PATCH /api/settings/config": ok({ ok: true }),
-      "GET /api/github-repos": ok({ repos: [], viewer_login: "" }),
       "GET /api/agents": ok({ agents: [] }),
     });
     const notify = vi.fn();
