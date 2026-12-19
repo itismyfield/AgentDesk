@@ -133,16 +133,20 @@ async fn selected_destination(snapshot: &BootChannels, channel: u64) -> bool {
 }
 
 #[cfg(unix)]
-pub async fn recover_pending<P, O>(
+pub async fn recover_pending<P, O, M>(
     scope: RecoveryScope<'_>,
     connect: impl Future<Output = Option<P>> + Send,
     lease: &impl crate::services::tui_o::writer::DeliveryLease,
     projection: &(impl super::Projection + Sync),
-    observe: impl Fn(u64) -> O + Send + Sync,
+    (observe, mailbox_active): (
+        impl Fn(u64) -> O + Send + Sync,
+        impl Fn(u64) -> M + Send + Sync,
+    ),
     permit: impl Fn(u64) -> Result<Option<BootHost>, String> + Send + Sync,
 ) where
     P: super::LiveTransport + Send,
     O: Future<Output = Result<Option<RecoveryTurn>, String>> + Send,
+    M: Future<Output = Result<bool, String>> + Send,
 {
     use super::{finish_recorded, recover_custody, recovery::sealed_plans};
     use crate::services::tui_o::store::agy_delivery::journal_channels;
@@ -314,6 +318,19 @@ pub async fn recover_pending<P, O>(
         }
     };
     for channel in channels {
+        if !selected_destination(&snapshot, channel).await {
+            continue;
+        }
+        if let Err(error) =
+            close_orphaned(&scope, (&gate, epoch), channel, false, &mailbox_active).await
+        {
+            tracing::warn!(channel, %error, "agy orphan custody could not be established");
+        }
+        if let Err(error) =
+            reconcile_cleared(&scope, (&gate, epoch), channel, None, &mailbox_active).await
+        {
+            tracing::warn!(channel, %error, "agy cleared custody projection held");
+        }
         let plans = match sealed_plans(root, channel) {
             Ok(plans) => plans,
             Err(error) => {
@@ -321,7 +338,7 @@ pub async fn recover_pending<P, O>(
                 continue;
             }
         };
-        if plans.is_empty() || !selected_destination(&snapshot, channel).await {
+        if plans.is_empty() {
             continue;
         }
         let conflict = sqlx::query_scalar::<_, bool>(
@@ -371,6 +388,175 @@ pub async fn recover_pending<P, O>(
             }
         }
     }
+}
+
+#[cfg(unix)]
+pub async fn close_orphaned<O>(
+    scope: &RecoveryScope<'_>,
+    (gate, epoch): (&crate::services::tui_o::ownership::OwnershipGate, u64),
+    channel: u64,
+    explicit_clear: bool,
+    mailbox_active: &(impl Fn(u64) -> O + Sync),
+) -> Result<(), String>
+where
+    O: Future<Output = Result<bool, String>> + Send,
+{
+    use crate::db::dispatched_sessions::hosted_execution::HostedRecord;
+    use crate::services::herdr_launch::unplaced::launch_in_flight;
+    let node = crate::config::session_hosts::local_node();
+    let turns = super::unfinished(scope.root, channel).map_err(|error| format!("{error:?}"))?;
+    for turn in turns
+        .into_iter()
+        .filter(|turn| explicit_clear || !turn.sealed)
+    {
+        let nonce = turn.execution.simple().to_string();
+        let mut retry = super::recovery::LockRetry::new();
+        loop {
+            if launch_in_flight(&nonce) || mailbox_active(channel).await? {
+                break;
+            }
+            let mut tx = scope
+                .pool
+                .begin()
+                .await
+                .map_err(|error| error.to_string())?;
+            type Row = (
+                Option<String>,
+                Option<String>,
+                bool,
+                Option<String>,
+                Option<Value>,
+            );
+            let rows: Vec<Row> = sqlx::query_as(
+                "SELECT discord_token_hash, instance_id, active_dispatch_id IS NOT NULL, active_turn_nonce::text, hosted_execution
+                   FROM sessions WHERE provider=$1 AND identity_kind='discord_channel' AND channel_id=$2
+                  LIMIT 2 FOR UPDATE NOWAIT",
+            ).bind(scope.provider.as_str()).bind(channel.to_string()).fetch_all(&mut *tx).await.map_err(|error| error.to_string())?;
+            let orphaned = match rows.as_slice() {
+                [] => true,
+                [(token, owner, false, active, raw)]
+                    if token.as_deref() == Some(scope.token_hash)
+                        && owner
+                            .as_deref()
+                            .is_none_or(|owner| Some(owner) == node.as_deref()) =>
+                {
+                    match HostedRecord::decode(raw.as_ref()) {
+                        HostedRecord::Legacy => active.is_none(),
+                        HostedRecord::Known(record)
+                            if record.owner.provider == scope.provider.as_str()
+                                && record.owner.channel_id == channel.to_string()
+                                && record.owner.discord_token_hash == scope.token_hash
+                                && Some(record.owner.owner_node.as_str()) == node.as_deref()
+                                && Path::new(&record.owner.runtime_root) == scope.root =>
+                        {
+                            uuid::Uuid::parse_str(&record.execution_nonce).is_ok_and(|id| {
+                                id != turn.execution || record.state == HostedState::Retired
+                            })
+                        }
+                        _ => false,
+                    }
+                }
+                _ => false,
+            };
+            if !orphaned || launch_in_flight(&nonce) || mailbox_active(channel).await? {
+                break;
+            }
+            let result =
+                super::recovery::close_turn(scope.root, gate, epoch, turn, !explicit_clear);
+            tx.rollback().await.map_err(|error| error.to_string())?;
+            match result {
+                Err(error) => {
+                    if !retry.wait(&error).await {
+                        return Err(format!("{error:?}"));
+                    }
+                }
+                Ok(_) => break,
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+pub async fn reconcile_cleared<O>(
+    scope: &RecoveryScope<'_>,
+    (gate, epoch): (&crate::services::tui_o::ownership::OwnershipGate, u64),
+    channel: u64,
+    expected_execution: Option<uuid::Uuid>,
+    mailbox_active: &(impl Fn(u64) -> O + Sync),
+) -> Result<(), String>
+where
+    O: Future<Output = Result<bool, String>> + Send,
+{
+    use crate::db::dispatched_sessions::hosted_execution::HostedRecord;
+
+    let Some(node) = crate::config::session_hosts::local_node() else {
+        return Ok(());
+    };
+    let cleared: Vec<_> = super::recovery::cleared_turns(scope.root, channel)
+        .map_err(|error| format!("{error:?}"))?
+        .into_iter()
+        .filter(|(_, execution)| expected_execution.is_none_or(|expected| expected == *execution))
+        .collect();
+    if cleared.is_empty() || mailbox_active(channel).await? {
+        return Ok(());
+    }
+    let channel_key = channel.to_string();
+    let sql = "SELECT id, active_turn_nonce, hosted_execution
+                FROM sessions s WHERE provider=$1 AND identity_kind='discord_channel' AND channel_id=$2
+                  AND discord_token_hash=$3 AND (instance_id IS NULL OR instance_id=$4)
+                  AND active_dispatch_id IS NULL AND active_turn_nonce IS NOT NULL
+                  AND hosted_execution->>'state'='retired'
+                  AND NOT replay_session_held(current_replay_receipt_id,active_dispatch_id)
+                  AND NOT EXISTS (SELECT 1 FROM sessions other WHERE other.id<>s.id
+                    AND other.provider=s.provider AND other.identity_kind=s.identity_kind
+                    AND other.channel_id=s.channel_id)";
+    let candidate: Option<(i64, String, Value)> = sqlx::query_as(sql)
+        .bind(scope.provider.as_str())
+        .bind(&channel_key)
+        .bind(scope.token_hash)
+        .bind(&node)
+        .fetch_optional(scope.pool)
+        .await
+        .map_err(|error| error.to_string())?;
+    let Some((row, turn_nonce, raw)) = candidate else {
+        return Ok(());
+    };
+    let HostedRecord::Known(record) = HostedRecord::decode(Some(&raw)) else {
+        return Ok(());
+    };
+    if record.state != HostedState::Retired
+        || record.owner.provider != scope.provider.as_str()
+        || record.owner.channel_id != channel_key
+        || record.owner.discord_token_hash != scope.token_hash
+        || record.owner.owner_node != node
+        || Path::new(&record.owner.runtime_root) != scope.root
+        || !cleared.iter().any(|(lease, execution)| {
+            uuid::Uuid::parse_str(&record.execution_nonce).ok() == Some(*execution)
+                && uuid::Uuid::parse_str(&turn_nonce).ok() == Some(lease.key.nonce)
+        })
+        || crate::services::herdr_launch::unplaced::launch_in_flight(&record.execution_nonce)
+        || mailbox_active(channel).await?
+    {
+        return Ok(());
+    }
+    let write = sqlx::query(
+        "UPDATE sessions s SET active_turn_nonce=NULL, status='disconnected'
+          WHERE id=$1 AND hosted_execution=$2 AND active_turn_nonce=$3 AND active_dispatch_id IS NULL
+            AND provider=$4 AND identity_kind='discord_channel' AND channel_id=$5
+            AND discord_token_hash=$6 AND (instance_id IS NULL OR instance_id=$7)
+            AND NOT replay_session_held(current_replay_receipt_id,active_dispatch_id)
+            AND NOT EXISTS (SELECT 1 FROM sessions other WHERE other.id<>s.id
+              AND other.provider=s.provider AND other.identity_kind=s.identity_kind
+              AND other.channel_id=s.channel_id)",
+    ).bind(row).bind(raw).bind(turn_nonce)
+        .bind(scope.provider.as_str()).bind(channel_key).bind(scope.token_hash).bind(node)
+        .execute(scope.pool);
+    super::guarded(gate, epoch, write, || Ok(()))
+        .await
+        .map_err(|error| format!("{error:?}"))?
+        .map_err(|error| error.to_string())?;
+    Ok(())
 }
 
 #[cfg(unix)]

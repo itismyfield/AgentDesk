@@ -42,6 +42,14 @@ pub struct RecordedRequest<'a> {
 
 pub trait RecordedObserver: Send {
     fn on_handed_off(&mut self) {}
+
+    fn heartbeat_interval(&self) -> Duration {
+        Duration::from_secs(30)
+    }
+
+    fn heartbeat(&mut self) -> impl Future<Output = Result<(), String>> + Send {
+        std::future::ready(Ok(()))
+    }
     fn may_recover(&self) -> bool {
         false
     }
@@ -86,11 +94,29 @@ pub async fn prompt_recorded(
         ));
     }
     let mut handed_off = false;
-    let result = tokio::select! {
-        biased;
-        _ = update.changed() => Err("agy recorded turn authority changed".into()),
-        result = tokio::time::timeout_at(deadline, drive(launch, request, authority, observer, &mut handed_off)) => {
-            result.unwrap_or_else(|_| Err("agy recorded turn awaits custody recovery".into()))
+    let result = {
+        let (setup_done, mut setup) = tokio::sync::oneshot::channel();
+        let forward = drive(
+            launch,
+            request,
+            authority,
+            observer,
+            &mut handed_off,
+            setup_done,
+        );
+        tokio::pin!(forward);
+        let bounded_setup = async {
+            tokio::select! {
+                biased;
+                result = forward.as_mut() => result,
+                Ok(()) = &mut setup => forward.as_mut().await,
+                _ = tokio::time::sleep_until(deadline) => Err("agy recorded turn awaits custody recovery".into()),
+            }
+        };
+        tokio::select! {
+            biased;
+            _ = update.changed() => Err("agy recorded turn authority changed".into()),
+            result = bounded_setup => result,
         }
     };
     result.map_err(|error| {
@@ -161,6 +187,7 @@ async fn drive(
     authority: (&OwnershipGate, u64),
     observer: &mut impl RecordedObserver,
     handed_off: &mut bool,
+    setup_done: tokio::sync::oneshot::Sender<()>,
 ) -> Result<(), String> {
     let error = |error: std::io::Error| error.to_string();
     let controller = launch
@@ -193,6 +220,7 @@ async fn drive(
         .session
         .map(|id| (id, setup.system_hash, setup.models, false));
     let mut recovery_intent = None;
+    let mut setup_done = Some(setup_done);
     for recover in [false, true] {
         let mut fresh = false;
         let (id, applied, mut models, context_lost) = if let Some(existing) = resident.take() {
@@ -321,7 +349,8 @@ async fn drive(
             if let Some(token) = request.cancel {
                 token.record_admitted_prompt(&id, system, fresh);
             }
-            if !recover {
+            if let Some(setup_done) = setup_done.take() {
+                let _ = setup_done.send(());
                 observer.on_handed_off();
             }
             let seat = driver.controller.steering_epoch().map(|epoch| {
@@ -334,20 +363,47 @@ async fn drive(
                     observer.steering_cancel(),
                 )
             });
+            let heartbeat_interval = observer.heartbeat_interval();
+            let mut last_heartbeat = Instant::now();
+            let mut tick =
+                tokio::time::interval_at(last_heartbeat + heartbeat_interval, heartbeat_interval);
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let mut seen = 0;
+            let mut advanced = false;
+            let mut open_tool = false;
             loop {
-                let Some((retry, terminal)) =
-                    driver
-                        .next_prompt(relay, seat.as_ref())
-                        .await?
-                        .map(|prompt| {
-                            (
+                let Some((retry, terminal, progress, has_open_tool)) = ({
+                    let next = driver.next_prompt(relay, seat.as_ref());
+                    tokio::pin!(next);
+                    loop {
+                        tokio::select! {
+                            biased;
+                            result = next.as_mut() => break result?.map(|prompt| (
                                 prompt.recovery_intent(baseline.as_ref()),
                                 prompt.terminal.is_some(),
-                            )
-                        })
-                else {
+                                prompt.output.progress(),
+                                prompt.output.has_open_tool(),
+                            )),
+                            _ = tick.tick() => {
+                                if (open_tool || advanced) && last_heartbeat.elapsed() >= heartbeat_interval {
+                                    observer.heartbeat().await?;
+                                    last_heartbeat = Instant::now();
+                                    advanced = false;
+                                }
+                            }
+                        }
+                    }
+                }) else {
                     continue;
                 };
+                advanced |= progress > seen;
+                seen = progress;
+                open_tool = has_open_tool;
+                if !terminal && advanced && last_heartbeat.elapsed() >= heartbeat_interval {
+                    observer.heartbeat().await?;
+                    last_heartbeat = Instant::now();
+                    advanced = false;
+                }
                 if !recover
                     && !context_lost
                     && request.resume.is_some()
@@ -1484,8 +1540,12 @@ done"#,
                 written: Some(written.clone()),
                 ..Observation::default()
             };
+            let budget = Duration::from_secs(1);
             let request_stop = async {
                 written.notified().await;
+                tokio::time::pause();
+                tokio::time::advance(budget).await;
+                tokio::time::resume();
                 let header = relay.launch.header();
                 assert!(crate::services::agy_acp::relay::cancel_execution(
                     relay.launch.dir(),
@@ -1499,7 +1559,10 @@ done"#,
                 ).await.unwrap());
             };
             let (outcome, ()) = tokio::join!(
-                prompt_recorded(&relay.launch, relay.request(None), (&gate, epoch), &mut seen),
+                prompt_recorded(
+                    &relay.launch, RecordedRequest { budget, ..relay.request(None) },
+                    (&gate, epoch), &mut seen,
+                ),
                 request_stop,
             );
             outcome.unwrap();
@@ -1514,7 +1577,7 @@ done"#,
     }
 
     #[tokio::test]
-    async fn recovered_prompt_after_300s_timeout_forwards_mailbox_stop_and_denies_permission() {
+    async fn recovered_prompt_after_authority_change_forwards_mailbox_stop_and_denies_permission() {
         let root = tempfile::tempdir_in("/tmp").unwrap();
         let cancel = Arc::new(CancelToken::new());
         let mut relay = TestRelay::scripted(
@@ -1546,21 +1609,19 @@ done"#,
             written: Some(written.clone()),
             ..Observation::default()
         };
-        let request = RecordedRequest {
-            budget: Duration::from_secs(300),
-            ..relay.request(Some(&cancel))
-        };
+        let request = relay.request(Some(&cancel));
         let drive = prompt_recorded(&relay.launch, request, (&gate, epoch), &mut seen);
         tokio::pin!(drive);
         tokio::select! {
             stopped = drive.as_mut() => panic!("original drive stopped early: {stopped:?}"),
             () = await_within(written.notified(), WAIT_CAP) => {}
         }
-        tokio::time::pause();
-        tokio::time::advance(Duration::from_secs(300)).await;
-        let timed_out = drive.await;
-        tokio::time::resume();
-        assert!(matches!(timed_out, Err(PromptFailure::Held(_))));
+        gate.lost();
+        assert!(matches!(
+            drive.await,
+            Err(PromptFailure::Held(reason)) if reason == "agy recorded turn authority changed"
+        ));
+        let epoch = gate.acquired();
         assert_eq!(relay.accepted("session/prompt"), 1);
         assert_eq!(relay.accepted("session/cancel"), 0);
 
