@@ -265,12 +265,10 @@ pub(super) fn watcher_should_yield_to_inflight_state(
         return false;
     }
 
-    // After a planned dcserver restart the old bridge owner is gone. If the
-    // terminal body has not been durably committed, yielding here black-holes the
-    // recovered watcher output instead of preventing a duplicate.
-    if state.restart_mode.is_some() && !state.terminal_delivery_committed {
-        return false;
-    }
-
-    true
+    let readopted_user_turn = state.readopted_from_inflight
+        && !state.rebind_origin
+        && state.request_owner_user_id != 0
+        && state.request_owner_user_id != crate::services::discord::tui_direct_pending_start::TUI_DIRECT_SYNTHETIC_OWNER_USER_ID
+        && state.user_msg_id != 0;
+    state.terminal_delivery_committed || (state.restart_mode.is_none() && !readopted_user_turn)
 }

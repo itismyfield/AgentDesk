@@ -457,6 +457,9 @@ pub fn clear_inflight_state_if_matches_in_root(
             return GuardedClearOutcome::UserMsgMismatch;
         }
     }
+    if handoff_before_discard_locked(&_lock).is_err() {
+        return GuardedClearOutcome::IoError;
+    }
     log_inflight_remove(
         provider,
         channel_id,

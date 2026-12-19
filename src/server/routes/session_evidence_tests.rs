@@ -164,7 +164,7 @@ async fn session_evidence_ended_legacy_key_is_not_ambiguous_pg() {
     assert!(body.session_key.is_none() && body.raw_provider_session_id.is_none());
 
     let native_id = "48fdb7f3-5340-4000-8000-000000008519";
-    sqlx::query("UPDATE sessions SET raw_provider_session_id = $1, status = 'working', last_heartbeat = NOW() WHERE session_key = $2")
+    sqlx::query("UPDATE sessions SET raw_provider_session_id = $1, status = 'idle', last_heartbeat = NOW() WHERE session_key = $2")
         .bind(native_id).bind(&key).execute(&pool).await.unwrap();
     state.health_registry = Some(registry);
     let body = get(State(state.clone()), Path("evidence-agent".into()))
