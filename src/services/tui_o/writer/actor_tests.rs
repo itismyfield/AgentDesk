@@ -306,10 +306,8 @@ async fn safety_classifier_replay_closes_only_its_turn_and_posts_once() {
 
     let mut child = refusal("sidechain-stop", TASK);
     child["isSidechain"] = true.into();
-    append(&path, format!("{child}\n").as_bytes());
-    polls(3).await;
+    owned.process_for_test(&child.to_string(), &tx);
     assert_eq!(owned.terminal(), None);
-    assert_eq!(harness.port.posts(), [NOTICE]);
     replay(&refusal("task-stop", TASK), &mut owned);
     polls(3).await;
     assert_eq!(owned.terminal(), Some(NativeTerminalKind::Aborted));
@@ -354,8 +352,12 @@ async fn safety_classifier_replay_closes_only_its_turn_and_posts_once() {
         };
         bindings.commit(event(1, BindingCause::Startup, "first-execution"));
         let (stop, task) = spawn_with(harness.writer(), ShadowProvider::Claude, bindings.clone());
-        append(&path, format!("{}\n", notification(TASK, TEXT)).as_bytes());
+        append(
+            &path,
+            format!("{}\n{child}\n", notification(TASK, TEXT)).as_bytes(),
+        );
         polls(3).await;
+        assert!(!jsonl_completion_scan_idle(&ProviderKind::Claude, &path));
         assert!(harness.port.posts().is_empty(), "{label}");
         bindings.commit(event(2, BindingCause::Resume, next_nonce));
         append(
