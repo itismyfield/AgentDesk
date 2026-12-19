@@ -146,6 +146,7 @@ mod forum {
     struct Forum {
         thread: Option<u64>,
         archived: bool,
+        locked: bool,
         messages: Vec<(u64, u64, String)>,
         references: Vec<(u64, String)>,
         starter: Value,
@@ -176,7 +177,7 @@ mod forum {
         if kind == PublicThread {
             channel["thread_metadata"] = json!({
                 "archived": forum.archived && Some(id) == forum.thread,
-                "locked": forum.archived && Some(id) == forum.thread,
+                "locked": forum.locked && Some(id) == forum.thread,
                 "auto_archive_duration": 1440,
                 "archive_timestamp": null,
             });
@@ -274,6 +275,7 @@ mod forum {
             return refused(StatusCode::FORBIDDEN);
         }
         forum.archived = body["archived"].as_bool().unwrap();
+        forum.locked = body["locked"].as_bool().unwrap_or(forum.locked);
         Json(channel_json(id, &forum)).into_response()
     }
 
@@ -550,7 +552,10 @@ mod forum {
         rig.sweep().await;
         {
             let forum = rig.mock.lock().unwrap();
-            assert_eq!((forum.starter_edits, forum.archived), (edits, true));
+            assert_eq!(
+                (forum.starter_edits, forum.archived, forum.locked),
+                (edits, true, true)
+            );
         }
         let ended = rig.read(id).await;
         assert!(ended.moderated_at.is_some() && ended.moderation_error.is_none());
@@ -599,6 +604,8 @@ mod forum {
             (forum.references[0].1.clone(), forum.archived)
         };
         assert_eq!((reference, archived), (opinion.to_string(), false));
+        let notice = rig.mock.lock().unwrap().messages.last().unwrap().2.clone();
+        assert!(notice.starts_with("의견 전달됨"), "{notice}");
         assert_eq!(rig.read(id).await.lifecycle, Lifecycle::Open);
         rig.close().await;
     }
@@ -665,6 +672,7 @@ mod forum {
         rig.sweep().await;
         assert!(rig.mock.lock().unwrap().archived);
         assert_eq!(rig.read(id).await.lifecycle, Lifecycle::Closed);
+        assert!(rig.mock.lock().unwrap().locked);
 
         assert!(
             followup::reply(&rig.pool, owner, Some("k"), "추가 정보")
@@ -700,6 +708,35 @@ mod forum {
         assert_eq!(state, "acked");
         assert!(rig.drain().await.is_empty());
         assert!(rig.mock.lock().unwrap().archived);
+        rig.close().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn decision_number_only_reply_is_a_selection_that_archives_and_locks_the_thread_pg() {
+        let rig = Rig::new().await;
+        let id = rig.ask().await;
+        rig.sweep().await;
+        rig.says(OWNER, " 2 ");
+        rig.says(OWNER, "1번");
+        rig.sweep().await;
+        let pending = store::pending(&rig.pool, id).await.unwrap();
+        assert_eq!(pending.len(), 1, "{pending:?}");
+        assert_eq!(
+            pending[0].1,
+            "[사용자 결정 ref=r1] 배포 → 선택: 축소 (추천 30%)"
+        );
+        assert_eq!(rig.read(id).await.lifecycle, Lifecycle::Selecting);
+
+        rig.settle_as(id, "selection", "delivered").await;
+        rig.sweep().await;
+        rig.sweep().await;
+        assert!(rig.starter().0.contains("선택: 2. 축소"));
+        {
+            let forum = rig.mock.lock().unwrap();
+            assert_eq!((forum.archived, forum.locked), (true, true));
+        }
+        assert_eq!(rig.read(id).await.lifecycle, Lifecycle::Closed);
+        assert!(rig.drain().await.is_empty());
         rig.close().await;
     }
 
