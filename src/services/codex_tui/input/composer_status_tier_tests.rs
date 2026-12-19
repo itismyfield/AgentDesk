@@ -246,6 +246,33 @@ fn codex_compact_accepts_framed_and_answered_composers_it_reads_as_empty() {
     assert!(shows(&format!("{answer}\n\n{popup}\n\n{staged}"), true));
     assert!(!shows(&staged, true));
     assert!(!shows(&format!("{other}\n{staged}"), true));
+    let idle = "› \n\n  ? for shortcuts                   100% context left";
+    let typed = "› /compact\n\n  100% context left";
+    assert!(shows(idle, false));
+    assert!(shows(&format!("{popup}\n\n{typed}"), true));
+    let wrapped =
+        "› /compact        summarize\n  conversation to\n  prevent hitting\n  the context\n  limit";
+    let unframed_staged =
+        format!("{wrapped}\n\n› /compact\n\n  gpt-5.4 · Fast off · Context 100% left");
+    assert!(shows(&unframed_staged, true));
+    for (refused, entered) in [
+        (
+            format!("• Working (esc to interrupt)\n\n{unframed_staged}"),
+            true,
+        ),
+        (
+            format!("{popup}\n\n› /compact\n\n  ? for shortcuts  100% context left"),
+            true,
+        ),
+        (
+            format!("{popup}\n\n› /compact\n\n  101% context left"),
+            true,
+        ),
+        (format!("{popup}\n\n› /compact\n  100% context left"), true),
+        ("› \n\n  100% context left".to_string(), false),
+    ] {
+        assert!(!shows(&refused, entered), "{refused}");
+    }
 }
 
 #[test]
