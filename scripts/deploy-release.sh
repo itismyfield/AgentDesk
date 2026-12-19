@@ -677,7 +677,6 @@ _write_release_source_manifest() {
     AGENTDESK_MANIFEST_SIGNING_MODE="${RESOLVED_RELEASE_SIGNING_MODE:-unknown}" \
     AGENTDESK_MANIFEST_CODESIGN_IDENTITY="$CODESIGN_IDENTITY" \
     AGENTDESK_MANIFEST_ALLOW_ADHOC_RELEASE_SIGN="$ALLOW_ADHOC_RELEASE_SIGN" \
-    AGENTDESK_MANIFEST_SKIP_TURN_DRAIN="${AGENTDESK_SKIP_TURN_DRAIN:-1}" \
     AGENTDESK_MANIFEST_SKIP_FRESHNESS="${AGENTDESK_DEPLOY_SKIP_FRESHNESS:-0}" \
     AGENTDESK_MANIFEST_SKIP_REMOTE_FRESHNESS="${AGENTDESK_DEPLOY_SKIP_REMOTE_FRESHNESS:-0}" \
     AGENTDESK_MANIFEST_O_TUI_WRITER="$(_binary_build_flag "${REL_BINARY:-}" o_tui_writer)" \
@@ -706,7 +705,6 @@ payload = {
     "signing_mode": os.environ.get("AGENTDESK_MANIFEST_SIGNING_MODE", ""),
     "codesign_identity": os.environ.get("AGENTDESK_MANIFEST_CODESIGN_IDENTITY", ""),
     "allow_adhoc_release_sign": os.environ.get("AGENTDESK_MANIFEST_ALLOW_ADHOC_RELEASE_SIGN", ""),
-    "skip_turn_drain": os.environ.get("AGENTDESK_MANIFEST_SKIP_TURN_DRAIN", "1"),
     "skip_freshness": os.environ.get("AGENTDESK_MANIFEST_SKIP_FRESHNESS", "0"),
     "skip_remote_freshness": os.environ.get("AGENTDESK_MANIFEST_SKIP_REMOTE_FRESHNESS", "0"),
     "o_tui_writer": os.environ.get("AGENTDESK_MANIFEST_O_TUI_WRITER", "unknown"),
@@ -1770,7 +1768,6 @@ _deploy_peer_env_prelude() {
         AGENTDESK_REL_PORT \
         AGENTDESK_REPORT_CHANNEL_ID \
         AGENTDESK_REPORT_PROVIDER \
-        AGENTDESK_SKIP_TURN_DRAIN \
         AGENTDESK_POST_DEPLOY_SMOKE_SCOPE \
         AGENTDESK_DEPLOY_LOCK_TIMEOUT_SECS \
         AGENTDESK_BUNDLE_ID \
@@ -2404,7 +2401,6 @@ export AGENTDESK_DEPLOY_DETACHED_CHILD=1
 export AGENTDESK_CAMPAIGN_LEDGER_ID=$(printf '%q' "${CAMPAIGN_LEDGER_SELECTED_ID:-}")
 export AGENTDESK_DEPLOY_LOG_PATH=$(printf '%q' "$log_path")
 export AGENTDESK_DEPLOY_TEST_MODE=$(printf '%q' "$DEPLOY_TEST_MODE")
-export AGENTDESK_SKIP_TURN_DRAIN=$(printf '%q' "${AGENTDESK_SKIP_TURN_DRAIN:-1}")
 export AGENTDESK_RESTART_PERSISTENCE_NOT_REQUIRED=$(printf '%q' "${AGENTDESK_RESTART_PERSISTENCE_NOT_REQUIRED:-0}")
 export AGENTDESK_POST_DEPLOY_SMOKE_SCOPE=$(printf '%q' "$POST_DEPLOY_SMOKE_SCOPE")
 export AGENTDESK_CODESIGN_IDENTITY=$(printf '%q' "${AGENTDESK_CODESIGN_IDENTITY:-}")
@@ -2800,20 +2796,6 @@ if [ -f "$REPO/scripts/_defaults.sh" ]; then
     rm -rf "$RELEASE_ROOT_SCRIPTS_STAGED"
     mkdir -p "$RELEASE_ROOT_SCRIPTS_STAGED"
     cp "$REPO/scripts/_defaults.sh" "$RELEASE_ROOT_SCRIPTS_STAGED/_defaults.sh"
-fi
-
-# Wait for active turns to finish before stopping the server.
-# dcserver SIGTERM preserves turn state (#43e3cacc): tmux sessions stay alive
-# and the watcher silent-reattaches after restart. What the drain gate guards
-# against is mid-stream output truncation to Discord during the SIGTERM window.
-# #899: the default is now AGENTDESK_SKIP_TURN_DRAIN=1 (bypass) — in practice
-# every self-hosted promotion carries a live turn (the operator agent's own
-# turn), so blocking on drain is a near-permanent false-negative; the brief
-# stream hiccup is acceptable and #826/#896 already guarantee recovery via
-# watcher silent-reattach + inflight rebind. Set AGENTDESK_SKIP_TURN_DRAIN=0
-# to force the classic drain-wait when a clean restart is genuinely required.
-if ! wait_for_live_turns_to_drain_or_fail "release" "$PLIST_REL" "$REL_PORT" 120 2; then
-    exit 1
 fi
 
 # Source binary pre-flight — validate BEFORE bootout so a stale or missing
@@ -3383,7 +3365,7 @@ _prepare_release_migrations "$@" || exit 1
 if _migration_floor_may_advance; then
     MIGRATION_FLOOR_ARMED=1
 fi
-echo "▸ Applying release PostgreSQL migrations before restart drain..."
+echo "▸ Applying release PostgreSQL migrations before the restart handoff..."
 if ! "$STAGED_BINARY" release-migrate-postgres; then
     echo "✗ Release PostgreSQL migration failed before restart was requested; the existing runtime remains active."
     exit 1
@@ -3397,11 +3379,7 @@ fi
 # delivery frontier before launchd is allowed to stop it. The runtime consumes
 # restart_pending only after queue/checkpoint state and DrainRestart markers are
 # durable; the replacement watcher then resumes from those committed offsets.
-# Read once before restart drain can make the old runtime exit; keep the same
-# local snapshot for promotion and rollback, so later reader alarms still block.
 _capture_deploy_preexisting_reader_alarms
-AGENTDESK_RESTART_ALLOW_FOREIGN_TURNS=1
-export AGENTDESK_RESTART_ALLOW_FOREIGN_TURNS
 # A peer runtime restarted while this leg built (another node's restart can hand
 # it the gateway) acknowledges restart_pending only after it boots.
 if [ "$DEPLOY_PEER_INVOCATION" = "1" ]; then
@@ -3412,18 +3390,18 @@ if [ "$DEPLOY_PEER_INVOCATION" = "1" ]; then
 fi
 wait_for_desktop_handoffs_to_close "$REL_PORT"
 # `$ADK_REL` is the sole canonical restart-marker root; `$ADK_REL/runtime` is not one.
-if ! request_restart_drain_mode_or_fail \
+if ! request_restart_handoff_or_fail \
     "release" "$PLIST_REL" "$REL_PORT" "$ADK_REL" "deploy-release"; then
     exit 1
 fi
 RESTART_REQUEST_NONCE="${AGENTDESK_RESTART_REQUEST_NONCE:-}"
 # >>> BEGIN restart-durability gate (#5254)
 if [ "${AGENTDESK_RESTART_PERSISTENCE_NOT_REQUIRED:-0}" = "1" ]; then
-    echo "⚠ [gate] release restart durability gate skipped by operator override AGENTDESK_RESTART_PERSISTENCE_NOT_REQUIRED=1 (drain: ${AGENTDESK_RESTART_DRAIN_VERDICT})"
+    echo "⚠ [gate] release restart durability gate skipped by operator override AGENTDESK_RESTART_PERSISTENCE_NOT_REQUIRED=1 (handoff: ${AGENTDESK_RESTART_DRAIN_VERDICT})"
 elif [ "${AGENTDESK_RESTART_DRAIN_PERSISTENCE_NOT_REQUIRED:-0}" != "1" ]; then
     if [ -z "$RESTART_REQUEST_NONCE" ]; then
         echo "✗ [gate] release restart request nonce missing" >&2
-        clear_restart_drain_mode "$ADK_REL" || true
+        clear_restart_handoff "$ADK_REL" || true
         exit 1
     fi
     if _release_runtime_is_serving "${REL_PORT:-}"; then
