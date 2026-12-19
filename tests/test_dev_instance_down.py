@@ -637,39 +637,52 @@ with socket.socket(fileno=int(sys.argv[1])) as lifeline:
             with self.assertRaises(ProcessLookupError): os.kill(pid, 0)
 
     def test_herdr_pane_socket_survives_validation_and_is_removed_at_shutdown(self):
-        from scripts.dev_instance import resources
-        from scripts.dev_instance.files import validate_tree
-        owner = resources.ResourceOwner(self.manifest, self._fixture_spec(), time.monotonic()+10)
-        owner._startup = owner.deadline
-        program = r'''
-import os, signal, socket, sys
+        process, parent = self._fixture_keeper(r'''
+import select, socket, subprocess, sys
+from pathlib import Path
+from scripts.dev_instance import host, keeper, resources
+from scripts.dev_instance.manifest import read_json
+PANE = """
+import os, signal, socket
 os.makedirs('tmp/cc-socks', mode=0o700, exist_ok=True)
 os.chdir('tmp/cc-socks')
-pid = os.fork()
-if not pid:
-    with socket.socket(socket.AF_UNIX) as pane:
-        pane.bind(f'{os.getpid()}.sock')
-        print(os.getpid(), flush=True)
-        signal.pause()
-else:
-    def stop(*args):
-        os.kill(pid, signal.SIGTERM)
-        os.waitpid(pid, 0)
-        sys.exit()
-    signal.signal(signal.SIGTERM, stop)
+with socket.socket(socket.AF_UNIX) as pane:
+    pane.bind(f'{os.getpid()}.sock')
+    print(os.getpid(), flush=True)
     signal.pause()
-'''
-        server = owner._spawn("herdr", [sys.executable, "-c", program], stdout=subprocess.PIPE)
-        with server.stdout:
-            try:
-                self.assertTrue(select.select([server.stdout], [], [], 5)[0])
-                pane = int(server.stdout.readline())
-                validate_tree(self.root, {path: tuple(token) for path, token in owner.witness()["sockets"].items()})
-            finally:
-                owner.close(time.monotonic()+5)
-        self.assertFalse((self.root/f"tmp/cc-socks/{pane}.sock").exists())
-        self.assertEqual(self.down()[0], 0)
-        self.assertFalse(self.root.exists())
+"""
+SERVER = """
+import signal, subprocess, sys
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+with subprocess.Popen([sys.executable, '-c', sys.argv[1]]) as child:
+    try:
+        signal.pause()
+    finally:
+        child.terminate()
+"""
+class Owner(resources.ResourceOwner):
+    def start(self):
+        self._startup = self.deadline
+        def spawn(*args, **kwargs):
+            return self._spawn('herdr', [sys.executable, '-c', SERVER, PANE], stdout=subprocess.PIPE)
+        self._herdr = host.start_herdr(self.root.parent, self.root.name, self.spec['herdr_bin'], {},
+            deadline=self.deadline, live_sockets=self.sockets, spawn=spawn)
+        with self._herdr.child.stdout as ready:
+            if not select.select([ready], [], [], self._remaining())[0] or not ready.readline():
+                raise TimeoutError()
+        return self
+resources.ResourceOwner = Owner
+with socket.socket(fileno=int(sys.argv[1])) as lifeline:
+    root = Path(sys.argv[2])
+    keeper.serve(lifeline, read_json(root/'manifest.json'), read_json(Path(sys.argv[3])), 'fixture')
+''')
+        ready = keeper.receive(parent)
+        self.assertEqual(ready['state'], 'RUNNING', ready)
+        pane, = (self.root/'tmp/cc-socks').glob('*.sock')
+        self.assertTrue(pane.is_socket())
+        self._acknowledge_and_down(process, parent)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(int(pane.stem), 0)
 
     def _fixture_spec(self):
         from scripts.dev_instance.manifest import child_environment, resource_plan

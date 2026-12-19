@@ -277,7 +277,7 @@ class DriverTests(unittest.TestCase):
         driver, _, rest = self.modules()
         client_type = rest.Client
         parent, foreign = self.manifest["profile"]["channels"]
-        message, response = "900009", "900010"
+        message, response = "900011", "900012"
         nonce, session = "a" * 32, "private-claude-trial"
         key = "claude/fixture/node:" + session
         launch = (f'2026-12-19T01:00:00Z \x1b[32mINFO\x1b[0m agentdesk::services::session_host::herdr::launch_host: herdr launch evidence '
@@ -286,7 +286,7 @@ class DriverTests(unittest.TestCase):
         folder = self.root / "runtime/binding_contexts/claude"
         folder.mkdir(parents=True)
         output = self.root / "logs/dcserver.stdout.log"
-        for case in ("ok", "both", "tmux", "no_response", "wrong_bot", "other_turn", "no_assistant",
+        for case in ("ok", "both", "both_no_launch", "both_timeout", "tmux", "no_response", "wrong_bot", "other_turn", "no_assistant",
                      "no_launch", "stale_launch", "old_incarnation", "failed_probe", "wrong_channel", "wrong_session",
                      "foreign_instance", "unrelated_first", "ambiguous_launch", "quoted_log"):
             with self.subTest(case=case):
@@ -298,14 +298,23 @@ class DriverTests(unittest.TestCase):
                     owner_runtime_root=str(self.root), host="foreign" if case == "foreign_instance" else self.root.name)
                 output.write_text(launch + "\n" if case == "stale_launch" else "")
                 sent, clients, now = [], [], [1000.0]
+                both = case.startswith("both")
+                thread = self.client(admitted, None)
 
                 def discord(role, method, path, body=None):
+                    if both and path == f"/channels/{parent}/threads":
+                        return {"id":"900008", "type":11, "parent_id":parent, "owner_id":self.ids["notify_bot_token"]}
+                    if both and path == "/channels/900008/messages":
+                        return {"id":thread.send_prompt("900008", body["content"]), "channel_id":"900008",
+                                "author":{"id":self.ids["notify_bot_token"]}}
+                    if both and path == "/channels/900008/messages?after=900009&limit=100":
+                        return thread.messages("900008", "900009")
                     if method == "POST":
                         self.assertEqual((role, path), ("notify", f"/channels/{parent}/messages"))
                         sent.append(body["content"].split()[-1])
                         context['created_at'] = '2000-01-01T00:00:00Z' if case == 'old_incarnation' else datetime.now(timezone.utc).isoformat()
                         fixture_json(folder, nonce + ".json", context)
-                        if case not in ("stale_launch", "no_launch", "tmux"):
+                        if case not in ("stale_launch", "no_launch", "both_no_launch", "tmux"):
                             with output.open("a") as stream:
                                 if case in ('unrelated_first', 'ambiguous_launch'):
                                     other = "b" * 32
@@ -316,38 +325,44 @@ class DriverTests(unittest.TestCase):
                                 print(("INFO other::logger: quoted " if case == "quoted_log" else "") + line, file=stream)
                         return {"id": message, "channel_id": parent, "author": {"id": self.ids["notify_bot_token"]}}
                     self.assertEqual((role, path), ("announce", f"/channels/{parent}/messages?after={message}&limit=100"))
-                    return [] if case == "no_response" else [{"id": response, "type": 0, "channel_id": parent,
+                    return [] if case in ("no_response", "both_timeout") else [{"id": response, "type": 0, "channel_id": parent,
                         "author": {"id": self.ids["codex_bot_token" if case == "wrong_bot" else "claude_bot_token"],
                                    "bot": True}, "content": sent[0]}]
 
                 def factory(identity, deadline):
-                    if case == "both" and sent:
-                        return self.client(identity, deadline)
                     clients.append(client_type(identity, deadline, request=discord))
                     return clients[-1]
 
                 def transcript(url, deadline, *, max_body_bytes):
                     self.assertEqual(url, manifest["api"]["self_url"] + "/api/agents/claude/transcripts?limit=10")
-                    if case == "both" and self.claude_transcripts:
-                        return {"agent_id": "claude", "transcripts": self.claude_transcripts}
                     return {"agent_id": "claude", "transcripts": [{"provider": "claude", "channel_id": parent,
                         "turn_id": f"discord:{parent}:{'900007' if case == 'other_turn' else message}",
                         "session_key": key, "user_message": sent[0],
-                        "assistant_message": "" if case == "no_assistant" else sent[0]}]}
+                        "assistant_message": "" if case == "no_assistant" else sent[0]}, *self.claude_transcripts]}
 
-                with mock.patch.object(driver, "admit", side_effect=[admitted]), \
+                with mock.patch.object(driver, "admit", side_effect=[admitted, driver.IdentityRefused("already admitted")]), \
                      mock.patch.object(driver, "request_json", side_effect=transcript), \
                      mock.patch.object(driver.discord_rest, "Client", side_effect=factory), \
                      mock.patch.object(driver.time, "monotonic", side_effect=lambda: now[0]), \
                      mock.patch.object(driver.time, "sleep", side_effect=lambda seconds: now.__setitem__(0, now[0]+seconds)), \
                      contextlib.redirect_stdout(io.StringIO()) as captured:
-                    rc = driver.main(["--instance", self.root.name, "--provider", "claude", "--timeout", "2",
-                                      "--input-target", "both" if case == "both" else "channel"])
+                    rc = driver.main(["--instance", self.root.name, "--provider", "claude",
+                                      "--timeout", "130" if case == "both_no_launch" else "2",
+                                      "--input-target", "both" if both else "channel"])
                 result = json.loads(captured.getvalue())
-                if case == "both":
-                    self.assertEqual(rc, 0)
-                    self.assertIn("herdr launch evidence", result["observations"]["channel"]["herdr_launch_log"])
-                    self.assertEqual(result["observations"]["thread"]["admission"]["thread_id"], 900008)
+                if both:
+                    self.assertEqual(rc == 0, case == "both")
+                    channel, reply = result["observations"]["channel"], result["observations"]["thread"]
+                    if case == "both_no_launch":
+                        self.assertEqual(result["status"], "UNEVALUABLE(herdr_launch)")
+                    else:
+                        self.assertIn("herdr launch evidence", channel["herdr_launch_log"])
+                    if case == "both_timeout":
+                        self.assertEqual(channel["status"], "UNEVALUABLE(response)")
+                        self.assertEqual((reply["status"], reply["transmissions"]), ("UNEVALUABLE(timeout)", 0))
+                    else:
+                        self.assertEqual(reply["status"], "OBSERVED")
+                        self.assertEqual(reply["admission"]["thread_id"], 900008)
                     continue
                 self.assertEqual((result.get("input_target"), result.get("channel_id"), result.get("message_id")),
                                  ("channel", parent, message))
