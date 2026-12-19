@@ -2,7 +2,6 @@
 
 from pathlib import Path
 import re
-import sys
 
 PLATFORMS = ("linux", "macos", "windows")
 REMOVAL_KINDS = ("removed", "runnable->ignored")
@@ -115,13 +114,12 @@ def row_text(row):
 
 
 def warn_stale(rows, stale, landed, base_sha, *, stream=None, summary=None):
-    warnings = []
-    for row in sorted(stale, key=row_text):
-        message = ("refers to a test absent from base and head; clear in any PR" if row in landed else
-                   f"matches no loss against {base_sha}")
-        warnings.append(f"WARN justification row {message}: {row_text(row)} | {rows[row]}")
+    warnings = [f"WARN justification row matches no loss against {base_sha}: {row_text(row)} | {rows[row]}"
+                for row in sorted(stale - landed, key=row_text)]
+    if landed:
+        warnings.append(f"WARN justification rows: {len(landed)} landed (tests absent from base and head)")
     for warning in warnings:
-        print(warning, file=stream if stream is not None else sys.stdout)
+        print(warning, file=stream)
     if warnings and summary:
         with Path(summary).open("a", encoding="utf-8") as out:
             out.write("\n### Test removal justification warnings\n\n")

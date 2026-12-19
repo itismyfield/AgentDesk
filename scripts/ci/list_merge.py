@@ -2,11 +2,16 @@
 """Git merge driver for keyed repository lists."""
 
 import argparse
+from io import BytesIO
 from pathlib import Path
+import subprocess
 import sys
+import tarfile
+from tempfile import TemporaryDirectory
 
-from nextest_removal import parse_justifications
+from nextest_removal import judge_justifications, parse_justifications
 from rust_test_relocations import RELOCATIONS, parse_relocations
+from rust_test_sources import platform_tests
 from source_guard_rows import parse_source_guard_rows
 from wait_allow_entries import LIST as WAIT_ALLOWLIST, parse_merge_rows
 
@@ -71,11 +76,44 @@ def render(header: list[str], rows: dict) -> str:
     return "".join(f"{line}\n" for line in header + [rows[key] for key in sorted(rows, key=key_order)])
 
 
+def landed_rows(rows, inputs):
+    parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    parser.add_argument("--worktree", type=Path, default=Path.cwd())
+    root = parser.parse_known_args()[0].worktree.resolve()
+
+    def git(*args):
+        return subprocess.check_output(["git", "-C", str(root), *args], stderr=subprocess.PIPE)
+
+    if not (root / "Cargo.toml").is_file():
+        return set()
+    try:
+        pending = root / git("rev-parse", "--git-path", "MERGE_HEAD").decode().strip()
+        parents = ("HEAD", "MERGE_HEAD") if pending.is_file() else ("HEAD^1", "HEAD^2")
+        ancestor, = git("merge-base", "--all", *parents).decode().splitlines()
+        if any(git("show", f"{ref}:{REASONS}").decode() != text
+               for ref, text in zip((ancestor, *parents), inputs, strict=True)):
+            return set()
+        new, _, _ = platform_tests(root)
+        old = new
+        sources = ("*Cargo.toml", "*.rs")
+        if git("diff", "--name-only", ancestor, "--", *sources):
+            with TemporaryDirectory() as directory:
+                with tarfile.open(fileobj=BytesIO(git("archive", ancestor, "--", *sources))) as archive:
+                    archive.extractall(directory, filter="data")
+                old, _, _ = platform_tests(Path(directory))
+    except (OSError, subprocess.CalledProcessError, tarfile.TarError, ValueError):
+        return set()
+    present = {p: old[p][0] | new[p][0] for p in old.keys() & new.keys()}
+    removed = {p: old[p][0] - new[p][0] for p in present}
+    return judge_justifications(rows, {}, removed, present, old["linux"][0], new["linux"][0])[2]
+
+
 def merge_text(path: str, base: str, ours: str, theirs: str) -> str:
     """Apply deletion precedence and return the validated list in key order."""
+    inputs = base, ours, theirs
     rows = merge_rows(*(parse(path, "\n".join(dict.fromkeys(text.splitlines())), f"{side}:{path}")
-                        for side, text in zip(("base", "ours", "theirs"), (base, ours, theirs))), path)
-    before, left, right = (list(dict.fromkeys(comments(text))) for text in (base, ours, theirs))
+                        for side, text in zip(("base", "ours", "theirs"), inputs)), path)
+    before, left, right = (list(dict.fromkeys(comments(text))) for text in inputs)
     if left == before:
         header = right
     elif right == before or left == right:
@@ -85,6 +123,10 @@ def merge_text(path: str, base: str, ours: str, theirs: str) -> str:
         header += sorted((set(left) | set(right)) - set(before))
     result = render(header, rows)
     parse(path, result, f"merged:{path}")
+    if path == REASONS and not base == ours == theirs:
+        for key in landed_rows(rows, inputs):
+            del rows[key]
+        return render(header, rows)
     return result
 
 

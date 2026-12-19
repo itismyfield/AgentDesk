@@ -335,6 +335,38 @@ p.write_text(json.dumps(data)+'\\n')
         )
         self.assertEqual(guard.returncode, 0, guard.stdout + guard.stderr)
 
+    def test_regeneration_drops_only_landed_removals_from_merged_reasons(self) -> None:
+        name = "scripts/ci/test-removal-justifications.txt"
+        header = FORMATS[name][0]
+        added = "crate added | removed | head only\n"
+        landed = "crate gone::* | removed | previous batch\n"
+        retained = ("crate mac | removed | macOS only\n"
+                    "crate scoped | removed | [platform=windows] keep scope\n"
+                    "crate win | removed | Windows only\n")
+        fresh = "crate lost | removed | this batch\n"
+        native = ('#[cfg(target_os = "macos")] #[test] fn mac() {}\n'
+                  '#[cfg(windows)] #[test] fn win() {}\n')
+        self.write("Cargo.toml", '[package]\nname = "crate"\n')
+        self.write("src/lib.rs", native + "#[test] fn lost() {}\n")
+        self.write(name, header + landed + retained)
+        self.write(REGEN.FEATURE_MAP, "canonical\n")
+        self.git("add", ".")
+        self.git("commit", "-m", "previous batch")
+        self.git("switch", "-c", "member")
+        self.write("src/lib.rs", native + "#[test] fn added() {}\n")
+        self.write(name, header + added + landed + fresh + retained)
+        self.git("commit", "-am", "remove lost")
+        self.git("switch", "main")
+        self.git("merge", "--no-ff", "--no-commit", "member")
+        self.write("src/lib.rs", "mod missing;\n")
+        self.run_regen(check_merge=True)
+        self.assertEqual((self.root / name).read_text(), header + added + landed + fresh + retained)
+        self.git("restore", "src/lib.rs")
+        self.run_regen()
+        self.assertEqual(self.git("show", f":{name}").stdout, header + added + fresh + retained)
+        self.git("commit", "-m", "land")
+        self.run_regen(check=True, pr_head=True)
+
     def test_check_detects_a_resurrected_list_row_in_a_merge_commit(self) -> None:
         name = "scripts/ci/test_wait_allowlist.txt"
         header, pattern = FORMATS[name]
