@@ -230,11 +230,24 @@ async fn thread_launch_decision_table_pg() {
             "{entry} before any cached judgement"
         );
 
-        assert_eq!(
-            admits_thread_bootstrap(Some(&pool), TOKEN, &provider, channel).await,
-            want == Tmux,
-            "{entry}"
-        );
+        if matches!(entry, "NewThread" | "TmuxParentThread") {
+            for kind in [
+                ProviderKind::Claude,
+                ProviderKind::Codex,
+                ProviderKind::Antigravity,
+            ] {
+                assert!(
+                    admits_thread_bootstrap(Some(&pool), TOKEN, &kind, channel).await,
+                    "{entry} {kind:?}"
+                );
+            }
+        } else {
+            assert_eq!(
+                admits_thread_bootstrap(Some(&pool), TOKEN, &provider, channel).await,
+                want == Tmux,
+                "{entry}"
+            );
+        }
         assert_eq!(
             input_runs_herdr(Some(&pool), TOKEN, &provider, channel).await,
             matches!(want, Bound | Fresh | ChildFresh) && row_selector.is_some(),

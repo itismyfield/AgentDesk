@@ -523,6 +523,20 @@ fn intake_request(
     }
 }
 
+fn assert_refusal_notice(calls: &[String], channel: u64) {
+    let post = format!("POST /api/v10/channels/{channel}/messages ");
+    assert!(
+        calls.iter().any(|call| call.starts_with(&post)
+            && call.contains("요청을 시작하지 못했어요")
+            && call.contains("다시 시도해 주세요")),
+        "{calls:?}"
+    );
+    assert!(
+        !calls.iter().any(|call| call.contains("herdr turn refused")),
+        "{calls:?}"
+    );
+}
+
 // A Herdr-configured channel's message, O writer ready or not, is refused through intake before
 // the runtime recreate touches its live pane, and its input goes back; unconfigured, main recreates.
 #[tokio::test]
@@ -591,10 +605,7 @@ async fn intake_refuses_a_configured_turn_before_its_runtime_recreate_pg() {
         assert!(session.cleared, "{refusal}: the clear flag returns");
         drop(core);
         assert!(!shared.mailbox(channel).has_active_turn().await.unwrap());
-        let calls = api.take();
-        let notice = format!("herdr turn refused: {refusal}");
-        let reported = calls.iter().any(|c| c.contains(&notice));
-        assert!(reported, "the typed refusal is reported: {calls:?}");
+        assert_refusal_notice(&api.take(), channel.get());
     }
     db.drop().await;
 }
@@ -657,11 +668,7 @@ async fn a_configured_channel_refuses_a_turn_before_any_change_pg() {
         "the provider session is kept"
     );
     assert!(!shared.mailbox(thread).has_active_turn().await.unwrap());
-    let calls = api.take();
-    let reported = calls
-        .iter()
-        .any(|c| c.contains("herdr turn refused: admission_stopped(env)"));
-    assert!(reported, "the typed refusal is reported: {calls:?}");
+    assert_refusal_notice(&api.take(), thread.get());
     crate::services::session_backend::remove_process_session(&name);
     db.drop().await;
 }
@@ -841,16 +848,15 @@ async fn a_worker_refusal_without_a_session_fails_its_row_with_its_attachments_p
     assert_eq!(row.0, "failed_post_accept", "not done: {row:?}");
     assert_eq!(row.2, refs, "the row keeps its attachments");
     let error = row.1.unwrap_or_default();
-    assert!(error.contains("herdr turn refused"), "{error}");
+    assert!(error.contains("요청을 시작하지 못했어요"), "{error}");
+    assert!(!error.contains("herdr turn refused"), "{error}");
     let core = owner.core.lock().await;
     assert!(
         !core.sessions.contains_key(&ChannelId::new(channel)),
         "no session started"
     );
     drop(core);
-    let calls = api.take();
-    let reported = calls.iter().any(|c| c.contains("herdr turn refused"));
-    assert!(reported, "the typed refusal is reported: {calls:?}");
+    assert_refusal_notice(&api.take(), channel);
     db.drop().await;
 }
 
