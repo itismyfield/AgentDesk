@@ -1,7 +1,8 @@
 use super::composer_status::{
     SCAN_ROWS, action_banner_above, composer_footer, default_context_footer, guarded_modal,
     last_prompt, line_is_codex_compact_prompt_marker, line_is_codex_compact_status_line,
-    line_is_codex_fast_context_status, pane_has_interactive_modal, recent, short_composer_footer,
+    line_is_codex_fast_context_status, line_is_codex_model_first_status,
+    pane_has_interactive_modal, recent, short_composer_footer,
 };
 use crate::services::tui_input::ansi::strip_ansi_escape_sequences;
 
@@ -90,6 +91,7 @@ fn compact_composer_prompt(lines: &[&str], end: usize, footer: &str) -> Option<u
     if !(clipped
         || line_is_codex_compact_status_line(footer)
         || line_is_codex_fast_context_status(footer)
+        || line_is_codex_model_first_status(footer)
         || default_context_footer(footer).is_some())
     {
         return None;

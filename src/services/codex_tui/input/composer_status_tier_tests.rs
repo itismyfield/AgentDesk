@@ -54,6 +54,13 @@ fn shared_codex_screen_keeps_distinct_modal_and_composer_proofs() {
     assert!(pane_shows_codex_interactive_modal(&draft));
     assert!(!submission_modal_in_pane(&draft));
     assert_eq!(owned_veto(&draft), Ok(()));
+
+    let menu = format!("Approval required\n› 1. Yes{footer}");
+    assert!(submission_modal_in_pane(&menu));
+    assert_eq!(
+        owned_veto(&menu),
+        Err(crate::services::codex_tui::busy_inject::Veto::Modal)
+    );
 }
 
 #[test]
