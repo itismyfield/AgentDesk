@@ -1585,6 +1585,7 @@ clear_restart_handoff() {
   return "$rc"
 }
 
+clear_restart_drain_mode() { clear_restart_handoff "$@"; }
 _health_origin_header() {
   # Local maintenance requests use a genuine loopback socket and an Origin
   # matching the API listener port. Remote requests still require a bearer.
