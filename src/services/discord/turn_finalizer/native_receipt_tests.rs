@@ -886,61 +886,34 @@ async fn reserve_receipt(
     AttemptId,
     crate::services::turn_orchestrator::queued_head::v2_types::AttemptRef,
 ) {
-    use crate::services::tui_input::human_frame::history::v2::native::{Episode, Intent};
-    use crate::services::turn_orchestrator::{
-        PendingQueueItem, queued_head::v2_types::PreparedPayload,
-    };
-    use sha2::{Digest, Sha256};
-
-    let original: PendingQueueItem = serde_json::from_value(json!({
-        "author_id":7,"message_id":message,"channel_id":channel,
-        "text":frame,"queued_generation":1
-    }))
-    .unwrap();
-    let intent = if primary {
-        Intent::Primary(Episode {
-            user_message_id: message,
-            generation: shared.restart.current_generation,
-            turn_nonce: format!("episode-{message}"),
-            extra: Default::default(),
-        })
-    } else {
-        Intent::Follower
-    };
-    let attempt = serde_json::from_value(json!({
-        "nonce":format!("receipt-attempt-{message}"),"provider":"claude","target":source.target,
-        "source":{"kind":"existing","session_id":source.session_id,"transcript":source.transcript,
-            "file":source.file,"offset":source.offset}
-    }))
-    .unwrap();
-    let payload = PreparedPayload {
-        frame: frame.into(),
-        digest: hex::encode(Sha256::digest(frame.as_bytes())),
-        attribution: intent.attribution(&[]),
-        followers: Vec::new(),
-    };
-    let id = ChannelId::new(channel);
-    let mailbox = shared.mailbox(id);
-    let context = discord::queue_persistence_context(shared, &ProviderKind::Claude, id);
-    mailbox.v2_ensure_channel(&context, id).await.unwrap();
-    let item = original.clone();
-    let key = mailbox
-        .v2_request(move |slot| {
-            let owner = slot.as_mut().unwrap();
-            assert!(owner.enqueue(&item)?);
-            owner.reserve(attempt, payload)
-        })
-        .await
-        .unwrap();
+    let context = primary.then(|| {
+        let input = inflight::InflightTurnState::new(
+            shared.provider.clone(),
+            channel,
+            None,
+            7,
+            message,
+            0,
+            frame.into(),
+            Some(source.session_id.clone()),
+            Some("fixture-pane".into()),
+            Some(source.transcript.display().to_string()),
+            None,
+            source.offset,
+        );
+        crate::services::discord::turn_finalizer::native_effects::execution_context(&input)
+    });
+    let (id, key) = super::native_redesign_red::r3_reserve_at(
+        shared,
+        channel,
+        (message, frame, context),
+        &format!("receipt-attempt-{message}"),
+        source,
+        primary,
+        true,
+    )
+    .await;
     let owners = shared.restart.native_channel_owners.get().unwrap();
-    let owner = owners.channel(channel).await.unwrap();
-    let (id, permit) = owner
-        .lock()
-        .await
-        .prepare_first_key(&mailbox, &key, &original, 10_000)
-        .await
-        .unwrap();
-    drop(permit.consume(&key).unwrap());
     owners
         .bind_source_for_tests(channel, &id, source.clone(), 1)
         .await
@@ -1066,7 +1039,6 @@ async fn receipt_kickoff(dir: &Path, rig: &HerdrRig) {
     let (next, next_key) = reserve_receipt(&shared, CHANNEL, message, &source, body, true).await;
     let fixture = receipt_fixture(&owner, &next, &frames).await;
     let (turn, actor) = b2b_active(&fixture, &shared).await;
-    b2b_row(&fixture);
     r3_keyed(&shared, CHANNEL, &next, &next_key).await;
     let http = &shared.http.cached_serenity_ctx.get().unwrap().http;
     assert!(

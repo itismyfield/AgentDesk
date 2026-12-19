@@ -488,7 +488,12 @@ impl Intake {
         let hosts = writer_runtime
             .as_ref()
             .unwrap_or(&runtime)
-            .block_on(ready_writer(parts, output_gate, &alarms));
+            .block_on(ready_writer(
+                parts,
+                output_gate,
+                &alarms,
+                writer_runtime.is_some(),
+            ));
         let mailbox = runtime.block_on(async {
             let channel = ChannelId::new(CHANNEL);
             assert_eq!(

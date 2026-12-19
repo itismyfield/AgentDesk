@@ -174,7 +174,7 @@ fn active_herdr_busy_input_rebinds_the_source_after_session_replacement_pg() {
         let before = fx.rig.sends().len();
         let _registry = fx.rig.registry_on_this_thread();
         let _admission = open_admission();
-        let intake = Intake::new(&fx, &started);
+        let intake = Intake::with_parked_writer(&fx, &started);
         let native = uuid();
         let path = started.path.with_file_name(format!("{native}.jsonl"));
         let working = json!({"type":"assistant","sessionId":native,"uuid":uuid(),
@@ -380,14 +380,24 @@ pub(super) async fn ready_writer(
     parts: HostParts<SourceHost>,
     output_gate: Arc<http_start::OutputGate>,
     alarms: &Alarms,
+    park: bool,
 ) -> Vec<ManagedWriterHandle> {
+    let shared = parts.io.shared.clone();
     let gate = parts.gate.clone();
     let hosts = http_start::start_writer(parts, output_gate);
     assert_eq!(hosts.len(), 1, "the fixture starts a real O writer");
     gate.acquired();
     crate::test_support::wait::poll_within(
         async || {
-            host::channel_accepts(CHANNEL)
+            let ready = host::channel_accepts(CHANNEL);
+            let initialized = !park
+                || shared
+                    .restart
+                    .native_channel_owners
+                    .get()
+                    .and_then(|owners| owners.opened(CHANNEL))
+                    .is_some_and(|owner| owner.try_lock().is_ok());
+            (ready && initialized)
                 .then_some(())
                 .ok_or_else(|| format!("writer alarms: {:?}", alarms.0.lock().unwrap()))
         },
