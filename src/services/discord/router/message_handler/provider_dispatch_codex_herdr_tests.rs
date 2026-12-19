@@ -379,10 +379,14 @@ impl Fixture {
 
     /// SessionStart(startup) of `session`, relayed with the launch context at `context`.
     fn session_start(&self, context: &Path, session: &str, path: &Path) -> u16 {
+        self.session_hook(context, session, path, "startup")
+    }
+
+    fn session_hook(&self, context: &Path, session: &str, path: &Path, source: &str) -> u16 {
         let envelope = HookBindingEnvelope::capture_from_env("codex", |name| {
             (name == "AGENTDESK_BINDING_CONTEXT").then(|| context.as_os_str().to_owned())
         });
-        let payload = json!({"session_id": session, "source": "startup",
+        let payload = json!({"session_id": session, "source": source,
             "hook_event_name": "SessionStart", "cwd": self.cwd, "transcript_path": path});
         let uri = format!("/hooks/codex/SessionStart?session_id={session}");
         self.started.store(true, Ordering::SeqCst);

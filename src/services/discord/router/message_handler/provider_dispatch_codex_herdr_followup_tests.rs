@@ -73,6 +73,18 @@ fn replace(
     ports: &Ports<'_>,
     transient_effort: Option<&str>,
 ) -> Result<PathBuf, String> {
+    replace_turn(fx, ports, transient_effort, None).map(|(path, text)| {
+        assert_eq!(text, "답");
+        path
+    })
+}
+
+fn replace_turn(
+    fx: &Fixture,
+    ports: &Ports<'_>,
+    transient_effort: Option<&str>,
+    history: Option<(&str, &Path)>,
+) -> Result<(PathBuf, String), String> {
     use crate::test_support::wait::recv_within;
     let pause = transient_effort.is_some();
     let (closing, closed) = std::sync::mpsc::channel();
@@ -136,10 +148,40 @@ fn replace(
         if wait_for(&fx.finished, "first prompt", || {
             fx.rig.sends().len() >= before + 2
         }) {
-            let id = uuid::Uuid::new_v4().to_string();
-            let path = fx.rollout(&id);
-            assert_eq!(fx.session_start(&context_of(&nonce), &id, &path), 202);
-            append(&path, &answer_lines());
+            let script =
+                std::fs::read_to_string(session_host::session_temp_path(fx.logical(), "sh"))
+                    .unwrap();
+            let exec = script
+                .lines()
+                .find(|line| line.starts_with("exec "))
+                .unwrap();
+            let resumed = history.filter(|(id, _)| {
+                exec.split_once("'resume'")
+                    .is_some_and(|(_, args)| args.contains(&format!("'{id}'")))
+            });
+            let (id, path, source) = match resumed {
+                Some((id, path)) => (id.to_owned(), path.to_owned(), "resume"),
+                None => {
+                    let id = uuid::Uuid::new_v4().to_string();
+                    let path = fx.rollout(&id);
+                    (id, path, "startup")
+                }
+            };
+            assert_eq!(
+                fx.session_hook(&context_of(&nonce), &id, &path, source),
+                202
+            );
+            let reply = std::fs::read_to_string(&path)
+                .unwrap()
+                .lines()
+                .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                .find_map(|row| {
+                    row["payload"]["last_agent_message"]
+                        .as_str()
+                        .map(str::to_owned)
+                })
+                .unwrap_or_else(|| "답".into());
+            append(&path, &turn_lines("replacement", &reply));
             rollout = Some(path);
         }
     });
@@ -156,10 +198,10 @@ fn replace(
         );
         return Err(reason);
     }
-    assert_eq!(texts(&messages), ["답"]);
+    assert_eq!(texts(&messages).len(), 1);
     assert_eq!(fx.rig.sends()[before..], prompt_sends());
     assert_eq!(fx.row(), Some(HostedState::Bound));
-    Ok(rollout.unwrap())
+    Ok((rollout.unwrap(), texts(&messages)[0].to_string()))
 }
 
 fn reuse(fx: &Fixture, ports: &Ports<'_>, path: &Path, turn: &str) {
@@ -550,4 +592,74 @@ fn codex_bound_child_replaces_changed_options_in_parent_workspace_pg() {
         close_targets().all(|request| request["method"] == SINGLE_PANE_TERMINATION
             && request["params"]["pane_id"] == PANE)
     );
+}
+
+#[test]
+fn codex_model_and_fast_recall_the_previous_turn_pg() {
+    use crate::services::tui_o::shadow::{
+        CaptureOutcome, CaptureSource, binding_reader::source_id_for, capture::SourceCapture,
+    };
+    let results = ["model", "fast"].map(|command| {
+        let fx = Fixture::admitted(command);
+        let (_config, _home, _live) = fx.model_selection_env(Some(true));
+        let shared = replacement_shared(&fx, command);
+        let launcher = Arc::new(Launcher::default());
+        let mut ports = fx.ports(&launcher);
+        ports.boot.shared = Some(&shared);
+        let (store, era) =
+            crate::services::herdr_launch::o_store_for_test(fx._root.path(), &[CHANNEL]);
+        let id = uuid::Uuid::new_v4().to_string();
+        let word = uuid::Uuid::new_v4().to_string();
+        let path = fx.rollout(&id);
+        fx.rig.show_panes(&[PANE]);
+        let (first, messages) = fx.turn(&HostedRecord::Legacy, &ports, || {
+            let nonce = fx.start_provider(&launcher, true).unwrap();
+            assert!(wait_for(&fx.finished, "first prompt", || fx
+                .rig
+                .sends()
+                .len()
+                == 2));
+            assert_eq!(fx.session_start(&context_of(&nonce), &id, &path), 202);
+            append(&path, &turn_lines("original", &word));
+        });
+        assert_eq!(first, Ok(()));
+        assert_eq!(texts(&messages), [word.as_str()]);
+        {
+            let mut writer = store.open_channel(&era, CHANNEL).unwrap().unwrap();
+            let source = source_id_for(&id, &path).unwrap();
+            writer.attach_source(&source).unwrap();
+            let mut capture = SourceCapture::open(source, 0).unwrap();
+            let CaptureOutcome::Batch(batch) = capture.poll(1 << 20) else {
+                panic!("capture failed")
+            };
+            writer.append_spool(&batch, &capture.prefix_hash()).unwrap();
+        }
+        let channel = ChannelId::new(CHANNEL);
+        let local =
+            crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
+        let _hosts =
+            crate::config::session_hosts::force_for_test(Some(&local), &[(CHANNEL, &local)]);
+        let provider = ProviderKind::Codex;
+        let changed = if command == "model" {
+            fx.rt.block_on(commands::update_channel_model_override(
+                &shared,
+                "test-token",
+                channel,
+                &provider,
+                Some("gpt-6-sol".into()),
+            ))
+        } else {
+            fx.rt.block_on(commands::update_channel_fast_mode(
+                &shared,
+                "test-token",
+                channel,
+                &provider,
+                true,
+                channel,
+            ))
+        };
+        assert!(changed.unwrap());
+        replace_turn(&fx, &ports, None, Some((&id, &path))).map(|(_, reply)| reply == word)
+    });
+    assert_eq!(results, [Ok(true), Ok(true)]);
 }
