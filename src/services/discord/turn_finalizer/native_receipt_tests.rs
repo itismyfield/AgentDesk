@@ -1309,7 +1309,12 @@ fn codex_rollout(f: &Fixture) -> (u64, u64) {
     let mut file = File::create(&source.transcript).unwrap();
     for row in [
         json!({"type":"session_meta","payload":{"id":source.session_id}}),
-        json!({"type":"event_msg","payload":{"type":"task_started","turn_id":"one"}}),
+        json!({"timestamp":"2026-12-12T00:01:00Z","type":"event_msg",
+            "payload":{"type":"task_started","turn_id":"one"}}),
+        json!({"type":"response_item","payload":{"type":"function_call",
+            "name":"shell","call_id":"before-input","arguments":"{}"}}),
+        json!({"type":"response_item","payload":{"type":"function_call_output",
+            "call_id":"before-input","output":"earlier"}}),
     ] {
         writeln!(file, "{row}").unwrap();
     }
@@ -1319,6 +1324,20 @@ fn codex_rollout(f: &Fixture) -> (u64, u64) {
         "content":[{"type":"input_text","text":FRAME}]}});
     writeln!(file, "{prompt}").unwrap();
     let end = file.metadata().unwrap().len();
+    for (id, turn) in [("own", "one"), ("foreign-end", "other")] {
+        for row in [
+            json!({"timestamp":"2026-12-12T00:01:02.345Z","type":"response_item",
+                "payload":{"type":"function_call","name":"shell","call_id":id,"arguments":"{}"}}),
+            json!({"timestamp":"2026-12-12T00:01:02.500Z","type":"event_msg",
+                "payload":{"type":"exec_command_begin","turn_id":"one","call_id":id}}),
+            json!({"timestamp":"2026-12-12T00:01:02.910Z","type":"event_msg",
+                "payload":{"type":"exec_command_end","turn_id":turn,"call_id":id}}),
+            json!({"type":"response_item",
+                "payload":{"type":"function_call_output","call_id":id,"output":"ok"}}),
+        ] {
+            writeln!(file, "{row}").unwrap();
+        }
+    }
     for row in [
         json!({"type":"response_item","payload":{"type":"message","role":"assistant",
             "phase":"final_answer","content":[{"type":"output_text","text":"codex answer"}]}}),
@@ -1464,8 +1483,8 @@ async fn codex_native_completion_saves_the_answer_and_session_pg() {
         .await
         .unwrap();
     let saved = receipts(&pool, turn).await;
-    let answers = sqlx::query_scalar::<_, String>(
-        "SELECT assistant_message FROM session_transcripts WHERE turn_id = $1",
+    let answers = sqlx::query_as::<_, (String, Value)>(
+        "SELECT assistant_message, events_json FROM session_transcripts WHERE turn_id = $1",
     )
     .bind(turn_id)
     .fetch_all(&pool)
@@ -1482,11 +1501,33 @@ async fn codex_native_completion_saves_the_answer_and_session_pg() {
     db.drop().await;
     assert_eq!(saved.len(), 1);
     assert_eq!(saved[0].1.as_deref(), Some("completed"));
+    let [(answer, events)] = answers.as_slice() else {
+        panic!("expected one Codex transcript, got {}", answers.len());
+    };
+    assert_eq!(answer, "codex answer");
+    assert_eq!(selector.as_ref(), Some(&source.session_id));
+    let events = events.as_array().unwrap();
+    let calls: Vec<_> = events
+        .iter()
+        .filter(|event| event["kind"] == "tool_use")
+        .map(|event| {
+            (
+                event["span_id"].as_str(),
+                event["offset_ms"].as_u64(),
+                event.get("exec_ms").cloned(),
+            )
+        })
+        .collect();
     assert_eq!(
-        (answers, selector),
-        (
-            vec!["codex answer".to_owned()],
-            Some(source.session_id.clone())
-        )
+        calls,
+        [
+            (Some("own"), Some(2345), Some(json!(410))),
+            (Some("foreign-end"), Some(2345), None),
+        ]
+    );
+    assert!(
+        events
+            .iter()
+            .all(|event| event["kind"] == "tool_use" || event.get("exec_ms").is_none())
     );
 }

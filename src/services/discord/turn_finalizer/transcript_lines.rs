@@ -58,6 +58,7 @@ pub struct WatcherToolState {
     status_events: Vec<StatusEvent>,
     codex_rollout: crate::services::codex_tui::rollout_tail::RolloutRecordDecoder,
     native_codex_enabled: bool,
+    codex_timings: Option<Box<native_codex::CodexTimings>>,
     native_run: Option<NativeRun>,
     pub summary_outcome: crate::services::discord::turn_end_summary::WatcherOutcome,
 }
@@ -76,6 +77,7 @@ impl WatcherToolState {
             status_events: Vec::new(),
             codex_rollout: Default::default(),
             native_codex_enabled: false,
+            codex_timings: None,
             native_run: None,
             summary_outcome: Default::default(),
         }
