@@ -49,7 +49,7 @@ fn herdr_composer_refusal_keeps_real_owner_proof_and_wake_then_submits_once() {
         ))
         .unwrap();
     let capture = |draft: &str| serde_json::json!({"type":"pane_read","read":{"pane_id":PANE,"source":"recent_unwrapped","text":format!("✻ Baked for 2s\n\n{}\n❯ {draft}\n{}\n  🤖 Opus(H) │ 7% │ MCP: 2\n  ⏵⏵ bypass permissions on (shift+tab to cycle)","─".repeat(52),"─".repeat(52)),"revision":1,"truncated":false}});
-    rig.answer("pane.read", capture("human draft"));
+    rig.answer("pane.read",serde_json::json!({"type":"pane_read","read":{"pane_id":PANE,"source":"recent_unwrapped","text":"Do you want to proceed?\n❯ 1. Yes\nEnter to confirm","revision":1,"truncated":false}}));
     let (_, attached) = regression_attached(&rig, logical, &transcript);
     let writer = format!("{}#{}", rig.socket().display(), PANE);
     let leaf = effect::created(

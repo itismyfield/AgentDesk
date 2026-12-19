@@ -40,7 +40,6 @@ enum_labels!(
         ClaudeForegroundBusy => "claude_foreground_busy",
         ClaudeBackgroundUnknown => "claude_background_unknown",
         ClaudeChildPending => "claude_child_pending",
-        ClaudeComposer => "claude_empty_draft_unproven",
         ClaudeBusy => "claude_busy",
         ClaudeModal => "claude_modal",
         ClaudeAgent => "claude_agent_pending",
@@ -48,8 +47,6 @@ enum_labels!(
         ClaudeSnapshot => "claude_snapshot_stale",
         CodexModal => "codex_modal",
         CodexQueued => "codex_queued",
-        CodexAttachments => "codex_attachments",
-        CodexDraft => "codex_draft",
         CodexUnread => "codex_composer_unread",
         CodexVeto => "codex_delivery_veto",
         CodexActiveTurn => "codex_active_turn",
@@ -388,9 +385,8 @@ impl HerdrTarget {
 }
 
 fn claude_composer_idle(capture: &str) -> Result<(), IdleCleanupRefusal> {
-    use crate::services::{claude_tui, tmux_common};
+    use crate::services::tmux_common;
     let plain = crate::services::tui_input::ansi::strip_ansi_escape_sequences(capture);
-    require(claude_tui::readiness::empty_draft(capture), ClaudeComposer)?;
     require(
         !tmux_common::tmux_capture_indicates_claude_tui_busy(&plain),
         ClaudeBusy,
@@ -428,18 +424,10 @@ fn codex_composer_idle(capture: &str) -> Result<(), IdleCleanupRefusal> {
     let observed = screen::read(capture);
     require(!observed.modal, CodexModal)?;
     require(!observed.queued, CodexQueued)?;
-    require(!observed.attachments, CodexAttachments)?;
-    match observed.composer {
-        screen::Composer::Empty => {}
-        screen::Composer::Text(_) => return Err(CodexDraft),
-        screen::Composer::Unread => return Err(CodexUnread),
-    }
-    require(screen::delivery_veto(capture).is_none(), CodexVeto)?;
-    let plain = input::strip_ansi_escape_sequences(capture);
-    require(
-        !input::pane_has_codex_active_turn_in_pane(&plain),
-        CodexActiveTurn,
-    )
+    let composer = input::boxed_composer_evidence(capture);
+    require(!composer.modal, CodexVeto)?;
+    require(!composer.active, CodexActiveTurn)?;
+    require(composer.ready, CodexUnread)
 }
 
 #[cfg(test)]

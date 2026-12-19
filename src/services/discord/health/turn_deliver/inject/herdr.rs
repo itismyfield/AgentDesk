@@ -8,7 +8,7 @@ use super::names::veto_name;
 use super::{InjectAttempt, Input, unconfirmed};
 use crate::db::dispatched_sessions::hosted_execution::{HostedLookup, HostedRecord, HostedState};
 use crate::services::claude_tui::busy_inject::{self, Veto};
-use crate::services::claude_tui::composer_lock::{self, ComposerAdmission};
+use crate::services::claude_tui::composer_lock;
 use crate::services::claude_tui::host_input::{InputRun, run_herdr};
 use crate::services::claude_tui::input::TuiInputAction;
 use crate::services::discord::SharedData;
@@ -71,7 +71,7 @@ pub(in crate::services::discord) fn run(
         return InjectAttempt::NotSent(veto_name(Veto::InvalidInput));
     }
     let locked = composer_lock::try_with_composer_mutation_lock(session, || {
-        if let Err(veto) = judge(pane, session, transcript) {
+        if let Err(veto) = judge(pane, transcript) {
             return InjectAttempt::NotSent(veto);
         }
         let Ok(offset) = std::fs::metadata(transcript).map(|meta| meta.len()) else {
@@ -125,18 +125,11 @@ pub(in crate::services::discord) fn run(
     locked.unwrap_or(InjectAttempt::NotSent(veto_name(Veto::LockContended)))
 }
 
-fn judge(pane: &HerdrTarget, session: &str, transcript: &Path) -> Result<(), &'static str> {
+fn judge(pane: &HerdrTarget, transcript: &Path) -> Result<(), &'static str> {
     use crate::services::tmux_common as tc;
     let capture = pane.capture(-80).ok_or(veto_name(Veto::PaneUnavailable))?;
     if tc::tmux_capture_indicates_claude_tui_interactive_modal(&capture) {
         return Err(veto_name(Veto::Modal));
-    }
-    let admission = composer_lock::composer_admission(session, || Some(capture.clone()));
-    if admission != ComposerAdmission::Any
-        || tc::tmux_capture_indicates_claude_tui_prompt_draft(&capture)
-        || !tc::tmux_capture_indicates_claude_tui_exact_empty_composer(&capture)
-    {
-        return Err("draft");
     }
     let turn = crate::services::tui_turn_state::observe_claude_jsonl_turn_state(transcript);
     if !turn.is_busy() {

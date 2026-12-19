@@ -1,7 +1,7 @@
 //! One owned Claude busy effect; the prepared host operation preserves its key-time guards.
 use std::path::PathBuf;
 
-use super::{Cause, Completion, DraftNotice, Leaf, NoKey, refused};
+use super::{Cause, Completion, Leaf, NoKey, refused};
 use crate::services::claude_tui::busy_inject;
 use crate::services::claude_tui::host_input::busy::BusyRefusal;
 use crate::services::claude_tui::host_input::{BusyOperation, BusyOutcome, InputRefusal};
@@ -26,7 +26,6 @@ pub struct BusyClaude {
     pub name: String,
     pub nonce: String,
     pub text: String,
-    pub draft_notice: Option<DraftNotice>,
 }
 
 impl BusyClaude {
@@ -43,7 +42,6 @@ impl BusyClaude {
                 name,
                 nonce,
                 text,
-                draft_notice,
             } = self;
             let pre_key_hold = owner_input::pre_key_hold_enabled(channel);
             if busy_inject::frame(&source, &author, &name, &nonce, &text) != frame {
@@ -89,12 +87,6 @@ impl BusyClaude {
                 Ok(report) => report,
                 Err(_) => return Ok(Completion::WriteUncertain(alert("executor_failed"))),
             };
-            if report.draft_unproven
-                && let Some(notice) = draft_notice
-            {
-                tracing::info!(channel_id = channel, %nonce, "owned paste met an unparked draft");
-                notice();
-            }
             Ok(match report.outcome {
                 BusyOutcome::NotSent {
                     refusal,
@@ -128,7 +120,6 @@ impl BusyClaude {
                     refused(NoKey::new(cause, refusal.detail()), wait, pre_key_hold)
                 }
                 BusyOutcome::Submitted => Completion::Submitted,
-                BusyOutcome::Failed(detail) => Completion::Failed(alert(detail)),
                 BusyOutcome::Uncertain(detail) => Completion::WriteUncertain(alert(detail)),
                 BusyOutcome::Stopped => {
                     owner_input::stop_took_gate();

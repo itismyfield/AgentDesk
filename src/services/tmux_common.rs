@@ -29,7 +29,6 @@ use crate::services::session_host::{
     legacy_tmp_session_path, session_temp_path, with_tmux_source_authority,
 };
 use crate::services::tmux_diagnostics::clear_tmux_exit_reason;
-use crate::services::tui_input::human_frame;
 
 use crate::services::claude_tui::busy_inject::screen as claude_screen;
 pub use crate::services::claude_tui::busy_inject::screen::CLAUDE_TUI_READINESS_SCAN_LINES;
@@ -42,18 +41,8 @@ fn trim_prompt_line(line: &str) -> &str {
     line.trim_matches(|ch: char| ch.is_whitespace() || ch == '\u{00a0}')
 }
 
-pub(crate) fn tmux_line_is_claude_tui_ready_prompt(line: &str) -> bool {
-    trim_prompt_line(line) == CLAUDE_TUI_PROMPT_MARKER
-}
-
-/// Conservatively identify the currently editable, completely empty Claude
-/// composer. Unlike the general readiness predicate this remains true while a
-/// prior turn is busy: busy-turn steering needs the empty bottom composer, not
-/// an idle transcript. The bottom-most prompt marker must be exactly `❯`; a
-/// historical prompt, ghost text, or editable draft never qualifies.
-pub fn tmux_capture_indicates_claude_tui_exact_empty_composer(capture: &str) -> bool {
-    claude_screen::last_prompt(&claude_screen::recent(capture))
-        .is_some_and(|(line, _)| tmux_line_is_claude_tui_ready_prompt(line))
+pub fn tmux_capture_indicates_claude_tui_prompt_marker(capture: &str) -> bool {
+    claude_screen::last_prompt(&claude_screen::recent(capture)).is_some()
 }
 
 /// Strict modal veto for machine steering. Normal busy chrome (including
@@ -62,23 +51,6 @@ pub fn tmux_capture_indicates_claude_tui_exact_empty_composer(capture: &str) -> 
 /// confirmation selectors are rejected before any machine key is sent.
 pub fn tmux_capture_indicates_claude_tui_interactive_modal(capture: &str) -> bool {
     claude_screen::controls(capture).modal
-}
-
-fn claude_prompt_text(line: &str) -> Option<&str> {
-    trim_prompt_line(line)
-        .strip_prefix(CLAUDE_TUI_PROMPT_MARKER)
-        .map(trim_prompt_line)
-}
-
-fn tmux_line_is_claude_tui_prompt_draft(line: &str) -> bool {
-    let Some(rest) = claude_prompt_text(line) else {
-        return false;
-    };
-    // AgentDesk injects submitted Discord turns as lines like
-    // `❯ [User: name (ID: ...)] ...`. Those are pane history, not an active
-    // composer draft (a running turn's `· 📱` input still is one).
-    let discord_submitted_prompt = human_frame::opens_discord_prompt(rest);
-    !rest.is_empty() && !discord_submitted_prompt
 }
 
 fn nonzero_tool_summary(line: &str) -> bool {
@@ -94,14 +66,6 @@ fn tmux_lines_after_claude_prompt_show_completed_history(lines: &[&str]) -> bool
 
 /// #3924: genuine ASSISTANT RESPONSE output after a prompt line — the
 /// `⏺`/`✻ <verb>` response/thinking markers, but NOT the `Tools: N done` footer.
-///
-/// This is `..._show_completed_history` minus its `nonzero_tool_summary` clause.
-/// A STRANDED follow-up draft renders the PREVIOUS (finished) turn's idle footer
-/// directly below it — including that turn's `Tools: N done` — so the broad
-/// completed-history check (which counts `Tools: N>0 done`) would treat the idle
-/// footer as "this prompt produced output" and hide the stranded draft. Keying
-/// stranded-detection on actual response glyphs avoids that: a dropped-Enter
-/// draft has none below it; a genuinely-submitted prompt does.
 fn tmux_lines_after_claude_prompt_show_response_output(lines: &[&str]) -> bool {
     lines.iter().any(|line| {
         let line = trim_prompt_line(line);
@@ -114,52 +78,6 @@ fn tmux_lines_after_claude_prompt_show_response_output(lines: &[&str]) -> bool {
     })
 }
 
-fn tmux_lines_after_claude_prompt_show_idle_suggestion_chrome(lines: &[&str]) -> bool {
-    // POST-FINISH idle ghost chrome ONLY (see
-    // `tmux_capture_indicates_claude_tui_actively_streaming`). A `Tools: 0 done`
-    // footer is deliberately NOT treated as busy here: a turn that finished having
-    // run zero tools also prints it, and suppressing that broke idle/draft
-    // detection for 0-tool turns (#3524). The freshly-submitted-vs-idle guard
-    // (a just-submitted prompt must not read as READY) lives in the
-    // `ready_for_input` caller via `..._show_freshly_submitted_footer` (#3463).
-    let busy = tmux_lines_after_claude_prompt_have_interrupt_footer(lines)
-        || lines.iter().any(|line| {
-            let trimmed = trim_prompt_line(line);
-            let lower = trimmed.to_ascii_lowercase();
-            line_has_claude_tui_interrupt_chrome(trimmed)
-                || lower.contains("processing")
-                || lower.contains("thinking")
-                || lower.contains("running")
-        });
-    if busy {
-        return false;
-    }
-    let separator = lines.iter().any(|line| {
-        trim_prompt_line(line)
-            .chars()
-            .filter(|ch| *ch == '─')
-            .count()
-            >= 8
-    });
-    let idle_footer = lines.iter().any(|line| {
-        let line = trim_prompt_line(line);
-        // `Tools: 0 done` means a turn has just started (no tools run yet) — a
-        // running, not idle, signal — so it must NOT count as idle chrome (it
-        // previously let a freshly-submitted running prompt read as ready, #3051).
-        // A completed-work footer (`Tools: N>0 done`) or the permission-mode
-        // banner are the genuine idle markers; mirrors the `!Tools: 0 done` guard
-        // in `..._show_completed_history`.
-        line.contains("bypass permissions") || nonzero_tool_summary(line)
-    });
-    separator && idle_footer
-}
-
-/// #3463/#3524: a just-submitted prompt's footer shows `Tools: 0 done` (no tools
-/// run yet) while output has not begun. For READINESS this is a RUNNING signal —
-/// a follow-up must not inject into it — but it is NOT a post-finish idle signal
-/// (a turn that finished having run zero tools also prints `Tools: 0 done`), so
-/// this guard lives only in the `ready_for_input` caller, never in the shared
-/// idle-suggestion chrome detector (which by design reports post-finish ghost).
 fn tmux_lines_after_claude_prompt_show_freshly_submitted_footer(lines: &[&str]) -> bool {
     lines
         .iter()
@@ -177,50 +95,14 @@ pub fn tmux_capture_indicates_claude_tui_ready_for_input(capture: &str) -> bool 
     if tmux_recent_lines_show_claude_tui_active_work(&active_forward) {
         return false;
     }
-
-    // Match the empty-composer detector's wider bottom-most lookup. Compact and
-    // background-agent chrome can push a real composer beyond the 24-line active
-    // work window; only the bottom-most prompt in the bounded 36-line window may
-    // qualify, so an older historical prompt cannot make a draft look ready.
     let last = claude_screen::last_prompt(&active_forward);
-    if last.is_some_and(|(line, _)| tmux_line_is_claude_tui_ready_prompt(line)) {
-        return true;
-    }
-
-    // #3463/#3524: if the BOTTOM-most prompt is a just-submitted, still-running
-    // turn (footer shows `Tools: 0 done` with no produced output after it), the
-    // pane is NOT ready — even when an older completed prompt sits higher in the
-    // scrollback. Checked GLOBALLY on the latest prompt so the `.any` scan below
-    // cannot flip readiness via an earlier historical prompt whose own
-    // `after_prompt` happens to contain completed output (codex #3524). A
-    // bypass-permissions banner alone would otherwise satisfy idle chrome and let
-    // a follow-up inject into a turn that has not produced output (#3463).
-    // Empty-composer ready panes are already returned above; a finished 0-tool
-    // turn (idle suggestion) is intentionally not-ready here but is still
-    // reported by `tmux_capture_indicates_claude_tui_idle_suggestion`.
     if let Some((_, tail)) = last
         && tmux_lines_after_claude_prompt_show_freshly_submitted_footer(tail)
         && !tmux_lines_after_claude_prompt_show_completed_history(tail)
     {
         return false;
     }
-
-    // #4888: scan the whole active window instead of its bottom 12 lines. The
-    // same compact/background-agent chrome that displaces an empty composer also
-    // displaces a DRAFT prompt, and the bottom-most-prompt guard above already
-    // blocks an older historical prompt from flipping a still-running turn.
-    active_forward
-        .iter()
-        .enumerate()
-        .rev()
-        .any(|(index, line)| {
-            if !tmux_line_is_claude_tui_prompt_draft(line) {
-                return false;
-            }
-            let after_prompt = &active_forward[index + 1..];
-            tmux_lines_after_claude_prompt_show_completed_history(after_prompt)
-                || tmux_lines_after_claude_prompt_show_idle_suggestion_chrome(after_prompt)
-        })
+    last.is_some()
 }
 
 /// #3107: inflight-INDEPENDENT "the pane is in an active TUI turn" signal.
@@ -254,9 +136,6 @@ pub fn tmux_capture_indicates_claude_tui_actively_streaming(capture: &str) -> bo
         return false;
     }
     if tmux_capture_indicates_claude_tui_ready_for_input(capture) {
-        return false;
-    }
-    if tmux_capture_indicates_claude_tui_idle_suggestion(capture) {
         return false;
     }
     // Positive busy signal required (bias to FALSE/suppress when ambiguous).
@@ -541,20 +420,6 @@ fn is_claude_tui_duration_token(token: &str) -> bool {
             .all(|byte| byte.is_ascii_digit())
 }
 
-pub fn tmux_capture_indicates_claude_tui_prompt_draft(capture: &str) -> bool {
-    tmux_capture_claude_tui_prompt_draft_backspace_budget(capture).is_some()
-}
-
-pub fn tmux_capture_indicates_claude_tui_idle_suggestion(capture: &str) -> bool {
-    let recent = claude_screen::recent(capture);
-    let Some((line, after)) = claude_screen::last_prompt(&recent) else {
-        return false;
-    };
-    tmux_line_is_claude_tui_prompt_draft(line)
-        && !tmux_lines_after_claude_prompt_show_completed_history(after)
-        && tmux_lines_after_claude_prompt_show_idle_suggestion_chrome(after)
-}
-
 fn tmux_recent_lines_show_claude_tui_active_work(forward: &[&str]) -> bool {
     // Prompt-marker detection intentionally consumes only decisive in-flight
     // chrome. A suffix-free early spinner can coexist briefly with an already
@@ -581,81 +446,6 @@ fn tmux_recent_forward_lines_show_claude_tui_active_work_without_spinner(lines: 
                 || line.contains("Reading ")
                 || line.contains("Editing "))
     })
-}
-
-pub(crate) fn tmux_capture_claude_tui_prompt_draft_backspace_budget(
-    capture: &str,
-) -> Option<usize> {
-    let recent = claude_screen::recent(capture);
-    let (line, after) = claude_screen::last_prompt(&recent)?;
-    let rest = claude_prompt_text(line)?;
-    if human_frame::opens_discord_prompt(rest) {
-        return claude_tui_stranded_followup_draft_backspace_budget(rest, after);
-    }
-    if rest.is_empty()
-        || tmux_lines_after_claude_prompt_show_completed_history(after)
-        || tmux_lines_after_claude_prompt_show_idle_suggestion_chrome(after)
-    {
-        return None;
-    }
-    Some(draft_budget(rest))
-}
-
-/// #3924: budget to clear a STRANDED Discord follow-up draft, or `None` when the
-/// `❯ [User: …] …` line is genuine submitted history rather than a dropped-Enter
-/// draft.
-///
-/// The recovery-net false-negative this guards against: a follow-up whose submit
-/// Enter was dropped leaves `❯ [User: …] <text>` editable in the composer,
-/// directly below a finished previous-turn block, surrounded by idle-suggestion
-/// chrome — visually identical to a post-finish idle ghost. The bare `[User:]`
-/// exclusion in `tmux_line_is_claude_tui_prompt_draft` (which keeps SUBMITTED
-/// history from blocking readiness) misclassifies that stranded draft as
-/// no-draft, so the recovery net never fires and the turn is killed at 120s.
-///
-/// Capture text alone CANNOT separate a stranded draft from a freshly-submitted
-/// still-running turn: a `Tools: 0 done` footer renders for BOTH a just-started
-/// turn AND a FINISHED 0-tool turn, so it is not a usable running signal (#3924
-/// codex re-review — keying the guard on it re-introduced the false-negative for
-/// a stranded draft below a finished 0-tool turn). This is therefore a
-/// CONSERVATIVE SHAPE gate only — it fires for a `[User:]` line that
-/// (1) sits under idle-suggestion chrome (separator + idle footer), and
-/// (2) has produced NO assistant RESPONSE output (`⏺`/`✻`) below it.
-/// It deliberately does NOT decide running-vs-stranded from the footer. The
-/// recovery net (`claude_tui_followup_stranded_prompt_draft_state`) makes that
-/// call from the AUTHORITATIVE JSONL transcript turn-state: Idle/Unknown (no
-/// in-progress turn) ⇒ stranded, recover; a running/in-progress turn ⇒ NOT
-/// recovered. The submit-confirmation Enter-retry path is independently gated by
-/// `..._ready_for_input` (false on any `Tools: 0 done` pane via its own
-/// freshly-submitted guard), so promoting this shape to a draft cannot
-/// double-submit a live turn there either.
-fn claude_tui_stranded_followup_draft_backspace_budget(
-    rest: &str,
-    after_prompt: &[&str],
-) -> Option<usize> {
-    // A genuine stranded draft sits under ONLY idle-suggestion chrome. (That
-    // chrome detector already returns false when a live busy/spinner marker —
-    // `esc to interrupt`/processing/thinking/running — is present, so a visibly
-    // streaming turn is excluded here without depending on the tool footer.)
-    if !tmux_lines_after_claude_prompt_show_idle_suggestion_chrome(after_prompt) {
-        return None;
-    }
-    // Assistant RESPONSE output after the line means it actually submitted AND
-    // produced output (pane history), not a dropped-Enter draft. NOTE: key on
-    // response glyphs (`..._show_response_output`), NOT the broad completed-
-    // history check — the `Tools: N done` count in the idle footer below a
-    // stranded draft belongs to the PREVIOUS finished turn, and a finished
-    // 0-tool prior turn's `Tools: 0 done` must NOT hide the draft.
-    if tmux_lines_after_claude_prompt_show_response_output(after_prompt) {
-        return None;
-    }
-    // Budget covers the whole injected line (`[User: …] <text>`) plus a margin so
-    // the clear erases the entire stranded draft.
-    Some(draft_budget(rest))
-}
-
-fn draft_budget(rest: &str) -> usize {
-    rest.chars().count().saturating_add(4).min(512)
 }
 
 pub(crate) fn tmux_capture_indicates_generic_ready_banner(capture: &str) -> bool {
@@ -2482,19 +2272,6 @@ mod sentinel_tests {
     }
 
     #[test]
-    fn claude_prompt_draft_detector_blocks_active_operator_draft() {
-        let capture = "\
-assistant output
-─────────────────────────────────────────────────────────────────────────────
-❯\u{00a0}operator is still typing
-─────────────────────────────────────────────────────────────────────────────
-  🤖 Opus(H) │ ██░░░░░░░░ │ 24%";
-
-        assert!(tmux_capture_indicates_claude_tui_prompt_draft(capture));
-        assert!(!tmux_capture_indicates_claude_tui_ready_for_input(capture));
-    }
-
-    #[test]
     fn claude_ready_prompt_rejects_active_work_chrome() {
         let capture = "\
 ⏺ Running 1 shell command…
@@ -2508,7 +2285,6 @@ assistant output
   CLAUDE.md: 1, MCP: 2 │ Tools: 12 done
   ⏵⏵ bypass permissions on";
 
-        assert!(!tmux_capture_indicates_claude_tui_prompt_draft(capture));
         assert!(!tmux_capture_indicates_claude_tui_ready_for_input(capture));
     }
 
@@ -2523,7 +2299,6 @@ assistant output
   CLAUDE.md: 1, MCP: 2 │ Tools: 17 done
   ⏵⏵ bypass permissions on";
 
-        assert!(!tmux_capture_indicates_claude_tui_prompt_draft(capture));
         assert!(tmux_capture_indicates_claude_tui_ready_for_input(capture));
     }
 
@@ -2538,98 +2313,18 @@ assistant output
   CLAUDE.md: 1, MCP: 2 │ Tools: 4 done
   ⏵⏵ bypass permissions on (shift+tab to cycle) · ← for agents";
 
-        assert!(!tmux_capture_indicates_claude_tui_prompt_draft(capture));
         assert!(tmux_capture_indicates_claude_tui_ready_for_input(capture));
-    }
-
-    #[test]
-    fn claude_prompt_draft_detector_ignores_submitted_discord_history_prompt() {
-        let capture = "\
-❯ [User: 0hbujang (ID: 900000000004865321)] 이전 턴
-⏺ 처리했습니다.
-✻ Baked for 2s
-  🤖 Opus(H) │ ██░░░░░░░░ │ 24%";
-
-        assert!(!tmux_capture_indicates_claude_tui_prompt_draft(capture));
-    }
-
-    #[test]
-    fn claude_prompt_draft_detector_ignores_submitted_direct_history_prompt() {
-        let capture = "\
-❯ direct prompt typed through ssh
-⏺ direct prompt typed through ssh
-✻ Brewed for 2s
-─────────────────────────────────────────────────────────────────────────────
-  🤖 Opus(H) │ ██░░░░░░░░ │ 24%";
-
-        assert!(!tmux_capture_indicates_claude_tui_prompt_draft(capture));
-    }
-
-    #[test]
-    fn claude_prompt_draft_detector_ignores_response_tail_with_tool_summary() {
-        let capture = "\
-❯ 계획만 적고 보류해줘
-계획만 적고 보류 — 1개
-  📁 claude-adk-cc-20260523-070547
-  CLAUDE.md: 1, MCP: 2 │ Tools: 5 done";
-
-        assert!(!tmux_capture_indicates_claude_tui_prompt_draft(capture));
-        assert_eq!(
-            tmux_capture_claude_tui_prompt_draft_backspace_budget(capture),
-            None
-        );
-    }
-
-    #[test]
-    fn claude_prompt_draft_detector_uses_wider_window_for_history_completion() {
-        let capture = "\
-❯ direct prompt typed through ssh
-  wrapped prompt line
-  more wrapped prompt line
-  filler 01
-  filler 02
-  filler 03
-  filler 04
-  filler 05
-  filler 06
-  filler 07
-  filler 08
-  filler 09
-  filler 10
-  filler 11
-  filler 12
-⏺ direct prompt typed through ssh
-✻ Brewed for 2s";
-
-        assert!(!tmux_capture_indicates_claude_tui_prompt_draft(capture));
-    }
-
-    #[test]
-    fn claude_prompt_draft_detector_treats_running_submitted_prompt_as_not_ready() {
-        let capture = "\
-⏺ previous response
-✻ Brewed for 2s
-─────────────────────────────────────────────────────────────────────────────
-❯ direct prompt that has just been submitted
-─────────────────────────────────────────────────────────────────────────────
-  🤖 Opus(H) │ ██░░░░░░░░ │ 24%
-  CLAUDE.md: 1, MCP: 2 │ Tools: 0 done";
-
-        assert!(tmux_capture_indicates_claude_tui_prompt_draft(capture));
-        assert!(!tmux_capture_indicates_claude_tui_ready_for_input(capture));
     }
 
     #[test]
     fn ready_for_input_rejects_freshly_submitted_prompt_with_bypass_banner() {
         // #3463/#3524: the banner-present companion to
-        // `claude_prompt_draft_detector_treats_running_submitted_prompt_as_not_ready`.
         // A just-submitted prompt (footer `Tools: 0 done`, no output produced
         // yet) renders the `bypass permissions` banner, which on its own
         // satisfies idle chrome. It must STILL NOT read as ready-for-input —
         // otherwise a follow-up injects into a turn that has not produced output.
         // This is what keeps #3524's idle-suggestion relaxation from regressing
         // #3463; the freshly-submitted guard lives in `ready_for_input`, so a
-        // finished 0-tool turn (see `claude_idle_suggestion_prompt_is_not_prompt_draft`)
         // is still reported as idle while this running one is not ready.
         let capture = "\
 ⏺ previous response
@@ -2663,149 +2358,6 @@ assistant output
   ⏵⏵ bypass permissions on";
 
         assert!(!tmux_capture_indicates_claude_tui_ready_for_input(capture));
-    }
-
-    #[test]
-    fn claude_idle_suggestion_prompt_is_not_prompt_draft() {
-        let capture = "\
-⏺ TUI-E2E marker
-✻ Worked for 2s
-────────────────────────────────────────────────────────────────────────────
-❯\u{00a0}좋아, 잘 동작하네
-────────────────────────────────────────────────────────────────────────────
-  🤖 Opus(H) │ ░░░░░░░░░░ │ 4%
-  CLAUDE.md: 1, MCP: 2 │ Tools: 0 done
-  ⏵⏵ bypass permissions on";
-
-        assert!(!tmux_capture_indicates_claude_tui_prompt_draft(capture));
-        assert_eq!(
-            tmux_capture_claude_tui_prompt_draft_backspace_budget(capture),
-            None
-        );
-        assert!(tmux_capture_indicates_claude_tui_idle_suggestion(capture));
-    }
-
-    #[test]
-    fn claude_prompt_draft_detector_recovers_stranded_followup_below_finished_block() {
-        // #3924 (a): turn1 finished, turn2's `[User:]` follow-up Enter was
-        // DROPPED, so it sits editable in the composer below the finished block
-        // under idle-suggestion chrome. The bare `[User:]` exclusion previously
-        // misclassified this as no-draft (idle ghost), so the recovery net never
-        // fired and the turn was killed at 120s. It must now read as a DRAFT.
-        let capture = "\
-❯ [User: 0hbujang (ID: 900000000004865321)] previous prompt
-⏺ previous response
-✻ Brewed for 2s
-─────────────────────────────────────────────────────────────────────────────
-❯ [User: 0hbujang (ID: 900000000004865321)] follow-up whose Enter was dropped
-─────────────────────────────────────────────────────────────────────────────
-  🤖 Opus(H) │ █░░░░░░░░░ │ 7%
-  CLAUDE.md: 1, MCP: 2 │ Tools: 4 done
-  ⏵⏵ bypass permissions on";
-
-        assert!(tmux_capture_indicates_claude_tui_prompt_draft(capture));
-        assert!(tmux_capture_claude_tui_prompt_draft_backspace_budget(capture).is_some());
-        // A stranded draft is NOT an idle suggestion — the two readings must not
-        // both be true, or downstream readiness/recovery would contradict.
-        assert!(!tmux_capture_indicates_claude_tui_idle_suggestion(capture));
-    }
-
-    #[test]
-    fn claude_prompt_draft_detector_recovers_stranded_followup_below_zero_tool_block() {
-        // #3924 codex re-review: the previously-MISSED shape. turn1 finished
-        // having run ZERO tools — it still renders a `Tools: 0 done` footer — and
-        // turn2's `[User:]` follow-up Enter was DROPPED below it. An earlier
-        // attempt keyed the running-guard on `Tools: 0 done`, which a finished
-        // 0-tool turn ALSO prints, so the stranded draft was hidden again. The
-        // capture-side detector must now read this as a DRAFT (the recovery net's
-        // JSONL transcript check, not the footer, decides running-vs-stranded).
-        let capture = "\
-❯ [User: 0hbujang (ID: 900000000004865321)] previous prompt
-⏺ acknowledged, nothing to run
-✻ Brewed for 1s
-─────────────────────────────────────────────────────────────────────────────
-❯ [User: 0hbujang (ID: 900000000004865321)] follow-up whose Enter was dropped
-─────────────────────────────────────────────────────────────────────────────
-  🤖 Opus(H) │ █░░░░░░░░░ │ 7%
-  CLAUDE.md: 1, MCP: 2 │ Tools: 0 done
-  ⏵⏵ bypass permissions on";
-
-        assert!(tmux_capture_indicates_claude_tui_prompt_draft(capture));
-        assert!(tmux_capture_claude_tui_prompt_draft_backspace_budget(capture).is_some());
-        assert!(!tmux_capture_indicates_claude_tui_idle_suggestion(capture));
-    }
-
-    #[test]
-    fn claude_prompt_draft_detector_keeps_idle_ghost_below_finished_block_as_not_draft() {
-        // #3924 (b): the genuine idle ghost — a finished turn left a non-injected
-        // suggestion line in the composer below the finished block. It carries NO
-        // `[User:]` injection marker, so it is leftover chrome, not a recoverable
-        // dropped-Enter draft. It must stay NOT-a-draft / idle-suggestion.
-        let capture = "\
-⏺ TUI-E2E marker
-✻ Worked for 2s
-────────────────────────────────────────────────────────────────────────────
-❯\u{00a0}좋아, 잘 동작하네
-────────────────────────────────────────────────────────────────────────────
-  🤖 Opus(H) │ ░░░░░░░░░░ │ 4%
-  CLAUDE.md: 1, MCP: 2 │ Tools: 0 done
-  ⏵⏵ bypass permissions on";
-
-        assert!(!tmux_capture_indicates_claude_tui_prompt_draft(capture));
-        assert_eq!(
-            tmux_capture_claude_tui_prompt_draft_backspace_budget(capture),
-            None
-        );
-        assert!(tmux_capture_indicates_claude_tui_idle_suggestion(capture));
-    }
-
-    #[test]
-    fn claude_prompt_draft_detector_ignores_visibly_running_user_turn_with_spinner() {
-        // #3924 codex re-review: a `[User:]` turn that is VISIBLY running shows a
-        // live busy marker (`esc to interrupt`/spinner), which the idle-suggestion
-        // chrome detector's busy guard excludes — so the capture-side detector
-        // correctly reads NO draft here WITHOUT depending on the `Tools: 0 done`
-        // footer (which is ambiguous between running and finished-0-tool). The
-        // no-spinner `Tools: 0 done` running window that the pane CANNOT resolve
-        // is instead disambiguated by the JSONL transcript in the recovery net —
-        // see the claude.rs `freshly_submitted_*` recovery test.
-        let capture = "\
-⏺ previous response
-✻ Brewed for 2s
-─────────────────────────────────────────────────────────────────────────────
-❯ [User: 0hbujang (ID: 900000000004865321)] follow-up that just submitted
-─────────────────────────────────────────────────────────────────────────────
-· Actioning… (3s · esc to interrupt)
-  CLAUDE.md: 1, MCP: 2 │ Tools: 0 done
-  ⏵⏵ bypass permissions on";
-
-        assert!(!tmux_capture_indicates_claude_tui_prompt_draft(capture));
-        assert_eq!(
-            tmux_capture_claude_tui_prompt_draft_backspace_budget(capture),
-            None
-        );
-    }
-
-    #[test]
-    fn claude_prompt_draft_detector_ignores_submitted_user_history_with_completed_output() {
-        // #3924 guard: a `[User:]` turn that submitted AND produced output is pane
-        // history, not a stranded draft. Completed-history output below the line
-        // (`⏺`/`✻ Brewed`) must keep it NOT-a-draft so readiness is not blocked.
-        let capture = "\
-✻ Crunched for 32s
-─────────────────────────────────────────────────────────────────────────────
-❯ [User: 0hbujang (ID: 900000000004865321)] earlier follow-up
-⏺ handled it
-✻ Baked for 2s
-─────────────────────────────────────────────────────────────────────────────
-  CLAUDE.md: 1, MCP: 2 │ Tools: 3 done
-  ⏵⏵ bypass permissions on";
-
-        assert!(!tmux_capture_indicates_claude_tui_prompt_draft(capture));
-        assert_eq!(
-            tmux_capture_claude_tui_prompt_draft_backspace_budget(capture),
-            None
-        );
     }
 
     #[test]
@@ -2858,7 +2410,6 @@ assistant output
   CLAUDE.md: 1, MCP: 2 │ Tools: 0 done
   ⏵⏵ bypass permissions on";
 
-        assert!(tmux_capture_indicates_claude_tui_idle_suggestion(capture));
         assert!(!tmux_capture_indicates_claude_tui_actively_streaming(
             capture
         ));
@@ -3140,9 +2691,6 @@ earlier assistant prose
         }));
         let capture = lines.join("\n");
 
-        assert!(tmux_capture_indicates_claude_tui_exact_empty_composer(
-            &capture
-        ));
         assert!(tmux_capture_indicates_claude_tui_ready_for_input(&capture));
     }
 
@@ -3164,9 +2712,6 @@ earlier assistant prose
             31,
             "regression fixture must keep the spinner beyond the old 24-line veto"
         );
-        assert!(tmux_capture_indicates_claude_tui_exact_empty_composer(
-            &capture
-        ));
         assert!(tmux_capture_indicates_claude_tui_busy(&capture));
         assert!(!tmux_capture_indicates_claude_tui_ready_for_input(&capture));
     }

@@ -28,21 +28,14 @@ pub struct RetryBudget {
     pub busy_retry_count: u32,
     /// Diagnostic only; never an input to the cap.
     pub first_busy_retry_at_ms: u64,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub draft_hold: bool,
     /// Summed duration of failed submission attempts; time spent queued is never added.
     #[serde(default)]
     pub active_retry_ms: u64,
-    /// Set once the budget is spent; only an observed draft release clears it.
     #[serde(default)]
     pub capped: bool,
     /// Whether the notice card still belongs to this input. Legacy files restore as bound.
     #[serde(default = "notice_bound_by_default")]
     pub notice_bound: bool,
-    /// The pane that refused the last retry to protect a person's draft, watched again after a
-    /// restart.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub draft_session: Option<String>,
 }
 
 impl RetryBudget {
@@ -67,48 +60,27 @@ impl RetryBudget {
     }
 
     /// Charges one real pre-submit failure that took `attempt_ms`; the latch never clears here.
-    /// `draft_session` names the pane that refused it to protect a person's draft.
     pub fn charge(
         prior: Option<Self>,
         notice_message_id: u64,
         attempt_ms: u64,
         now_ms: u64,
-        draft_session: Option<&str>,
     ) -> Self {
         let mut budget = prior.unwrap_or(Self {
             notice_message_id,
             busy_retry_count: 0,
             first_busy_retry_at_ms: now_ms,
-            draft_hold: false,
             active_retry_ms: 0,
             capped: false,
             notice_bound: notice_message_id != 0,
-            draft_session: None,
         });
-        if draft_session.is_none() && budget.first_busy_retry_at_ms == 0 {
+        if budget.first_busy_retry_at_ms == 0 {
             budget.first_busy_retry_at_ms = now_ms;
         }
-        if draft_session.is_none() {
-            budget.busy_retry_count = budget.busy_retry_count.saturating_add(1);
-            budget.active_retry_ms = budget.active_retry_ms.saturating_add(attempt_ms);
-        }
-        budget.draft_hold = draft_session.is_some();
-        budget.draft_session = draft_session.map(str::to_string);
+        budget.busy_retry_count = budget.busy_retry_count.saturating_add(1);
+        budget.active_retry_ms = budget.active_retry_ms.saturating_add(attempt_ms);
         budget.capped = budget.exhausted();
         budget
-    }
-
-    /// The fresh budget an observed draft release grants; the notice binding is kept.
-    pub fn released_from_draft(self) -> Self {
-        Self {
-            busy_retry_count: 0,
-            first_busy_retry_at_ms: 0,
-            draft_hold: false,
-            active_retry_ms: 0,
-            capped: false,
-            draft_session: None,
-            ..self
-        }
     }
 }
 
@@ -123,8 +95,6 @@ pub enum UnavailableReason {
     InvalidNotice,
     /// The reads do not cover exactly the input's identity.
     IncompleteView,
-    /// Preparation is held until the existing observer confirms input readiness.
-    IdleDraftRelease,
 }
 
 /// A refused read: the coded reason and a detail kept for diagnostics only.
@@ -205,17 +175,11 @@ pub enum RetryClass {
 
 /// Unavailable over Parked over Ready, decided only after every read; the first refusal names
 /// the reason.
-pub fn classify_reads<'a>(
-    reads: impl IntoIterator<Item = &'a SourceRead>,
-    hold_preparation: bool,
-) -> RetryClass {
+pub fn classify_reads<'a>(reads: impl IntoIterator<Item = &'a SourceRead>) -> RetryClass {
     let mut class = RetryClass::Ready;
     for read in reads {
         match read {
             SourceRead::Unreadable(refusal) => return RetryClass::Unavailable(refusal.reason),
-            SourceRead::Budget(budget) if hold_preparation && budget.draft_hold => {
-                return RetryClass::Unavailable(UnavailableReason::IdleDraftRelease);
-            }
             SourceRead::Budget(budget) if budget.exhausted() => class = RetryClass::Parked,
             SourceRead::Budget(_) | SourceRead::Absent => {}
         }
@@ -345,48 +309,7 @@ impl CheckedInputView {
         if !self.covers_identity() {
             return RetryClass::Unavailable(UnavailableReason::IncompleteView);
         }
-        let class = classify_reads(
-            self.reads.iter().map(|(_, read)| read),
-            self.provider == ProviderKind::Claude,
-        );
-        #[cfg(unix)]
-        if matches!(
-            class,
-            RetryClass::Parked | RetryClass::Unavailable(UnavailableReason::IdleDraftRelease)
-        ) && self.provider == ProviderKind::Claude
-            && crate::services::claude_tui::busy_inject::stash_enabled(Some(self.channel_id))
-        {
-            let mut observed = false;
-            for (_, read) in &self.reads {
-                let SourceRead::Budget(budget) = read else {
-                    continue;
-                };
-                if !budget.draft_hold {
-                    continue;
-                }
-                let Some(session) = budget.draft_session.as_deref() else {
-                    continue;
-                };
-                match super::draft_release_watch::idle_release_pending(self.channel_id, session) {
-                    Some(true) => {
-                        return RetryClass::Unavailable(UnavailableReason::IdleDraftRelease);
-                    }
-                    Some(false) => observed = true,
-                    None => {}
-                }
-            }
-            if observed {
-                // The watch publishes its hint after saving the release: an old capped
-                // snapshot must not skip a head whose fresh budget is now runnable.
-                let fresh =
-                    Self::read(&self.provider, self.channel_id, self.primary, &self.sources);
-                return classify_reads(
-                    fresh.reads.iter().map(|(_, read)| read),
-                    self.provider == ProviderKind::Claude,
-                );
-            }
-        }
-        class
+        classify_reads(self.reads.iter().map(|(_, read)| read))
     }
 }
 
