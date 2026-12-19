@@ -9,7 +9,9 @@
 //! `~/.adk/release/logs/observability-events.jsonl` every 60 seconds.
 
 use std::collections::VecDeque;
-use std::path::PathBuf;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -27,6 +29,7 @@ use serde_json::Value;
 pub const MAX_EVENTS: usize = 10_000;
 /// Background flush interval.
 pub const FLUSH_INTERVAL: Duration = Duration::from_secs(60);
+const MAX_EVENT_LOG_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Structured event record. Callers provide a free-form JSON `payload`; the
 /// infrastructure timestamps with milliseconds since the Unix epoch.
@@ -266,24 +269,71 @@ pub fn flush_target_path() -> PathBuf {
 
 /// Append the given events to the JSONL target. Returns `Ok(())` on success.
 pub fn flush_events_to_disk(events: &[StructuredEvent]) -> std::io::Result<()> {
-    use std::fs::{OpenOptions, create_dir_all};
-    use std::io::Write;
+    append_bounded_events(&flush_target_path(), events, MAX_EVENT_LOG_BYTES)
+}
+
+fn append_bounded_events(path: &Path, events: &[StructuredEvent], limit: u64) -> io::Result<()> {
     if events.is_empty() {
         return Ok(());
     }
-    let path = flush_target_path();
     if let Some(parent) = path.parent() {
-        let _ = create_dir_all(parent);
+        fs::create_dir_all(parent)?;
     }
-    let mut f = OpenOptions::new().create(true).append(true).open(&path)?;
+    let lock = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(path.with_added_extension("lock"))?;
+    lock.try_lock().map_err(io::Error::from)?;
+    let previous = path.with_added_extension("1");
+    let mut file = open_event_log(path)?;
+    let mut len = file.metadata()?.len();
     for ev in events {
-        // Serialize in a way that never fails for sane Value payloads.
-        let line = serde_json::to_string(ev)
-            .unwrap_or_else(|_| "{\"event_type\":\"_serialize_error\"}".to_string());
-        f.write_all(line.as_bytes())?;
-        f.write_all(b"\n")?;
+        let mut line = serde_json::to_vec(ev)
+            .unwrap_or_else(|_| b"{\"event_type\":\"_serialize_error\"}".to_vec());
+        line.push(b'\n');
+        if line.len() as u64 > limit {
+            tracing::warn!(
+                bytes = line.len(),
+                limit,
+                "observability event exceeds JSONL limit; saving omission marker"
+            );
+            line = serde_json::to_vec(&StructuredEvent {
+                event_type: "_oversized_event".to_owned(),
+                channel_id: ev.channel_id,
+                provider: None,
+                timestamp_ms: ev.timestamp_ms,
+                payload: Value::Null,
+            })
+            .map_err(io::Error::other)?;
+            line.push(b'\n');
+        }
+        let line_bytes = line.len() as u64;
+        if line_bytes > limit {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        if line_bytes > limit.saturating_sub(len) {
+            drop(file);
+            fs::rename(path, &previous)?;
+            file = open_event_log(path)?;
+            len = 0;
+        }
+        file.write_all(&line)?;
+        len += line_bytes;
     }
     Ok(())
+}
+
+fn open_event_log(path: &Path) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(path)
 }
 
 /// #2049 Finding 1: Dead-letter JSONL dump for event batches that failed to

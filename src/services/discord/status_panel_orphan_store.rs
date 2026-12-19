@@ -150,6 +150,9 @@ fn upsert_entry_in_root(
     let mut entries = load_channel_checked_in_root(root, provider, token_hash, channel_id)?;
     if let Some(existing) = entries.iter_mut().find(|existing| existing.id == entry.id) {
         match (existing.kind, entry.kind) {
+            (StatusPanelOrphanKind::SubagentCard, StatusPanelOrphanKind::Stranded) => {
+                return Err(PendingBindCheckError::DeleteQueued);
+            }
             (StatusPanelOrphanKind::SubagentCard, _) => {}
             (_, StatusPanelOrphanKind::SubagentCard) => *existing = entry,
             (
@@ -317,6 +320,18 @@ pub fn enqueue(provider: &ProviderKind, token_hash: &str, channel_id: u64, panel
         return;
     };
     enqueue_in_root(&root, provider, token_hash, channel_id, panel_msg_id);
+}
+
+pub(in crate::services::discord) fn enqueue_retired_singleton(
+    provider: &ProviderKind,
+    token_hash: &str,
+    channel_id: u64,
+    panel_msg_id: u64,
+) -> Result<(), PendingBindCheckError> {
+    let root = runtime_store::discord_status_panel_orphans_root().ok_or(PendingBindCheckError::Write)?;
+    upsert_entry_in_root(&root, provider, token_hash, channel_id, StatusPanelOrphanEntry::stranded(panel_msg_id))?;
+    runtime_store::fsync_parent_and_ancestors(&channel_file_path_in_root(&root, provider, token_hash, channel_id))
+        .map_err(|_| PendingBindCheckError::Write)
 }
 
 pub(in crate::services::discord) const INTAKE_ANCHOR: &str = "⠋ 계속 처리 중";
@@ -539,11 +554,19 @@ pub fn is_queued(
     is_queued_in_root(&root, provider, token_hash, channel_id, panel_msg_id)
 }
 
-fn delete_error_is_permanent(err: &serenity::Error) -> bool {
-    matches!(err, serenity::Error::Http(http_err)
-        if http_err
-            .status_code()
-            .is_some_and(|status| matches!(status.as_u16(), 404 | 403 | 410)))
+fn terminal_delete_outcome(result: &Result<(), serenity::Error>, native: bool) -> Option<&'static str> {
+    let Err(error) = result else {
+        return Some("committed");
+    };
+    let serenity::Error::Http(serenity::http::HttpError::UnsuccessfulRequest(response)) = error else {
+        return None;
+    };
+    match (response.status_code.as_u16(), response.error.code) {
+        (400, 50083) => Some("thread_archived"),
+        _ if native => super::http::is_unknown_message(error).then_some("already_gone"),
+        (403 | 404 | 410, _) => Some("already_gone"),
+        _ => None,
+    }
 }
 
 fn emit_orphan_drain_delete(
@@ -551,9 +574,8 @@ fn emit_orphan_drain_delete(
     channel_id: u64,
     panel_msg_id: u64,
     result: &Result<(), serenity::Error>,
-    permanent: bool,
+    outcome: &str,
 ) {
-    let outcome = super::placeholder_cleanup::panel_sweep_delete_outcome(result.is_ok(), permanent);
     let detail = result.as_ref().err().map(|err| err.to_string());
     crate::services::observability::emit_relay_delete(
         provider.as_str(),
@@ -836,14 +858,10 @@ async fn drain_one(
         return false;
     }
     let delete_result = channel.delete_message(http, message).await;
-    let gone = delete_result.as_ref().is_err_and(if native {
-        super::http::is_unknown_message
-    } else {
-        delete_error_is_permanent
-    });
-    emit_orphan_drain_delete(provider, channel_id, panel_msg_id, &delete_result, gone);
+    let terminal = terminal_delete_outcome(&delete_result, native);
+    emit_orphan_drain_delete(provider, channel_id, panel_msg_id, &delete_result, terminal.unwrap_or("failed"));
     if let Err(err) = delete_result
-        && !gone
+        && terminal.is_none()
     {
         tracing::debug!(
             "[status_panel_orphan_store] retry delete for {channel_id}/{panel_msg_id} \
