@@ -484,6 +484,7 @@ struct SupplyCapture {
     deriver: crate::services::tui_o::writer::pieces::UnitDeriver,
     owed: std::collections::VecDeque<crate::services::tui_o::writer::pieces::Derived>,
     bindings: Arc<SupplyBindings>,
+    posts: Arc<crate::services::tui_o::writer::host::test_io::Posts>,
     _store: crate::services::tui_o::store::OStore,
 }
 impl SupplyCapture {
@@ -593,10 +594,11 @@ impl SupplyCapture {
             .unwrap();
         let gate = Arc::new(crate::services::tui_o::ownership::OwnershipGate::default());
         gate.acquired();
+        let posts = Arc::new(Posts::default());
         let writer = SupplyWriter::new(
             store.open_channel(&era, channel).unwrap().unwrap(),
             gate,
-            Arc::new(Posts::default()),
+            posts.clone(),
             AnyLease,
             Alarms::default(),
         );
@@ -611,6 +613,7 @@ impl SupplyCapture {
             deriver: crate::services::tui_o::writer::pieces::UnitDeriver::new(channel, provider),
             owed: Default::default(),
             bindings,
+            posts,
             _store: store,
         };
         rig.sources
@@ -799,8 +802,13 @@ mod native_redesign_red {
     use crate::services::discord::runtime_store::durable_publish::flush_probe::{
         Gate, Plan, Step, Watch,
     };
+    use crate::services::discord::{
+        turn_completion_events::subscribe_turn_completion_events,
+        turn_finalizer::native_effects::port_for_tests,
+    };
     use crate::services::tui_input::human_frame::history::v2::Registry;
-    use adk_test_support::test_support::wait::{WAIT_CAP, await_within, poll_within};
+    use crate::services::turn_orchestrator::pending_queue_file_path;
+    use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
     use serde_json::{Value, json};
     use std::path::Path;
 
@@ -835,39 +843,22 @@ mod native_redesign_red {
             "original":{"author_id":7},"payload":{"frame":FRAME}})
     }
 
-    fn seed_passive(history: &Registry, path: &Path, dir: &Path, count: usize) {
-        let input = attempt_input(dir, 1, 1, "seed");
-        history.prepare("seed", &input).unwrap();
-        history
-            .project(
-                &json!({"namespace":"seed","terminal_identities":[{"identity":input["identity"]}]}),
-            )
-            .unwrap();
-        let snapshot = history.json().unwrap();
-        let mut passive = snapshot["passive"].as_array().unwrap().clone();
-        let template = passive
-            .iter()
-            .find(|p| p["registration"]["namespace"] == "seed")
-            .unwrap()
-            .clone();
-        passive.extend((0..count).map(|i| {
-            let mut copy = template.clone();
-            let nonce = json!(format!("seed-{i}"));
-            copy["registration"]["key"]["attempt"]["nonce"] = nonce.clone();
-            copy["registration"]["key"]["identity"]["primary"] = json!(i);
-            copy["entry"]["id"] = nonce;
-            copy
-        }));
-        let raw = format!(
-            "{{\"version\":{},\"live\":{},\"planned\":{},\"passive\":{}}}",
-            snapshot["version"],
-            snapshot["live"],
-            snapshot["planned"],
-            Value::Array(passive)
-        );
-        let staged = path.with_extension("seeded");
-        std::fs::write(&staged, raw).unwrap();
-        std::fs::rename(&staged, path).unwrap();
+    fn seed_passive(history: &Registry, dir: &Path, count: usize) {
+        let mut input = attempt_input(dir, 1, 1, "other");
+        for start in (0..count).step_by(64) {
+            let namespace = format!("other-{start}");
+            let mut terminal = Vec::new();
+            for id in start..count.min(start + 64) {
+                input["identity"]["primary"] = json!(id + 1);
+                input["identity"]["sources"][0]["message_id"] = json!(id + 1);
+                input["attempt"]["nonce"] = json!(format!("other-{id}"));
+                history.prepare(&namespace, &input).unwrap();
+                terminal.push(json!({"identity":input["identity"]}));
+            }
+            history
+                .project(&json!({"namespace":namespace,"terminal_identities":terminal}))
+                .unwrap();
+        }
     }
 
     fn latch(path: &Path) -> (Arc<Gate>, Watch, ReleasePublish) {
@@ -957,9 +948,6 @@ mod native_redesign_red {
         mut capture: SupplyCapture,
         attempt: &R3Attempt,
     ) -> Result<bool, String> {
-        use crate::services::tui_o::shadow::UnitKind;
-        use crate::services::tui_o::store::ledger::PieceOutcome;
-        use crate::services::tui_o::writer::deliver::Step;
         use crate::services::turn_orchestrator::native_settlement::AttemptPhase;
         let channel = capture.writer.channel();
         let channel_id = ChannelId::new(channel);
@@ -986,9 +974,17 @@ mod native_redesign_red {
         {
             return Err(format!("native effect receipt not retired for {channel}"));
         }
+        publish(&mut capture).await?;
+        Ok(true)
+    }
+
+    async fn publish(capture: &mut SupplyCapture) -> Result<(), String> {
+        use crate::services::tui_o::{
+            shadow::UnitKind, store::ledger::PieceOutcome, writer::deliver::Step,
+        };
         while let Some(piece) = capture.owed.pop_front() {
             if capture.writer.deliver(&piece).await != Step::Done {
-                return Err(format!("native output did not complete for {channel}"));
+                return Err("native output did not complete".into());
             }
         }
         let ledger = capture.writer.store().ledger();
@@ -1000,9 +996,32 @@ mod native_redesign_red {
             })
             .count();
         if posted != 1 {
-            return Err(format!("native output posted {posted} times for {channel}"));
+            return Err(format!("native output posted {posted} times"));
         }
-        Ok(true)
+        Ok(())
+    }
+
+    async fn completed(pool: &sqlx::PgPool, turn: &TurnKey) -> bool {
+        sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM turns WHERE turn_id=$1 AND terminal_outcome='completed')",
+        )
+        .bind(crate::db::turns::discord_turn_id(
+            turn.channel_id.get(),
+            turn.user_msg_id,
+        ))
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    }
+
+    async fn deliver_once(capture: &mut SupplyCapture, shared: &Arc<SharedData>) {
+        capture.poll(shared).await;
+        publish(capture).await.unwrap();
+        let posts = capture.posts.to(capture.writer.channel());
+        assert!(
+            matches!(posts.as_slice(), [reply] if reply.contains("fixture reply")),
+            "{posts:?}"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1015,92 +1034,96 @@ mod native_redesign_red {
         let pool = db.connect_and_migrate().await;
         let singleton =
             adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
-        let shared = r3_boot(&root, &singleton, &pool, 1);
         let channel = |n: u64| 9_050_100 + n;
-        let (a, a_id, a_key, _) = bound_fixture(&shared, &dir, channel(0)).await;
-        let legacy = dir.join("injected_frames.json");
-        seed_passive(&a.history, &legacy, &dir, PASSIVE);
-        let old = std::fs::read(&legacy).unwrap();
-        let a_path = dir.join(format!(
+        let previous = r3_boot(&root, &singleton, &pool, 1);
+        let (a, id, key, turn) = bound_fixture(&previous, &dir, channel(0)).await;
+        r3_keyed(&previous, channel(0), &id, &key).await;
+        drop(previous);
+        let shared = r3_boot(&root, &singleton, &pool, 2);
+        r3_channel(&shared, channel(0)).await;
+        let mut wakes = subscribe_turn_completion_events(&shared);
+        let path = dir.join(format!(
             "native-settlement/claude~{}/{}.json",
             shared.token_hash,
             channel(0)
         ));
-        let (gate, watch, release) = latch(&a_path);
+        let (gate, watch, release) = latch(&path);
+        let mut recovered = SupplyCapture::new(&a, &dir.join("r1-a"), true);
+        let port = port_for_tests(channel(0), shared.clone(), recovered.bindings.clone());
         let latched = {
-            let (shared, id) = (shared.clone(), a_id.clone());
-            tokio::spawn(async move {
-                r3_keyed(&shared, channel(0), &id, &a_key).await;
-            })
-        };
-        assert!(
-            entered(&gate).await,
-            "A's v4 publish did not reach parent fsync"
-        );
-        let follow = {
-            let (shared, dir) = (shared.clone(), dir.clone());
-            tokio::spawn(async move {
-                let capture = SupplyCapture::new(&a, &dir.join("r1-a"), true);
-                deliver_fixture(&shared, capture, &a_id).await
-            })
-        };
-        let mut peers = Vec::new();
-        for n in 1..=2 {
-            let (shared, dir) = (shared.clone(), dir.join(format!("pane-{n}")));
-            std::fs::create_dir_all(&dir).unwrap();
-            peers.push(tokio::spawn(async move {
-                let (fixture, id, key, _) = bound_fixture(&shared, &dir, channel(n)).await;
-                r3_keyed(&shared, channel(n), &id, &key).await;
-                let capture = SupplyCapture::new(&fixture, &dir.join(format!("r1-{n}")), true);
-                deliver_fixture(&shared, capture, &id).await
-            }));
-        }
-        let clear = {
             let shared = shared.clone();
+            tokio::spawn(async move { deliver_once(&mut recovered, &shared).await })
+        };
+        assert!(entered(&gate).await);
+        let mut follow = port.inner.retry();
+        let peer = |n| {
+            let (shared, dir, pool) = (shared.clone(), dir.join(format!("pane-{n}")), pool.clone());
             tokio::spawn(async move {
-                r3_channel(&shared, channel(3)).await;
-                crate::services::discord::host_defer_gate::tests::map_channel(
-                    &shared,
-                    ChannelId::new(channel(3)),
-                    "r1-clear",
-                )
-                .await;
-                crate::services::discord::commands::clear_channel_session_state(
-                    &Arc::new(poise::serenity_prelude::Http::new("")),
-                    &shared,
-                    &ProviderKind::Claude,
-                    ChannelId::new(channel(3)),
-                    "/clear",
-                )
-                .await
-                .map(|report| report.confirmed() && report.discarded_count() == Some(0))
+                std::fs::create_dir_all(&dir).unwrap();
+                let (fixture, id, key, turn) = bound_fixture(&shared, &dir, channel(n)).await;
+                r3_keyed(&shared, channel(n), &id, &key).await;
+                let mut capture = SupplyCapture::new(&fixture, &dir.join(format!("r1-{n}")), true);
+                deliver_once(&mut capture, &shared).await;
+                assert!(completed(&pool, &turn).await);
+                capture
             })
         };
-        let independent = poll_within(
-            async || {
-                (peers.iter().all(tokio::task::JoinHandle::is_finished) && clear.is_finished())
-                    .then_some(())
-                    .ok_or_else(|| "B/C settlement or D clear waited for A fsync".to_owned())
-            },
-            WAIT_CAP,
-            "independent native channels under A publication",
-        )
-        .await;
-        let follow_overtook = follow.is_finished();
+        let clear = async {
+            r3_channel(&shared, channel(3)).await;
+            crate::services::discord::host_defer_gate::tests::map_channel(
+                &shared,
+                ChannelId::new(channel(3)),
+                "r1-clear",
+            )
+            .await;
+            let report = crate::services::discord::commands::clear_channel_session_state(
+                &Arc::new(poise::serenity_prelude::Http::new("")),
+                &shared,
+                &ProviderKind::Claude,
+                ChannelId::new(channel(3)),
+                "/clear",
+            )
+            .await
+            .unwrap();
+            assert!(report.confirmed());
+            assert_eq!(report.discarded_count(), Some(0));
+        };
+        let (b, c, ()) = tokio::select! {
+            biased;
+            () = &mut follow => panic!("A overtook its unconfirmed receipt"),
+            result = await_within(async { tokio::join!(peer(1), peer(2), clear) }, WAIT_CAP) => result,
+        };
+        let mut b = b.unwrap();
+        c.unwrap();
+        let mut eligible = || {
+            use tokio::sync::broadcast::error::TryRecvError;
+            let mut channels = Vec::new();
+            loop {
+                match wakes.try_recv() {
+                    Ok(event)
+                        if event.queue_is_eligible()
+                            && (channel(0)..=channel(2)).contains(&event.channel_id.get()) =>
+                    {
+                        channels.push(event.channel_id.get())
+                    }
+                    Ok(_) => {}
+                    Err(TryRecvError::Empty) => break,
+                    Err(error) => panic!("completion lost: {error}"),
+                }
+            }
+            channels.sort_unstable();
+            channels
+        };
+        assert!(watch.flushed(Step::ParentSync).is_empty());
+        assert!(!completed(&pool, &turn).await);
+        assert_eq!(eligible(), [channel(1), channel(2)]);
         drop(release);
-        drop(watch);
+        await_within(follow, WAIT_CAP).await;
         await_within(latched, WAIT_CAP).await.unwrap();
-        for peer in peers {
-            assert_eq!(await_within(peer, WAIT_CAP).await.unwrap(), Ok(true));
-        }
-        assert!(await_within(clear, WAIT_CAP).await.unwrap().unwrap());
-        assert_eq!(await_within(follow, WAIT_CAP).await.unwrap(), Ok(true));
-        assert!(independent.is_ok(), "{independent:?}");
-        assert!(
-            !follow_overtook,
-            "A settled ahead of its durable key authorization"
-        );
-        assert_eq!(std::fs::read(legacy).unwrap(), old);
+        assert!(completed(&pool, &turn).await);
+        assert_eq!(eligible(), [channel(0)]);
+        deliver_once(&mut b, &shared).await;
+        assert!(eligible().is_empty());
         pool.close().await;
         db.drop().await;
     }
@@ -1303,18 +1326,7 @@ mod native_redesign_red {
     }
 
     pub(super) async fn r3_poll(capture: &mut SupplyCapture, shared: &Arc<SharedData>) {
-        let port = crate::services::discord::turn_finalizer::native_effects::port_for_tests(
-            capture.writer.channel(),
-            shared.clone(),
-            capture.bindings.clone(),
-        );
-        capture.sources.follow(&mut capture.writer).unwrap();
-        capture
-            .sources
-            .capture(&mut capture.writer, &mut capture.deriver, &mut capture.owed)
-            .unwrap();
-        capture.sources.tend(&mut capture.writer).unwrap();
-        capture.sources.offer_native(&port).await;
+        capture.poll(shared).await;
     }
 
     #[tokio::test]
@@ -1986,38 +1998,93 @@ mod native_redesign_red {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn handler_cost_and_latch_are_independent_of_another_channels_passive() {
-        let runtime = crate::config::TestRuntimeRootGuard::new();
-        let root = runtime.path().canonicalize().unwrap();
-        let dir = root.join("runtime");
-        std::fs::create_dir_all(&dir).unwrap();
-        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
-        let pool = db.connect_and_migrate().await;
-        let singleton =
-            adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
-        let shared = r3_boot(&root, &singleton, &pool, 1);
-        let legacy = dir.join("injected_frames.json");
-        let mut bytes = Vec::new();
-        for (channel, passive) in [(9_050_401, 0), (9_050_402, PASSIVE)] {
-            let (fixture, id, key, _) = bound_fixture(&shared, &dir, channel).await;
-            seed_passive(&fixture.history, &legacy, &dir, passive);
+        use crate::services::tui_o::writer::actor::native_input::NoticeOwner;
+        use std::io::Write;
+
+        let source_dir = tempfile::tempdir().unwrap();
+        let channel = 9_050_401;
+        let mut work = Vec::new();
+        for passive in [0, PASSIVE] {
+            let runtime = crate::config::TestRuntimeRootGuard::new();
+            let root = runtime.path().canonicalize().unwrap();
+            std::fs::create_dir_all(root.join("runtime")).unwrap();
+            let singleton =
+                adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
+            let shared = r3_shared(&root, &singleton, None, 1);
+            let (fixture, id, key, _) = bound_fixture(&shared, source_dir.path(), channel).await;
+            let source = fixture.ticket.source.as_ref().unwrap().transcript.clone();
+            let raw = std::fs::read(&source).unwrap();
+            let end = raw.iter().position(|byte| *byte == b'\n').unwrap() + 1;
+            std::fs::write(&source, []).unwrap();
+            let history = Registry::runtime().unwrap();
+            seed_passive(&history, source_dir.path(), passive);
+            let external = attempt_input(source_dir.path(), 2, 2, "foreign");
+            let legacy = runtime.path().join("runtime/injected_frames.json");
+            let (gate, publishing, release) = latch(&legacy);
+            let writer = tokio::task::spawn_blocking(move || {
+                history.prepare("foreign-writer", &external).unwrap();
+                history
+            });
+            assert!(entered(&gate).await);
             let old = std::fs::read(&legacy).unwrap();
-            let path = dir.join(format!(
-                "native-settlement/claude~{}/{}.json",
-                shared.token_hash, channel
-            ));
-            let watch = Watch::new(&path, Plan::default());
-            r3_keyed(&shared, channel, &id, &key).await;
-            let capture = SupplyCapture::new(&fixture, &dir.join(format!("cost-{channel}")), true);
-            assert_eq!(deliver_fixture(&shared, capture, &id).await, Ok(true));
-            bytes.push(published_bytes(&watch));
-            assert_eq!(std::fs::read(&legacy).unwrap(), old);
+            let job = tokio::spawn(async move {
+                let mut capture = SupplyCapture::new(&fixture, &root.join("writer"), true);
+                let port = port_for_tests(channel, shared.clone(), capture.bindings.clone());
+                capture.poll(&shared).await;
+                r3_keyed(&shared, channel, &id, &key).await;
+                let queue = pending_queue_file_path(
+                    &ProviderKind::Claude,
+                    &shared.token_hash,
+                    ChannelId::new(channel),
+                )
+                .unwrap();
+                let original = std::fs::read(&queue).unwrap();
+                let path = root.join(format!(
+                    "runtime/native-settlement/claude~{}/{channel}.json",
+                    shared.token_hash
+                ));
+                let watch = Watch::new(&path, Plan::default());
+                std::fs::OpenOptions::new()
+                    .append(true)
+                    .open(source)
+                    .unwrap()
+                    .write_all(&raw[..end])
+                    .unwrap();
+                capture.poll(&shared).await;
+                let origin = memo_port::origin(&fixture, end as u64);
+                assert!(matches!(
+                    port.inner.notice_owner(&origin, FRAME, "own", None),
+                    Ok(NoticeOwner::Injected)
+                ));
+                let view = port.inner.snapshot(origin).await.unwrap();
+                assert!(
+                    view.registrations
+                        .iter()
+                        .any(|row| row.ticket == fixture.ticket)
+                );
+                assert!(
+                    view.registrations
+                        .iter()
+                        .all(|row| row.ticket.channel_id == channel)
+                );
+                let bytes = published_bytes(&watch);
+                assert!(bytes > 0);
+                capture.poll(&shared).await;
+                assert_eq!(published_bytes(&watch), bytes);
+                assert_eq!(std::fs::read(queue).unwrap(), original);
+                (view.registrations.len(), bytes)
+            });
+            work.push(await_within(job, WAIT_CAP).await.unwrap());
+            assert_eq!(std::fs::read(legacy).unwrap(), old);
+            assert!(publishing.flushed(Step::ParentSync).is_empty());
+            drop(release);
+            let history = await_within(writer, WAIT_CAP).await.unwrap();
+            assert_eq!(
+                history.json().unwrap()["passive"].as_array().unwrap().len(),
+                passive
+            );
         }
-        assert!(
-            bytes[0] > 0 && bytes[1] > 0 && bytes[1] < bytes[0] * 2,
-            "{bytes:?}"
-        );
-        pool.close().await;
-        db.drop().await;
+        assert_eq!(work[0], work[1]);
     }
 }
 

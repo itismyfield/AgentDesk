@@ -98,25 +98,6 @@ impl Rig {
         }
     }
 
-    fn origin(&self) -> NoticeOrigin {
-        let source = self.fixture.ticket.source.as_ref().unwrap();
-        NoticeOrigin {
-            record: SourceRange {
-                source: SourceId {
-                    session_id: source.session_id.clone(),
-                    path: source.transcript.clone(),
-                    dev: source.file[0],
-                    ino: source.file[1],
-                },
-                start: 0,
-                end: 0,
-            },
-            logical_session: "fixture-pane".into(),
-            binding_seq: 1,
-            execution_nonce: "incarnation-1".into(),
-        }
-    }
-
     async fn phase(&self) -> AttemptPhase {
         self.owner
             .lock()
@@ -138,6 +119,25 @@ impl Rig {
             .unwrap()
             .receipts
             .clone()
+    }
+}
+
+pub(super) fn origin(fixture: &Fixture, end: u64) -> NoticeOrigin {
+    let source = fixture.ticket.source.as_ref().unwrap();
+    NoticeOrigin {
+        record: SourceRange {
+            source: SourceId {
+                session_id: source.session_id.clone(),
+                path: source.transcript.clone(),
+                dev: source.file[0],
+                ino: source.file[1],
+            },
+            start: 0,
+            end,
+        },
+        logical_session: "fixture-pane".into(),
+        binding_seq: 1,
+        execution_nonce: "incarnation-1".into(),
     }
 }
 
@@ -322,7 +322,7 @@ async fn the_ports_registry_generation_holds_while_idle_and_moves_on_a_write() {
     let (_singleton, shared) = activate(&root, None);
     let channel = 83_850_061;
     let rig = Rig::new(&root, &shared, channel, false).await;
-    let origin = rig.origin();
+    let origin = origin(&rig.fixture, 0);
     let initial = rig.port.inner.snapshot(origin.clone()).await.unwrap();
     assert_eq!(initial.registrations.len(), 1);
     assert_eq!(initial.registry_revisions.len(), 1);
