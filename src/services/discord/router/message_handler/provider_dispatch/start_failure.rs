@@ -5,6 +5,7 @@ use crate::services::claude::herdr_turn::retry_probe::{CauseRead, RetryObservati
 use crate::services::claude_tui::busy_inject::Screen;
 use crate::services::discord::inflight::row_removed;
 use crate::services::discord::queue_io::input_owner::drive::{Front, FrontClaim};
+use crate::services::discord::queue_io::input_owner::origin::InputOrigin;
 use crate::services::discord::queue_io::input_owner::refusal::{
     Attempt, Cause, Failure as EffectFailure, Refusal,
 };
@@ -20,6 +21,7 @@ pub(in crate::services::discord) enum Kind {
     EndpointNotLocal,
     ExecutorNotWired,
     HostedHerdrUnconfigured,
+    ThreadSessionMissing,
 }
 pub(in crate::services::discord) fn confirmed(refusal: &HerdrRefusal) -> Option<Kind> {
     use crate::db::dispatched_sessions::hosted_execution::HostedState;
@@ -34,6 +36,32 @@ pub(in crate::services::discord) fn confirmed(refusal: &HerdrRefusal) -> Option<
     }
 }
 type Shared = Arc<crate::services::discord::SharedData>;
+
+pub(super) async fn confirmed_front(
+    refusal: &HerdrRefusal,
+    shared: &Shared,
+    channel: poise::serenity_prelude::ChannelId,
+    origin: InputOrigin,
+) -> Option<Kind> {
+    use crate::services::discord::session_locator::current_row;
+    use crate::services::session_host::thread_host::herdr_parent;
+    if origin != InputOrigin::Discord
+        || !matches!(refusal, HerdrRefusal::HostedRowUnreadable { .. })
+    {
+        return confirmed(refusal);
+    }
+    herdr_parent(channel.get()).ok()??;
+    let pool = shared.pg_pool.as_ref()?;
+    if current_row(pool, &shared.token_hash, &shared.provider, channel.get())
+        .await
+        .ok()?
+        .is_some()
+    {
+        return None;
+    }
+    let core = shared.core.lock().await;
+    (!core.sessions.contains_key(&channel)).then_some(Kind::ThreadSessionMissing)
+}
 
 /// A start whose recorded execution this owner can never recover: nothing was sent.
 pub(super) const RECOVERY_REFUSED: &str = "hosted_recovery_refused";
@@ -56,7 +84,6 @@ pub(super) async fn greeting_permit(
     kept: Option<&serde_json::Value>,
     failed: Failure,
 ) -> Result<Failure, EffectFailure> {
-    use crate::services::discord::queue_io::input_owner::origin::InputOrigin;
     let Some(context) =
         kept.filter(|kept| InputOrigin::from_context(Some(kept)) == InputOrigin::RestartSeed)
     else {

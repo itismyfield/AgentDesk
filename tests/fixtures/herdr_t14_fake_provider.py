@@ -60,6 +60,39 @@ def wait_dialog_release(path):
 def stamp():
     return datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z")
 
+if PROVIDER == "antigravity":
+    if sys.argv[1:] == ["--version"]:
+        print("agy 1.2.0")
+        raise SystemExit(0)
+    if sys.argv[1:] == ["usage", "--json"]:
+        bucket = {"id": "gemini-5h", "remaining_fraction": 1}
+        print(json.dumps({"command": {"data": {"groups": [{"buckets": [bucket]}]}}}))
+        raise SystemExit(0)
+    assert sys.argv[1] == "acp"
+    executable = pathlib.Path(sys.argv[0]).resolve()
+    assert executable == ROOT / "bin/agy"
+    append(CASE / "provider-starts.jsonl", {"pid": os.getpid(), "script": str(executable), "at": stamp()})
+    steps = json.loads((CASE / "script.json").read_text())["steps"]
+    session = str(uuid.uuid4())
+    for line in sys.stdin:
+        frame = json.loads(line)
+        method = frame["method"]
+        if method == "initialize":
+            result = {"protocolVersion": 1, "agentCapabilities": {}}
+        elif method == "session/new":
+            result = {"sessionId": session}
+        else:
+            assert method == "session/prompt" and frame["params"]["sessionId"] == session
+            prompt = frame["params"]["prompt"][0]["text"]
+            append(CASE / "provider-inputs.jsonl", {"pid": os.getpid(), "at": stamp(), "prompt": prompt})
+            answer = next(step["answer"] for marker, step in steps.items() if marker in prompt)
+            update = {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": answer}}
+            print(json.dumps({"jsonrpc": "2.0", "method": "session/update",
+                              "params": {"sessionId": session, "update": update}}), flush=True)
+            result = {"stopReason": "end_turn"}
+        print(json.dumps({"jsonrpc": "2.0", "id": frame["id"], "result": result}), flush=True)
+    raise SystemExit(0)
+
 if sys.argv[1:] == ["--version"]:
     print("codex-cli 0.160.0" if SCRIPT_PROVIDER == "codex" else "2.1.81 (Claude Code)")
     raise SystemExit(0)
@@ -72,12 +105,13 @@ if SCRIPT_PROVIDER != PROVIDER:
 script_path = CASE / "script.json"
 scripted = script_path.is_file()
 if scripted:
-    assert os.environ["HERDR_PANE_ID"]
+    script = json.loads(script_path.read_text())
+    pane = os.environ[script["pane_env"]]
+    assert pane
     executable = pathlib.Path(sys.argv[0]).resolve()
     assert executable == ROOT / "bin" / PROVIDER
     append(CASE / "provider-starts.jsonl", {"pid": os.getpid(), "script": str(executable),
-        "at": stamp(), "pane": os.environ["HERDR_PANE_ID"]})
-    script = json.loads(script_path.read_text())
+        "at": stamp(), "pane": pane})
     args = sys.argv[1:]
     if PROVIDER == "codex":
         import tomllib
@@ -221,18 +255,21 @@ try:
     seq = 0
     bracket = False
     while scripted or seq < 3:
-        chunk = os.read(0, 1)
-        if not chunk:
-            raise RuntimeError("T14 stdin ended before its three real inputs")
-        raw.extend(chunk)
-        if raw.endswith(b"\x1b[200~"):
-            bracket = True
-        elif raw.endswith(b"\x1b[201~"):
-            bracket = False
-        if chunk != b"\r" or bracket:
-            continue
+        if scripted and PROVIDER == "codex" and script["pane_env"] == "TMUX_PANE" and seq == 0:
+            prompt = args[-1]
+        else:
+            chunk = os.read(0, 1)
+            if not chunk:
+                raise RuntimeError("T14 stdin ended before its three real inputs")
+            raw.extend(chunk)
+            if raw.endswith(b"\x1b[200~"):
+                bracket = True
+            elif raw.endswith(b"\x1b[201~"):
+                bracket = False
+            if chunk != b"\r" or bracket:
+                continue
+            prompt = bytes(raw[:-1]).replace(b"\x1b[200~", b"").replace(b"\x1b[201~", b"").decode("utf-8")
         seq += 1
-        prompt = bytes(raw[:-1]).replace(b"\x1b[200~", b"").replace(b"\x1b[201~", b"").decode("utf-8")
         if scripted:
             append(CASE / "provider-inputs.jsonl", {"seq": seq, "at": stamp(), "pid": os.getpid(), "prompt": prompt})
             steps = [value for _, value in sorted((prompt.index(marker), value)
