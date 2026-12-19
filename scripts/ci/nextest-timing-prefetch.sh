@@ -84,18 +84,24 @@ _nextest_exit() {
   exit "$status"
 }
 
-_nextest_check_signal() {
+_nextest_defer_signals() {
+  trap '_nextest_signal=130' INT
+  trap '_nextest_signal=143' TERM
+}
+
+_nextest_resume_signals() {
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
   [[ "$_nextest_signal" == 0 ]] || exit "$_nextest_signal"
 }
 
 nextest_phase() {
-  _nextest_check_signal
   local status=0
+  _nextest_defer_signals
   _nextest_run "$@" &
   _nextest_phase_pid=$!
-  _nextest_check_signal
+  _nextest_resume_signals
   wait "$_nextest_phase_pid" || status=$?
-  _nextest_check_signal
   ((status == 0)) || _nextest_stop "$_nextest_phase_pid" || true
   _nextest_phase_pid=
   return "$status"
@@ -107,13 +113,11 @@ _nextest_fallback() {
 }
 
 nextest_timing_join() {
-  _nextest_check_signal
   timings=()
   [[ -n "$_nextest_fetch_pid" ]] || return 0
   local status=0 started=$SECONDS table="$_nextest_work/work/timings.json"
   printf 'nextest phase=timing-join start\n' >&2
   wait "$_nextest_fetch_pid" || status=$?
-  _nextest_check_signal
   printf 'nextest phase=timing-join elapsed_s=%s exit=%s\n' "$((SECONDS - started))" "$status" >&2
   if ((status)); then
     _nextest_stop "$_nextest_fetch_pid" || true
@@ -136,8 +140,7 @@ _nextest_signal=0
 _nextest_work=
 _nextest_fetch_pid=
 _nextest_phase_pid=
-trap '_nextest_signal=130' INT
-trap '_nextest_signal=143' TERM
+_nextest_defer_signals
 trap '_nextest_exit "$?"' EXIT
 if _nextest_work=$(mktemp -d "$1/nextest-prefetch.XXXXXXXX"); then
   _nextest_run timing-fetch bash scripts/ci/nextest-timings.sh "$_nextest_work/work" >"$_nextest_work/args" &
@@ -145,4 +148,4 @@ if _nextest_work=$(mktemp -d "$1/nextest-prefetch.XXXXXXXX"); then
 else
   _nextest_fallback "cannot create isolated timing directory"
 fi
-_nextest_check_signal
+_nextest_resume_signals

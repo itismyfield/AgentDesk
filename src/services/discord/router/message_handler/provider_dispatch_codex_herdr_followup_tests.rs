@@ -68,13 +68,46 @@ pub(super) fn replacement_owner(
     }))
 }
 
-fn replace(
+fn replace(fx: &Fixture, ports: &Ports<'_>) -> Result<PathBuf, String> {
+    let predecessor = fx.record();
+    let request_start = fx.rig.requests().len();
+    let result = replace_turn(fx, ports, None::<fn()>, None);
+    if let Err(reason) = &result {
+        assert_eq!(fx.record(), predecessor, "{reason}");
+        assert!(
+            fx.rig.requests()[request_start..]
+                .iter()
+                .all(|r| r["method"] != SINGLE_PANE_TERMINATION)
+        );
+    }
+    result.map(|(path, text)| {
+        assert_eq!(text, "답");
+        path
+    })
+}
+
+fn recall_reply(path: &Path) -> String {
+    std::fs::read_to_string(path)
+        .unwrap()
+        .lines()
+        .rev()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find_map(|row| {
+            row["payload"]["last_agent_message"]
+                .as_str()
+                .map(|message| format!("기억한 값은 {message}"))
+        })
+        .unwrap_or_else(|| "답".into())
+}
+
+fn replace_turn<T>(
     fx: &Fixture,
     ports: &Ports<'_>,
-    transient_effort: Option<&str>,
-) -> Result<PathBuf, String> {
+    on_close: Option<impl FnOnce() -> T>,
+    history: Option<(&str, &Path)>,
+) -> Result<(PathBuf, String), String> {
     use crate::test_support::wait::recv_within;
-    let pause = transient_effort.is_some();
+    let pause = on_close.is_some();
     let (closing, closed) = std::sync::mpsc::channel();
     let launcher = &ports.launcher;
     let launched = launcher.nonces.lock().unwrap().len();
@@ -100,10 +133,12 @@ fn replace(
         }
     });
     let predecessor = fx.record();
-    let (result, messages) = fx.drive(&predecessor, ports, true, || {
-        let transient = transient_effort.map(|level| {
+    let replacing =
+        matches!(&predecessor, HostedRecord::Known(row) if row.state == HostedState::Bound);
+    let (result, messages) = fx.drive(&predecessor, ports, replacing, || {
+        let transient = on_close.map(|action| {
             let resume = recv_within(&closed, LIMIT);
-            let guard = fx.reasoning_effort(level);
+            let guard = action();
             resume.send(()).unwrap();
             guard
         });
@@ -116,50 +151,54 @@ fn replace(
         let nonce = launcher.nonces.lock().unwrap()[launched].clone();
         assert_ne!(nonce, old);
         assert_eq!(fx.rig.sends().len(), before);
-        let requests = fx.rig.requests();
-        let previous = &requests[request_start..];
-        let closes: Vec<_> = previous
+        let terminated = fx.rig.requests()[request_start..]
             .iter()
-            .enumerate()
-            .filter(|(_, r)| r["method"] == SINGLE_PANE_TERMINATION)
-            .collect();
-        assert_eq!(closes.len(), 1);
-        assert!(
-            previous[..closes[0].0]
-                .iter()
-                .all(|r| r["method"] != "pane.read")
-        );
-
+            .any(|r| r["method"] == SINGLE_PANE_TERMINATION);
+        assert_eq!(terminated, replacing);
         fx.rig.run_provider(&context_of(&nonce), false);
         fx.rig.show_panes(&[PANE]);
         fx.rig.answer("pane.read", screen(READY));
         if wait_for(&fx.finished, "first prompt", || {
             fx.rig.sends().len() >= before + 2
         }) {
-            let id = uuid::Uuid::new_v4().to_string();
-            let path = fx.rollout(&id);
-            assert_eq!(fx.session_start(&context_of(&nonce), &id, &path), 202);
-            append(&path, &answer_lines());
+            let script =
+                std::fs::read_to_string(session_host::session_temp_path(fx.logical(), "sh"))
+                    .unwrap();
+            let exec = script
+                .lines()
+                .find(|line| line.starts_with("exec "))
+                .unwrap();
+            let resumed = history.filter(|(id, _)| {
+                exec.split_once("'resume'")
+                    .is_some_and(|(_, args)| args.contains(&format!("'{id}'")))
+            });
+            let (id, path, source) = match resumed {
+                Some((id, path)) => (id.to_owned(), path.to_owned(), "resume"),
+                None => {
+                    let id = uuid::Uuid::new_v4().to_string();
+                    let path = fx.rollout(&id);
+                    (id, path, "startup")
+                }
+            };
+            assert_eq!(
+                fx.session_hook(&context_of(&nonce), &id, &path, source),
+                202
+            );
+            let reply = recall_reply(&path);
+            append(&path, &turn_lines("replacement", &reply));
             rollout = Some(path);
         }
     });
     fx.rig.on_reply(|_| {});
     if let Err(reason) = result {
-        assert_eq!(fx.record(), predecessor);
-        assert_eq!(fx.rig.sends().len(), before);
-        assert_eq!(launcher.creates.load(Ordering::SeqCst), launched);
-        assert_eq!(launcher.nonces.lock().unwrap().len(), launched);
-        assert!(
-            fx.rig.requests()[request_start..]
-                .iter()
-                .all(|r| r["method"] != SINGLE_PANE_TERMINATION)
-        );
+        assert_eq!(fx.rig.sends().len(), before, "{reason}");
+        assert!(texts(&messages).is_empty(), "{reason}");
         return Err(reason);
     }
-    assert_eq!(texts(&messages), ["답"]);
+    assert_eq!(texts(&messages).len(), 1);
     assert_eq!(fx.rig.sends()[before..], prompt_sends());
     assert_eq!(fx.row(), Some(HostedState::Bound));
-    Ok(rollout.unwrap())
+    Ok((rollout.unwrap(), texts(&messages)[0].to_string()))
 }
 
 fn reuse(fx: &Fixture, ports: &Ports<'_>, path: &Path, turn: &str) {
@@ -283,8 +322,18 @@ fn replacement_shared(fx: &Fixture, name: &str) -> Arc<SharedData> {
     shared
 }
 
+fn with_writer(tag: &str) -> (Fixture, ODrive) {
+    let mut fx = Fixture::with_root(tag, crate::config::TestRuntimeRootGuard::new());
+    let writer = ODrive::new();
+    fx._guards.push(Guard::set_path_after_shared_test_env_lock(
+        "AGENTDESK_ROOT_DIR",
+        writer.root(),
+    ));
+    (fx, writer)
+}
+
 fn model_selection(terminate: Option<bool>) -> Result<(), String> {
-    let fx = Fixture::with_root("model-change", crate::config::TestRuntimeRootGuard::new());
+    let (fx, mut writer) = with_writer("model-change");
     let (_config, _home, _live) = fx.model_selection_env(terminate);
     let _effort = fx.reasoning_effort("medium");
     let cache = fx.home.join(".codex/models_cache.json");
@@ -325,7 +374,7 @@ fn model_selection(terminate: Option<bool>) -> Result<(), String> {
         }
     });
     assert_eq!(first, Ok(()));
-    let (_, path) = original.unwrap();
+    let (id, path) = original.unwrap();
     assert_launch(&fx, "gpt-6-luna", "medium");
     reuse(&fx, &ports, &path, "t2");
     reuse(&fx, &ports, &path, "t3");
@@ -346,6 +395,7 @@ fn model_selection(terminate: Option<bool>) -> Result<(), String> {
         untrusted["fields"]["developer_instructions"] = json!(["not for logs"]);
         std::fs::write(&files.launch_options_snapshot_path, untrusted.to_string()).unwrap();
     }
+    fx.rt.block_on(writer.step());
     select("gpt-6-sol");
     if terminate == Some(false) {
         before_replacement(&fx, &mut ports);
@@ -364,9 +414,15 @@ fn model_selection(terminate: Option<bool>) -> Result<(), String> {
         .with_writer(log.reopen().unwrap())
         .finish();
     let _capture = tracing::subscriber::set_default(subscriber);
-    let path = replace(&fx, &ports, Some("low"))?;
+    let (path, text) = replace_turn(
+        &fx,
+        &ports,
+        Some(|| fx.reasoning_effort("low")),
+        Some((&id, &path)),
+    )?;
+    assert_eq!(text, "기억한 값은 후속");
     assert_launch(&fx, "gpt-6-sol", "medium");
-    reuse(&fx, &ports, &path, "t2");
+    reuse(&fx, &ports, &path, "t4");
     assert_eq!(launcher.creates.load(Ordering::SeqCst), 2);
     assert_eq!(launcher.nonces.lock().unwrap().len(), 2);
     assert_eq!(
@@ -379,7 +435,7 @@ fn model_selection(terminate: Option<bool>) -> Result<(), String> {
     );
     cache_window(340000);
     fx.rig.answer("pane.read", Value::Null);
-    replace(&fx, &ports, None)?;
+    replace(&fx, &ports)?;
     let _next_effort = fx.reasoning_effort("high");
     fx.rig.answer(
         "pane.read",
@@ -389,20 +445,20 @@ fn model_selection(terminate: Option<bool>) -> Result<(), String> {
 gpt-5.4 xhigh · /tmp",
         ),
     );
-    replace(&fx, &ports, None)?;
+    replace(&fx, &ports)?;
     assert_launch(&fx, "gpt-6-sol", "high");
     if terminate.is_none() {
         std::fs::write(&files.launch_options_snapshot_path, snapshot).unwrap();
         cache_window(350000);
-        replace(&fx, &ports, None)?;
+        replace(&fx, &ports)?;
     }
     std::fs::write(&fingerprint, prior).unwrap();
     blocked(&fx, &ports, &fx.record(), "LaunchOptionsChanged", 0);
     std::fs::rename(&fingerprint, fingerprint.with_extension("absent")).unwrap();
     let recover = || match terminate {
-        Some(true) => replace(&fx, &ports, None).map(drop),
+        Some(true) => replace(&fx, &ports).map(drop),
         _ => {
-            assert_eq!(replace(&fx, &ports, None).unwrap_err(), "Disabled");
+            assert_eq!(replace(&fx, &ports).unwrap_err(), "Disabled");
             Ok(())
         }
     };
@@ -432,6 +488,7 @@ gpt-5.4 xhigh · /tmp",
     assert!(changes[1].contains("compact_token_limit: 217600 -> 272000"));
     assert!(!changes[1].contains("model:"));
     if terminate == Some(true) {
+        fx.rt.block_on(writer.step());
         select("gpt-6-luna");
         blocked(&fx, &ports, &fx.record(), "Indeterminate", 1);
     }
@@ -540,14 +597,183 @@ fn codex_bound_child_replaces_changed_options_in_parent_workspace_pg() {
         })
     };
     show_workspace(false);
-    assert!(replace(&fx, &ports, None).is_err());
+    assert!(replace(&fx, &ports).is_err());
     assert_eq!(fx.record(), predecessor);
     assert!(close_targets().next().is_none());
     show_workspace(true);
-    let path = replace(&fx, &ports, None).unwrap();
+    let path = replace(&fx, &ports).unwrap();
     reuse(&fx, &ports, &path, "child-followup");
     assert!(
         close_targets().all(|request| request["method"] == SINGLE_PANE_TERMINATION
             && request["params"]["pane_id"] == PANE)
     );
+}
+
+fn compact_and_recall(fx: &Fixture, ports: &Ports<'_>, path: &Path) -> Result<String, String> {
+    use crate::services::claude_tui::input::compact::Outcome;
+    use crate::services::codex_tui::input::compact;
+
+    let bound = fx.record();
+    let HostedRecord::Known(record) = &bound else {
+        panic!("expected a bound pane")
+    };
+    let _registry = fx.rig.registry_on_this_thread();
+    let _admission = open_admission();
+    let target = session_host::herdr_endpoints().target(record).unwrap();
+    let ansi = |text| {
+        let mut view = screen(text);
+        view["read"]["format"] = json!("ansi");
+        view
+    };
+    let staged = "› /compact        summarize conversation to prevent hitting the context limit\n\n› /compact\n\n  gpt-5.4 · Fast off · Context 100% left";
+    fx.rig.answer_sequence(
+        "pane.read",
+        [
+            ansi("› \n\n  gpt-5.4 · Fast off · Context 100% left"),
+            ansi(staged),
+            screen(READY),
+        ],
+    );
+    assert_eq!(
+        compact::send(&target, fx.logical(), &|| fx.record() == bound),
+        Outcome::Sent
+    );
+    append(path, &[json!({"type":"compacted","payload":{}})]);
+    let before = fx.rig.sends().len();
+    let (result, messages) = fx.turn(&fx.record(), ports, || {
+        reply(fx, path, before + 2, "after-compact", &recall_reply(path))
+    });
+    result?;
+    assert_eq!(texts(&messages).len(), 1);
+    Ok(texts(&messages)[0].to_owned())
+}
+
+#[derive(Clone, Copy)]
+enum OnClose {
+    Flush,
+    Lag,
+    RefuseCreate,
+}
+
+fn recall_after(command: &str, event: Option<OnClose>) -> Result<bool, String> {
+    let (fx, mut writer) = with_writer(command);
+    let (_config, _home, _live) = fx.model_selection_env(Some(true));
+    let shared = replacement_shared(&fx, command);
+    let launcher = Arc::new(Launcher::default());
+    let mut ports = fx.ports(&launcher);
+    ports.boot.shared = Some(&shared);
+    let id = uuid::Uuid::new_v4().to_string();
+    let word = uuid::Uuid::new_v4().to_string();
+    let path = fx.rollout(&id);
+    fx.rig.show_panes(&[PANE]);
+    let (first, messages) = fx.turn(&HostedRecord::Legacy, &ports, || {
+        let nonce = fx.start_provider(&launcher, true).unwrap();
+        assert!(wait_for(&fx.finished, "first prompt", || fx
+            .rig
+            .sends()
+            .len()
+            == 2));
+        assert_eq!(fx.session_start(&context_of(&nonce), &id, &path), 202);
+        append(&path, &turn_lines("original", &word));
+    });
+    assert_eq!(first, Ok(()));
+    assert_eq!(texts(&messages), [word.as_str()]);
+    let response = if command == "compact" {
+        fx.rt.block_on(writer.step());
+        compact_and_recall(&fx, &ports, &path)?
+    } else {
+        let channel = ChannelId::new(CHANNEL);
+        let local =
+            crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
+        let _hosts =
+            crate::config::session_hosts::force_for_test(Some(&local), &[(CHANNEL, &local)]);
+        let provider = ProviderKind::Codex;
+        let changed = if command == "model" {
+            fx.rt.block_on(commands::update_channel_model_override(
+                &shared,
+                "test-token",
+                channel,
+                &provider,
+                Some("gpt-6-sol".into()),
+            ))
+        } else {
+            fx.rt
+                .block_on(commands::fast_save_notice(
+                    &shared,
+                    "test-token",
+                    channel,
+                    &provider,
+                    async { channel },
+                ))
+                .map(|notice| !notice.contains("맥락 소실"))
+        };
+        assert!(changed.unwrap());
+        assert!(!shared.overrides.session_reset_pending.contains(&channel));
+        blocked(&fx, &ports, &fx.record(), "live cursor", 0);
+        fx.rt.block_on(writer.step());
+        let history = Some((id.as_str(), path.as_path()));
+        let during_close = || {
+            if matches!(event, Some(OnClose::RefuseCreate)) {
+                launcher.unsent.store(true, Ordering::SeqCst);
+            } else {
+                append(
+                    &path,
+                    &[json!({"type":"event_msg","payload":{"type":"shutdown"}})],
+                );
+                if matches!(event, Some(OnClose::Flush)) {
+                    fx.rt.block_on(writer.step());
+                }
+            }
+        };
+        let first = replace_turn(&fx, &ports, event.map(|_| during_close), history);
+        let retry = || replace_turn(&fx, &ports, None::<fn()>, history);
+        match event {
+            Some(OnClose::Lag) => {
+                let reason = first.unwrap_err();
+                assert!(reason.contains("O cursor"), "{reason}");
+                if retry().is_ok() {
+                    return Err("sent before the shutdown event was captured".into());
+                }
+                fx.rt.block_on(writer.step());
+                retry()?.1
+            }
+            Some(OnClose::RefuseCreate) => {
+                let reason = first.unwrap_err();
+                assert!(reason.contains("connect refused"), "{reason}");
+                retry()?.1
+            }
+            _ => first?.1,
+        }
+    };
+    let expected = format!("기억한 값은 {word}");
+    let posts = fx.rt.block_on(writer.step());
+    let answers: Vec<_> = posts.iter().filter(|text| text.contains(&word)).collect();
+    if answers != [&word, &expected] {
+        return Err(format!(
+            "{command} expected the original and recalled replies for {word}, got {answers:?} and response {response}"
+        ));
+    }
+    Ok(response == expected)
+}
+
+#[test]
+fn codex_model_and_fast_recall_the_previous_turn_pg() {
+    let results = ["model", "fast"].map(|command| recall_after(command, None));
+    assert_eq!(results, [Ok(true), Ok(true)]);
+}
+
+#[test]
+fn codex_settings_preserve_recall_across_shutdown_and_create_failure_pg() {
+    let results = [
+        ("model", OnClose::Flush),
+        ("fast", OnClose::Lag),
+        ("model", OnClose::RefuseCreate),
+    ]
+    .map(|(command, event)| recall_after(command, Some(event)));
+    assert_eq!(results, [Ok(true), Ok(true), Ok(true)]);
+}
+
+#[test]
+fn codex_compact_recalls_the_previous_turn_pg() {
+    assert_eq!(recall_after("compact", None), Ok(true));
 }

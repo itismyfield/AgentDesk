@@ -758,6 +758,10 @@ impl Default for ODrive {
 }
 
 impl ODrive {
+    pub fn root(&self) -> &std::path::Path {
+        self.harness._runtime.path()
+    }
+
     pub fn store(&self) -> &OStore {
         &self.harness.store
     }
