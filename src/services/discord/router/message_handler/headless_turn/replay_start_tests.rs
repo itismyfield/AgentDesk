@@ -352,6 +352,11 @@ fn headless_turn_start_delivers_3200_korean_chars_without_truncation_pg() {
         let host = Host::new(&[channel]).await;
         let prompt = format!("{}__ROUTINE_END__", "루틴".repeat(1600));
         assert!(prompt.len() > 9600);
+        use super::super::provider_dispatch::{INPUT_PROMPT_PROBE, input_result};
+        let _answer = input_result::set_result(channel.get(), "fixture answer".into());
+        let (capture, submitted) = tokio::sync::oneshot::channel();
+        *INPUT_PROMPT_PROBE.lock().unwrap() = Some((channel.get(), capture));
+        let (entered, release) = super::super::hold_input_effect_for_tests(channel.get());
         let started = health::start_headless_agent_turn(
             &host.registry,
             channel,
@@ -363,28 +368,33 @@ fn headless_turn_start_delivers_3200_korean_chars_without_truncation_pg() {
         )
         .await;
         assert!(started.is_ok(), "{started:?}");
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
-        while host.starts() == 0
-            || crate::services::discord::mailbox_snapshot(&host.shared, channel)
-                .await
-                .cancel_token
-                .is_some()
-        {
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "the started turn ran the CLI to completion"
-            );
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        let delivered =
-            std::fs::read_to_string(format!("{}.prompt", host.calls.display())).unwrap();
+        let wait = Duration::from_secs(20);
+        tokio::time::timeout(wait, entered).await.unwrap().unwrap();
+        let delivered = tokio::time::timeout(wait, submitted)
+            .await
+            .unwrap()
+            .unwrap()
+            .prompt;
+        release.send(()).unwrap();
         assert!(
             delivered.contains(&prompt),
-            "{} bytes reached the CLI",
+            "{} bytes reached the provider",
             delivered.len()
         );
         assert!(delivered.contains("__ROUTINE_END__"));
         assert!(!delivered.contains("... [truncated]"));
+        let deadline = tokio::time::Instant::now() + wait;
+        while crate::services::discord::mailbox_snapshot(&host.shared, channel)
+            .await
+            .cancel_token
+            .is_some()
+        {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the started turn released its mailbox"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
         host.close().await;
     });
 }
