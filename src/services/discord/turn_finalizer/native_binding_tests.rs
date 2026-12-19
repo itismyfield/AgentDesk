@@ -51,8 +51,7 @@ fn activate(
 async fn reserve(
     shared: &Arc<SharedData>,
     channel: u64,
-    logical: &str,
-    nonce: &str,
+    target: serde_json::Value,
     session: &str,
     path: &Path,
 ) -> (ChannelMailboxHandle, AttemptRef, PendingQueueItem) {
@@ -78,7 +77,7 @@ async fn reserve(
     let intent = Intent::Primary(episode).attribution(&[message.to_string()]);
     let attempt = serde_json::from_value(json!({
         "nonce":"cold-attempt","provider":"claude",
-        "target":{"host":"herdr","owner":logical,"root":"test-socket","execution_nonce":nonce},
+        "target":target,
         "source":{"kind":"pre_source","expected_session_id":session,"expected_transcript":path,"binding_watermark":null}
     }))
     .unwrap();
@@ -104,12 +103,13 @@ async fn reserve(
 
 impl Fixture {
     async fn new() -> Self {
-        Self::with_pool(crate::config::TestRuntimeRootGuard::new(), None).await
+        Self::for_host(crate::config::TestRuntimeRootGuard::new(), None, "herdr").await
     }
 
-    async fn with_pool(
+    async fn for_host(
         root: crate::config::TestRuntimeRootGuard,
         pool: Option<sqlx::PgPool>,
+        host: &str,
     ) -> Self {
         let base = root.path().canonicalize().unwrap();
         let singleton =
@@ -123,6 +123,10 @@ impl Fixture {
         let projects = root.path().join("projects");
         let path = projects.join("project").join(format!("{session}.jsonl"));
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let target_root = match host {
+            "tmux" => session_host::current_tmux_owner_marker(),
+            _ => "test-socket".to_owned(),
+        };
         let context = binding_context::BindingContext {
             schema: 1,
             provider: "claude".into(),
@@ -130,8 +134,8 @@ impl Fixture {
             execution_nonce: nonce.clone(),
             tmux_session: logical.clone(),
             channel_id: Some(channel),
-            owner_runtime_root: "cold-source-runtime".into(),
-            host: None,
+            owner_runtime_root: session_host::current_tmux_owner_marker(),
+            host: binding_context::stable_host_identity(),
             expected_native_session_id: Some(session.clone()),
             launch_mode: "fresh".into(),
             provider_root: Some(projects),
@@ -165,8 +169,9 @@ impl Fixture {
                 .is_some_and(dedupe::Persisted::published)
             );
         });
-        let (mailbox, key, original) =
-            reserve(&shared, channel, &logical, &nonce, &session, &path).await;
+        let target =
+            json!({"host": host, "owner": logical, "root": target_root, "execution_nonce": nonce});
+        let (mailbox, key, original) = reserve(&shared, channel, target, &session, &path).await;
         let owner = shared
             .restart
             .native_channel_owners
@@ -750,8 +755,7 @@ async fn native_8148_coldsource_actual_o_empty_owner_boot_receipt_cleans_row_pg(
     let (mailbox, key, _) = reserve(
         &shared,
         channel,
-        "old-cold",
-        "old-execution",
+        json!({"host":"herdr","owner":"old-cold","root":"test-socket","execution_nonce":"old-execution"}),
         "old-session",
         &path,
     )

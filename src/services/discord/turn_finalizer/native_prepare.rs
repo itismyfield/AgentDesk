@@ -15,7 +15,13 @@ pub async fn prepare_channel_input(
 ) -> Result<(), NoKey> {
     if let Some(actor) = actor {
         let current = shared.mailbox(key.channel_id).snapshot().await;
-        if key.generation != shared.restart.current_generation
+        if ticket.channel_id != key.channel_id.get()
+            || ticket.owning_episode.as_ref().is_none_or(|episode| {
+                episode.user_message_id != key.user_msg_id
+                    || episode.generation != key.generation
+                    || !key.matches_episode_nonce(Some(episode.turn_nonce.as_str()))
+            })
+            || key.generation != shared.restart.current_generation
             || current.active_user_message_id.map(|id| id.get()) != Some(key.user_msg_id)
             || !key.matches_episode_nonce(current.active_turn_nonce.as_deref())
             || !current
