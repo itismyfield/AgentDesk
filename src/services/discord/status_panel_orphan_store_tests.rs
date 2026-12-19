@@ -855,3 +855,44 @@ async fn o_channel_drain_keeps_unreadable_or_late_owned_records_until_proven_abs
         (1, false)
     );
 }
+
+#[tokio::test]
+async fn archived_thread_delete_drains_once_without_consuming_other_rejections() {
+    use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
+    use crate::services::discord::test_fixtures::discord_http::{MockDiscord, message_json};
+
+    const CHANNEL: u64 = 977_401;
+    const PANEL: u64 = 977_402;
+    for (status, code, native, cleared) in [
+        (400, 50083, false, true),
+        (400, 50035, false, false),
+        (401, 50083, false, false),
+        (400, 50083, true, true),
+        (403, 50013, true, false),
+    ] {
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[(CHANNEL, ClaudeTui)]);
+        let shared = crate::services::discord::make_shared_data_for_tests();
+        let provider = ProviderKind::Claude;
+        let token = &shared.token_hash;
+        let root = runtime_store::discord_status_panel_orphans_root().unwrap();
+        let mut entry = StatusPanelOrphanEntry::stranded(PANEL);
+        if native {
+            entry.kind = StatusPanelOrphanKind::NativePlaceholder;
+        }
+        upsert_entry_in_root(&root, &provider, token, CHANNEL, entry).unwrap();
+        let discord = MockDiscord::start_with(Arc::new(move |method, path| {
+            if method.as_str() == "DELETE" {
+                return Some((status, serde_json::json!({"code": code, "message": "Thread is archived"})));
+            }
+            let message = message_json(PANEL, CHANNEL, 42, INTAKE_ANCHOR, "2026-10-02T00:00:00+00:00");
+            Some((200, if path.ends_with("/users/@me") { message["author"].clone() } else { message }))
+        })).await;
+        let deletes = || discord.calls_for(CHANNEL).iter().filter(|call| call.starts_with("DELETE") && call.ends_with(&format!("/messages/{PANEL}"))).count();
+        assert_eq!(drain(&discord.http, &shared, &provider, token).await, usize::from(cleared));
+        assert_eq!(deletes(), 1);
+        assert_eq!(is_queued(&provider, token, CHANNEL, PANEL), !cleared);
+        assert_eq!(drain(&discord.http, &shared, &provider, token).await, 0);
+        assert_eq!(deletes(), if cleared { 1 } else { 2 });
+    }
+}

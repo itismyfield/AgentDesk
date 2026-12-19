@@ -139,3 +139,18 @@ fn concurrent_overflow_at_default_capacity_warns_once() {
         2799
     );
 }
+
+#[test]
+fn flush_events_to_disk_rotates_full_target_at_public_boundary() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("events.jsonl");
+    let previous = temp.path().join("events.jsonl.1");
+    let _env = crate::config::TestEnvVarGuard::set_path("ADK_OBSERVABILITY_EVENTS_PATH", &path);
+    let limit = 64 * 1024 * 1024;
+    std::fs::File::create(&path).unwrap().set_len(limit).unwrap();
+    let batch = [StructuredEvent::new("after_limit", None, None, serde_json::Value::Null)];
+    super::flush_events_to_disk(&batch).unwrap();
+    assert_eq!(std::fs::metadata(&previous).unwrap().len(), limit);
+    let active = std::fs::read(&path).unwrap();
+    assert_eq!(serde_json::from_slice::<serde_json::Value>(&active).unwrap()["event_type"], "after_limit");
+}

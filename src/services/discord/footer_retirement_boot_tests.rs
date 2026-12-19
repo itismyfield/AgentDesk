@@ -29,19 +29,18 @@ fn boot_retirement_queues_only_this_bot_completed_singletons_idempotently() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let provider = ProviderKind::Claude;
     let binding = seed(&provider, "mine", 586_301, 101);
-    let original = std::fs::read(&binding).unwrap();
-    seed(&provider, "other-token", 586_302, 102);
-    seed(&ProviderKind::Codex, "mine", 586_303, 103);
-    assert_eq!(enqueue_completed_singletons(&provider, "mine"), 1);
+    let other_token = seed(&provider, "other-token", 586_302, 102);
+    let other_provider = seed(&ProviderKind::Codex, "mine", 586_303, 103);
     assert_eq!(enqueue_completed_singletons(&provider, "mine"), 1);
     assert_eq!(orphans::load_pending(&provider, "mine"), [(586_301, 101)]);
-    assert!(orphans::load_pending(&provider, "other-token").is_empty());
-    assert!(orphans::load_pending(&ProviderKind::Codex, "mine").is_empty());
-    assert_eq!(
-        std::fs::read(binding).unwrap(),
-        original,
-        "queueing does not add direct-delete or binding-clear authority"
-    );
+
+    orphans::remove(&provider, "mine", 586_301, 101);
+    assert!(orphans::load_pending(&provider, "mine").is_empty());
+    assert_eq!(enqueue_completed_singletons(&provider, "mine"), 0);
+    assert!(orphans::load_pending(&provider, "mine").is_empty());
+    assert!(!binding.exists());
+    assert!(other_token.exists());
+    assert!(other_provider.exists());
 }
 
 #[test]
@@ -67,19 +66,22 @@ fn boot_retirement_preserves_open_corrupt_and_lock_contended_turns() {
     inflight::save_inflight_state(&state).unwrap();
     let open_path = inflight::inflight_state_path(&root, &provider, state.channel_id);
     let original = std::fs::read(&open_path).unwrap();
-    seed(&provider, "mine", state.channel_id, 104);
-    seed(&provider, "mine", 586_305, 105);
+    let open_binding = seed(&provider, "mine", state.channel_id, 104);
+    let corrupt_row_binding = seed(&provider, "mine", 586_305, 105);
     std::fs::write(
         inflight::inflight_state_path(&root, &provider, 586_305),
         b"corrupt",
     )
     .unwrap();
-    seed(&provider, "mine", 586_306, 106);
+    let contended_binding = seed(&provider, "mine", 586_306, 106);
     let locked = inflight::inflight_state_path(&root, &provider, 586_306);
     let _lock = inflight::lock_inflight_state_path(&locked).unwrap();
     assert_eq!(enqueue_completed_singletons(&provider, "mine"), 0);
     assert!(orphans::load_pending(&provider, "mine").is_empty());
     assert_eq!(std::fs::read(open_path).unwrap(), original);
+    assert!(open_binding.exists());
+    assert!(corrupt_row_binding.exists());
+    assert!(contended_binding.exists());
 }
 
 #[test]
@@ -113,4 +115,18 @@ fn boot_retirement_keeps_binding_when_orphan_queue_cannot_be_written() {
     std::fs::write(orphan_root, "not a directory").unwrap();
     assert_eq!(enqueue_completed_singletons(&provider, "mine"), 0);
     assert!(binding.exists());
+}
+
+#[test]
+fn boot_retirement_keeps_binding_when_same_message_is_a_protected_subagent_card() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let provider = ProviderKind::Claude;
+    let binding = seed(&provider, "mine", 586_311, 111);
+    let original = std::fs::read(&binding).unwrap();
+    orphans::record_subagent_card("mine", 586_311, 111);
+    assert_eq!(orphans::subagent_cards("mine"), [(586_311, 111)]);
+
+    assert_eq!(enqueue_completed_singletons(&provider, "mine"), 0);
+    assert_eq!(orphans::subagent_cards("mine"), [(586_311, 111)]);
+    assert_eq!(std::fs::read(binding).unwrap(), original);
 }
