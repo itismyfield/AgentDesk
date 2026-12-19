@@ -196,6 +196,7 @@ type CodexProof =
 pub struct Probe {
     provider: ExpiryProvider,
     cwd: PathBuf,
+    fallback_cwds: Vec<PathBuf>,
     id: String,
     home: Option<PathBuf>,
     codex_proof: CodexProof,
@@ -203,13 +204,20 @@ pub struct Probe {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Expired {
-    path: Option<PathBuf>,
-    stamp: Option<((u64, u64), u64, SystemTime)>,
+    path: PathBuf,
+    stamp: ((u64, u64), u64, SystemTime),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum AgeEvidence {
+    Missing,
+    NotOldOrUnknown,
+    Old(Expired),
 }
 
 impl Expired {
-    pub fn path(&self) -> Option<&Path> {
-        self.path.as_deref()
+    pub fn path(&self) -> &Path {
+        &self.path
     }
 }
 
@@ -232,34 +240,63 @@ impl Probe {
                 _ => return None,
             },
             cwd,
+            fallback_cwds: Vec::new(),
             id,
             home,
             codex_proof,
         })
     }
 
+    pub fn with_fallback_cwd(mut self, cwd: PathBuf) -> Self {
+        if cwd.is_absolute() && !self.cwds().any(|known| known == cwd) {
+            self.fallback_cwds.push(cwd);
+        }
+        self
+    }
+
+    fn cwds(&self) -> impl Iterator<Item = &Path> {
+        std::iter::once(self.cwd.as_path()).chain(self.fallback_cwds.iter().map(PathBuf::as_path))
+    }
+
     pub fn expired(&self, now: SystemTime) -> Option<Expired> {
+        match self.age_evidence(now) {
+            AgeEvidence::Old(expired) => Some(expired),
+            _ => None,
+        }
+    }
+
+    pub fn age_evidence(&self, now: SystemTime) -> AgeEvidence {
+        match self.read_age_evidence(now) {
+            Ok(Some(expired)) => AgeEvidence::Old(expired),
+            Ok(None) => AgeEvidence::Missing,
+            Err(()) => AgeEvidence::NotOldOrUnknown,
+        }
+    }
+
+    fn read_age_evidence(&self, now: SystemTime) -> Result<Option<Expired>, ()> {
         match self.provider {
             ExpiryProvider::Claude => {
                 use crate::services::claude_tui::transcript_tail::claude_transcript_path_candidates;
-                let paths =
-                    claude_transcript_path_candidates(&self.cwd, &self.id, self.home.as_deref())
-                        .ok()?;
-                let mut found = None;
-                for path in paths {
-                    if let Some((metadata, modified, expired)) =
-                        transcript_evidence::inspect(&path, now).ok()?
-                    {
-                        if !expired || found.is_some() {
-                            return None;
+                for cwd in self.cwds() {
+                    let paths =
+                        claude_transcript_path_candidates(cwd, &self.id, self.home.as_deref())
+                            .map_err(|_| ())?;
+                    let mut found = None;
+                    for path in paths {
+                        if let Some((metadata, modified, expired)) =
+                            transcript_evidence::inspect(&path, now).map_err(|_| ())?
+                        {
+                            if !expired || found.is_some() {
+                                return Err(());
+                            }
+                            found = Some(stamped(path, metadata, modified).ok_or(())?);
                         }
-                        found = Some(stamped(path, metadata, modified)?);
+                    }
+                    if found.is_some() {
+                        return Ok(found);
                     }
                 }
-                Some(found.unwrap_or(Expired {
-                    path: None,
-                    stamp: None,
-                }))
+                Ok(None)
             }
             ExpiryProvider::Codex => self.codex(now),
         }
@@ -271,72 +308,42 @@ impl Probe {
         Some([home.join("sessions"), home.join("archived_sessions")])
     }
 
-    fn codex(&self, now: SystemTime) -> Option<Expired> {
-        let [sessions, archive] = self.codex_roots()?;
-        let cwd = self.cwd.to_str()?;
-        let prove = |root: &Path| (self.codex_proof)(Some(&self.id), Some(cwd), Some(root));
-        let active = prove(&sessions);
-        if let Ok(path) = &active
-            && let (_, _, false) = transcript_evidence::inspect(path, now).ok()??
-        {
-            return None;
+    fn codex(&self, now: SystemTime) -> Result<Option<Expired>, ()> {
+        let [sessions, archive] = self.codex_roots().ok_or(())?;
+        let missing = |reason: &serde_json::Value| reason["missing"] == "rollout_for_session_id";
+        let mut active = Vec::new();
+        for cwd in self.cwds() {
+            let cwd = cwd.to_str().ok_or(())?;
+            let proven = (self.codex_proof)(Some(&self.id), Some(cwd), Some(&sessions));
+            if let Ok(path) = &proven
+                && let Some((_, _, false)) = transcript_evidence::inspect(path, now).map_err(|_| ())?
+            {
+                return Err(());
+            }
+            active.push((cwd, proven));
         }
         let suffix = format!("-{}.jsonl", self.id);
-        let Some((root, path)) = named_rollout(&[&sessions, &archive], &suffix).ok()? else {
-            return active
-                .err()
-                .filter(|reason| reason["missing"] == "rollout_for_session_id")
-                .map(|_| Expired {
-                    path: None,
-                    stamp: None,
-                });
-        };
-        if active
-            .or_else(|reason| {
-                if root == archive.as_path() && reason["missing"] == "rollout_for_session_id" {
-                    prove(&archive)
+        let named = named_rollout(&[&sessions, &archive], &suffix).map_err(|_| ())?;
+        for (cwd, proven) in active {
+            let proven = proven.or_else(|reason| {
+                if named.as_ref().is_some_and(|(root, _)| *root == archive.as_path()) && missing(&reason) {
+                    (self.codex_proof)(Some(&self.id), Some(cwd), Some(&archive))
                 } else {
                     Err(reason)
                 }
-            })
-            .ok()?
-            != path
-        {
-            return None;
-        }
-        let (metadata, modified, expired) = transcript_evidence::inspect(&path, now).ok()??;
-        if !expired {
-            return None;
-        }
-        stamped(path, metadata, modified)
-    }
-
-    #[cfg(unix)]
-    pub(crate) fn names(&self, output_path: &str, expired: &Expired) -> bool {
-        let path = Path::new(output_path);
-        if let Some(known) = &expired.path {
-            return path == known.as_path();
-        }
-        match self.provider {
-            ExpiryProvider::Claude => {
-                use crate::services::claude_tui::transcript_tail::claude_transcript_path_candidates;
-                claude_transcript_path_candidates(&self.cwd, &self.id, self.home.as_deref())
-                    .is_ok_and(|paths| paths.iter().any(|known| path == known.as_path()))
+            });
+            match (&named, proven) {
+                (Some((_, path)), Ok(proven)) if proven == *path => {
+                    let (metadata, modified, expired) = transcript_evidence::inspect(path, now)
+                        .map_err(|_| ())?.ok_or(())?;
+                    if !expired { return Err(()); }
+                    return stamped(path.clone(), metadata, modified).map(Some).ok_or(());
+                }
+                (_, Err(reason)) if missing(&reason) => {}
+                _ => return Err(()),
             }
-            ExpiryProvider::Codex => self.codex_roots().is_some_and(|roots| {
-                roots.iter().any(|root| path.starts_with(root))
-                    && path
-                        .components()
-                        .all(|part| !matches!(part, std::path::Component::ParentDir))
-                    && path
-                        .file_name()
-                        .and_then(|name| name.to_str())
-                        .is_some_and(|name| {
-                            name.starts_with("rollout-")
-                                && name.ends_with(&format!("-{}.jsonl", self.id))
-                        })
-            }),
         }
+        if named.is_none() { Ok(None) } else { Err(()) }
     }
 
     #[cfg(unix)]
@@ -346,13 +353,8 @@ impl Probe {
         expired: &Expired,
     ) -> bool {
         source.session_id == self.id
-            && source
-                .path
-                .to_str()
-                .is_some_and(|path| self.names(path, expired))
-            && expired
-                .stamp
-                .is_none_or(|(identity, _, _)| identity == (source.dev, source.ino))
+            && source.path.as_path() == expired.path()
+            && expired.stamp.0 == (source.dev, source.ino)
     }
 
     pub fn still_expired(&self, old: &Expired) -> bool {
@@ -367,8 +369,8 @@ fn stamped(path: PathBuf, metadata: fs::Metadata, modified: SystemTime) -> Optio
         return None;
     }
     Some(Expired {
-        path: Some(path),
-        stamp: Some((identity, metadata.len(), modified)),
+        path,
+        stamp: (identity, metadata.len(), modified),
     })
 }
 

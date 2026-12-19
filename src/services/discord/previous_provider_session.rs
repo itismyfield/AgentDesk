@@ -14,7 +14,7 @@ use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::tui_prompt_dedupe::{binding_context, hosted_source};
 #[cfg(unix)]
 use adk_engine::services::session_selector_validity::idle_cleanup_session_is_unoccupied;
-use adk_engine::services::session_selector_validity::{Expired, Probe, selected_provider_session};
+use adk_engine::services::session_selector_validity::{AgeEvidence, Expired, Probe, selected_provider_session};
 
 #[derive(Clone, Copy, Default)]
 pub struct Selection<'a> {
@@ -414,30 +414,41 @@ pub async fn expire_before_resume(
         return Ok(false);
     };
     let pool = shared.pg_pool.as_ref();
-    let id = match session_id.as_ref() {
-        Some(id) => id.clone(),
-        None => {
-            let (Some(pool), Some(key)) = (pool, target.key) else {
-                return Ok(false);
-            };
-            let Ok(Some(ids)) = crate::db::dispatched_sessions::load_provider_session_ids_pg(
-                pool,
-                key,
-                Some(provider.as_str()),
-            )
-            .await
-            else {
-                return Ok(false);
-            };
-            let Some(id) = selected_provider_session(Some(provider.as_str()), &ids, None) else {
-                return Ok(false);
-            };
-            id.to_owned()
-        }
+    let stored = match (pool, target.key) {
+        (Some(pool), Some(key)) => match load_provider_session_ids_pg(pool, key, Some(provider.as_str())).await {
+            Ok(ids) => ids,
+            Err(_) => return Ok(false),
+        },
+        _ => None,
     };
+    if let Some(ids) = &stored
+        && (ids.channel_id.as_deref().is_some_and(|owner| owner != channel.get().to_string())
+            || super::session_identity::SessionIdentity::parse(&ids.resolved_session_key)
+                .is_some_and(|owner| owner.token_hash.as_deref().is_some_and(|token| token != shared.token_hash)
+                    || owner.provider_from_key.as_deref().is_some_and(|name| name != provider.as_str())))
+    {
+        return Err("expired_session_owner_changed");
+    }
+    let stored_id = stored.as_ref().and_then(|ids| selected_provider_session(Some(provider.as_str()), ids, None));
+    let Some(id) = session_id.as_deref().or(stored_id).map(str::to_owned) else {
+        return Ok(false);
+    };
+    let mut cwds = vec![target.cwd.to_owned()];
+    if let Some(ids) = &stored
+        && stored_id == Some(id.as_str())
+    {
+        if let Some(cwd) = &ids.cwd {
+            cwds.push(cwd.clone());
+        }
+        if let Some(prior) = super::session_runtime::restore_cwd::prior_selector_cwd(
+            shared, channel, provider, &ids.resolved_session_key, &id,
+        ).await {
+            cwds.push(prior);
+        }
+    }
     let Some(expiry) = StoredExpiry::capture(
         provider.clone(),
-        target.cwd.to_owned(),
+        cwds.clone(),
         id.clone(),
         channel,
         logical.to_owned(),
@@ -446,6 +457,9 @@ pub async fn expire_before_resume(
     else {
         return Ok(false);
     };
+    if stored_id.is_some_and(|current| current != id) {
+        return Err("expired_session_selector_changed");
+    }
     if !Arc::ptr_eq(
         tokio::sync::OwnedMutexGuard::mutex(target.transition),
         &shared.session_transition_locks.lock(channel),
@@ -459,7 +473,7 @@ pub async fn expire_before_resume(
         current: target.current.cloned(),
         queued: target.queued.map(|(id, sources)| (id, Arc::from(sources))),
         #[cfg(unix)]
-        cwd: target.cwd.to_owned(),
+        cwds,
         #[cfg(unix)]
         key: target.key.map(str::to_owned),
         #[cfg(unix)]
@@ -467,27 +481,48 @@ pub async fn expire_before_resume(
         id,
         expiry,
     };
-    if !turn.cached_selector_matches().await || !turn.quiet().await {
-        return Err("expired_session_has_unresolved_input_or_new_selector");
+    if !turn.cached_selector_matches().await {
+        return Err("expired_session_selector_changed");
+    }
+    if !turn.quiet().await {
+        tracing::warn!(%channel, "skipping automatic expiry with pending input");
+        return Ok(false);
     }
     let host =
         crate::services::turn_host::for_observation(pool, provider, channel.get(), target.key)
             .await;
     #[cfg(unix)]
-    match &host {
-        crate::services::turn_host::TurnHost::Tmux => turn.vacate_tmux().await?,
-        crate::services::turn_host::TurnHost::Herdr(plan) => {
-            turn.vacate_herdr(plan.row.as_ref(), Some(&plan.endpoint), target.transition)
-                .await?
-        }
-        crate::services::turn_host::TurnHost::Return(plan)
-            if plan.record.state
+    {
+        use crate::services::turn_host::TurnHost;
+        let (vacated, row) = match &host {
+            TurnHost::Tmux => (turn.vacate_tmux().await, None),
+            TurnHost::Herdr(plan) => (
+                turn.vacate_herdr(plan.row.as_ref(), Some(&plan.endpoint), target.transition).await,
+                plan.row.as_ref(),
+            ),
+            TurnHost::Return(plan) if plan.record.state
                 == crate::db::dispatched_sessions::hosted_execution::HostedState::Retired =>
-        {
-            turn.vacate_herdr(Some(&plan.row), None, target.transition)
-                .await?
+                (turn.vacate_herdr(Some(&plan.row), None, target.transition).await, Some(&plan.row)),
+            _ => return Err("expired_session_host_unverified"),
+        };
+        if let Err(error) = vacated {
+            let why = retained_expiry_reason(error).ok_or(error)?;
+            let pool = turn.expiry_pool()?;
+            let same_owner = match row {
+                Some(row) if !matches!(row.record, crate::db::dispatched_sessions::hosted_execution::HostedRecord::Legacy) =>
+                    super::herdr_terminate::root_replaced::current(pool, row).await.is_ok()
+                        && turn.hosted_selector_matches(pool, row).await,
+                _ => match turn.key.as_deref() {
+                    Some(key) => turn.legacy_selector_key(pool, key).await.is_some(),
+                    None => false,
+                },
+            };
+            if !same_owner || !turn.cached_selector_matches().await {
+                return Err("expired_session_owner_or_selector_changed");
+            }
+            tracing::warn!(%channel, reason = why, "skipping automatic expiry; retaining current session");
+            return Ok(false);
         }
-        _ => return Err("expired_session_host_unverified"),
     }
     #[cfg(not(unix))]
     {
@@ -514,6 +549,19 @@ pub async fn expire_before_resume(
     Ok(true)
 }
 
+#[cfg(unix)]
+fn retained_expiry_reason(reason: &'static str) -> Option<&'static str> {
+    Some(match reason {
+        "expired_herdr_not_closed" => "live_pane_retained",
+        "expired_herdr_termination_disabled" => "termination_disabled",
+        "expired_herdr_evidence_changed" => "source_or_input_changed",
+        "expired_herdr_start_pending" => "start_pending",
+        "expired_tmux_not_closed" => "live_session_retained",
+        "expired_tmux_may_be_occupied" => "session_may_be_occupied",
+        _ => return None,
+    })
+}
+
 pub fn tmux_missing(logical: &str) -> bool {
     tmux_presence(logical) == crate::services::session_host::HostPresence::Missing
 }
@@ -531,7 +579,7 @@ struct ExpiryTurn {
     current: Option<Arc<CancelToken>>,
     queued: Option<(MessageId, Arc<[MessageId]>)>,
     #[cfg(unix)]
-    cwd: String,
+    cwds: Vec<String>,
     #[cfg(unix)]
     key: Option<String>,
     #[cfg(unix)]
@@ -721,12 +769,11 @@ impl ExpiryTurn {
                 .await
                 .unwrap_or(false);
                 Ok(idle
-                    && (self.expiry.all_present()
-                        || (self.cached_selector_matches().await
-                            && self.legacy_selector_key(pool, key).await.as_deref() == Some(key)
-                            && idle_cleanup_session_is_unoccupied(pool, key).await
-                            && self.quiet().await
-                            && self.still_expired().await)))
+                    && self.cached_selector_matches().await
+                    && self.legacy_selector_key(pool, key).await.as_deref() == Some(key)
+                    && idle_cleanup_session_is_unoccupied(pool, key).await
+                    && self.quiet().await
+                    && self.still_expired().await)
             },
         )
         .await
@@ -752,9 +799,9 @@ impl ExpiryTurn {
         selected_provider_session(Some(self.provider.as_str()), ids, None) == Some(self.id.as_str())
             && (!live
                 || ids.cwd.as_deref().is_none_or(|cwd| {
-                    cwd == self.cwd
+                    self.cwds.iter().any(|known| known == cwd
                         || std::fs::canonicalize(cwd)
-                            .is_ok_and(|path| std::fs::canonicalize(&self.cwd).ok() == Some(path))
+                            .is_ok_and(|path| std::fs::canonicalize(known).ok() == Some(path)))
                 }))
     }
 
@@ -898,10 +945,9 @@ impl ExpiryTurn {
                 .await
                 && self.hosted_selector_matches(pool, row).await
                 && self.cached_selector_matches().await
-                && (self.expiry.all_present()
-                    || idle_cleanup_session_is_unoccupied(pool, key).await)
+                && idle_cleanup_session_is_unoccupied(pool, key).await
                 && self.quiet().await
-                && (self.expiry.all_present() || self.still_expired().await)
+                && self.still_expired().await
         };
         herdr_terminate::root_replaced::close_expired_bound(
             &self.shared,
@@ -941,21 +987,21 @@ async fn legacy_selector(
 }
 
 #[derive(Clone)]
-pub struct StoredExpiry(Vec<(Probe, Expired)>);
+pub struct StoredExpiry(Vec<(Probe, Option<Expired>)>);
 
 impl StoredExpiry {
     fn still_expired(&self) -> bool {
-        self.0.iter().all(|(probe, old)| probe.still_expired(old))
-    }
-
-    #[cfg(unix)]
-    fn all_present(&self) -> bool {
-        self.0.iter().all(|(_, old)| old.path().is_some())
+        let now = std::time::SystemTime::now();
+        self.0.iter().all(|(probe, old)| match (old, probe.age_evidence(now)) {
+            (Some(old), AgeEvidence::Old(current)) => old == &current,
+            (None, AgeEvidence::Missing) => true,
+            _ => false,
+        })
     }
 
     async fn capture(
         provider: ProviderKind,
-        cwd: String,
+        cwds: Vec<String>,
         native: String,
         channel: ChannelId,
         logical: String,
@@ -969,15 +1015,20 @@ impl StoredExpiry {
             for home in homes {
                 let probe = Probe::in_home(
                     provider.as_str(),
-                    PathBuf::from(&cwd),
+                    PathBuf::from(cwds.first()?),
                     native.clone(),
                     home,
                     crate::services::codex_tui::session::prove_codex_rollout_by_session_id,
                 )?;
-                let expired = probe.expired(now)?;
-                evidence.push((probe, expired));
+                let probe = cwds.iter().skip(1).fold(probe, |probe, cwd| probe.with_fallback_cwd(cwd.into()));
+                let old = match probe.age_evidence(now) {
+                    AgeEvidence::Old(old) => Some(old),
+                    AgeEvidence::Missing => None,
+                    AgeEvidence::NotOldOrUnknown => return None,
+                };
+                evidence.push((probe, old));
             }
-            (!evidence.is_empty()).then_some(Self(evidence))
+            evidence.iter().any(|(_, old)| old.is_some()).then_some(Self(evidence))
         })
         .await
         .ok()?
@@ -1045,25 +1096,22 @@ fn recorded_idle(
     let Some((context, pin)) = observe_source() else {
         return false;
     };
-    let Some((_, evidence)) = expiry
-        .0
-        .iter()
-        .find(|(probe, old)| probe.names_source(&pin, old))
-    else {
+    if !expiry.0.iter().any(|(probe, old)| {
+        old.as_ref().is_some_and(|old| probe.names_source(&pin, old))
+    }) {
         return false;
-    };
+    }
     let children: &dyn Fn() -> Descendants = match foreground {
         ExpiryForeground::Tmux(observe) if observe() == Descendants::NoneObserved => observe,
         ExpiryForeground::Herdr(observe) if observe() == Some(true) => &|| Descendants::Unknown,
         _ => return false,
     };
-    let idle = match (evidence.path(), provider) {
-        (None, _) => true,
-        (Some(_), ProviderKind::Claude) => activity::recorded_idle(activity::RecordedBinding {
+    let idle = match provider {
+        ProviderKind::Claude => activity::recorded_idle(activity::RecordedBinding {
             context: &context,
             pin: &pin,
         }),
-        (Some(_), ProviderKind::Codex) => matches!(
+        ProviderKind::Codex => matches!(
             readiness::decide(
                 Pane {
                     liveness: PaneLiveness::Live,

@@ -27,6 +27,7 @@ use super::{
 /// (Phase 3 worker polling loop).
 pub struct SharedData {
     pub engine: Arc<EngineRuntime>,
+    pub prior_selector_cwds: super::session_runtime::restore_cwd::PriorSelectorCwds,
     /// Bot settings — mostly reads, rare writes
     pub settings: tokio::sync::RwLock<DiscordBotSettings>,
     /// Per-channel timestamps of the last Discord API call (for rate limiting)
@@ -390,6 +391,7 @@ pub fn make_shared_data_for_tests_with_ports(
     );
     Arc::new(SharedData {
         engine: engine_runtime,
+        prior_selector_cwds: Default::default(),
         settings,
         api_timestamps,
         tmux_watchers,
