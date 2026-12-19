@@ -60,7 +60,7 @@ class Cell:
 
     def channel_messages(self, channel, after):
         index = next(i for i, row in enumerate(self.inputs) if row[0] == after)
-        sent, run = self.inputs[index][1], self.inputs[index][2].split("-")[1] if "AGY-" in self.inputs[index][2] else None
+        sent = self.inputs[index][1]
         rows = []
         for delay, offset, content in self.replies(index, self.inputs[index][2]):
             if self.now >= sent + delay:
@@ -70,15 +70,21 @@ class Cell:
     def local(self, url, deadline):
         if url.endswith("/api/health"):
             return {"test_instance": {"nonce": self.nonce_after}}
+        if url.endswith("/session-evidence"):
+            return dict(channel_id=CHANNEL, provider="antigravity", agent_id="agy", session_key="agy-key",
+                        raw_provider_session_id=self.session(len(self.inputs) - 1))
+        if url.endswith("/agy/transcripts?limit=2"):
+            return dict(agent_id="agy", transcripts=[
+                dict(channel_id=CHANNEL, provider="antigravity", session_key="agy-key", id=int(item[0]),
+                     turn_id=f"discord:{CHANNEL}:{item[0]}") for item in self.inputs[-2:]
+            ])
         busy = bool(self.inputs) and self.now < self.inputs[-1][1] + self.busy
         return {"mailboxes": [{"provider": "antigravity", "channel_id": CHANNEL, "has_cancel_token": busy,
                                "active_user_message_id": int(self.inputs[-1][0]) if busy else None,
                                "queue_depth": 0, "queue_holds_input": False, "agent_turn_status": "active" if busy else "idle"}]}
 
     def run(self, **patches):
-        with mock.patch.object(scenario, "inflight_session",
-                               lambda root, channel, input_id: (self.session(int(input_id) // 1000 - 1), f"t{input_id}")):
-            return scenario.run_e65(ADMITTED, self, scenario.load_spec(), local=self.local, clock=self.clock,
+        return scenario.run_e65(ADMITTED, self, scenario.load_spec(), local=self.local, clock=self.clock,
                                     sleep=self.sleep, run_id="r1", **patches)
 
 
@@ -378,7 +384,7 @@ class AcpServer(Cell):
 
     def channel_messages(self, channel, after):
         # Listing starts at the pre-send anchor; the replies belong to the latest input.
-        index, (input_id, sent, prompt) = len(self.inputs) - 1, self.inputs[-1]
+        index, (_, sent, prompt) = len(self.inputs) - 1, self.inputs[-1]
         return [{"id": str(int(after) + offset), "channel_id": channel, "author": {"id": BOT}, "content": content}
                 for delay, offset, content in self.replies(index, prompt) if self.now >= sent + delay]
 

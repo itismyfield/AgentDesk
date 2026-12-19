@@ -172,8 +172,9 @@ def verdict(turns, health_nonce_before, health_nonce_after):
                     or any(prior.identity and prior.identity.get("turn_nonce") == followup.identity["turn_nonce"]
                            for _, prior in turns[:index + 1])):
                 reasons.setdefault(name, []).append("followup_not_completed")
-    nonces = [turn.identity.get("turn_nonce") for _, turn in turns if turn.identity]
-    if len(nonces) != len(turns) or len(set(nonces)) != len(nonces):
+    receipt_key = "turn_nonce" if any(turn.guid is not None for _, turn in turns) else "transcript_id"
+    receipts = [turn.identity.get(receipt_key) for _, turn in turns if turn.identity]
+    if not all(receipts) or len(receipts) != len(turns) or len(set(receipts)) != len(receipts):
         reasons.setdefault("scenario", []).append("turn_ids_not_distinct")
     sessions = {turn.session for name, turn in turns if name in ("T1", "L", "T2")}
     if None in sessions or len(sessions) != 1:

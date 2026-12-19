@@ -163,8 +163,7 @@ class StopCommand(unittest.TestCase):
         self.assertEqual(spec["pending"], ["input_while_busy", "restart_resume"])
         self.assertEqual([step["name"] for step in spec["turns"]], ["T1", "L", "T2", "stop_command", "stop_followup"])
         cell = Cell(good)
-        with mock.patch.object(scenario, "inflight_session", lambda root, channel, input_id: ("s1", f"t{input_id}")):
-            headless = scenario.run_e65(ADMITTED, cell, spec, local=cell.local, clock=cell.clock,
+        headless = scenario.run_e65(ADMITTED, cell, spec, local=cell.local, clock=cell.clock,
                                         sleep=cell.sleep, run_id="r1")
         self.assertEqual((headless["status"], headless["transmissions"]), ("PASS", 3))
         profile = Path(self.root) / "profile"
