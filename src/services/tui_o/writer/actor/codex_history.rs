@@ -59,9 +59,7 @@ fn checked(mut inputs: Inputs) -> Result<Snapshot, String> {
             context.source_policy.as_deref(),
             Some("shadow" | "verified")
         ),
-        HostPath::Herdr { identity } => {
-            !identity.trim().is_empty() && context.codex_herdr_source()
-        }
+        HostPath::Herdr { identity } => !identity.trim().is_empty() && context.codex_herdr_source(),
     };
     let current = &inputs.current;
     if !policy
