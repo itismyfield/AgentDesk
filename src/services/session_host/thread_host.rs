@@ -45,7 +45,7 @@ pub fn parent_policy(channel: u64) -> PolicyHost {
     }
 }
 
-pub(crate) fn herdr_parent(channel: u64) -> Result<Option<u64>, &'static str> {
+pub fn herdr_parent(channel: u64) -> Result<Option<u64>, &'static str> {
     match parent_policy(channel) {
         PolicyHost::Herdr { via_parent, .. } => Ok(via_parent),
         PolicyHost::Tmux => Ok(None),

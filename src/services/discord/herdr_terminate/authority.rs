@@ -53,6 +53,21 @@ pub fn local(
     }
     Ok((provider, ChannelId::new(channel)))
 }
+pub(in crate::services::discord) async fn guard_child_close(
+    pool: &PgPool,
+    row: &HostedObservation,
+) -> Result<(), String> {
+    let HostedRecord::Known(record) = &row.record else {
+        return Err("unknown execution".into());
+    };
+    let owner = &record.owner;
+    let channel = owner.channel_id.parse().map_err(|_| "unknown channel")?;
+    if let Some(parent) = adk_runtime::services::session_host::thread_host::herdr_parent(channel)? {
+        check_child_clear(&owner.discord_token_hash, pool, row, parent).await?;
+    }
+    Ok(())
+}
+
 pub async fn check_child_clear(
     token_hash: &str,
     pool: &PgPool,

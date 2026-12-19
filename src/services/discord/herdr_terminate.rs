@@ -1,6 +1,7 @@
 //! Explicit termination of one Herdr execution, by the operator route, a user clear or an HTTP
 //! force cancel, and the close of an execution no row records.
 mod authority;
+pub(super) use authority::guard_child_close;
 pub mod http_force;
 mod idle_cleanup;
 mod never_started;
@@ -646,15 +647,7 @@ async fn terminate_with_scope(
     {
         return Err(Refused("captured turn runs another dispatch".into()));
     }
-    if let crate::services::session_host::thread_host::PolicyHost::Herdr {
-        via_parent: Some(parent),
-        ..
-    } = crate::services::session_host::thread_host::parent_policy(channel.get())
-    {
-        authority::check_child_clear(&shared.token_hash, pool, &row, parent)
-            .await
-            .map_err(Refused)?;
-    }
+    guard_child_close(pool, &row).await.map_err(Refused)?;
     let retired = record.state == HostedState::Retired;
     enum CloseTarget {
         Retired,
@@ -1082,6 +1075,7 @@ async fn terminate_unowned_idle(
         return Err(Refused("execution identity differs".into()));
     }
     let transitions = scope.transitions().map_err(|why| Refused(why.into()))?;
+    guard_child_close(pool, &row).await.map_err(Refused)?;
     let target = herdr_endpoints()
         .target(record)
         .ok_or_else(|| Refused("missing launch evidence".into()))?;

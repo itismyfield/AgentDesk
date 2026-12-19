@@ -1,3 +1,3 @@
 {"accessor": "herdr_configured_for_tui_launch", "owned_paths": ["src/services/herdr_launch.rs", "src/services/herdr_launch/"], "rule": "herdr_configured_for_tui_launch", "schema_version": 1, "sites": [
-    {"accessor": "herdr_configured_for_tui_launch", "count": 1, "enclosing_fn": "covers", "line": 91, "normalized_hash": "31e61c8b0e2c0007041e8aed28b61693e95f9c619f75600186a1384b20e6d09a", "owned_paths": ["src/services/herdr_launch.rs", "src/services/herdr_launch/"], "path": "src/services/discord/router/intake_gate/busy_inject.rs", "rule": "herdr_configured_for_tui_launch"}
+
 ]}

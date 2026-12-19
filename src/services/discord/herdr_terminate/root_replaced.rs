@@ -559,6 +559,7 @@ pub async fn close_expired_bound(
     if !authority.enabled() {
         return Err("expired_herdr_termination_disabled");
     }
+    guard_child_close(pool, row).await.map_err(|_| not_closed)?;
     let row_held = async { current(pool, row).await.is_ok() && holds.await };
     let fence = close_target_execution(record, target, row_held, authority)
         .await

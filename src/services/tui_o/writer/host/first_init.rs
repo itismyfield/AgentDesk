@@ -447,7 +447,7 @@ pub(in crate::services::tui_o::writer) async fn prelaunch_once<I: HostIo>(
     let facts = (fenced.facts, fenced.queued_bodies);
     let local = || {
         if saved_session.map_err(|error| format!("saved provider session: {error}"))? {
-            return Err("the thread already has a saved Claude session".into());
+            return Err("the thread already has a saved provider session".into());
         }
         let current = history()?;
         if settled_prefix(&current, channel)? != judged {

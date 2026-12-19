@@ -282,7 +282,7 @@ fn fresh_launch(
     child: Option<crate::services::herdr_launch::ChildLaunchPlan>,
 ) -> Result<String, String> {
     let is_child = herdr_parent(turn.channel_id)?.is_some();
-    if previous.is_none() && is_child && child.is_none() {
+    if is_child && child.is_none() && (previous.is_none() || cfg!(not(unix))) {
         return Err("child launch requires parent authority".into());
     }
     let launchable = codex_herdr_launch_admissible()
