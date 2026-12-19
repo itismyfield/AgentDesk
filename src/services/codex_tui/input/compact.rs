@@ -4,6 +4,7 @@ use crate::services::claude_tui::host_input::{
 use crate::services::claude_tui::input::compact::{CurrentPane, Outcome};
 use crate::services::session_host::{AuthorizedHostTarget, HerdrTarget};
 
+use super::composer_content::ComposerContent;
 use super::{TuiInputAction, composer_content, composer_status, strip_ansi_escape_sequences};
 
 const COMMAND: &str = "/compact";
@@ -60,81 +61,34 @@ pub fn send(pane: &HerdrTarget, logical: &str, current: &dyn Fn() -> bool) -> Ou
 
 pub(super) fn composer_matches(screen: &str, entered: bool) -> bool {
     let plain = strip_ansi_escape_sequences(screen);
-    let modal = if entered {
-        composer_content::submission_modal_in_pane(&plain)
-            || composer_status::non_completion_overlay(&plain)
-    } else {
-        composer_content::owned_modal(&plain)
-    };
-    if modal
-        || composer_content::submission_busy_in_pane(&plain)
-        || composer_content::pane_has_codex_active_turn_in_pane(&plain)
-        || composer_status::pane_shows_codex_interactive_modal(&plain)
-    {
-        return false;
-    }
     let shown = crate::services::codex_tui::busy_inject::screen::read(screen);
-    if shown.queued || shown.attachments {
+    let Some(composer) = composer_content::compact_composer(screen, &plain) else {
         return false;
-    }
+    };
     let rows: Vec<_> = plain.lines().map(str::trim_end).collect();
-    let Some((footer, status)) =
-        composer_status::composer_footer(rows.iter().copied().enumerate().rev())
-    else {
-        return false;
+    let overlay = if entered {
+        composer_status::non_completion_overlay(&plain)
+    } else {
+        composer_status::owned_overlay(&plain)
     };
-    let Some(draft) = rows[..footer].iter().rposition(|row| !row.is_empty()) else {
-        return false;
-    };
-    if !rows[draft].starts_with('›') || footer - draft < 2 {
-        return false;
-    }
-    let default_layout = default_footer(status, entered) && footer - draft <= 9;
-    let recognized = composer_status::line_is_codex_fast_context_status(status)
-        || composer_status::line_is_codex_compact_status_line(status);
-    if !(default_layout || recognized)
-        || composer_status::guarded_modal(&plain, Some(draft))
-        || composer_content::pane_has_codex_active_turn_in_pane(&rows[..draft].join("\n"))
+    if overlay
+        || shown.queued
+        || shown.attachments
+        || composer_content::pane_has_codex_active_turn_in_pane(&plain)
+        || composer_status::pane_has_interactive_modal(&plain)
+        || composer_status::guarded_modal(&plain, Some(composer.top))
+        || composer_status::action_banner_above(&rows, composer.top)
+        || attached_above(&rows[..composer.top])
     {
         return false;
     }
     if entered {
-        return rows[draft] == "› /compact"
-            && screen
-                .lines()
-                .nth(draft)
-                .is_some_and(|raw| !composer_status::compact_body_is_fully_dim(raw))
-            && selected_compact(&rows, draft);
-    }
-    let empty = rows[draft] == "›"
-        || (matches!(
-            rows[draft],
-            "› Ask Codex to do anything" | "› Use /skills to list available skills"
-        ) && screen
-            .lines()
-            .nth(draft)
-            .is_some_and(composer_status::compact_body_is_fully_dim));
-    empty
-        && (draft == 0 || rows[draft - 1].is_empty())
-        && !attached_above(&rows[..draft])
-        && (default_layout || composer_content::submission(screen, &plain).ready)
-}
-
-fn default_footer(status: &str, entered: bool) -> bool {
-    let Some(prefix) = status.trim().strip_suffix("% context left") else {
-        return false;
-    };
-    let percent = if entered {
-        prefix
+        composer.content == ComposerContent::Draft
+            && rows[composer.prompt_at] == "› /compact"
+            && selected_compact(&rows, composer.top)
     } else {
-        let Some(percent) = prefix.strip_prefix("? for shortcuts  ") else {
-            return false;
-        };
-        percent.trim_start_matches(' ')
-    };
-    !percent.is_empty()
-        && percent.bytes().all(|b| b.is_ascii_digit())
-        && percent.parse::<u8>().is_ok_and(|value| value <= 100)
+        composer.content == ComposerContent::Empty
+    }
 }
 
 fn attached_above(rows: &[&str]) -> bool {
@@ -144,11 +98,13 @@ fn attached_above(rows: &[&str]) -> bool {
         .is_some_and(|row| row.trim_start().starts_with("[Image #"))
 }
 
-fn selected_compact(rows: &[&str], draft: usize) -> bool {
-    if draft < 2 || !rows[draft - 1].is_empty() {
-        return false;
-    }
-    let popup = &rows[..draft - 1];
+fn selected_compact(rows: &[&str], top: usize) -> bool {
+    let end = if top > 0 && rows[top - 1].is_empty() {
+        top - 1
+    } else {
+        top
+    };
+    let popup = &rows[..end];
     let start = popup
         .iter()
         .rposition(|line| line.is_empty())

@@ -15,6 +15,7 @@ pub use first_input::{pending_lookup_probe, submit_for_test, submit_owned_for_te
 
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
@@ -39,6 +40,7 @@ use crate::services::codex_tui::host_input::{InputRun, PlanRun, legacy_result, r
 use crate::services::codex_tui::input::{
     ComposerContent, PROMPT_READY_CANCELLED_ERROR, active_composer_content_in_pane,
     pane_looks_ready_for_codex_prompt, pane_shows_codex_interactive_modal, plan_prompt_submit,
+    with_composer_mutation_lock,
 };
 use crate::services::codex_tui::warm_followup::evidence;
 use crate::services::discord::session_transition::UnplacedLease;
@@ -513,8 +515,11 @@ fn empty_composer(
     cancel: Option<&CancelToken>,
     wait: Duration,
 ) -> Result<(), String> {
-    let screen = composer_ready(target, cancel, wait)?;
-    match active_composer_content_in_pane(&screen) {
+    shown_empty(&composer_ready(target, cancel, wait)?)
+}
+
+fn shown_empty(screen: &str) -> Result<(), String> {
+    match active_composer_content_in_pane(screen) {
         ComposerContent::Empty => Ok(()),
         ComposerContent::Draft => Err(refused(PromptRefused::ComposerDraft)),
         ComposerContent::Unread => Err(refused(PromptRefused::ComposerUnread)),
@@ -763,19 +768,8 @@ fn followup(
     if hook.is_none() {
         empty_composer(target, turn.cancel.as_deref(), COMPOSER_READY_WAIT)?;
     }
-    // Read before the write, so the reply is read from where this prompt's lines begin.
     let meta = std::fs::metadata(&path).map_err(|_| refused(PromptRefused::NoSource))?;
-    let before = meta.len();
-    let write = |plan: &[crate::services::codex_tui::input::TuiInputAction]| {
-        followup_write(
-            logical,
-            nonce,
-            turn.cancel.as_deref(),
-            (&path, before),
-            target,
-            plan,
-        )
-    };
+    let before = Arc::new(AtomicU64::new(meta.len()));
     match hook {
         // The owner waiting on this thread writes the prompt as its own effect.
         Some(hook) => {
@@ -789,34 +783,43 @@ fn followup(
                 "execution_nonce":nonce});
             let source = serde_json::json!({"kind":"existing","session_id":session_id,
                 "transcript":path.display().to_string(),"file":[meta.dev(), meta.ino()],
-                "offset":before});
-            let (logical, nonce, path, target) = (
+                "offset":meta.len()});
+            let (logical, nonce, path, target, start) = (
                 logical.to_owned(),
                 nonce.to_owned(),
                 path.clone(),
                 target.clone(),
+                before.clone(),
             );
             let cancel = turn.cancel.clone();
             let channel = turn.channel_id;
             let epoch_scope = clear_epoch::current();
             let submit = Box::new(move |frame: String| {
                 let _epoch = clear_epoch::install(epoch_scope);
-                let draft = owned_composer(&target, cancel.as_deref())?;
-                if crate::services::tui_input::human_frame::history::v2::scoped_source()
-                    .is_some_and(|source| source.is_err())
-                {
-                    return Err(owned_hold("source_unavailable"));
-                }
-                let plan = crate::services::codex_tui::input::owned_prompt_plan(&frame)?;
-                let at = (path.as_path(), before);
-                match followup_write(&logical, &nonce, cancel.as_deref(), at, &target, &plan)? {
-                    true => {
+                let written = with_composer_mutation_lock(&logical, || {
+                    let draft = owned_composer(&target, cancel.as_deref())?;
+                    if crate::services::tui_input::human_frame::history::v2::scoped_source()
+                        .is_some_and(|source| source.is_err())
+                    {
+                        return Err(owned_hold("source_unavailable"));
+                    }
+                    let plan = crate::services::codex_tui::input::owned_prompt_plan(&frame)?;
+                    let at = std::fs::metadata(&path)
+                        .map_err(|_| owned_hold("source_unavailable"))?
+                        .len();
+                    start.store(at, Ordering::SeqCst);
+                    let at = (path.as_path(), at);
+                    followup_write(&logical, &nonce, cancel.as_deref(), at, &target, &plan)
+                        .map(|written| (written, draft))
+                })?;
+                match written {
+                    (true, draft) => {
                         if draft {
                             crate::services::codex_tui::input::notify_owned_draft(channel);
                         }
                         Ok(())
                     }
-                    false => Err("herdr turn: the input closed before its first key"
+                    (false, _) => Err("herdr turn: the input closed before its first key"
                         .to_string()
                         .into()),
                 }
@@ -831,11 +834,22 @@ fn followup(
             )?;
         }
         None => {
-            if !write(&plan).map_err(SubmissionError::into_legacy)? {
+            let written = with_composer_mutation_lock(logical, || {
+                shown_empty(&target.capture(-80).unwrap_or_default())?;
+                let at = std::fs::metadata(&path)
+                    .map_err(|_| refused(PromptRefused::NoSource))?
+                    .len();
+                before.store(at, Ordering::SeqCst);
+                let at = (path.as_path(), at);
+                followup_write(logical, nonce, turn.cancel.as_deref(), at, target, &plan)
+                    .map_err(SubmissionError::into_legacy)
+            })?;
+            if !written {
                 return Ok(());
             }
         }
     }
+    let before = before.load(Ordering::SeqCst);
     read_reply(turn, target, &path, before, session_id, sender)
 }
 
@@ -871,26 +885,24 @@ fn followup_write(
     };
     let mut denied = false;
     let run = observed_input(cancel, nonce, start, || {
-        crate::services::codex_tui::input::with_composer_mutation_lock(logical, || {
-            let _permit = match checked
-                .as_ref()
-                .map(|checked| checked.begin_effect())
-                .transpose()
-            {
-                Ok(permit) => permit,
-                Err(_) => {
-                    denied = true;
-                    return PlanRun {
-                        run: InputRun::Refused(
-                            crate::services::codex_tui::host_input::InputRefusal::Conflict,
-                        ),
-                        composer_mutated: false,
-                        enter_attempted: false,
-                    };
-                }
-            };
-            run_herdr(target, plan, cancel)
-        })
+        let _permit = match checked
+            .as_ref()
+            .map(|checked| checked.begin_effect())
+            .transpose()
+        {
+            Ok(permit) => permit,
+            Err(_) => {
+                denied = true;
+                return PlanRun {
+                    run: InputRun::Refused(
+                        crate::services::codex_tui::host_input::InputRefusal::Conflict,
+                    ),
+                    composer_mutated: false,
+                    enter_attempted: false,
+                };
+            }
+        };
+        run_herdr(target, plan, cancel)
     });
     if let Some(scope) = epoch_scope {
         scope.finish_start();
