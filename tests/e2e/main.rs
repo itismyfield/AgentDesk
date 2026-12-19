@@ -356,8 +356,11 @@ mod scenario {
         fn spawn_server(&self) -> Process {
             let r = self.root.path();
             let mut cmd = self.command(executable(), "dcserver");
+            if self.provider == "antigravity" {
+                cmd.env("RUST_MIN_STACK", "8388608")
+                    .env("AGENTDESK_AGY_PATH", r.join("bin/agy"));
+            }
             cmd.arg("dcserver")
-                .env("AGENTDESK_AGY_PATH", r.join("bin/agy"))
                 .env("AGENTDESK_CODEX_PATH", r.join("bin/codex"))
                 .env("AGENTDESK_CLAUDE_PATH", r.join("bin/claude"))
                 .env("AGENTDESK_INSTANCE_ID", "single-node")

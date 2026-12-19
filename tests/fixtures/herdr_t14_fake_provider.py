@@ -64,6 +64,10 @@ if PROVIDER == "antigravity":
     if sys.argv[1:] == ["--version"]:
         print("agy 1.2.0")
         raise SystemExit(0)
+    if sys.argv[1:] == ["usage", "--json"]:
+        bucket = {"id": "gemini-5h", "remaining_fraction": 1}
+        print(json.dumps({"command": {"data": {"groups": [{"buckets": [bucket]}]}}}))
+        raise SystemExit(0)
     assert sys.argv[1] == "acp"
     executable = pathlib.Path(sys.argv[0]).resolve()
     assert executable == ROOT / "bin/agy"
