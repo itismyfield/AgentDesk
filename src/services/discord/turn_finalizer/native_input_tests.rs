@@ -904,7 +904,7 @@ mod native_redesign_red {
                     "content":[{"type":"text", "text":"fixture reply"}]}}),
             json!({"type":"system", "subtype":"turn_duration"}),
         ];
-        bound_input(shared, dir, channel, FRAME, &rows).await
+        bound_input(shared, dir, channel, FRAME, &rows, 1).await
     }
 
     pub(super) async fn bound_input(
@@ -913,6 +913,7 @@ mod native_redesign_red {
         channel: u64,
         frame: &str,
         rows: &[Value],
+        binding_seq: u64,
     ) -> (Fixture, R3Attempt, R3Key, TurnKey) {
         let transcript = dir.join(format!("correlated-{channel}.jsonl"));
         std::fs::write(
@@ -942,7 +943,7 @@ mod native_redesign_red {
         )
         .await;
         r3_owners(shared)
-            .bind_source_for_tests(channel, &id, source, 1)
+            .bind_source_for_tests(channel, &id, source, binding_seq)
             .await
             .unwrap();
         let ticket = r3_channel(shared, channel)

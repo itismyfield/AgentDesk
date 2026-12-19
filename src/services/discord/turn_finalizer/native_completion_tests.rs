@@ -1008,8 +1008,10 @@ async fn classifier_refusal_closes_primary_and_runs_waiting_input_pg() {
         } else {
             &[]
         };
+        let rebound = matches!(scenario, "resumed" | "prior");
+        let binding_seq = if rebound { 2 } else { 1 };
         let (input, id, key, turn) =
-            bound_input(&shared, &fixture.root, channel, text, prefix).await;
+            bound_input(&shared, &fixture.root, channel, text, prefix, binding_seq).await;
         r3_keyed(&shared, channel, &id, &key).await;
         let message = MessageId::new(turn.user_msg_id);
         assert!(
@@ -1031,7 +1033,6 @@ async fn classifier_refusal_closes_primary_and_runs_waiting_input_pg() {
         );
         let mut wakes = shared.turn_completion_events.subscribe();
         let capture_root = fixture.root.join(format!("classifier-{channel}"));
-        let rebound = matches!(scenario, "resumed" | "prior");
         let mut capture = if rebound {
             use crate::services::tui_o::writer::binding::{
                 BindingCause, BindingRecord, BindingTarget,
@@ -1046,7 +1047,7 @@ async fn classifier_refusal_closes_primary_and_runs_waiting_input_pg() {
                 ("fixture-pane", "earlier-execution"),
             );
             let mut event = rig.bindings.events.lock().unwrap()[0].clone();
-            event.seq = 2;
+            event.seq = binding_seq;
             event.execution_nonce = "incarnation-1".into();
             event.committed_at = chrono::Utc::now();
             if let BindingRecord::Bound {
@@ -1060,7 +1061,7 @@ async fn classifier_refusal_closes_primary_and_runs_waiting_input_pg() {
                 *cause = BindingCause::Resume;
             }
             rig.bindings.events.lock().unwrap().push(event);
-            rig.bindings.notice.send_replace(2);
+            rig.bindings.notice.send_replace(binding_seq);
             rig
         } else {
             SupplyCapture::new(&input, &capture_root, true)
