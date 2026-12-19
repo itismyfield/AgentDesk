@@ -1,8 +1,7 @@
 use super::composer_status::{
     SCAN_ROWS, action_banner_above, composer_footer, default_context_footer, guarded_modal,
     last_prompt, line_is_codex_compact_prompt_marker, line_is_codex_compact_status_line,
-    line_is_codex_fast_context_status, line_is_codex_model_first_status,
-    pane_has_interactive_modal, recent, short_composer_footer,
+    line_is_codex_fast_context_status, pane_has_interactive_modal, recent, short_composer_footer,
 };
 use crate::services::tui_input::ansi::strip_ansi_escape_sequences;
 
@@ -28,7 +27,7 @@ pub(super) fn composer_ready(pane: &str) -> bool {
     !rows.is_empty()
         && active_turn_marker(&rows).is_none()
         && !pane_has_interactive_modal(pane)
-        && (compact_composer_prompt(&rows).is_some() || anchors(&rows).is_some())
+        && (anchors(&rows).is_some() || submission(pane).ready)
 }
 
 fn active_turn_marker<'a>(rows: &[&'a str]) -> Option<&'a str> {
@@ -86,15 +85,24 @@ pub fn boxed_composer_evidence(pane: &str) -> BoxedComposerEvidence {
     }
 }
 
-fn compact_composer_prompt(recent: &[&str]) -> Option<usize> {
-    let (status, footer) = composer_footer(recent.iter().copied().enumerate())?;
-    let prompt = recent.get(status + 1)?;
-    (line_is_codex_compact_prompt_marker(prompt)
-        && (line_is_codex_compact_status_line(footer)
-            || line_is_codex_fast_context_status(footer)
-            || short_composer_footer(footer)
-            || default_context_footer(footer).is_some()))
-    .then_some(status + 1)
+fn compact_composer_prompt(lines: &[&str], end: usize, footer: &str) -> Option<usize> {
+    let clipped = short_composer_footer(footer);
+    if !(clipped
+        || line_is_codex_compact_status_line(footer)
+        || line_is_codex_fast_context_status(footer)
+        || default_context_footer(footer).is_some())
+    {
+        return None;
+    }
+    let prompt = last_prompt(&lines[..=end])?;
+    if !line_is_codex_compact_prompt_marker(lines[prompt]) {
+        return None;
+    }
+    let top = prompt
+        .checked_sub(1)
+        .filter(|&at| lines[at] == lines[end] && line_is_codex_composer_edge(lines[end]))
+        .unwrap_or(prompt);
+    (!(clipped && action_banner_above(lines, top))).then_some(top)
 }
 
 const EDIT_HINTS: &[&str] = &[
@@ -133,15 +141,6 @@ fn is_box_drawing_char(ch: char) -> bool {
 fn submission_composer_start(pane: &str) -> Option<usize> {
     let lines: Vec<_> = pane.lines().collect();
     let (last, footer) = composer_footer(lines.iter().copied().enumerate().rev())?;
-    if !(short_composer_footer(footer)
-        || line_is_codex_footer_hint(footer)
-        || line_is_codex_fast_context_status(footer)
-        || line_is_codex_model_first_status(footer)
-        || line_is_codex_compact_status_line(footer)
-        || default_context_footer(footer).is_some())
-    {
-        return None;
-    }
     let end = (0..last).rfind(|&at| !lines[at].trim().is_empty())?;
     if lines[end].trim_start().starts_with('╰') {
         if !editing_footer(footer) {
@@ -149,8 +148,7 @@ fn submission_composer_start(pane: &str) -> Option<usize> {
         }
         return (0..end).rfind(|&at| lines[at].trim_start().starts_with('╭'));
     }
-    let start = last_prompt(&lines[..=end])?;
-    (!action_banner_above(&lines, start)).then_some(start)
+    compact_composer_prompt(&lines, end, footer)
 }
 
 pub(crate) struct Submission {
