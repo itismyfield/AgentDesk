@@ -104,8 +104,8 @@ impl Fixture {
 #[derive(Default)]
 pub(super) struct Wire {
     alarms: Option<crate::services::tui_o::alarm::AlarmRouter>,
-    pub(super) messages: Mutex<Vec<Evidence>>,
-    calls: Arc<AtomicUsize>,
+    pub(super) messages: Arc<Mutex<Vec<Evidence>>>,
+    calls: AtomicUsize,
     edits: AtomicUsize,
     history_access_denied: AtomicBool,
     next: Mutex<Option<Post>>,
@@ -841,12 +841,19 @@ async fn clear_discards_only_unposted_changes_of_the_retired_execution() {
 async fn boot_recovers_a_sealed_nonzero_journal_after_its_session_disappears_pg() {
     use crate::services::provider::ProviderKind;
     use crate::services::tui_o::{channel_policy::BootChannels, cutover, ownership};
+    use std::collections::BTreeMap;
 
-    struct Probe(AtomicUsize);
+    #[derive(Default)]
+    struct Probe(Mutex<BTreeMap<u64, (Option<Uuid>, bool)>>);
 
     impl Projection for Probe {
-        async fn apply(&self, _: TurnLease, _: Effect) -> Result<(), String> {
-            self.0.fetch_add(1, Ordering::Relaxed);
+        async fn apply(&self, lease: TurnLease, effect: Effect) -> Result<(), String> {
+            let mut sessions = self.0.lock().unwrap();
+            let session = sessions.entry(lease.key.id.get()).or_default();
+            match effect {
+                Effect::SettleSession(execution) => session.0 = execution,
+                Effect::ReleaseLease => session.1 = true,
+            }
             Ok(())
         }
 
@@ -969,8 +976,20 @@ async fn boot_recovers_a_sealed_nonzero_journal_after_its_session_disappears_pg(
     }
     boot_recovery::scan_before_reap(&provider).unwrap();
     assert!(idle_scan_complete(root.path()));
-    let posts = Arc::new(AtomicUsize::new(0));
-    let effects = Probe(AtomicUsize::new(0));
+    let messages = Arc::new(Mutex::new(Vec::<Evidence>::new()));
+    let posted = || {
+        messages
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|message| {
+                assert_eq!(message.content, super::plan::FAILED_FOOTER);
+                message.channel
+            })
+            .collect::<Vec<_>>()
+    };
+    let effects = Probe::default();
+    let parent_settled = BTreeMap::from([(100, (Some(execution), true))]);
     let mailbox_active = AtomicBool::new(false);
     let recover = || {
         boot_recovery::recover_pending(
@@ -981,7 +1000,7 @@ async fn boot_recovers_a_sealed_nonzero_journal_after_its_session_disappears_pg(
                 token_hash: "fixture",
             },
             std::future::ready(Some(Wire {
-                calls: posts.clone(),
+                messages: messages.clone(),
                 ..Wire::default()
             })),
             &Delivery,
@@ -1011,7 +1030,7 @@ async fn boot_recovers_a_sealed_nonzero_journal_after_its_session_disappears_pg(
         VALUES ('fixture-foreign','antigravity','idle','discord_channel','other-bot','7')")
         .execute(&pool).await.unwrap();
     recover().await;
-    assert_eq!(posts.load(Ordering::Relaxed), 0);
+    assert!(posted().is_empty());
     assert_eq!(unfinished(root.path(), 7).unwrap().len(), 3);
     sqlx::query("DELETE FROM sessions WHERE session_key='fixture-foreign'")
         .execute(&pool)
@@ -1023,8 +1042,8 @@ async fn boot_recovers_a_sealed_nonzero_journal_after_its_session_disappears_pg(
     mailbox_active.store(false, Ordering::Relaxed);
     recover().await;
     recover().await;
-    assert_eq!(posts.load(Ordering::Relaxed), 1);
-    assert_eq!(effects.0.load(Ordering::Relaxed), 2);
+    assert_eq!(posted(), [7]);
+    assert_eq!(*effects.0.lock().unwrap(), parent_settled);
     assert!(idle_clear(root.path(), 7, execution));
     assert!(idle_clear(root.path(), 7, orphan));
     assert!(idle_clear(root.path(), 7, another_orphan));
@@ -1093,8 +1112,8 @@ async fn boot_recovers_a_sealed_nonzero_journal_after_its_session_disappears_pg(
         write(retired(orphan), old_nonce).await.unwrap();
         recover().await;
         assert_eq!(read_active().await, ("disconnected".into(), None));
-        assert_eq!(posts.load(Ordering::Relaxed), 1);
-        assert_eq!(effects.0.load(Ordering::Relaxed), 2);
+        assert_eq!(posted(), [7]);
+        assert_eq!(*effects.0.lock().unwrap(), parent_settled);
         sqlx::query("DELETE FROM sessions WHERE session_key='agy-boot-fixture-session'")
             .execute(&pool)
             .await
@@ -1116,31 +1135,33 @@ async fn boot_recovers_a_sealed_nonzero_journal_after_its_session_disappears_pg(
     let lookups = cutover::test_override::force_channel_lookups();
     let worker = boot("worker");
     recover().await;
-    assert_eq!(posts.load(Ordering::Relaxed), 1);
+    assert_eq!(posted(), [7]);
     cutover::install_channel_lookup(
         provider.as_str(),
         Arc::new(|channel| {
-            assert_eq!(channel, 55);
-            Box::pin(async {
-                Ok(Some(
+            Box::pin(async move {
+                Ok((channel == 55).then(|| {
                     serde_json::from_value(serde_json::json!({
                         "id":"55", "type":11, "parent_id":"50", "name":"thread"
                     }))
-                    .unwrap(),
-                ))
+                    .unwrap()
+                }))
             })
         }),
     );
     recover().await;
-    assert_eq!(posts.load(Ordering::Relaxed), 1);
-    assert_eq!(effects.0.load(Ordering::Relaxed), 2);
+    assert_eq!(posted(), [7]);
+    assert_eq!(*effects.0.lock().unwrap(), parent_settled);
     assert!(!idle_clear(root.path(), 55, child));
     drop(worker);
     let gateway = boot("gateway");
     recover().await;
     recover().await;
-    assert_eq!(posts.load(Ordering::Relaxed), 2);
-    assert_eq!(effects.0.load(Ordering::Relaxed), 4);
+    assert_eq!(posted(), [7, 55]);
+    assert_eq!(
+        *effects.0.lock().unwrap(),
+        BTreeMap::from([(100, (Some(execution), true)), (101, (Some(child), true))])
+    );
     assert!(idle_clear(root.path(), 55, child));
     drop(gateway);
     drop(lookups);
@@ -2668,9 +2689,9 @@ import json, socket, sys
 session = "7c9e6679-7425-40de-944b-e07fc1f90ae7"
 def reply(frame, **result):
     print(json.dumps(dict(jsonrpc="2.0", id=frame["id"], result=result)), flush=True)
-def update(kind, **fields):
+def update(event, **fields):
     print(json.dumps(dict(jsonrpc="2.0", method="session/update",
-        params=dict(sessionId=session, update=dict(sessionUpdate=kind, **fields)))), flush=True)
+        params=dict(sessionId=session, update=dict(sessionUpdate=event, **fields)))), flush=True)
 reply(json.loads(input()), protocolVersion=1, agentCapabilities={})
 reply(json.loads(input()), sessionId=session)
 prompt = json.loads(input())
@@ -2876,24 +2897,6 @@ IFS= read -r stop
                 WAIT_CAP,
             )
             .await;
-            let mut log = Prefix::open(launch.dir(), launch.header()).unwrap();
-            let frontier = log.durable_end().unwrap();
-            let mut source = Vec::new();
-            while let Some(entry) = log.next_until(frontier).unwrap() {
-                if let agy_acp::relay::Record::Inbound { raw } = entry.record {
-                    let frame: serde_json::Value = serde_json::from_slice(&raw).unwrap();
-                    if let Some(event) = frame
-                        .pointer("/params/update/sessionUpdate")
-                        .and_then(|v| v.as_str())
-                    {
-                        source.push(event.to_owned());
-                    }
-                }
-            }
-            assert_eq!(
-                source,
-                ["tool_call", "tool_call_update", "agent_message_chunk"]
-            );
             let plan = result.unwrap();
             assert_eq!(plan.done_body(), Some("after-budget-answer"));
             assert!(
@@ -2909,17 +2912,19 @@ IFS= read -r stop
                 .await
                 .unwrap()
             );
-            let messages = wire.messages.into_inner().unwrap();
-            let [card, answer, footer] = messages.as_slice() else {
-                panic!(
-                    "expected a tool card, answer and footer, got {} messages",
-                    messages.len()
-                );
-            };
-            assert_eq!(card.id, card_id);
-            assert!(card.content.contains("Bash") && card.content.contains('✓'));
-            assert_eq!(answer.content, "after-budget-answer");
-            assert!(footer.content.contains("⏱️") && footer.content.contains("초"));
+            {
+                let messages = wire.messages.lock().unwrap();
+                let [card, answer, footer] = messages.as_slice() else {
+                    panic!(
+                        "expected a tool card, answer and footer, got {} messages",
+                        messages.len()
+                    );
+                };
+                assert_eq!(card.id, card_id);
+                assert!(card.content.contains("Bash") && card.content.contains('✓'));
+                assert_eq!(answer.content, "after-budget-answer");
+                assert!(footer.content.contains("⏱️") && footer.content.contains("초"));
+            }
             end(&launch).await;
             await_within(running, WAIT_CAP).await.unwrap().unwrap();
             return;

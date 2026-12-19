@@ -225,6 +225,13 @@ impl State {
         self.recorded.is_some()
     }
 
+    #[cfg(unix)]
+    pub(crate) fn empty_reservation(&self) -> Option<&Live> {
+        self.live
+            .as_ref()
+            .filter(|live| !self.sealed() && self.last_seq == 0 && live.cards.is_empty())
+    }
+
     pub(crate) fn cards_settled(&self) -> bool {
         self.live
             .as_ref()
@@ -572,13 +579,7 @@ impl<'a> Journal<'a> {
     #[cfg(unix)]
     pub(crate) fn discard_unsealed(self) -> Result<(), StoreError> {
         if !matches!(self.backing, Backing::Recorded { failed: false })
-            || self.state.sealed()
-            || self.state.last_seq != 0
-            || self
-                .state
-                .live
-                .as_ref()
-                .is_none_or(|live| !live.cards.is_empty())
+            || self.state.empty_reservation().is_none()
         {
             return Err(damage("agy reservation is not empty"));
         }

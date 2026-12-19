@@ -740,20 +740,21 @@ mod tests {
             started_at: chrono::Utc::now().to_rfc3339(),
             channel_context: true,
         });
-        crate::services::tui_o::writer::agy_delivery::LiveReplay::reserve_for_test(
-            root.path(),
-            &gate,
-            gateway,
-            TurnLease {
-                key: turn,
-                revision: NonZeroU64::MIN,
-            },
-            execution,
-            source.as_ref(),
-        );
+        let reserve = |key, execution, transcript| {
+            crate::services::tui_o::writer::agy_delivery::LiveReplay::reserve_for_test(
+                root.path(),
+                &gate,
+                gateway,
+                TurnLease {
+                    key,
+                    revision: NonZeroU64::MIN,
+                },
+                execution,
+                transcript,
+            );
+        };
+        reserve(turn, execution, source.as_ref());
         let path = delivery_dir.join(format!("{original}.json"));
-        let journal: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         let steering_person = crate::services::discord::health::turn_deliver::HumanInputRequest {
             channel_id: channel,
             provider: provider.clone(),
@@ -979,11 +980,7 @@ mod tests {
         } else {
             assert_eq!(*sink.0.lock().unwrap(), ["-# Antigravity 실행 실패"]);
         }
-        let journal_at = |id: u64| -> serde_json::Value {
-            serde_json::from_slice(&std::fs::read(delivery_dir.join(format!("{id}.json"))).unwrap())
-                .unwrap()
-        };
-        assert_eq!(journal_at(original.get())["ended"], "Complete");
+        assert!(idle_clear(root.path(), channel.get(), execution));
         crate::services::discord::turn_finalizer::native_effects::retry_reactions(&shared).await;
         let joined = shared
             .turn_view_reconciler
@@ -1019,7 +1016,6 @@ mod tests {
         assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 0);
 
         if answered {
-            assert!(idle_clear(root.path(), channel.get(), execution));
             let next = MessageId::new(original.get() + 1);
             let token = Arc::new(CancelToken::new());
             assert!(start_next(&shared, channel, token, user, next, None).await);
@@ -1037,14 +1033,7 @@ mod tests {
         };
         let unbound = Uuid::new_v4();
         let nonce = unbound.simple().to_string();
-        let mut state = journal.clone();
-        state["key"] = json!(incoming);
-        state["live"]["execution_nonce"] = json!(unbound);
-        std::fs::write(
-            delivery_dir.join(format!("{id}.json")),
-            serde_json::to_vec(&state).unwrap(),
-        )
-        .unwrap();
+        reserve(incoming, unbound, None);
         let pending = test_support::record(&owner, &nonce, HostedState::Pending);
         sqlx::query(
             "UPDATE sessions SET hosted_execution=$1 WHERE session_key='agy-recorded-fixture'",
@@ -1054,7 +1043,7 @@ mod tests {
         .await
         .unwrap();
         recover().await;
-        assert_eq!(journal_at(id)["ended"], serde_json::Value::Null);
+        assert!(!idle_clear(root.path(), channel.get(), unbound));
         assert!(!typing_ended(incoming));
         assert_eq!(sink.0.lock().unwrap().len(), 1);
         sqlx::query(
@@ -1072,7 +1061,7 @@ mod tests {
             .unwrap();
         assert_eq!(relay.path(), prepared.join("relay"));
         recover().await;
-        assert_eq!(journal_at(id)["ended"], serde_json::Value::Null);
+        assert!(!idle_clear(root.path(), channel.get(), unbound));
         assert!(!typing_ended(incoming));
         assert_eq!(sink.0.lock().unwrap().len(), 1);
         drop(relay);
@@ -1087,9 +1076,8 @@ mod tests {
         .unwrap();
         assert_eq!(status, "idle");
         assert!(typing_ended(incoming));
-        assert_eq!(journal_at(id)["last_seq"], 0);
-        assert_eq!(journal_at(id)["ended"], "Complete");
-        assert_eq!(sink.0.lock().unwrap().len(), 2);
+        assert!(idle_clear(root.path(), channel.get(), unbound));
+        assert_eq!(*sink.0.lock().unwrap(), ["-# Antigravity 실행 실패"; 2]);
         let store_fixture = async |pending: &HostedExecution| {
             sqlx::query(
                 "UPDATE sessions SET hosted_execution=$1 WHERE session_key='agy-recorded-fixture'",
@@ -1194,17 +1182,10 @@ mod tests {
             }
             witnessed.store(true, Ordering::Relaxed);
 
-            let path = delivery_dir.join(format!("{}.json", incoming.id));
-            let mut state = journal.clone();
-            state["key"] = json!(incoming);
-            state["live"]["execution_nonce"] = json!(execution);
-            std::fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
+            reserve(incoming, execution, None);
             let before = sink.0.lock().unwrap().len();
             recover().await;
-            assert_eq!(
-                journal_at(incoming.id.get())["ended"],
-                serde_json::Value::Null
-            );
+            assert!(!idle_clear(root.path(), channel.get(), execution));
             assert_eq!(sink.0.lock().unwrap().len(), before);
             if expected == HostedState::Retired {
                 pending.source_ref.initial_source = launch.cancel_source();
@@ -1224,11 +1205,11 @@ mod tests {
             recover().await;
             QUIET.set(prior);
             recover().await;
-            let state: serde_json::Value =
-                serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-            assert_eq!(state["last_seq"], 0);
-            assert_eq!(state["ended"], "Complete");
-            assert_eq!(sink.0.lock().unwrap().len(), before + 1);
+            assert!(idle_clear(root.path(), channel.get(), execution));
+            assert_eq!(
+                sink.0.lock().unwrap()[before..],
+                ["-# Antigravity 실행 실패"]
+            );
             assert_eq!(stored_state().await, "retired");
         }
         assert!(

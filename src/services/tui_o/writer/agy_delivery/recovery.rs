@@ -218,6 +218,7 @@ pub struct Unfinished {
     pub lease: TurnLease,
     pub execution: Uuid,
     pub sealed: bool,
+    pub(super) empty_reservation: bool,
 }
 
 pub fn unfinished(root: &Path, channel: u64) -> Result<Vec<Unfinished>, StoreError> {
@@ -225,11 +226,11 @@ pub fn unfinished(root: &Path, channel: u64) -> Result<Vec<Unfinished>, StoreErr
         .into_iter()
         .filter(|state| !state.is_terminal())
         .filter_map(|state| {
-            let execution = state.live.as_ref()?.execution_nonce;
             Some(Unfinished {
                 lease: state.lease(),
-                execution,
+                execution: state.live.as_ref()?.execution_nonce,
                 sealed: state.sealed(),
+                empty_reservation: state.empty_reservation().is_some(),
             })
         })
         .collect())
@@ -331,19 +332,14 @@ pub(super) fn seal_unbound(
     execution: Uuid,
 ) -> Result<(), StoreError> {
     let states = survey(root, lease.key.destination.get())?;
-    let Some(state) = states.iter().find(|state| state.lease() == lease) else {
-        return Ok(());
-    };
-    let Some(live) = state
-        .live
-        .as_ref()
-        .filter(|live| live.execution_nonce == execution && live.cards.is_empty())
+    let Some(live) = states
+        .iter()
+        .find(|state| state.lease() == lease)
+        .and_then(|state| state.empty_reservation())
+        .filter(|live| live.execution_nonce == execution)
     else {
         return Ok(());
     };
-    if state.last_seq != 0 || state.sealed() {
-        return Ok(());
-    }
     LiveReplay::open_recorded(root, gate, epoch, lease, execution, live.origin.as_ref())
         .and_then(|mut activity| activity.seal_unsent())
         .map_err(|error| StoreError::Rejected(format!("agy unbound seal held: {error:?}")))?;

@@ -217,7 +217,7 @@ impl HealthRegistry {
         ports: LivePorts,
     ) -> impl std::future::Future<Output = Result<HumanInputDelivery, HumanInputError>> + Send + 'static
     {
-        async move {
+        Box::pin(async move {
             let channel_id = ports.request.channel_id.get();
             let provider = ports.request.provider.clone();
             let source = ports.request.source.clone();
@@ -270,6 +270,6 @@ impl HealthRegistry {
                 "human_input_delivery"
             );
             result
-        }
+        })
     }
 }
