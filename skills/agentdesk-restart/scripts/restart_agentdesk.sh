@@ -29,7 +29,6 @@ case "$ENV" in
 esac
 
 WAIT_SECONDS="${AGENTDESK_RESTART_WAIT:-20}"
-LIVE_TURN_WAIT_SECONDS="${AGENTDESK_RESTART_LIVE_TURN_WAIT:-120}"
 BOOTOUT_WAIT_SECONDS="${AGENTDESK_RESTART_BOOTOUT_WAIT:-30}"
 BOOTSTRAP_ATTEMPTS="${AGENTDESK_RESTART_BOOTSTRAP_ATTEMPTS:-5}"
 BOOTSTRAP_RETRY_DELAY="${AGENTDESK_RESTART_BOOTSTRAP_RETRY_DELAY:-2}"
@@ -37,13 +36,13 @@ REPO_DIR="${AGENTDESK_REPO_DIR:-$HOME/.adk/release/workspaces/agentdesk}"
 DEFAULTS_SH="$REPO_DIR/scripts/_defaults.sh"
 MARKER_ARMED=0
 
-cleanup_restart_drain() {
-  if [[ "${MARKER_ARMED}" == "1" && -n "${RUNTIME_ROOT:-}" ]] && declare -F clear_restart_drain_mode >/dev/null 2>&1; then
-    clear_restart_drain_mode "$RUNTIME_ROOT"
+cleanup_restart_handoff() {
+  if [[ "${MARKER_ARMED}" == "1" && -n "${RUNTIME_ROOT:-}" ]] && declare -F clear_restart_handoff >/dev/null 2>&1; then
+    clear_restart_handoff "$RUNTIME_ROOT"
   fi
 }
 
-trap cleanup_restart_drain EXIT
+trap cleanup_restart_handoff EXIT
 
 if [[ -n "${TMUX:-}" && -n "${TMUX_PANE:-}" ]]; then
   current_tmux_session="$(tmux display-message -p -t "$TMUX_PANE" '#S' 2>/dev/null || true)"
@@ -61,11 +60,6 @@ if [[ "$ENV" != "preview" ]]; then
   # shellcheck source=/dev/null
   . "$DEFAULTS_SH"
 
-  # #1447: preflight assertion guards against the silent-fail mode where
-  # _defaults.sh is sourced successfully but is missing the drain helpers
-  # (older mirror, partial cherry-pick, etc). Without this, `if ! helper`
-  # against an undefined function triggered `command not found` whose exit
-  # propagation was inconsistent depending on the caller layout.
   if declare -F assert_restart_helpers_loaded >/dev/null 2>&1; then
     if ! assert_restart_helpers_loaded; then
       exit 1
@@ -75,18 +69,10 @@ if [[ "$ENV" != "preview" ]]; then
     exit 1
   fi
 
-  # Every provider role participates in the same marker handshake. Health is
-  # drain evidence only after restart_pending has fenced new admissions; an
-  # idle snapshot by itself cannot authorize bootout because a standby intake
-  # worker may claim a full turn immediately after that snapshot.
-  if ! request_restart_drain_mode_or_fail "$ENV" "$LABEL" "$PORT" "$RUNTIME_ROOT" "agentdesk-restart-skill"; then
+  if ! request_restart_handoff_or_fail "$ENV" "$LABEL" "$PORT" "$RUNTIME_ROOT" "agentdesk-restart-skill"; then
     exit 1
   fi
   MARKER_ARMED=1
-
-  if ! wait_for_live_turns_to_drain_or_fail "$ENV" "$LABEL" "$PORT" "$LIVE_TURN_WAIT_SECONDS" 2; then
-    exit 1
-  fi
 fi
 
 echo "Restarting $LABEL..."
@@ -106,7 +92,7 @@ else
     && (( $(date +%s) < unload_deadline )); do
     sleep 1
   done
-  clear_restart_drain_mode "$RUNTIME_ROOT"
+  clear_restart_handoff "$RUNTIME_ROOT"
   MARKER_ARMED=0
 
   bootstrap_attempt=1
