@@ -14,7 +14,8 @@ impl<B: BindingEvents> Sources<B> {
             && store.cursor(&link.source).is_some_and(|c| c.retired)
             && self
                 .boundary_scope(&link.source, self.replay_projection)
-                .is_some_and(|scope| store.settled_replay_complete(&link.source, scope))
+                .and_then(|scope| store.settled_replay_capture(&link.source, scope))
+                .is_some()
     }
 
     pub(super) fn lineage_needs_file(&self, store: &ChannelStore, parent: &SourceId) -> bool {

@@ -72,7 +72,6 @@ pub(super) struct Backfill {
     pub source: crate::services::tui_o::shadow::SourceId,
     pub scope: crate::services::tui_o::store::ledger::settlement::ReplayScope,
     pub holes: Vec<std::ops::Range<u64>>,
-    pub captured_any: bool,
     pub settled: bool,
 }
 

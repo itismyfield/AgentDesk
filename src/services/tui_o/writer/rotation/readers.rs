@@ -134,7 +134,6 @@ impl<B: BindingEvents> Sources<B> {
             .filter(|cursor| self.resume_selected(&cursor.source))
             .cloned()
             .collect();
-        replay.costs.sources = cursors.len();
         let _order_work = replay_order::sort(
             replay_rotation.as_ref().unwrap_or(&self.rotation),
             &mut cursors,
