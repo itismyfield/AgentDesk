@@ -102,6 +102,65 @@ async fn reserve(
     (mailbox, key, original)
 }
 
+#[path = "native_activation_tests.rs"]
+mod activation;
+
+fn launch(root: &Path, channel: u64) -> (String, String, String, PathBuf) {
+    let logical = format!("cold-source-{}", uuid::Uuid::new_v4().simple());
+    let nonce = uuid::Uuid::new_v4().simple().to_string();
+    let session = uuid::Uuid::new_v4().to_string();
+    let projects = root.join("projects");
+    let path = projects.join("project").join(format!("{session}.jsonl"));
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let context = binding_context::BindingContext {
+        schema: 1,
+        provider: "claude".into(),
+        created_at: chrono::Utc::now(),
+        execution_nonce: nonce.clone(),
+        tmux_session: logical.clone(),
+        channel_id: Some(channel),
+        owner_runtime_root: "cold-source-runtime".into(),
+        host: None,
+        expected_native_session_id: Some(session.clone()),
+        launch_mode: "fresh".into(),
+        provider_root: Some(projects),
+        first_prompt_digest: None,
+        source_policy: None,
+        resume_start: None,
+    };
+    binding_context::PreparedIncarnation::create(context).unwrap();
+    let marker = std::path::PathBuf::from(session_host::session_temp_path(&logical, "spawn_nonce"));
+    std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
+    std::fs::write(marker, &nonce).unwrap();
+    dedupe::register_tmux_channel(&logical, channel);
+    session_host::with_tmux_source_authority(&logical, |authority| {
+        assert!(
+            dedupe::pane_registration::register_claude_pane_under_source_authority(
+                authority,
+                channel,
+                dedupe::TuiRuntimeBinding {
+                    runtime_kind: crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
+                    output_path: path.display().to_string(),
+                    session_id: Some(session.clone()),
+                    last_offset: 0,
+                    relay_output_path: None,
+                    input_fifo_path: None,
+                    relay_last_offset: None,
+                },
+                dedupe::Record::Stat,
+            )
+            .is_some_and(dedupe::Persisted::published)
+        );
+    });
+    (logical, nonce, session, path)
+}
+
+fn write_transcript(path: &Path, session: &str) {
+    let user = json!({"type":"user","uuid":"cold-user","sessionId":session,"message":{"content":"cold request"}});
+    let end = json!({"type":"system","subtype":"turn_duration"});
+    std::fs::write(path, format!("{user}\n{end}\n")).unwrap();
+}
+
 impl Fixture {
     async fn new() -> Self {
         Self::with_pool(crate::config::TestRuntimeRootGuard::new(), None).await
@@ -117,54 +176,7 @@ impl Fixture {
         let shared = activate(&base, &singleton, 1, pool);
         let bindings = BindingRoot::enter(Some(root.path()));
         let channel = 81_489_971;
-        let logical = format!("cold-source-{}", uuid::Uuid::new_v4().simple());
-        let nonce = uuid::Uuid::new_v4().simple().to_string();
-        let session = uuid::Uuid::new_v4().to_string();
-        let projects = root.path().join("projects");
-        let path = projects.join("project").join(format!("{session}.jsonl"));
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let context = binding_context::BindingContext {
-            schema: 1,
-            provider: "claude".into(),
-            created_at: chrono::Utc::now(),
-            execution_nonce: nonce.clone(),
-            tmux_session: logical.clone(),
-            channel_id: Some(channel),
-            owner_runtime_root: "cold-source-runtime".into(),
-            host: None,
-            expected_native_session_id: Some(session.clone()),
-            launch_mode: "fresh".into(),
-            provider_root: Some(projects),
-            first_prompt_digest: None,
-            source_policy: None,
-            resume_start: None,
-        };
-        binding_context::PreparedIncarnation::create(context).unwrap();
-        let marker =
-            std::path::PathBuf::from(session_host::session_temp_path(&logical, "spawn_nonce"));
-        std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
-        std::fs::write(marker, &nonce).unwrap();
-        dedupe::register_tmux_channel(&logical, channel);
-        session_host::with_tmux_source_authority(&logical, |authority| {
-            assert!(
-                dedupe::pane_registration::register_claude_pane_under_source_authority(
-                    authority,
-                    channel,
-                    dedupe::TuiRuntimeBinding {
-                        runtime_kind:
-                            crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
-                        output_path: path.display().to_string(),
-                        session_id: Some(session.clone()),
-                        last_offset: 0,
-                        relay_output_path: None,
-                        input_fifo_path: None,
-                        relay_last_offset: None,
-                    },
-                    dedupe::Record::Stat,
-                )
-                .is_some_and(dedupe::Persisted::published)
-            );
-        });
+        let (logical, nonce, session, path) = launch(root.path(), channel);
         let (mailbox, key, original) =
             reserve(&shared, channel, &logical, &nonce, &session, &path).await;
         let owner = shared
@@ -246,9 +258,7 @@ impl Fixture {
         let session = self.ticket.key["attempt"]["source"]["expected_session_id"]
             .as_str()
             .unwrap();
-        let user = json!({"type":"user","uuid":"cold-user","sessionId":session,"message":{"content":"cold request"}});
-        let end = json!({"type":"system","subtype":"turn_duration"});
-        std::fs::write(&self.path, format!("{user}\n{end}\n")).unwrap();
+        write_transcript(&self.path, session);
     }
 
     async fn intent(&self) -> Option<BindingIntent> {
