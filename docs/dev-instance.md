@@ -183,7 +183,9 @@ python3 -m scripts.dev_instance.driver --instance <uuid> --provider claude --inp
 시간이 소진되면 두 번째 입력은 전송하지 않고 `UNEVALUABLE(timeout)`으로 표시한다.
 둘 다 성공해야 전체가 `OBSERVED`다. 이때 `transmissions`는 스레드 생성을 포함해 3이다.
 시험 인스턴스는 토큰을 `credential/`에서 읽고 레거시 링크를 만들지 않는다.
-관측 뒤 `dev-instance.sh down`으로 종료와 폴더 삭제를 확인한다. 링크가 있으면 여전히 거부한다.
+관측 뒤 `dev-instance.sh down`으로 종료와 폴더 삭제를 확인한다. keeper는 Herdr와 tmux
+서버의 하위 프로세스에 속한 Claude 소켓을 기기·inode로 확인하고 종료 뒤 정리한다.
+소유권을 확인하지 못한 소켓은 계속 거부한다.
 
 `features.herdr_claude: true`는 `tui_writer`와 `tui_turn`이 모두 켜진
 `tui-live`의 첫 번째 시험 부모에만 Herdr를 선택한다. 직접 입력을 먼저 새 인스턴스에서
@@ -295,7 +297,7 @@ Discord identity와 Driver는 공통 `DiscordBot (https://github.com/itismyfield
 User-Agent를 사용한다.
 
 `down`은 살아 있는 keeper에 먼저 `witness`를 요청해 최신 socket 기록을 받는다.
-keeper는 자기 tmux server 아래 프로세스가 만든 `tmp/cc-socks/<pid>.sock`과 주인 pid가 이미 끝난
+keeper는 자기 Herdr·tmux server 아래 프로세스가 만든 `tmp/cc-socks/<pid>.sock`과 주인 pid가 이미 끝난
 남은 소켓만 그 기록에 올리고, 닫을 때 server 아래 프로세스가 끝난 뒤 남은 그 소켓을 지운다.
 그다음 기존 nonce/socket을 대조한 종료 요청을 보내고 원래 핸들의 회수를 기다린다. supervisor가 죽은 기록 PID는 기존 root/cwd 검사로만 회수한다.
 자식 종료·keeper 종료·pool lease 해제를 확인한 뒤 credential을 포함한 canonical

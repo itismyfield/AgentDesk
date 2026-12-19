@@ -636,6 +636,41 @@ with socket.socket(fileno=int(sys.argv[1])) as lifeline:
         for pid in (server, claude):
             with self.assertRaises(ProcessLookupError): os.kill(pid, 0)
 
+    def test_herdr_pane_socket_survives_validation_and_is_removed_at_shutdown(self):
+        from scripts.dev_instance import resources
+        from scripts.dev_instance.files import validate_tree
+        owner = resources.ResourceOwner(self.manifest, self._fixture_spec(), time.monotonic()+10)
+        owner._startup = owner.deadline
+        program = r'''
+import os, signal, socket, sys
+os.makedirs('tmp/cc-socks', mode=0o700, exist_ok=True)
+os.chdir('tmp/cc-socks')
+pid = os.fork()
+if not pid:
+    with socket.socket(socket.AF_UNIX) as pane:
+        pane.bind(f'{os.getpid()}.sock')
+        print(os.getpid(), flush=True)
+        signal.pause()
+else:
+    def stop(*args):
+        os.kill(pid, signal.SIGTERM)
+        os.waitpid(pid, 0)
+        sys.exit()
+    signal.signal(signal.SIGTERM, stop)
+    signal.pause()
+'''
+        server = owner._spawn("herdr", [sys.executable, "-c", program], stdout=subprocess.PIPE)
+        with server.stdout:
+            try:
+                self.assertTrue(select.select([server.stdout], [], [], 5)[0])
+                pane = int(server.stdout.readline())
+                validate_tree(self.root, {path: tuple(token) for path, token in owner.witness()["sockets"].items()})
+            finally:
+                owner.close(time.monotonic()+5)
+        self.assertFalse((self.root/f"tmp/cc-socks/{pane}.sock").exists())
+        self.assertEqual(self.down()[0], 0)
+        self.assertFalse(self.root.exists())
+
     def _fixture_spec(self):
         from scripts.dev_instance.manifest import child_environment, resource_plan
         max_aux, _ = resource_plan(child_environment(self.manifest, {}))
