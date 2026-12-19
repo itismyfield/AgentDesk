@@ -457,15 +457,27 @@ async fn classifier_replay_requires_contiguous_evidence_and_a_known_boundary() {
 fn classifier_refusal_of_a_prompt_without_turn_end_still_stops_the_turn() {
     use crate::services::provider::ProviderKind;
     use crate::services::session_backend::{StreamLineState, process_claude_transcript_line};
-    use crate::services::tui_o::shadow::CapturedRecord;
+    use crate::services::tui_o::shadow::{CapturedRecord, SourceBinding};
+    use crate::services::tui_o::writer::input_facts::{InputFacts, TurnState, native::Projection};
     use crate::services::tui_o::writer::pieces::{Derived, UnitDeriver};
     use crate::services::tui_turn_state::jsonl_completion_scan_idle;
     use serde_json::json;
     let prompt = |id: &str| json!({"type":"user","uuid":id,"sessionId":"s1","message":{"role":"user","content":id}});
-    for (label, first) in [("prompt", prompt("p1")), ("task", notification(TASK, TEXT))] {
-        let rows = [first, prompt("p2"), refusal("stop-p2", "p2")];
+    let mut failures = Vec::new();
+    for (label, first, target) in [
+        ("task", notification(TASK, TEXT), "p2"),
+        ("prompt", prompt("p1"), "p2"),
+        (
+            "assistant",
+            json!({"type":"assistant","uuid":"a1","sessionId":"s1","message":{"role":"assistant","content":"answer"}}),
+            "p2",
+        ),
+        ("previous prompt", prompt("p1"), "p1"),
+    ] {
+        let rows = [first, prompt("p2"), refusal("stop", target)];
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("s1.jsonl");
+        std::fs::File::create(&path).unwrap();
         let (tx, _rx) = std::sync::mpsc::channel();
         let mut state = StreamLineState::new();
         let mut reader = UnitDeriver::new(1, ShadowProvider::Claude);
@@ -485,13 +497,35 @@ fn classifier_refusal_of_a_prompt_without_turn_end_still_stops_the_turn() {
                 .any(|item| matches!(item, Derived::Piece(_)));
             start = end;
         }
-        assert!(posted, "{label}");
-        assert!(state.turn_ended, "{label}");
-        assert!(
+        let binding = SourceBinding {
+            channel_id: 1,
+            provider: ShadowProvider::Claude,
+            source: source_id_for("s1", &path).unwrap(),
+        };
+        let mut facts = InputFacts::open(binding.clone()).unwrap();
+        let outcome = facts.poll(MAX_READ_BYTES).unwrap().state;
+        let hash = hex::encode(Sha256::digest(std::fs::read(&path).unwrap()));
+        let projection = Projection::reopen(binding, start, &hash)
+            .unwrap()
+            .1
+            .unwrap();
+        let stopped = target == "p2";
+        let results = [
+            posted,
+            state.turn_ended,
             jsonl_completion_scan_idle(&ProviderKind::Claude, &path),
-            "{label}"
-        );
+            outcome == TurnState::Idle,
+            facts.last_close_aborted() == Some(true),
+            projection.idle(),
+        ];
+        if results != [stopped; 6] {
+            failures.push((label, results, outcome));
+        }
     }
+    assert!(
+        failures.is_empty(),
+        "notice, stream, scan, idle, aborted, projection: {failures:?}"
+    );
 }
 
 #[cfg(unix)]
