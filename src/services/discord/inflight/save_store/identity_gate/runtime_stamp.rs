@@ -862,6 +862,95 @@ mod tests {
         assert_eq!(persisted.input_fifo_path, seed.input_fifo_path);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn prelaunch_handoff_preserves_tmux_pin_progress_and_concurrent_owner() {
+        let _guard = crate::config::TestRuntimeRootGuard::new();
+        let root = inflight_runtime_root().unwrap();
+        let provider = ProviderKind::Claude;
+        let channel = 42_592_551;
+        let pane = format!("prelaunch-{}", uuid::Uuid::new_v4());
+        let mut seed = runtime_seed(provider.clone(), channel, Some(&pane));
+        seed.turn_nonce = Some("prelaunch-turn".into());
+        seed.born_generation = 1;
+        seed.runtime_kind = None;
+        seed.session_id = None;
+        seed.output_path = None;
+        seed.input_fifo_path = Some("/runtime/prelaunch.input".into());
+        seed.last_offset = 0;
+        save_inflight_state_in_root(&root, &seed).unwrap();
+        let base = load(&root, &provider, channel);
+        let expected = InflightTurnIdentity::from_state(&base);
+        let stamp = |row: &mut InflightTurnState| {
+            stamp_runtime_handoff_if_matches_identity_in_root(
+                &root,
+                (&base, row),
+                &expected,
+                "test::prelaunch",
+            )
+        };
+        let nonce = uuid::Uuid::new_v4().simple().to_string();
+        let marker = PathBuf::from(session_temp_path(&pane, "spawn_nonce"));
+        std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
+        std::fs::write(marker, &nonce).unwrap();
+        let mut pin = base.clone();
+        pin.tmux_execution_nonce = Some(nonce.clone());
+        pin.session_id = Some("pinned-session".into());
+        pin.output_path = Some("/projects/pinned.jsonl".into());
+        pin.runtime_kind = Some(RuntimeHandoffKind::ClaudeTui);
+        pin.input_fifo_path = None;
+        pin.last_offset = 990;
+        assert_eq!(stamp(&mut pin), GuardedSaveOutcome::Saved);
+        let mut owner = base.clone();
+        owner.watcher_owner_channel_id = Some(channel + 1);
+        owner.set_relay_owner_kind(RelayOwnerKind::Watcher);
+        assert_eq!(stamp(&mut owner), GuardedSaveOutcome::Saved);
+        assert_eq!(owner.last_offset, 990);
+        assert_eq!(owner.session_id, pin.session_id);
+        assert_eq!(owner.tmux_execution_nonce, pin.tmux_execution_nonce);
+        let mut ready = base.clone();
+        ready.runtime_kind = pin.runtime_kind;
+        ready.output_path.clone_from(&pin.output_path);
+        ready.input_fifo_path = None;
+        ready.last_offset = 512;
+        for field in ["session", "path", "pane", "nonce", "host", "owner"] {
+            let mut wrong = ready.clone();
+            match field {
+                "session" => wrong.session_id = Some("other".into()),
+                "path" => wrong.output_path = Some("/projects/other.jsonl".into()),
+                "pane" => wrong.tmux_session_name = Some("other-pane".into()),
+                "nonce" => wrong.tmux_execution_nonce = Some("different".into()),
+                "host" => wrong.hosted_execution_nonce = Some(nonce.clone()),
+                _ => wrong.watcher_owner_channel_id = Some(channel + 2),
+            }
+            assert_eq!(
+                stamp(&mut wrong),
+                GuardedSaveOutcome::AuthorityPinned,
+                "{field}"
+            );
+        }
+        assert_eq!(stamp(&mut ready), GuardedSaveOutcome::Saved);
+        let saved = load(&root, &provider, channel);
+        assert_eq!(saved.last_offset, 990);
+        assert_eq!(saved.watcher_owner_channel_id, Some(channel + 1));
+        assert_eq!(saved.tmux_execution_nonce.as_deref(), Some(nonce.as_str()));
+        assert_eq!(saved.session_id, pin.session_id);
+        assert_eq!(ready.save_generation, saved.save_generation);
+        assert_eq!(ready.tmux_execution_nonce, saved.tmux_execution_nonce);
+        assert_eq!(ready.session_id, saved.session_id);
+        assert_eq!(
+            save_inflight_state_if_identity_unchanged_in_root(
+                &root,
+                &mut ready,
+                "test::after_ready"
+            ),
+            GuardedSaveOutcome::Saved
+        );
+        ready.set_restart_mode(crate::domain::lifecycle::InflightRestartMode::DrainRestart);
+        save_inflight_state_in_root(&root, &ready).unwrap();
+        assert_ne!(stamp(&mut base.clone()), GuardedSaveOutcome::Saved);
+    }
+
     #[test]
     fn runtime_stamp_preserves_concurrent_progress_and_adopts_exact_persisted_row() {
         let root = tempfile::tempdir().expect("runtime root");

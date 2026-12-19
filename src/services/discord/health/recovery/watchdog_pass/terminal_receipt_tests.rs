@@ -347,13 +347,23 @@ fn completed_row(fx: &Fixture, answer: &str) -> (InflightTurnState, i64) {
 #[tokio::test(flavor = "current_thread")]
 async fn completed_idle_row_releases_front_after_terminal_delivery_pg() {
     let _absence = watcher_respawn::lock_watcher_absence_for_test().await;
-    completed_idle_row_releases_front(7_807_704, true, false).await;
-    completed_idle_row_releases_front(7_807_705, false, false).await;
-    completed_idle_row_releases_front(7_807_706, true, true).await;
+    completed_idle_row_releases_front(7_807_704, true, None).await;
+    completed_idle_row_releases_front(7_807_705, false, None).await;
+    completed_idle_row_releases_front(7_807_706, true, Some("herdr")).await;
+    completed_idle_row_releases_front(7_807_707, true, Some("tmux")).await;
+    completed_idle_row_releases_front(7_807_708, true, Some("tmux-drain")).await;
 }
 
 #[cfg(unix)]
-async fn completed_idle_row_releases_front(channel: u64, o_owned: bool, native: bool) {
+async fn completed_idle_row_releases_front(channel: u64, o_owned: bool, host: Option<&str>) {
+    use discord::busy_followup_retry_store as retry;
+    use discord::runtime_store::set_process_generation_for_tests;
+    struct ResetGeneration;
+    impl Drop for ResetGeneration {
+        fn drop(&mut self) {
+            set_process_generation_for_tests(None);
+        }
+    }
     use crate::services::discord::outbound::delivery_record::{
         DeliveredCommit, write_delivered_frontier,
     };
@@ -373,8 +383,25 @@ async fn completed_idle_row_releases_front(channel: u64, o_owned: bool, native: 
     let _legacy =
         (!o_owned).then(|| crate::services::tui_o::cutover::test_override::force_channels(&[]));
     let (mut completed, generation) = completed_row(&fx, answer);
-    if native {
-        completed.hosted_execution_nonce = Some("native-watchdog".into());
+    let _reset = (host == Some("tmux-drain")).then(|| {
+        set_process_generation_for_tests(Some(6));
+        completed.restart_mode = Some(crate::domain::lifecycle::InflightRestartMode::DrainRestart);
+        completed.restart_generation = Some(5);
+        ResetGeneration
+    });
+    if let Some(host) = host {
+        if host == "herdr" {
+            completed.hosted_execution_nonce = Some("native-watchdog".into());
+        } else {
+            completed.tmux_execution_nonce = Some(uuid::Uuid::new_v4().simple().to_string());
+        }
+        retry::bind_notice_if_absent(
+            &PROVIDER,
+            channel,
+            completed.user_msg_id,
+            completed.current_msg_id,
+        )
+        .unwrap();
         inflight::save_inflight_state(&completed).unwrap();
     }
     let session = completed.tmux_session_name.clone().unwrap();
@@ -514,6 +541,14 @@ async fn completed_idle_row_releases_front(channel: u64, o_owned: bool, native: 
         .expect("the durable row blocks the front");
     await_within(fx.pass(), WAIT_CAP).await;
     assert_eq!(fx.row().unwrap().user_msg_id, completed.user_msg_id);
+    if host.is_some() {
+        assert_eq!(
+            retry::load(&PROVIDER, channel.get(), completed.user_msg_id)
+                .unwrap()
+                .notice_message_id,
+            completed.current_msg_id
+        );
+    }
     let waiting = mailbox
         .v2_request(|slot| slot.as_ref().unwrap().json())
         .await
@@ -540,8 +575,9 @@ async fn completed_idle_row_releases_front(channel: u64, o_owned: bool, native: 
             channel.get(),
             completed.current_msg_id,
         ),
-        native
+        host.is_some()
     );
+    assert!(retry::load(&PROVIDER, channel.get(), completed.user_msg_id).is_none());
     let queue = mailbox
         .v2_request(|slot| slot.as_ref().unwrap().json())
         .await
