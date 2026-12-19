@@ -1512,6 +1512,10 @@ mod tests {
         use crate::services::tmux_common::spawn_markers::{
             stamp_session_generation_marker, write_spawn_nonce,
         };
+        use crate::services::tui_o::shadow::binding_reader::source_id_for;
+        use crate::services::tui_prompt_dedupe::binding_events::{
+            BindingCause, CauseSource, Proposal, record_pending, record_verified,
+        };
         use crate::services::tui_prompt_dedupe::{self as dedupe, TuiRuntimeBinding};
 
         let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
@@ -1525,6 +1529,10 @@ mod tests {
             "rotated",
             "corrupt",
             "delivered",
+            "source-switch",
+            "unresolved",
+            "reused",
+            "reverified",
             "after-observation",
             "codex",
         ] {
@@ -1552,6 +1560,58 @@ mod tests {
             let name = format!("retired-{case}-{channel}");
             let transcript = root.path().join(format!("{name}.jsonl"));
             record_tmux_host_marker(&name);
+            let binding = |path: &std::path::Path, session: &str, end| TuiRuntimeBinding {
+                runtime_kind,
+                output_path: path.display().to_string(),
+                relay_output_path: None,
+                input_fifo_path: None,
+                session_id: Some(session.into()),
+                last_offset: end,
+                relay_last_offset: None,
+            };
+            let receipt = |generation, end| ExactJsonlSourceIdentity {
+                provider: provider.as_str().into(),
+                tmux_session_name: name.clone(),
+                turn_nonce: format!("delivered-{generation}"),
+                range: (u64::from(case == "gap"), end),
+                generation_mtime_ns: generation,
+                offset_authority_channel_id: channel.get(),
+                delivery_channel_id: channel.get(),
+            };
+            let restore = || {
+                assert!(
+                    shared
+                        .tmux_watchers
+                        .restore_owner_channel_for_tmux_session(&name, channel)
+                );
+            };
+            let first = root.path().join(format!("{name}-first.jsonl"));
+            let first_turn = body.replace("historical-session", "first-session");
+            let first_end = first_turn.len() as u64;
+            if case == "reused" {
+                let generation = observe_old_relay(&provider, channel, &name, &first, &first_turn);
+                dedupe::register_tmux_channel(&name, channel.get());
+                dedupe::register_tmux_runtime_binding(
+                    &name,
+                    binding(&first, "first-session", first_end),
+                );
+                restore();
+                delivery_record::record_historical_pinned_delivery(
+                    &receipt(generation, first_end),
+                    26,
+                )
+                .unwrap();
+                let logs = retire_mirror(
+                    root.path(),
+                    shared.clone(),
+                    provider.clone(),
+                    channel,
+                    name.clone(),
+                )
+                .await;
+                assert!(!logs.contains("WARN"), "{logs}");
+                check_relay(&registry, channel, provider.as_str(), false).await;
+            }
             let observed = if case == "after-observation" {
                 body.split_inclusive('\n').next().unwrap()
             } else {
@@ -1561,25 +1621,39 @@ mod tests {
             if observed != body {
                 write_old(&transcript, body);
             }
-            let end = body.len() as u64;
             dedupe::register_tmux_channel(&name, channel.get());
-            dedupe::register_tmux_runtime_binding(
-                &name,
-                TuiRuntimeBinding {
-                    runtime_kind,
-                    output_path: transcript.display().to_string(),
-                    relay_output_path: None,
-                    input_fifo_path: None,
-                    session_id: Some("historical-session".into()),
-                    last_offset: end,
-                    relay_last_offset: None,
-                },
-            );
-            assert!(
-                shared
-                    .tmux_watchers
-                    .restore_owner_channel_for_tmux_session(&name, channel)
-            );
+            let end = body.len() as u64;
+            let current = binding(&transcript, "historical-session", end);
+            if case == "source-switch" {
+                write_old(&first, &first_turn);
+                dedupe::register_tmux_runtime_binding(
+                    &name,
+                    binding(&first, "first-session", first_end),
+                );
+            }
+            if matches!(case, "reverified" | "unresolved") {
+                let mut proposal = Proposal::for_binding_for_test(
+                    Some(channel.get()),
+                    &name,
+                    &current,
+                    None,
+                    CauseSource::Launch,
+                )
+                .unwrap();
+                if case == "unresolved" {
+                    proposal.session_id = Some("other");
+                    proposal.path = "other.jsonl";
+                }
+                record_pending(&proposal).unwrap();
+                if case == "reverified" {
+                    let source = source_id_for("historical-session", &transcript).unwrap();
+                    record_verified(&proposal, &source).unwrap();
+                    proposal.cause = CauseSource::Hook(BindingCause::SameSessionVerified);
+                    record_verified(&proposal, &source).unwrap();
+                }
+            }
+            dedupe::register_tmux_runtime_binding(&name, current);
+            restore();
             if case == "stale-frontier" {
                 delivery_record::write_delivered_frontier(
                     &provider,
@@ -1595,15 +1669,7 @@ mod tests {
                 )
                 .unwrap();
             } else {
-                let mut receipt = ExactJsonlSourceIdentity {
-                    provider: provider.as_str().into(),
-                    tmux_session_name: name.clone(),
-                    turn_nonce: "delivered-turn".into(),
-                    range: (u64::from(case == "gap"), end),
-                    generation_mtime_ns: generation,
-                    offset_authority_channel_id: channel.get(),
-                    delivery_channel_id: channel.get(),
-                };
+                let mut receipt = receipt(generation, end);
                 if case == "other-session" {
                     receipt.tmux_session_name = format!("{name}-other");
                     delivery_record::record_current_pinned_delivery(&receipt, 27).unwrap();
@@ -1635,7 +1701,10 @@ mod tests {
                 name.clone(),
             )
             .await;
-            let settled = matches!(case, "delivered" | "after-observation" | "codex");
+            let settled = matches!(
+                case,
+                "delivered" | "reused" | "reverified" | "after-observation" | "codex"
+            );
             let owner = shared.tmux_watchers.owner_channel_for_tmux_session(&name);
             let public = build_public_health_snapshot(&registry).await;
             let detail = build_health_snapshot(&registry).await;
@@ -1647,9 +1716,21 @@ mod tests {
                 )
             };
             let expected = (!settled, settled);
+            let restarted = HealthRegistry::new();
+            let fresh = crate::services::discord::make_shared_data_for_tests();
+            fresh.mailboxes.handle(channel);
+            restarted
+                .register(provider.as_str().to_owned(), fresh)
+                .await;
+            let after_restart = build_public_health_snapshot(&restarted).await;
             assert_eq!(
-                (owner, outcome(&public), outcome(&detail)),
-                ((!settled).then_some(channel), expected, expected),
+                (
+                    owner,
+                    outcome(&public),
+                    outcome(&detail),
+                    outcome(&after_restart)
+                ),
+                ((!settled).then_some(channel), expected, expected, expected),
                 "{case}: {logs}"
             );
             if settled {
