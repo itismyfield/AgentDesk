@@ -84,11 +84,23 @@ fn expired_live_herdr_cannot_close_or_retire_without_terminate_opt_in() {
     assert!(!CloseAuthority::expiry_switch_permits_for_test(Some(false)));
     assert!(CloseAuthority::expiry_switch_permits_for_test(None));
     assert!(CloseAuthority::expiry_switch_permits_for_test(Some(true)));
+    assert_eq!(
+        super::retained_expiry_reason("expired_herdr_termination_disabled"),
+        Some("termination_disabled"),
+    );
+    assert_eq!(
+        super::retained_expiry_reason("expired_herdr_not_closed"),
+        Some("live_pane_retained")
+    );
+    assert_eq!(
+        super::retained_expiry_reason("expired_herdr_retirement_changed"),
+        None
+    );
 }
 
 #[cfg(unix)]
 #[tokio::test]
-async fn expiry_preparation_clears_old_and_missing_but_preserves_recent_native_sessions() {
+async fn expiry_preparation_expires_only_old_native_sessions() {
     use super::{EXPIRED, ExpiryTarget, expire_before_resume};
     use crate::services::provider::ProviderKind;
     use poise::serenity_prelude::ChannelId;
@@ -198,7 +210,7 @@ async fn expiry_preparation_clears_old_and_missing_but_preserves_recent_native_s
                 (&mut session, &mut memento, &mut reason),
             )
             .await;
-            if age_days == Some(6) {
+            if age_days != Some(8) {
                 assert_eq!(result, Ok(false), "{provider:?}");
                 assert_eq!(
                     (session.as_deref(), memento, reason),
@@ -214,7 +226,7 @@ async fn expiry_preparation_clears_old_and_missing_but_preserves_recent_native_s
 
 #[cfg(unix)]
 #[tokio::test]
-async fn live_expiry_needs_exact_missing_source_and_idle_host_evidence() {
+async fn live_expiry_needs_exact_old_source_and_idle_host_evidence() {
     use super::ExpiryForeground::{Herdr, Tmux};
     use super::{ExpiryForeground, StoredExpiry, recorded_idle};
     use crate::services::claude_tui::activity::processes::Descendants;
@@ -331,7 +343,7 @@ async fn live_expiry_needs_exact_missing_source_and_idle_host_evidence() {
         let capture = || {
             StoredExpiry::capture(
                 provider.clone(),
-                cwd.display().to_string(),
+                vec![cwd.display().to_string()],
                 native.clone(),
                 poise::serenity_prelude::ChannelId::new(channel),
                 logical.clone(),
@@ -353,22 +365,21 @@ async fn live_expiry_needs_exact_missing_source_and_idle_host_evidence() {
             assert!(rows.len() > 4 * 1024 * 1024);
         }
         let old = capture().await.unwrap();
-        assert_eq!(old.0[0].1.path(), Some(path.as_path()));
+        assert_eq!(old.0[0].1.as_ref().unwrap().path(), path.as_path());
         check_foreground(&old);
-        fs::remove_file(&path).unwrap();
-        let missing = capture().await.unwrap();
-        assert!(missing.0[0].1.path().is_none());
-        check_foreground(&missing);
         assert!(!recorded_idle(
             &provider,
-            &missing,
+            &old,
             (&logical, channel, "different-execution"),
             Herdr(&|| Some(true)),
         ));
-        let reappear = || {
+        let refresh = || {
             fs::write(&path, &rows).unwrap();
             Some(true)
         };
-        assert!(!recorded_idle(&provider, &missing, pane, Herdr(&reappear)));
+        assert!(!recorded_idle(&provider, &old, pane, Herdr(&refresh)));
+        fs::remove_file(&path).unwrap();
+        assert!(capture().await.is_none());
+        assert!(!old.still_expired());
     }
 }

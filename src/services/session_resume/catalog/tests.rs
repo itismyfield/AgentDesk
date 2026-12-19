@@ -175,10 +175,7 @@ async fn codex_direct_resume_rechecks_the_transcript_at_the_seven_day_boundary()
     backdate(seven_days);
     assert!(check().is_ok());
     backdate(seven_days + Duration::from_secs(1));
-    assert!(
-        matches!(check(), Err(CodexTargetError::TranscriptMissing(reason))
-        if reason.contains("만료"))
-    );
+    assert!(matches!(check(), Err(CodexTargetFailure::Expired)));
     backdate(Duration::from_secs(6 * 86400));
     assert!(check().is_ok());
     let resume = || {
@@ -196,13 +193,13 @@ async fn codex_direct_resume_rechecks_the_transcript_at_the_seven_day_boundary()
     );
     fs::remove_file(&path).unwrap();
     assert!(matches!(
-        check(), Err(CodexTargetError::TranscriptMissing(reason)) if reason.contains("만료")
+        check(), Err(CodexTargetFailure::Other(CodexTargetError::TranscriptMissing(reason))) if !reason.contains("만료")
     ));
 }
 
 #[test]
 fn fresh_exact_boundary_old_and_absent_sources_are_the_same_age_rule_before_host_launch() {
-    use crate::services::provider::ProviderKind;
+    use crate::services::{provider::ProviderKind, session_selector_validity::AgeEvidence};
     let f = Fixture::new();
     let home = f.root.path().join("codex");
     let sessions = home.join("sessions/2026/12/06");
@@ -240,13 +237,27 @@ fn fresh_exact_boundary_old_and_absent_sources_are_the_same_age_rule_before_host
             )
             .unwrap()
         };
+        let other_cwd = Probe::in_home(
+            provider.as_str(),
+            f.sibling.clone(),
+            PRIOR.into(),
+            Some(home.clone()),
+            crate::services::codex_tui::session::prove_codex_rollout_by_session_id,
+        )
+        .unwrap();
+        let fallback = other_cwd.clone().with_fallback_cwd(f.current.clone());
+        stamp(2);
+        assert!(other_cwd.expired(now).is_none());
+        assert_eq!(fallback.age_evidence(now), AgeEvidence::NotOldOrUnknown);
         for days in [6, 7] {
             stamp(days);
             assert!(probe.expired(now).is_none());
+            assert!(fallback.expired(now).is_none());
         }
         for days in [8, 30] {
             stamp(days);
             let captured = probe.expired(now).expect("old exact provider transcript");
+            assert_eq!(fallback.expired(now).as_ref(), Some(&captured));
             #[cfg(unix)]
             {
                 use crate::services::tui_o::shadow::{SourceId, capture::file_identity};
@@ -265,34 +276,38 @@ fn fresh_exact_boundary_old_and_absent_sources_are_the_same_age_rule_before_host
                 assert!(!probe.names_source(&source, &captured));
             }
             assert!(probe.still_expired(&captured));
-            assert_eq!(captured.path(), Some(path.as_path()));
+            assert_eq!(captured.path(), path.as_path());
             stamp(6);
             assert!(
                 !probe.still_expired(&captured),
                 "a newer writer revoked the old age proof"
             );
         }
+        stamp(8);
+        match provider {
+            ProviderKind::Claude => {
+                let primary = f.transcript(&f.sibling, PRIOR, "{}\n", 1000);
+                assert_eq!(fallback.age_evidence(now), AgeEvidence::NotOldOrUnknown);
+                fs::remove_file(primary).unwrap();
+            }
+            ProviderKind::Codex => {
+                let archive = home.join("archived_sessions");
+                fs::create_dir_all(&archive).unwrap();
+                let duplicate = archive.join(path.file_name().unwrap());
+                fs::copy(path, &duplicate).unwrap();
+                assert_eq!(fallback.age_evidence(now), AgeEvidence::NotOldOrUnknown);
+                fs::remove_file(duplicate).unwrap();
+            }
+            _ => unreachable!(),
+        }
         fs::remove_file(path).unwrap();
-        let absent = probe
-            .expired(now)
-            .expect("verified absent provider transcript");
-        assert!(absent.path().is_none());
+        assert!(probe.expired(now).is_none());
+        assert_eq!(fallback.age_evidence(now), AgeEvidence::Missing);
         #[cfg(unix)]
         {
-            assert!(probe.names(path.to_str().unwrap(), &absent));
-            assert!(
-                !probe.names(
-                    f.root
-                        .path()
-                        .join(format!("{PRIOR}.jsonl"))
-                        .to_str()
-                        .unwrap(),
-                    &absent
-                )
-            );
             std::os::unix::fs::symlink("unknown-transcript", path).unwrap();
             assert!(
-                probe.expired(now).is_none(),
+                probe.age_evidence(now) == AgeEvidence::NotOldOrUnknown,
                 "symlink is unknown, not expired"
             );
         }

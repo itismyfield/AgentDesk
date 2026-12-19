@@ -742,6 +742,141 @@ mod scenario {
             test
         }
 
+        pub(crate) async fn restart_with_changed_worktree() {
+            use sqlx::Connection;
+
+            let mut test = Self::configured("changed-worktree", "claude").await;
+            let base = test.root.path().join("work");
+            let relative = "worktrees/i9804-live";
+            let live = test.root.path().join(relative);
+            fs::create_dir_all(live.parent().unwrap()).unwrap();
+            for (args, extra) in [
+                (&["init", "-q"][..], None),
+                (
+                    &[
+                        "-c",
+                        "user.name=Fixture",
+                        "-c",
+                        "user.email=fixture@example.invalid",
+                        "commit",
+                        "--allow-empty",
+                        "-qm",
+                        "fixture",
+                    ][..],
+                    None,
+                ),
+                (
+                    &["worktree", "add", "-b", "fixture-i9804"][..],
+                    Some(live.as_os_str()),
+                ),
+            ] {
+                let out = Command::new("git")
+                    .env_clear()
+                    .env("PATH", "/usr/bin:/bin")
+                    .env("HOME", test.root.path().join("home"))
+                    .current_dir(&base)
+                    .args(args)
+                    .args(extra)
+                    .output()
+                    .unwrap();
+                assert!(
+                    out.status.success(),
+                    "{}",
+                    String::from_utf8_lossy(&out.stderr)
+                );
+            }
+            let control = json!({
+                "pane_env":"HERDR_PANE_ID",
+                "endpoint":test.health_url.strip_suffix("/api/health").unwrap(),
+                "agentdesk":executable().canonicalize().unwrap(),
+                "steps":{
+                    "before9804":{"answer":"old-worktree9804","move_after_stop":relative},
+                    "after9804":{"answer":"same-execution9804","pause_before_hook":true}
+                }
+            });
+            fs::write(test.evidence.join("script.json"), control.to_string()).unwrap();
+            test.restart().await;
+            let first = test.send("before9804");
+            test.visible("old-worktree9804").await;
+            test.completed(&first).await;
+            let moved = test.evidence.join("moved.json");
+            test.until("same provider changed working directory", || {
+                moved.is_file()
+            })
+            .await;
+            let moved: Value = serde_json::from_slice(&fs::read(moved).unwrap()).unwrap();
+            assert_eq!(moved["cwd"], json!(live));
+            let source = PathBuf::from(moved["source"].as_str().unwrap());
+            assert!(source.starts_with(test.root.path()) && source.is_file());
+            let missing = source
+                .parent()
+                .unwrap()
+                .parent()
+                .unwrap()
+                .join(
+                    live.to_str()
+                        .unwrap()
+                        .replace(|c: char| !c.is_alphanumeric(), "-"),
+                )
+                .join(source.file_name().unwrap());
+            assert!(!missing.exists());
+            fs::OpenOptions::new()
+                .write(true)
+                .open(&source)
+                .unwrap()
+                .set_times(
+                    fs::FileTimes::new().set_modified(
+                        std::time::SystemTime::now() - Duration::from_secs(2 * 86_400),
+                    ),
+                )
+                .unwrap();
+
+            let row = "SELECT cwd, claude_session_id, hosted_execution->>'execution_nonce'
+                FROM sessions WHERE channel_id=$1 AND provider='claude' AND hosted_execution->>'state'='bound'";
+            let channel = test.channel.to_string();
+            let mut db = sqlx::PgConnection::connect(&test.database.url)
+                .await
+                .unwrap();
+            let before: (String, String, String) = sqlx::query_as(row)
+                .bind(&channel)
+                .fetch_one(&mut db)
+                .await
+                .unwrap();
+            assert_ne!(before.0, live.to_str().unwrap());
+            assert_eq!(source.file_stem().unwrap().to_str().unwrap(), before.1);
+            let original = test.receipts("starts");
+            assert_eq!(original.len(), 1);
+            test.restart().await;
+            let after = test.send("after9804");
+            test.until("live pane received post-restart input", || {
+                test.receipts("inputs").len() == 2
+            })
+            .await;
+            let restored: (String, String, String) = sqlx::query_as(row)
+                .bind(&channel)
+                .fetch_one(&mut db)
+                .await
+                .unwrap();
+            assert_eq!(restored, (live.display().to_string(), before.1, before.2));
+            test.release();
+            test.visible("same-execution9804").await;
+            test.completed(&after).await;
+            assert_eq!(test.count("same-execution9804"), 1);
+            test.assert_inputs(&["before9804", "after9804"]);
+            assert_eq!(test.receipts("starts"), original);
+            assert!(
+                test.receipts("inputs")
+                    .iter()
+                    .all(|input| input["pid"] == original[0]["pid"])
+            );
+            for log in ["dcserver.stdout.log", "dcserver.stderr.log"] {
+                let log = fs::read_to_string(test.evidence.join(log)).unwrap();
+                assert!(!log.contains("expired_herdr_not_closed"));
+            }
+            db.close().await.unwrap();
+            test.assert_handled();
+        }
+
         pub(crate) async fn unregistered(&self) {
             reqwest::Client::builder()
                 .no_proxy()
