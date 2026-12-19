@@ -11,6 +11,59 @@ use crate::services::discord::health::{
 use crate::services::provider::ProviderKind;
 
 #[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn turn_start_thread_clear_busy_delivery_contract_pg() {
+    use crate::services::discord::admin_host_guard::tests::api_child;
+    use crate::services::discord::health::test_support::HeadlessHost;
+    use poise::serenity_prelude::ChannelId;
+
+    if !api_child(concat!(
+        module_path!(),
+        "::turn_start_thread_clear_busy_delivery_contract_pg"
+    )) {
+        return;
+    }
+    let parent = ChannelId::new(9_747_101);
+    let thread = ChannelId::new(9_747_102);
+    let host = HeadlessHost::with_thread(parent, thread).await;
+    let agent = "thread-start-agent";
+    crate::db::agents::insert_agent_channels_for_tests(
+        &host.pool,
+        agent,
+        Some(&parent.to_string()),
+        None,
+    )
+    .await;
+    let app = router(Some(host.pool.clone()), Some(host.registry.clone()));
+    let uri = format!("/agents/{agent}/turn/start");
+    let prompt = "콜드 스레드에서 첫 요청을 처리해 줘";
+    let request = json!({
+        "channel_id":thread.to_string(), "prompt":prompt,
+        "source":"wake-watch", "origin_id":"cold-thread-start"
+    });
+    let capture = HeadlessHost::capture_turn(thread);
+    let (status, body) = post(&app, &uri, &request.to_string()).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "bound cold thread {thread} under {parent} must accept turn/start: {body}"
+    );
+    assert_eq!(body["channel_id"], thread.to_string(), "{body}");
+    assert_eq!(body["status"], "started", "{body}");
+    assert!(
+        body["turn_id"]
+            .as_str()
+            .unwrap()
+            .starts_with(&format!("discord:{thread}:"))
+    );
+    let (submitted, session) = capture.await;
+    assert!(submitted.contains(prompt), "{submitted}");
+    assert_eq!(session, None);
+    drop(app);
+    host.close().await;
+}
+
+#[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn owner_channel_external_hold_deliver_is_admitted_pg() {
     use crate::services::discord::health::{register_inject_runtime, test_support};

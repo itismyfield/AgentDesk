@@ -1120,4 +1120,4 @@ async fn start_reserved_headless_turn_admitted(
 }
 
 #[cfg(all(test, unix))]
-mod replay_start_tests;
+pub(super) mod replay_start_tests;

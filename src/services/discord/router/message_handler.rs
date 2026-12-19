@@ -31,6 +31,8 @@ mod control;
 mod foreign_row;
 mod goal_lifecycle;
 mod headless_turn;
+#[cfg(all(test, unix))]
+pub(crate) use headless_turn::replay_start_tests::Host as HeadlessHost;
 pub(in crate::services::discord) mod input_payload;
 mod intake_turn;
 mod latency_spans;

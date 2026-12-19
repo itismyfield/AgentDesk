@@ -14,10 +14,11 @@ fn child(name: &str) -> bool {
     )
 }
 
-struct Host {
+pub(crate) struct Host {
     shared: Arc<SharedData>,
-    registry: Arc<health::HealthRegistry>,
-    pool: sqlx::PgPool,
+    pub(crate) registry: Arc<health::HealthRegistry>,
+    pub(crate) pool: sqlx::PgPool,
+    mock: discord_mock::DiscordMockState,
     servers: Vec<tokio::task::JoinHandle<()>>,
     calls: std::path::PathBuf,
     channels: Vec<ChannelId>,
@@ -145,7 +146,7 @@ impl Host {
         for &channel in channels {
             mock.allow_guild_channel(channel.get(), &Self::channel_name(&provider, channel));
         }
-        let (proxy, gateway, discord) = discord_mock::start(mock).await;
+        let (proxy, gateway, discord) = discord_mock::start(mock.clone()).await;
         let ctx = discord_mock::serenity_context(proxy, gateway).await;
         let registry = Arc::new(health::HealthRegistry::new());
         registry
@@ -193,6 +194,7 @@ impl Host {
             shared,
             registry,
             pool,
+            mock,
             servers: vec![server, discord],
             calls,
             channels: channels.to_vec(),
@@ -204,6 +206,51 @@ impl Host {
         }
     }
 
+    pub(crate) async fn with_thread(parent: ChannelId, thread: ChannelId) -> Self {
+        let mut host = Self::new(&[parent]).await;
+        std::fs::write(
+            host._workspace.path().join("tmux"),
+            "#!/bin/sh\necho \"can't find session: fixture\" >&2\nexit 1\n",
+        )
+        .unwrap();
+        crate::services::platform::binary_resolver::runtime_command("tmux").unwrap();
+        host.mock.add_thread(thread.get(), parent.get());
+        host.channels.push(thread);
+        host.shared.settings.write().await.allowed_channel_ids = vec![parent.get()];
+        host.shared
+            .bot_connected
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        host
+    }
+
+    pub(crate) fn capture_turn(
+        channel: ChannelId,
+    ) -> impl Future<Output = (String, Option<String>)> {
+        use super::super::provider_dispatch::{INPUT_PROMPT_PROBE, input_result};
+        use crate::services::discord::turn_bridge::resume_pin_tests::BRIDGE_COMPLETION_PROBE;
+        let answer = input_result::set_result(channel.get(), "fixture answer".into());
+        let (capture, submitted) = tokio::sync::oneshot::channel();
+        *INPUT_PROMPT_PROBE.lock().unwrap() = Some((channel.get(), capture));
+        let (entered, release) = super::super::hold_input_effect_for_tests(channel.get());
+        let (completed, bridge_completed) = tokio::sync::oneshot::channel();
+        *BRIDGE_COMPLETION_PROBE.lock().unwrap() = Some((channel, completed));
+        async move {
+            let _answer = answer;
+            let wait = Duration::from_secs(20);
+            tokio::time::timeout(wait, entered)
+                .await
+                .expect("provider dispatch")
+                .unwrap();
+            let input = submitted.await.unwrap();
+            release.send(()).unwrap();
+            tokio::time::timeout(wait, bridge_completed)
+                .await
+                .expect("bridge completion")
+                .unwrap();
+            (input.prompt, input.session_id)
+        }
+    }
+
     fn starts(&self) -> usize {
         std::fs::read_to_string(&self.calls)
             .unwrap_or_default()
@@ -211,7 +258,7 @@ impl Host {
             .count()
     }
 
-    async fn close(mut self) {
+    pub(crate) async fn close(mut self) {
         for &channel in &self.channels {
             let provider = &self.shared.provider;
             let name = provider.build_tmux_session_name(&Self::channel_name(provider, channel));
