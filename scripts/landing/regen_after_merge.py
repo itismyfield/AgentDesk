@@ -14,7 +14,8 @@ import sys
 from merge_autoresolve import generated_block
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ci"))
-from list_merge import LISTS, merge_text
+from list_merge import LISTS, REASONS, comments, merge_text, parse, render
+from nextest_removal import landed_rows
 from wait_allow_entries import dropped_entry_files
 
 BLOCKS = {
@@ -48,7 +49,7 @@ def git(root: Path, *args: str) -> bytes:
                           capture_output=True).stdout
 
 
-def merged_lists(root: Path, parents: list[str], *, check_head: bool = False) -> dict[str, bytes]:
+def merged_lists(root: Path, parents: list[str], *, check_head: bool = False, pr_head: bool = False) -> dict[str, bytes]:
     if len(parents) != 2:
         return {}
     try:
@@ -61,12 +62,18 @@ def merged_lists(root: Path, parents: list[str], *, check_head: bool = False) ->
         return {}
     base = bases[0]
     refs = (*parents, "HEAD") if check_head else parents
-    changed = set()
+    changed = {REASONS} if not pr_head and (root / REASONS).is_file() else set()
     for ref in refs:
         changed.update(git(root, "diff", "--name-only", "-z", base, ref, "--", *LISTS).decode().split("\0"))
-    return {path: merge_text(path, *(git(root, "show", f"{ref}:{path}").decode()
-                                     for ref in (base, *parents))).encode()
-            for path in LISTS if path in changed}
+    lists = {path: merge_text(path, *(git(root, "show", f"{ref}:{path}").decode() for ref in (base, *parents)))
+             for path in LISTS if path in changed}
+    if REASONS in lists and (not pr_head or lists[REASONS].encode() != git(root, "show", f"HEAD:{REASONS}")):
+        text = lists[REASONS]
+        rows = parse(REASONS, text, REASONS)
+        for key in landed_rows(rows, root, base, root):
+            del rows[key]
+        lists[REASONS] = render(comments(text), rows)
+    return {path: text.encode() for path, text in lists.items()}
 
 
 def manual_bytes(data: bytes, names: tuple[str, ...]) -> bytes:
@@ -172,7 +179,7 @@ def regenerate(root: Path, artifact: Path, check: bool, check_merge: bool = Fals
         merge_head = root / git(root, "rev-parse", "--git-path", "MERGE_HEAD").decode().strip()
         pending = merge_head.is_file()
         parents = ["HEAD", *merge_head.read_text(encoding="ascii").split()] if pending else report["parents"]
-        lists = {} if check and pending else merged_lists(root, parents, check_head=check)
+        lists = {} if check and pending else merged_lists(root, parents, check_head=check, pr_head=pr_head)
         # None deletes a per-row allowlist file whose row one parent removed.
         lists.update(dict.fromkeys(() if check and pending else dropped_entry_files(root, parents, check_head=check)))
         outputs += tuple(lists)
