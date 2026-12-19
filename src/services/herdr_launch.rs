@@ -59,6 +59,8 @@ use crate::services::tui_prompt_dedupe::binding_context::{
 };
 #[cfg(any(unix, test, feature = "test-support"))]
 pub use owner_port::OwnerPort;
+#[cfg(unix)]
+pub use owner_port::RetireFailure;
 
 pub(crate) const ENDPOINT_MISSING: &str = "endpoint_missing";
 #[cfg(any(test, feature = "test-support"))]

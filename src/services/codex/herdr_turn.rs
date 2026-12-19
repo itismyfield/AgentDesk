@@ -113,11 +113,12 @@ pub trait CodexHerdrPorts {
     }
     /// The owner runtime's side of this turn's launch and unplaced resolution.
     fn owner_port(&self) -> OwnerPort;
-    #[cfg(unix)]
-    fn save_settings_resume(&self, _: &HostedExecution, _: String) -> Result<(), String> {
+    fn save_settings_resume(&self, _: &HostedExecution, _: String) -> Result<String, String> {
         Err("no Codex restart owner".into())
     }
-    #[cfg(unix)]
+    fn cancel_settings_resume(&self, _: String) -> Result<(), String> {
+        Err("no Codex restart owner".into())
+    }
     fn effort_resume(&self) -> Result<Option<restart_intent::EffortResume>, String> {
         Ok(None)
     }
@@ -250,7 +251,7 @@ fn launch_of(
     use restart_intent::StartIntent;
     let provider_root = home.map(|home| home.join("sessions"));
     let start = match provider_root.as_deref() {
-        Some(root) => restart_intent::resume_of(turn, ports.effort_resume()?, root)?,
+        Some(root) => restart_intent::resume_of(turn, || ports.effort_resume(), root)?,
         None => StartIntent::Fresh,
     };
     let (resume, previous) = match start {
@@ -673,7 +674,7 @@ pub fn pane_command_for_test(
         &Path,
     ),
 ) -> Result<HerdrLaunchCommand, String> {
-    let previous = match restart_intent::resume_of(turn, None, &launch.2.join("sessions"))? {
+    let previous = match restart_intent::resume_of(turn, || Ok(None), &launch.2.join("sessions"))? {
         restart_intent::StartIntent::Fallback(previous) => Some(previous),
         _ => None,
     };

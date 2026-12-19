@@ -36,6 +36,21 @@ pub(super) async fn record(
         .await
 }
 
+pub(in crate::services::discord) async fn cancel(
+    shared: &SharedData,
+    channel: ChannelId,
+    operation: String,
+) -> Result<bool, String> {
+    shared
+        .mailbox(channel)
+        .v2_request(move |slot| {
+            slot.as_mut()
+                .ok_or("owner not adopted")?
+                .cancel_effort(&operation)
+        })
+        .await
+}
+
 pub(in crate::services::discord) async fn record_herdr(
     shared: &SharedData,
     channel: ChannelId,

@@ -602,6 +602,19 @@ fn a_confirmed_survivor_does_not_resume_after_its_later_exit_pg() {
     expect_fresh(&fx, &ports, &id, &path);
 }
 
+fn refuse_queue_write(fx: &Fixture, shared: &SharedData) {
+    fx.rt.block_on(async {
+        shared
+            .mailbox(ChannelId::new(CHANNEL))
+            .v2_request(|slot| {
+                slot.as_mut().unwrap().cancel_fault_for_tests(true);
+                Ok(())
+            })
+            .await
+            .unwrap();
+    });
+}
+
 #[test]
 fn restored_idle_resume_cannot_override_a_goals_change_pg() {
     let (fx, mut writer) = with_writer("goals");
@@ -618,12 +631,90 @@ fn restored_idle_resume_cannot_override_a_goals_change_pg() {
         };
         let _runtime = fx.rt.enter();
         ports.save_settings_resume(&record, id.clone()).unwrap();
+        enable_goals(&fx, &shared);
+        refuse_queue_write(&fx, &shared);
+        assert!(replace(&fx, &ports).is_err());
         (id, path)
     };
     let restored = replacement_shared(&fx, "goals");
     let mut ports = fx.ports(&launcher);
     ports.boot.shared = Some(&restored);
     enable_goals(&fx, &restored);
+    expect_fresh(&fx, &ports, &id, &path);
+}
+
+#[test]
+fn goals_change_preserves_a_required_continuation_and_leaves_older_resumes_alone_pg() {
+    for required in [true, false] {
+        let (fx, mut writer) = with_writer("continuation");
+        let (_config, _home, _live) = fx.model_selection_env(Some(true));
+        let shared = replacement_shared(&fx, "continuation");
+        let launcher = Arc::new(Launcher::default());
+        let mut ports = fx.ports(&launcher);
+        ports.boot.shared = Some(&shared);
+        let (id, path) = original_turn(&fx, &ports);
+        fx.rt.block_on(writer.step());
+        if required {
+            let HostedRecord::Known(record) = fx.record() else {
+                panic!("missing bound pane")
+            };
+            let channel = ChannelId::new(CHANNEL);
+            let persistence = shared.queue_persistence_context(&shared.provider, channel);
+            fx.rt.block_on(async {
+                shared
+                    .mailbox(channel)
+                    .v2_ensure_channel(&persistence, channel)
+                    .await
+                    .unwrap();
+                commands::effort_restart::intent::record_herdr(
+                    &shared,
+                    channel,
+                    &record,
+                    id.clone(),
+                    Some(uuid::Uuid::new_v4().to_string()),
+                )
+                .await
+                .unwrap();
+            });
+            enable_goals(&fx, &shared);
+            refuse_queue_write(&fx, &shared);
+        } else {
+            select_model(&fx, &shared, "gpt-6-sol");
+        }
+        let (_, text) = replace_turn(&fx, &ports, None::<fn()>, Some((&id, &path))).unwrap();
+        assert_eq!(text, "기억한 값은 답");
+        if !required {
+            enable_goals(&fx, &shared);
+            refuse_queue_write(&fx, &shared);
+            expect_fresh(&fx, &ports, &id, &path);
+        }
+    }
+}
+
+#[test]
+fn clear_after_retirement_cancels_the_unlaunched_settings_resume_pg() {
+    let (fx, mut writer) = with_writer("clear");
+    let (_config, _home, _live) = fx.model_selection_env(Some(true));
+    let shared = replacement_shared(&fx, "clear");
+    let launcher = Arc::new(Launcher::default());
+    let mut ports = fx.ports(&launcher);
+    ports.boot.shared = Some(&shared);
+    let (id, path) = original_turn(&fx, &ports);
+    fx.rt.block_on(writer.step());
+    select_model(&fx, &shared, "gpt-6-sol");
+    let shutdown = || {
+        append(
+            &path,
+            &[json!({"type":"event_msg","payload":{"type":"shutdown"}})],
+        )
+    };
+    replace_turn(&fx, &ports, Some(shutdown), Some((&id, &path))).expect_err("unread tail");
+    fx.rt.block_on(writer.step());
+    fx.rt.block_on(discord::mailbox_clear_channel(
+        &shared,
+        &shared.provider,
+        ChannelId::new(CHANNEL),
+    ));
     expect_fresh(&fx, &ports, &id, &path);
 }
 

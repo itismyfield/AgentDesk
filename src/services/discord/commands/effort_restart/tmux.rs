@@ -210,14 +210,7 @@ fn prepared(
 /// Closes `operation`'s continuation and barrier; `true` once that commit is confirmed. A commit
 /// that fails leaves it to the next wake.
 pub(super) async fn cancel(shared: &Arc<SharedData>, channel: ChannelId, operation: &str) -> bool {
-    let operation = operation.to_string();
-    let mailbox = shared.mailbox(channel);
-    let cancelled = mailbox.v2_request(move |slot| {
-        slot.as_mut()
-            .ok_or("owner not adopted")?
-            .cancel_effort(&operation)
-    });
-    match cancelled.await {
+    match super::intent::cancel(shared, channel, operation.to_owned()).await {
         Ok(cancelled) => cancelled,
         Err(error) => {
             tracing::warn!(channel_id = channel.get(), %error, "effort intent not cancelled");

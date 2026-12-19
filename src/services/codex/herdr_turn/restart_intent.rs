@@ -47,10 +47,24 @@ pub(super) enum StartIntent {
 
 pub(super) fn resume_of(
     turn: &CodexHerdrTurn<'_>,
-    effort: Option<EffortResume>,
+    effort: impl FnOnce() -> Result<Option<EffortResume>, String>,
     provider_root: &Path,
 ) -> Result<StartIntent, String> {
-    if let Some(intent) = effort {
+    if let Some(operation) = OPERATION.with(|slot| slot.borrow().clone()) {
+        return Ok(match capture(turn, operation) {
+            Ok((id, boundary)) => StartIntent::Resume(id, boundary),
+            Err(_) => {
+                let candidate = previous(turn, provider_root);
+                tracing::info!(
+                    channel = turn.channel_id,
+                    verified_previous = candidate.is_some(),
+                    "codex restart greeting launches a fresh session"
+                );
+                candidate.map_or(StartIntent::Fresh, StartIntent::Fallback)
+            }
+        });
+    }
+    if let Some(intent) = effort()? {
         let retired = retired_predecessor(turn).ok();
         if retired.is_some_and(|record| record.execution_nonce == intent.retired_nonce) {
             let (session, start) = capture(turn, intent.operation)?;
@@ -77,21 +91,7 @@ pub(super) fn resume_of(
             return Err("codex resume: the row is not the execution the restart ended".into());
         }
     }
-    let Some(operation) = OPERATION.with(|slot| slot.borrow().clone()) else {
-        return Ok(StartIntent::Fresh);
-    };
-    Ok(match capture(turn, operation) {
-        Ok((id, boundary)) => StartIntent::Resume(id, boundary),
-        Err(_) => {
-            let candidate = previous(turn, provider_root);
-            tracing::info!(
-                channel = turn.channel_id,
-                verified_previous = candidate.is_some(),
-                "codex restart greeting launches a fresh session"
-            );
-            candidate.map_or(StartIntent::Fresh, StartIntent::Fallback)
-        }
-    })
+    Ok(StartIntent::Fresh)
 }
 
 pub fn operator_codex_root(

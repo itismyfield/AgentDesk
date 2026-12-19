@@ -783,7 +783,7 @@ mod herdr {
             &self,
             record: &HostedExecution,
             native: String,
-        ) -> Result<(), String> {
+        ) -> Result<String, String> {
             let shared = self.shared.ok_or("no Codex restart owner")?;
             let channel = poise::serenity_prelude::ChannelId::new(self.channel_id);
             Handle::current().block_on(async {
@@ -792,10 +792,16 @@ mod herdr {
                     .mailbox(channel)
                     .v2_ensure_channel(&persistence, channel)
                     .await?;
-                intent::record_herdr(shared, channel, record, native, None)
-                    .await
-                    .map(drop)
+                intent::record_herdr(shared, channel, record, native, None).await
             })
+        }
+
+        fn cancel_settings_resume(&self, operation: String) -> Result<(), String> {
+            let shared = self.shared.ok_or("no Codex restart owner")?;
+            let channel = poise::serenity_prelude::ChannelId::new(self.channel_id);
+            Handle::current()
+                .block_on(intent::cancel(shared, channel, operation))
+                .map(drop)
         }
 
         fn effort_resume(&self) -> Result<Option<EffortResume>, String> {

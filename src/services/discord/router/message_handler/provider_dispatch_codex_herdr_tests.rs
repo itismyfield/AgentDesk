@@ -120,8 +120,16 @@ impl CodexHerdrPorts for Ports<'_> {
         Some(self.launcher.clone())
     }
 
-    fn save_settings_resume(&self, record: &HostedExecution, native: String) -> Result<(), String> {
+    fn save_settings_resume(
+        &self,
+        record: &HostedExecution,
+        native: String,
+    ) -> Result<String, String> {
         self.boot.save_settings_resume(record, native)
+    }
+
+    fn cancel_settings_resume(&self, operation: String) -> Result<(), String> {
+        self.boot.cancel_settings_resume(operation)
     }
 
     fn effort_resume(&self) -> Result<Option<herdr_turn::restart_intent::EffortResume>, String> {
