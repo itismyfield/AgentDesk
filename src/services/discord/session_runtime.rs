@@ -254,7 +254,9 @@ pub async fn auto_restore_session_force(
                         )
                         .await;
                         correction.finish(if stored { "completed" } else { "not_applied" });
-                        if stored { db_cwd = Some(path); }
+                        if stored {
+                            db_cwd = Some(path);
+                        }
                     }
                 }
             }
