@@ -511,18 +511,25 @@ mod retired_selector {
                     }),
                 )],
             );
-            assert!(seeded.take_clear_flag().await, "a held clear resets provider memory");
+            assert!(
+                seeded.take_clear_flag().await,
+                "a held clear resets provider memory"
+            );
             assert_eq!(seeded.selected().await, None);
-            assert!(crate::db::dispatched_sessions::provider_resume_fence::load_by_resolved_key_pg(
-                &seeded.pool, &seeded.key,
-            ).await.unwrap().is_some());
+            assert!(
+                crate::db::dispatched_sessions::provider_resume_fence::load_by_resolved_key_pg(
+                    &seeded.pool,
+                    &seeded.key,
+                )
+                .await
+                .unwrap()
+                .is_some()
+            );
 
             // Held clear finish must stay non-blocking and keep session/partial while sessions is locked.
-            let HostedLookup::Found(obs) = load_hosted_execution_pg(
-                &seeded.pool,
-                HostedLookupKey::SessionKey(&seeded.key),
-            )
-            .await
+            let HostedLookup::Found(obs) =
+                load_hosted_execution_pg(&seeded.pool, HostedLookupKey::SessionKey(&seeded.key))
+                    .await
             else {
                 panic!("expected hosted observation for held session");
             };
@@ -539,7 +546,8 @@ mod retired_selector {
                 .await
                 .unwrap();
             let mut held_report = ClearReport::default();
-            held_report.execution = Some(ExecutionCleanup::Held("Herdr execution is admitted".into()));
+            held_report.execution =
+                Some(ExecutionCleanup::Held("Herdr execution is admitted".into()));
             let mut locked_audit = super::super::super::clear_audit::ClearAudit::new(
                 &seeded.pool,
                 seeded.channel,
@@ -589,7 +597,10 @@ mod retired_selector {
             );
             std::fs::write(&marker, "codex_tui").unwrap();
             let pending = seeded.clear().await;
-            assert!(matches!(pending.execution, Some(ExecutionCleanup::Pending(_))), "{pending:?}");
+            assert!(
+                matches!(pending.execution, Some(ExecutionCleanup::Pending(_))),
+                "{pending:?}"
+            );
             seeded.assert_ends(&[]);
             std::fs::remove_file(marker).unwrap();
             let recovered = seeded.clear().await;
