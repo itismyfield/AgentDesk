@@ -469,7 +469,7 @@ fn classifier_refusal_of_a_prompt_without_turn_end_still_stops_the_turn() {
         ("prompt", prompt("p1"), "p2"),
         (
             "assistant",
-            json!({"type":"assistant","uuid":"a1","sessionId":"s1","message":{"role":"assistant","content":"answer"}}),
+            serde_json::from_slice(&row("a1", "answer")).unwrap(),
             "p2",
         ),
         ("previous prompt", prompt("p1"), "p1"),
