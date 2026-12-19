@@ -404,6 +404,19 @@ pub(super) struct AgentDeleteResponse {
     ok: bool,
 }
 
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(serde::Serialize)]
+pub(super) struct AgentDuplicateResponse {
+    ok: bool,
+    duplicate: bool,
+    source_agent_id: String,
+    new_agent_id: String,
+    setup: agents_setup::AgentSetupResponse,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    agent: Option<ManagedAgent>,
+}
+
 pub(super) async fn get_agent(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -721,7 +734,7 @@ pub(super) async fn duplicate_agent(
     State(state): State<AppState>,
     Path(id): Path<String>,
     Json(body): Json<DuplicateAgentBody>,
-) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
+) -> AppResult<(StatusCode, Json<AgentDuplicateResponse>)> {
     let new_agent_id = body.new_agent_id.trim().to_string();
     validate_agent_id(&new_agent_id).map_err(AppError::bad_request)?;
     let Some(channel_id) = clean_optional_text(body.channel_id.clone()) else {
@@ -763,18 +776,19 @@ pub(super) async fn duplicate_agent(
         skills: body.skills.clone(),
         dry_run: body.dry_run,
     };
-    let (setup_status, Json(setup_json)) =
+    let (setup_status, Json(setup)) =
         agents_setup::setup_agent(State(state.clone()), Json(setup_body)).await;
     if body.dry_run || !setup_status.is_success() {
         return Ok((
             setup_status,
-            Json(json!({
-                "ok": setup_status.is_success(),
-                "duplicate": true,
-                "source_agent_id": id,
-                "new_agent_id": new_agent_id,
-                "setup": setup_json,
-            })),
+            Json(AgentDuplicateResponse {
+                ok: setup_status.is_success(),
+                duplicate: true,
+                source_agent_id: id,
+                new_agent_id,
+                setup,
+                agent: None,
+            }),
         ));
     }
 
@@ -816,23 +830,18 @@ pub(super) async fn duplicate_agent(
         return Err(AppError::internal(error).with_code(ErrorCode::Config));
     }
 
-    let agent = load_agent_pg(pool, &new_agent_id)
-        .await
-        .ok()
-        .flatten()
-        .map(|agent| json!(agent))
-        .unwrap_or_else(|| json!({"id": new_agent_id}));
+    let agent = load_agent_pg(pool, &new_agent_id).await.ok().flatten();
 
     Ok((
         StatusCode::CREATED,
-        Json(json!({
-            "ok": true,
-            "duplicate": true,
-            "source_agent_id": id,
-            "new_agent_id": new_agent_id,
-            "setup": setup_json,
-            "agent": agent,
-        })),
+        Json(AgentDuplicateResponse {
+            ok: true,
+            duplicate: true,
+            source_agent_id: id,
+            new_agent_id,
+            setup,
+            agent,
+        }),
     ))
 }
 

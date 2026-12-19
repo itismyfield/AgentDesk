@@ -2,17 +2,9 @@ import { z } from "zod";
 import { routingDecisionTraceSchema } from "../types/routingDecision";
 import { parsePgTimestamp } from "../lib/pgTimestamp";
 import type { Agent, AuditLogEntry } from "../types";
-import type { AgentListResponse } from "./generated/dashboardResponses";
+import type { AgentDuplicateResponse, AgentListResponse, AgentSetupResponse } from "./generated/dashboardResponses";
 import { getDashboardSession } from "./dashboardAuth";
-import { readCachedSnapshot, request, requestUnchecked, type CachedApiSnapshot, type RequestOptions } from "./httpClient";
-
-function normalizeAgent(agent: Agent): Agent {
-  return {
-    ...agent,
-    name_ko: agent.name_ko ?? agent.name,
-    avatar_emoji: agent.avatar_emoji ?? "",
-  };
-}
+import { readCachedSnapshot, request, type CachedApiSnapshot, type RequestOptions } from "./httpClient";
 
 function normalizeListedAgent(agent: AgentListResponse["agents"][number]): Agent {
   const { cli_provider, status, created_at, ...fields } = agent;
@@ -95,27 +87,16 @@ export interface AgentSetupRequest {
   dry_run?: boolean;
 }
 
-export interface AgentSetupResponse {
-  ok?: boolean;
-  dry_run?: boolean;
-  agent_id?: string;
-  role_id?: string;
-  channel_id?: string;
-  provider?: string;
-  steps?: Array<{ name?: string; status?: string; detail?: string }>;
-  errors?: Array<{ step?: string; message: string; kind?: string }>;
-  warnings?: string[];
-  rollback?: unknown;
-}
+export type { AgentDuplicateResponse, AgentSetupResponse };
 
 export async function setupAgent(
   body: AgentSetupRequest,
 ): Promise<AgentSetupResponse> {
-  return requestUnchecked("/api/agents/setup", {
+  return request("/api/agents/setup", {
     method: "POST",
     body: JSON.stringify(body),
     timeoutMs: 60_000,
-  });
+  }, "AgentSetupResponse");
 }
 
 export interface DuplicateAgentRequest {
@@ -131,19 +112,12 @@ export interface DuplicateAgentRequest {
 export async function duplicateAgent(
   id: string,
   body: DuplicateAgentRequest,
-): Promise<AgentSetupResponse & { agent?: Agent }> {
-  const data = await requestUnchecked<AgentSetupResponse & { agent?: Agent }>(
-    `/api/agents/${id}/duplicate`,
-    {
-      method: "POST",
-      body: JSON.stringify(body),
-      timeoutMs: 60_000,
-    },
-  );
-  if (data.agent) {
-    return { ...data, agent: normalizeAgent(data.agent) };
-  }
-  return data;
+): Promise<AgentDuplicateResponse> {
+  return request(`/api/agents/${id}/duplicate`, {
+    method: "POST",
+    body: JSON.stringify(body),
+    timeoutMs: 60_000,
+  }, "AgentDuplicateResponse");
 }
 
 // ── Audit Logs ──

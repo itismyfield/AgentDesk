@@ -33,22 +33,3 @@ export function getCachedSkillRanking(
   );
 }
 
-// ── GitHub Issues ──
-
-export interface GitHubIssue {
-  number: number;
-  title: string;
-  body: string;
-  state: string;
-  url: string;
-  labels: Array<{ name: string; color: string }>;
-  assignees: Array<{ login: string }>;
-  createdAt: string;
-  updatedAt: string;
-}
-
-export interface GitHubIssuesResponse {
-  issues: GitHubIssue[];
-  repo: string;
-  error?: string;
-}
