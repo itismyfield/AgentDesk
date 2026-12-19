@@ -423,18 +423,16 @@ mod scenario {
                     if doctor["available"] != true {
                         return Err(doctor.to_string());
                     }
-                    if self.first_sent.get().is_none() {
-                        let writers = &health["tui_o_writer_readiness"];
-                        let channel = self.channel.to_string();
-                        if !writers.as_array().is_some_and(|rows| {
-                            rows.iter().any(|row| {
-                                row["channel_id"] == channel
-                                    && row["provider"] == self.provider
-                                    && row["accepts"] == true
-                            })
-                        }) {
-                            return Err(format!("waiting for {channel} intake: {writers}"));
-                        }
+                    let writers = &health["tui_o_writer_readiness"];
+                    let channel = self.channel.to_string();
+                    if !writers.as_array().is_some_and(|rows| {
+                        rows.iter().any(|row| {
+                            row["channel_id"] == channel
+                                && row["provider"] == self.provider
+                                && row["accepts"] == true
+                        })
+                    }) {
+                        return Err(format!("waiting for {channel} intake: {writers}"));
                     }
                     Ok(())
                 },
