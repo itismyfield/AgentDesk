@@ -96,8 +96,8 @@ async fn thread_launch_decision_table_pg() {
     };
     // The nested option distinguishes a missing row from a row with SQL NULL.
     let cases = [
-        ("NewThread", None, None, Missing, ChildFresh),
-        ("FreshAfterKill", Some(None), None, Missing, ChildFresh),
+        ("NewThread", None, None, Missing, Tmux),
+        ("FreshAfterKill", Some(None), None, Missing, Tmux),
         ("ResumeTmux", Some(Some("tmux-id")), None, Missing, Tmux),
         ("LiveTmuxNoSel", Some(None), None, Present, Tmux),
         ("TmuxParentThread", None, None, Missing, Tmux),
@@ -106,7 +106,7 @@ async fn thread_launch_decision_table_pg() {
             Some(Some("native-id")),
             Some(HostedState::Retired),
             Missing,
-            ChildFresh,
+            Tmux,
         ),
         (
             "RetiredMismatch",
@@ -230,11 +230,24 @@ async fn thread_launch_decision_table_pg() {
             "{entry} before any cached judgement"
         );
 
-        assert_eq!(
-            admits_thread_bootstrap(Some(&pool), TOKEN, &provider, channel).await,
-            want == Tmux,
-            "{entry}"
-        );
+        if matches!(entry, "NewThread" | "TmuxParentThread") {
+            for kind in [
+                ProviderKind::Claude,
+                ProviderKind::Codex,
+                ProviderKind::Antigravity,
+            ] {
+                assert!(
+                    admits_thread_bootstrap(Some(&pool), TOKEN, &kind, channel).await,
+                    "{entry} {kind:?}"
+                );
+            }
+        } else {
+            assert_eq!(
+                admits_thread_bootstrap(Some(&pool), TOKEN, &provider, channel).await,
+                want == Tmux,
+                "{entry}"
+            );
+        }
         assert_eq!(
             input_runs_herdr(Some(&pool), TOKEN, &provider, channel).await,
             matches!(want, Bound | Fresh | ChildFresh) && row_selector.is_some(),
@@ -341,7 +354,7 @@ async fn set_up_launch_execution(
 }
 
 #[tokio::test]
-async fn codex_child_fresh_and_own_pending_never_fall_back_to_tmux_pg() {
+async fn codex_fresh_thread_uses_tmux_and_own_pending_stays_on_herdr_pg() {
     use super::super::test_support::InjectedPresenceGuard;
     use super::super::thread_launch::HerdrLaunchKind;
     use crate::db::dispatched_sessions::hosted_execution::{
@@ -367,44 +380,10 @@ async fn codex_child_fresh_and_own_pending_never_fall_back_to_tmux_pg() {
             .judge(&provider)
     };
     let fresh = decide().await;
-    #[cfg(unix)]
-    {
-        use crate::services::agent_protocol::RuntimeHandoffKind::CodexTui;
-        use crate::services::herdr_admission::{Admission, force_for_test, stop_file_path};
-        use crate::services::herdr_launch::{force_writer_accepts, o_store_for_test};
-        use crate::services::turn_host::{HerdrRefusal, TurnHost};
-        let _on = turn_host::force_codex_switch_for_test(Some(true));
-        let _open = force_for_test(Admission::new(true, stop_file_path()));
-        let _selected =
-            crate::services::tui_o::cutover::test_override::force_channels(&[(child, CodexTui)]);
-        let _writer = force_writer_accepts(Some(true));
-        let (store, era) = o_store_for_test(_root.path(), &[child]);
-        let judge = || turn_host::for_turn(Some(&pool), &provider, child, Some(key));
-        let before = judge().await;
-        assert!(
-            matches!(before, TurnHost::Refused(HerdrRefusal::OWriterNotReady)),
-            "{before:?}"
-        );
-        store
-            .open_channel(&era, child)
-            .unwrap()
-            .unwrap()
-            .set_binding_checkpoint(0)
-            .unwrap();
-        let host = judge().await;
-        let TurnHost::Herdr(plan) = host else {
-            panic!("{host:?}")
-        };
-        assert!(
-            plan.codex_child(child, Some(key), &owner)
-                .unwrap()
-                .is_some()
-        );
-        assert_eq!(
-            thread_host::execution_for(child, &provider),
-            thread_host::Execution::Unknown
-        );
-    }
+    assert!(matches!(
+        turn_host::for_turn(Some(&pool), &provider, child, Some(key)).await,
+        turn_host::TurnHost::Tmux
+    ));
     let route = thread_host::reattach_route(child).unwrap();
     assert!(thread_host::record_reconnected(
         child,
@@ -429,19 +408,14 @@ async fn codex_child_fresh_and_own_pending_never_fall_back_to_tmux_pg() {
         .await
         .unwrap();
     assert!(
-        matches!(
-            fresh,
-            ThreadLaunch::Herdr {
-                kind: HerdrLaunchKind::ChildFresh,
-                ..
-            }
-        ) && matches!(
-            resume,
-            ThreadLaunch::Herdr {
-                kind: HerdrLaunchKind::Fresh,
-                ..
-            }
-        ),
+        fresh == ThreadLaunch::Tmux
+            && matches!(
+                resume,
+                ThreadLaunch::Herdr {
+                    kind: HerdrLaunchKind::Fresh,
+                    ..
+                }
+            ),
         "{fresh:?} {resume:?}"
     );
     assert_eq!(listed[0].session_key(), Some(key));
