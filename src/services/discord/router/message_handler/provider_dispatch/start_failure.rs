@@ -458,17 +458,13 @@ impl Failure {
             // and keeps the row for its own settlement.
             let cleanup =
                 turn.cancel.is_completion_cleanup() && turn.cancel.cancel_source_kind().is_none();
-            if unsent
-                && !before_key
-                && (!cancelled || cleanup)
-                && let Some(context) = &turn.native_context
-            {
+            if unsent && !before_key && (!cancelled || cleanup) {
                 unwind_untouched_start(
                     turn.provider,
                     turn.channel_id,
                     self.front.1.message_id,
                     &turn.cancel,
-                    context,
+                    turn.native_context.as_ref(),
                 );
             }
             return Err(error);

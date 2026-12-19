@@ -39,33 +39,34 @@ pub fn unwind_untouched_start(
     channel: u64,
     anchor: u64,
     token: &CancelToken,
-    context: &serde_json::Value,
+    context: Option<&serde_json::Value>,
 ) {
     use crate::services::discord::inflight::{
-        InflightTurnIdentity, clear_store::identity::clear_inflight_state_for_captured_episode_with,
+        InflightTurnIdentity, clear_store::identity::clear_episode_with,
     };
     let Some(nonce) = token.turn_nonce().filter(|n| !n.is_empty()) else {
-        return;
-    };
-    let Some(started_at) = context["started_at"].as_str() else {
         return;
     };
     if !crate::services::provider::herdr_before_start::seal_untouched_exit(token) {
         return;
     }
-    let expected = InflightTurnIdentity {
-        user_msg_id: anchor,
-        started_at: started_at.to_owned(),
-        tmux_session_name: context["tmux_session_name"].as_str().map(str::to_owned),
-        turn_start_offset: context["turn_start_offset"].as_u64(),
-    };
     let generation = crate::services::discord::runtime_store::process_generation();
-    let outcome = clear_inflight_state_for_captured_episode_with(
+    let outcome = clear_episode_with(
         provider,
         channel,
-        &expected,
+        |row| InflightTurnIdentity {
+            user_msg_id: anchor,
+            ..InflightTurnIdentity::from_state(row)
+        },
         Some(nonce),
-        |row| row.born_generation == generation,
+        |row| {
+            row.born_generation == generation
+                && context.is_none_or(|ctx| {
+                    ctx["started_at"].as_str() == Some(row.started_at.as_str())
+                        && ctx["tmux_session_name"].as_str() == row.tmux_session_name.as_deref()
+                        && ctx["turn_start_offset"].as_u64() == row.turn_start_offset
+                })
+        },
     );
     tracing::info!(
         channel_id = channel,

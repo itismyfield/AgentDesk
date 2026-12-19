@@ -429,7 +429,7 @@ impl SharedData {
         );
         #[cfg(unix)]
         {
-            use inflight::clear_store::identity::clear_inflight_state_for_captured_episode_with;
+            use inflight::clear_store::identity::clear_episode_with;
             let mut anchor = None;
             let stage = |current: &inflight::InflightTurnState| {
                 if provider != &ProviderKind::Claude
@@ -443,9 +443,7 @@ impl SharedData {
                 current.channel_id == channel
                     && self.stage_native_placeholder(provider, current, &mut anchor)
             };
-            let cleared = clear_inflight_state_for_captured_episode_with(
-                provider, channel, &expected, nonce, stage,
-            );
+            let cleared = clear_episode_with(provider, channel, |_| expected, nonce, stage);
             if cleared == inflight::GuardedClearOutcome::Cleared
                 && let Some(id) = anchor
             {
