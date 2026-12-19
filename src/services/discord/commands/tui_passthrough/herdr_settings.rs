@@ -27,16 +27,17 @@ pub(super) fn command_wait() -> Duration {
 type Target = (HerdrTarget, String, String);
 
 async fn target(shared: &SharedData, channel: ChannelId) -> Result<Target, String> {
-    target_at(shared, channel, None).await
+    target_at(shared, &ProviderKind::Claude, channel, None).await
 }
 
 pub(super) async fn target_at(
     shared: &SharedData,
+    provider: &ProviderKind,
     channel: ChannelId,
     endpoint: Option<(&str, &str)>,
 ) -> Result<Target, String> {
     shared
-        .check_settings_owner(&ProviderKind::Claude, channel)
+        .check_settings_owner(provider, channel)
         .await
         .map_err(|e| e.to_string())?;
     let (native, cwd, name) = {
@@ -51,12 +52,12 @@ pub(super) async fn target_at(
                 .ok_or("pane logical key 없음")?,
         )
     };
-    let logical = ProviderKind::Claude.build_tmux_session_name(&name);
+    let logical = provider.build_tmux_session_name(&name);
     let pool = shared.pg_pool.as_ref().ok_or("pane 소유 기록 DB 없음")?;
     let lookup = crate::services::discord::host_key_derivation::derive_hosted_lookup(
         pool,
         std::slice::from_ref(&shared.token_hash),
-        &ProviderKind::Claude,
+        provider,
         channel.get(),
         &logical,
     )
@@ -69,7 +70,7 @@ pub(super) async fn target_at(
     };
     let owner = &record.owner;
     if record.state != HostedState::Bound
-        || owner.provider != "claude"
+        || owner.provider != provider.as_str()
         || owner.discord_token_hash != shared.token_hash
         || owner.channel_id != channel.get().to_string()
         || owner.logical_key != logical
@@ -92,8 +93,15 @@ pub(super) async fn target_at(
     let agent = crate::services::discord::settings::resolve_role_binding(role, Some(&name))
         .map(|b| b.role_id)
         .or(shared.settings.read().await.agent.clone());
-    let metadata: (Option<String>, Option<String>, Option<String>) = sqlx::query_as("SELECT cwd, agent_id, claude_session_id FROM sessions WHERE id = $1 AND hosted_execution = $2")
-        .bind(found.session_id()).bind(serde_json::to_value(record).map_err(|e| e.to_string())?).fetch_one(pool).await.map_err(|e| format!("pane 실행 메타데이터: {e}"))?;
+    let metadata: (Option<String>, Option<String>, Option<String>) = sqlx::query_as(
+        "SELECT cwd, agent_id, claude_session_id FROM sessions WHERE id = $1 AND hosted_execution = $2 AND provider = $3",
+    )
+    .bind(found.session_id())
+    .bind(serde_json::to_value(record).map_err(|e| e.to_string())?)
+    .bind(provider.as_str())
+    .fetch_one(pool)
+    .await
+    .map_err(|e| format!("pane 실행 메타데이터: {e}"))?;
     if metadata != (Some(cwd.clone()), agent, Some(native.clone()))
         || herdr_endpoints().working_dir(record).as_deref() != Some(std::path::Path::new(&cwd))
     {

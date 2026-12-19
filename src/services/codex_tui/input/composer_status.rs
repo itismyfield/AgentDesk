@@ -306,6 +306,18 @@ pub(super) fn line_is_codex_compact_prompt_marker(line: &str) -> bool {
     trimmed == "›" || trimmed.starts_with("› ")
 }
 
+pub(super) fn default_context_footer(line: &str) -> Option<bool> {
+    let prefix = line.trim().strip_suffix("% context left")?;
+    let (idle, percent) = match prefix.strip_prefix("? for shortcuts  ") {
+        Some(percent) => (true, percent.trim_start_matches(' ')),
+        None => (false, prefix),
+    };
+    (!percent.is_empty()
+        && percent.bytes().all(|b| b.is_ascii_digit())
+        && percent.parse::<u8>().is_ok_and(|value| value <= 100))
+    .then_some(idle)
+}
+
 pub(super) fn line_is_codex_compact_status_line(line: &str) -> bool {
     let Some(line) = without_agent_shortcut(line) else {
         return false;
@@ -503,9 +515,11 @@ pub(super) fn guarded_modal(pane: &str, composer: Option<usize>) -> bool {
 }
 
 pub(super) fn owned_overlay(plain: &str) -> bool {
-    pane_has_action_hint(plain, BLOCKING_ACTION_HINTS)
-        || completion_popup(plain)
-        || overlay(plain.lines())
+    non_completion_overlay(plain) || completion_popup(plain)
+}
+
+pub(super) fn non_completion_overlay(plain: &str) -> bool {
+    pane_has_action_hint(plain, BLOCKING_ACTION_HINTS) || overlay(plain.lines())
 }
 
 fn overlay<'a>(rows: impl DoubleEndedIterator<Item = &'a str>) -> bool {
