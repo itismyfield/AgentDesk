@@ -395,6 +395,44 @@ mod scenario {
             self.restart_with(executable()).await;
         }
 
+        fn inflight_path(&self) -> PathBuf {
+            self.root
+                .path()
+                .join("runtime/discord_inflight")
+                .join(self.provider)
+                .join(format!("{}.json", self.channel))
+        }
+
+        pub(crate) async fn drain_and_upgrade(&mut self) {
+            let mut server = self.server.take().unwrap();
+            assert!(
+                Command::new("kill")
+                    .arg("-TERM")
+                    .arg(server.0.id().to_string())
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+            self.until("previous dcserver drain", || {
+                server.0.try_wait().unwrap().is_some_and(|status| {
+                    assert!(status.success(), "previous dcserver exited {status}");
+                    true
+                })
+            })
+            .await;
+            let row: Value =
+                serde_json::from_slice(&fs::read(self.inflight_path()).unwrap()).unwrap();
+            assert_eq!(row["restart_mode"], "drain_restart");
+            eprintln!(
+                "upgrade drain_restart thread={} output_path={} hosted_nonce={} native_pin={}",
+                row["thread_id"].is_number(),
+                row["output_path"].is_string(),
+                row["hosted_execution_nonce"].is_string(),
+                row["native_stop_user_pin"].is_object()
+            );
+            self.restart().await;
+        }
+
         async fn restart_with(&mut self, binary: PathBuf) {
             self.server.take();
             let before = self.mock.ready.load(Ordering::SeqCst);
@@ -625,13 +663,12 @@ mod scenario {
         }
 
         pub(crate) async fn thread_smoke(provider: &'static str, name: &str) {
-            let mut t = Self::start_for(
+            let t = Self::start_for(
                 provider,
                 name,
                 json!({"thread9379":{"answer":"thread-ok9379"}}),
             )
             .await;
-            t.channel = THREAD_ID;
             let event = t.send("thread9379");
             t.until("thread reply", || {
                 t.count("thread-ok9379") > 0 || t.count("herdr turn refused") > 0
@@ -650,7 +687,7 @@ mod scenario {
         }
 
         pub(crate) async fn refused_thread() {
-            let mut t = Self::start(
+            let t = Self::start(
                 "missing-workspace",
                 json!({
                     "refused8118": {"answer":"unexpected8118"},
@@ -658,7 +695,6 @@ mod scenario {
                 }),
             )
             .await;
-            t.channel = THREAD_ID;
             let notice = "이 입력은 전달되지 않은 것을 확인해";
             let refused = t.send("refused8118");
             t.visible(notice).await;
@@ -710,23 +746,43 @@ mod scenario {
             }
         }
 
-        pub(crate) async fn completed(&self, event: &Value) {
+        fn reacted(&self, event: &Value, emoji: &str) -> bool {
             let id = event["d"]["id"].as_str().unwrap();
-            self.until("completion reaction", || {
-                let events =
-                    fs::read_to_string(self.evidence.join("fake-discord-events.jsonl")).unwrap();
-                events
-                    .lines()
-                    .filter_map(|l| serde_json::from_str::<Value>(l).ok())
-                    .any(|row| {
-                        let e = &row["event"];
-                        e["method"] == "PUT"
-                            && e["uri"].as_str().is_some_and(|u| {
-                                u.ends_with(&format!("/messages/{id}/reactions/%E2%9C%85/@me"))
-                            })
-                    })
-            })
-            .await;
+            let suffix = format!("/messages/{id}/reactions/{emoji}/@me");
+            fs::read_to_string(self.evidence.join("fake-discord-events.jsonl"))
+                .unwrap()
+                .lines()
+                .rev()
+                .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+                .find(|row| {
+                    row["event"]["uri"]
+                        .as_str()
+                        .is_some_and(|uri| uri.ends_with(&suffix))
+                })
+                .is_some_and(|row| row["event"]["method"] == "PUT")
+        }
+
+        pub(crate) async fn completed(&self, event: &Value) {
+            self.until("completion reaction", || self.reacted(event, "%E2%9C%85"))
+                .await;
+        }
+
+        pub(crate) async fn upgrade_completed(&self, event: &Value) {
+            poll_within(
+                async || {
+                    self.assert_handled();
+                    let done = self.reacted(event, "%E2%9C%85");
+                    let busy = self.reacted(event, "%E2%8F%B3");
+                    let inflight = self.inflight_path().try_exists().unwrap();
+                    (done && !busy && !inflight)
+                        .then_some(())
+                        .ok_or_else(|| format!("done={done} busy={busy} inflight={inflight}"))
+                },
+                Duration::from_secs(12),
+                "upgraded turn completion",
+            )
+            .await
+            .unwrap();
         }
 
         pub(crate) fn send(&self, marker: &str) -> Value {
@@ -767,6 +823,9 @@ mod scenario {
                 "agentdesk":binary.canonicalize().unwrap()});
             fs::write(test.evidence.join("script.json"), control.to_string()).unwrap();
             test.restart_with(binary).await;
+            if matches!(name, "thread" | "new-thread" | "missing-workspace") {
+                test.channel = THREAD_ID;
+            }
             test
         }
 
