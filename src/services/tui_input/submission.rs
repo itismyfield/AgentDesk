@@ -193,13 +193,14 @@ mod tests {
         let codex_idle = include_str!("../../../tests/fixtures/tui_input/codex-idle-dim.ansi");
         let claude_after = "✳ Architecting…\n────────────────────\n❯ own\n────────────────────\n";
         let codex_after = "• Working (1s • esc to interrupt)\n› own\n\n  gpt-5.5 xhigh · Fast off · /fixture/workspace · Context 100% left";
+        let working = "› earlier request\n\n• Working (1s • esc to interrupt)\n\n  gpt-5.4 · Fast off · Context 100% left";
+        let approval = "› earlier request\n\nApproval required\n1. Yes\n2. No\nEnter to confirm · Esc to cancel\n\n  gpt-5.4 · Fast off · Context 100% left";
         for (provider, before, after) in [
             (ShadowProvider::Claude, IDLE, claude_after),
             (ShadowProvider::Codex, codex_idle, codex_after),
+            (ShadowProvider::Codex, codex_idle, working),
+            (ShadowProvider::Codex, codex_idle, approval),
         ] {
-            assert_eq!(judge_pane(provider, before), PaneVerdict::Ready);
-            assert!(super::super::actor::gate::submission_busy(provider, after));
-            let enters = RefCell::new(0);
             let run = run_prompt_submission_using(
                 Submission {
                     provider,
@@ -210,19 +211,16 @@ mod tests {
                 None,
                 || InputRun::Applied,
                 || Some(after.into()),
-                || {
-                    *enters.borrow_mut() += 1;
-                    InputRun::Applied
-                },
+                || panic!("Enter reached a blocked pane: {after}"),
             );
             assert_eq!(
                 run,
                 InputRun::Indeterminate {
                     confirmed: 1,
                     cause: StopCause::Refused(InputRefusal::Composer(Refusal::NotReady)),
-                }
+                },
+                "{after}"
             );
-            assert_eq!(*enters.borrow(), 0);
         }
     }
 

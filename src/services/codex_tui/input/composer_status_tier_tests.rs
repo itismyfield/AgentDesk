@@ -64,6 +64,47 @@ fn shared_codex_screen_keeps_distinct_modal_and_composer_proofs() {
 }
 
 #[test]
+fn codex_history_cannot_authorize_delivery_through_an_approval() {
+    use crate::services::codex_tui::busy_inject::{Veto, screen};
+    use crate::services::tui_input::actor::gate::{PaneVerdict, judge_pane};
+    use crate::services::tui_o::shadow::ShadowProvider;
+
+    let status = "  gpt-5.4 · Fast off · Context 100% left";
+    for (body, verdict, veto) in [
+        (
+            "› earlier request\n\nApproval required\n1. Yes\n2. No\nEnter to confirm · Esc to cancel",
+            PaneVerdict::Modal,
+            Some(Veto::Modal),
+        ),
+        (
+            "› earlier request\n\n• Working (esc to interrupt)",
+            PaneVerdict::NotReady,
+            None,
+        ),
+        (
+            "› earlier request\n output\n  wrapped",
+            PaneVerdict::NotReady,
+            None,
+        ),
+        (
+            "──────────\n› notes\n\n  Approval required\n  • Working (esc to interrupt)\n──────────",
+            PaneVerdict::Ready,
+            None,
+        ),
+    ] {
+        let pane = format!("{body}\n\n{status}\n  ← for agents");
+        assert_eq!(
+            (
+                judge_pane(ShadowProvider::Codex, &pane),
+                screen::delivery_veto(&pane)
+            ),
+            (verdict, veto),
+            "{body}"
+        );
+    }
+}
+
+#[test]
 fn boxed_composer_keeps_active_and_modal_vetoes() {
     let empty = "╭────────╮\n│ ▌      │\n╰────────╯\nCtrl+J newline";
     let ready = boxed_composer_evidence(empty);
