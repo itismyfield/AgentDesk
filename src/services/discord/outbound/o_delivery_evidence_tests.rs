@@ -15,9 +15,10 @@ use crate::services::tui_o::{
 };
 use serde_json::json;
 use std::sync::{
-    Mutex,
+    Mutex, OnceLock,
     atomic::{AtomicUsize, Ordering},
 };
+use std::time::Duration;
 
 tokio::task_local! {
     pub static TERMINAL_READBACK_CHECKED: tokio::sync::mpsc::UnboundedSender<Instant>;
@@ -35,11 +36,30 @@ pub struct Port {
     pub on_get: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     pub get_once: AtomicUsize,
     evidence: PostEvidence,
+    settlement_look_delays: OnceLock<(Duration, Duration)>,
 }
+
+impl Port {
+    pub fn use_fast_settlement(&self) {
+        self.settlement_look_delays
+            .set((Duration::from_millis(10), Duration::from_millis(30)))
+            .unwrap();
+    }
+}
+
 impl DiscordPort for Port {
     fn bot_id(&self) -> u64 {
         42
     }
+
+    fn settlement_look_delays(&self) -> (Duration, Duration) {
+        use crate::services::tui_o::writer::confirm::{FIRST_LOOK, LAST_LOOK};
+        self.settlement_look_delays
+            .get()
+            .copied()
+            .unwrap_or((FIRST_LOOK, LAST_LOOK))
+    }
+
     fn post(
         &self,
         _: u64,
@@ -386,6 +406,7 @@ impl Fixture {
             on_get: Mutex::new(None),
             get_once: AtomicUsize::new(0),
             evidence,
+            settlement_look_delays: OnceLock::new(),
         });
         let mut writer = ChannelWriter::new(channel_store, gate, port.clone(), Lease, Alarms);
         for piece in work {
