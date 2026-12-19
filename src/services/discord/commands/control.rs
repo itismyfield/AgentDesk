@@ -952,8 +952,7 @@ pub(in crate::services::discord) async fn cmd_clear(ctx: Context<'_>) -> Result<
             Ok(report) => report,
             Err(error) => {
                 tracing::error!(channel_id = ctx.channel_id().get(), %error, "clear failed");
-                ctx.say(format!("세션 초기화에 실패했어요: {error}"))
-                    .await?;
+                ctx.say(super::SESSION_CLEAR_FAILED_RESPONSE).await?;
                 return Ok(());
             }
         };

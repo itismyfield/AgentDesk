@@ -1177,13 +1177,14 @@ mod fake_discord {
                 let clear = t.agy_slash("clear", "fixture-agy-clear").await;
                 assert!(clear.starts_with("세션을 초기화했어요."), "{clear}");
                 let idle = t.agy_slash("stop", "fixture-agy-idle-stop").await;
-                assert!(!idle.contains("턴은 계속 진행돼요"), "{idle}");
+                assert_eq!(idle, "중지할 활성 턴이 없어요.");
 
                 let dir = t.agy_delivery_dir();
                 let permissions = fs::metadata(&dir).unwrap().permissions();
                 fs::set_permissions(&dir, fs::Permissions::from_mode(0o300)).unwrap();
                 let held = t.agy_slash("stop", "fixture-agy-unverified-stop").await;
                 fs::set_permissions(dir, permissions).unwrap();
+                assert!(held.contains("중지하지 않았어요"), "{held}");
                 assert!(!held.contains("턴은 계속 진행돼요"), "{held}");
             },
             WAIT_CAP,
