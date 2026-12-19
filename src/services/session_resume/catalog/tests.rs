@@ -240,6 +240,16 @@ fn fresh_exact_boundary_old_and_absent_sources_are_the_same_age_rule_before_host
             )
             .unwrap()
         };
+        let other_cwd = Probe::in_home(
+            provider.as_str(),
+            f.sibling.clone(),
+            PRIOR.into(),
+            Some(home.clone()),
+            crate::services::codex_tui::session::prove_codex_rollout_by_session_id,
+        )
+        .unwrap();
+        stamp(2);
+        assert!(other_cwd.expired(now).is_none());
         for days in [6, 7] {
             stamp(days);
             assert!(probe.expired(now).is_none());

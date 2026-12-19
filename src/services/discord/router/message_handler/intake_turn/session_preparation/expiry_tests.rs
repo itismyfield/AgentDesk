@@ -88,7 +88,7 @@ fn expired_live_herdr_cannot_close_or_retire_without_terminate_opt_in() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn expiry_preparation_clears_old_and_missing_but_preserves_recent_native_sessions() {
+async fn expiry_preparation_expires_only_old_native_sessions() {
     use super::{EXPIRED, ExpiryTarget, expire_before_resume};
     use crate::services::provider::ProviderKind;
     use poise::serenity_prelude::ChannelId;
@@ -198,7 +198,7 @@ async fn expiry_preparation_clears_old_and_missing_but_preserves_recent_native_s
                 (&mut session, &mut memento, &mut reason),
             )
             .await;
-            if age_days == Some(6) {
+            if age_days != Some(8) {
                 assert_eq!(result, Ok(false), "{provider:?}");
                 assert_eq!(
                     (session.as_deref(), memento, reason),
