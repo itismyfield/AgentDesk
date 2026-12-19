@@ -1,6 +1,6 @@
 use super::composer_status::{
     DimRead, SCAN_ROWS, action_banner_above, compact_body_is_fully_dim, composer_footer,
-    guarded_modal, last_prompt, line_is_codex_compact_prompt_marker,
+    default_context_footer, guarded_modal, last_prompt, line_is_codex_compact_prompt_marker,
     line_is_codex_compact_status_line, line_is_codex_fast_context_status,
     line_is_codex_model_first_status, line_is_legacy_codex_prompt, modal_header,
     pane_has_interactive_modal, recent, short_composer_footer, shown_dim,
@@ -63,8 +63,13 @@ pub enum ComposerContent {
     Unread,
 }
 
-/// Reads the compact composer anchored by the current footer at the bottom of a Herdr capture.
-fn compact_content(pane: &str, plain: &str) -> ComposerContent {
+pub(super) struct ComposerBounds {
+    pub(super) prompt_at: usize,
+    pub(super) top: usize,
+    pub(super) content: ComposerContent,
+}
+
+pub(super) fn compact_composer(pane: &str, plain: &str) -> Option<ComposerBounds> {
     let lines: Vec<&str> = plain.lines().map(|line| line.trim_end()).collect();
     let shown: Vec<usize> = (0..lines.len())
         .rev()
@@ -72,55 +77,64 @@ fn compact_content(pane: &str, plain: &str) -> ComposerContent {
         .take(3)
         .collect();
     let rows: Vec<&str> = shown.iter().map(|&i| lines[i]).collect();
-    let prompt_at = if let Some(prompt) = compact_composer_prompt(&rows) {
+    let (prompt_at, top) = if let Some(prompt) = compact_composer_prompt(&rows) {
         let at = shown[prompt];
-        if at > 0 && !lines[at - 1].trim_matches(blank).is_empty() {
-            return ComposerContent::Unread;
+        let gap = shown[prompt - 1] - at;
+        if (at > 0 && !lines[at - 1].trim_matches(blank).is_empty())
+            || (default_context_footer(rows[prompt - 1]).is_some() && !(2..=9).contains(&gap))
+        {
+            return None;
         }
-        at
+        (at, at)
     } else {
-        let Some((footer, status)) = composer_footer(shown.iter().map(|&at| (at, lines[at])))
-        else {
-            return ComposerContent::Unread;
-        };
+        let (footer, status) = composer_footer(shown.iter().map(|&at| (at, lines[at])))?;
         if footer < 3
             || !line_is_codex_fast_context_status(status)
             || guarded_modal(plain, Some(footer - 3))
             || action_banner_above(&lines, footer - 3)
         {
-            return ComposerContent::Unread;
+            return None;
         }
-        let preceding: Vec<_> = lines[..footer - 3]
-            .iter()
-            .rev()
-            .copied()
-            .filter(|line| !line.is_empty())
-            .take(ACTIVE_TURN_ROWS)
-            .collect();
         let edge = lines[footer - 1];
-        if active_turn_marker(&preceding).is_some()
-            || edge != lines[footer - 3]
+        if edge != lines[footer - 3]
             || !line_is_codex_composer_edge(edge)
             || !edge.chars().all(|ch| ch == '─')
         {
-            return ComposerContent::Unread;
+            return None;
         }
-        footer - 2
+        (footer - 2, footer - 3)
     };
-    let Some(input) = lines[prompt_at].strip_prefix('›') else {
-        return ComposerContent::Unread;
-    };
-    if input.trim_matches(blank).is_empty()
+    let preceding: Vec<_> = lines[..top]
+        .iter()
+        .rev()
+        .copied()
+        .filter(|line| !line.is_empty())
+        .take(ACTIVE_TURN_ROWS)
+        .collect();
+    if active_turn_marker(&preceding).is_some() {
+        return None;
+    }
+    let input = lines[prompt_at].strip_prefix('›')?;
+    let empty = input.trim_matches(blank).is_empty()
         || pane
             .lines()
             .nth(prompt_at)
-            .is_some_and(compact_body_is_fully_dim)
-    {
-        ComposerContent::Empty
-    } else {
-        ComposerContent::Draft
-    }
+            .is_some_and(compact_body_is_fully_dim);
+    Some(ComposerBounds {
+        prompt_at,
+        top,
+        content: if empty {
+            ComposerContent::Empty
+        } else {
+            ComposerContent::Draft
+        },
+    })
 }
+
+const PLACEHOLDERS: [&str; 2] = [
+    "Ask Codex to do anything",
+    "Use /skills to list available skills",
+];
 
 fn blank(ch: char) -> bool {
     ch.is_whitespace() || ch == '\u{00a0}'
@@ -131,7 +145,7 @@ pub fn active_composer_content_in_pane(pane: &str) -> ComposerContent {
     if pane_has_codex_active_turn_in_pane(&plain) || pane_has_interactive_modal(&plain) {
         return ComposerContent::Unread;
     }
-    compact_content(pane, &plain)
+    compact_composer(pane, &plain).map_or(ComposerContent::Unread, |composer| composer.content)
 }
 
 pub struct BoxedComposerEvidence {
@@ -210,7 +224,12 @@ fn compact_composer_prompt(recent: &[&str]) -> Option<usize> {
     (line_is_codex_compact_prompt_marker(prompt)
         && (line_is_codex_compact_status_line(footer)
             || line_is_codex_fast_context_status(footer)
-            || (short_composer_footer(footer) && !line_is_legacy_codex_prompt(prompt))))
+            || (short_composer_footer(footer) && !line_is_legacy_codex_prompt(prompt))
+            || default_context_footer(footer).is_some_and(|idle| {
+                idle == prompt.trim().strip_prefix('›').is_some_and(|body| {
+                    body.trim().is_empty() || PLACEHOLDERS.contains(&body.trim())
+                })
+            })))
     .then_some(status + 1)
 }
 
@@ -226,11 +245,7 @@ fn composer_draft(pane: &str, plain: &str) -> Option<(usize, String)> {
             .rev()
             .find(|line| !line.trim().is_empty());
         let modal = header.is_some_and(|line| modal_header(line.trim()));
-        return ([
-            "Ask Codex to do anything",
-            "Use /skills to list available skills",
-        ]
-        .contains(&body)
+        return (PLACEHOLDERS.contains(&body)
             && !modal
             && !action_banner_above(&lines, at)
             && !pane_has_codex_active_turn_in_pane(plain))

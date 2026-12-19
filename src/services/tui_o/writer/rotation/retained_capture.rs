@@ -11,10 +11,10 @@ fn parent_ready(deriver: &mut UnitDeriver, link: Option<&SourceLink>) -> bool {
 impl<B: BindingEvents> Sources<B> {
     pub(super) fn retired_fork_certified(&self, store: &ChannelStore, link: &SourceLink) -> bool {
         link.parent.is_some()
-            && store.cursor(&link.source).is_some_and(|c| c.retired)
             && self
                 .boundary_scope(&link.source, self.replay_projection)
-                .is_some_and(|scope| store.settled_replay_complete(&link.source, scope))
+                .and_then(|scope| store.settled_retired_capture(&link.source, scope))
+                .is_some()
     }
 
     pub(super) fn lineage_needs_file(&self, store: &ChannelStore, parent: &SourceId) -> bool {
