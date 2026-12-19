@@ -215,7 +215,7 @@ impl Fixture {
     }
 
     async fn pass(&self) {
-        run_stall_watchdog_pass(&self.registry, &PROVIDER).await;
+        Box::pin(run_stall_watchdog_pass(&self.registry, &PROVIDER)).await;
     }
 
     fn archive_count(&self) -> usize {
@@ -347,11 +347,15 @@ fn completed_row(fx: &Fixture, answer: &str) -> (InflightTurnState, i64) {
 #[tokio::test(flavor = "current_thread")]
 async fn completed_idle_row_releases_front_after_terminal_delivery_pg() {
     let _absence = watcher_respawn::lock_watcher_absence_for_test().await;
-    completed_idle_row_releases_front(7_807_704, true, None).await;
-    completed_idle_row_releases_front(7_807_705, false, None).await;
-    completed_idle_row_releases_front(7_807_706, true, Some("herdr")).await;
-    completed_idle_row_releases_front(7_807_707, true, Some("tmux")).await;
-    completed_idle_row_releases_front(7_807_708, true, Some("tmux-drain")).await;
+    for (channel, o_owned, host) in [
+        (7_807_704, true, None),
+        (7_807_705, false, None),
+        (7_807_706, true, Some("herdr")),
+        (7_807_707, true, Some("tmux")),
+        (7_807_708, true, Some("tmux-drain")),
+    ] {
+        completed_idle_row_releases_front(channel, o_owned, host).await;
+    }
 
     let fx = Fixture::new(7_807_709, false, true, Some("delivered")).await;
     let (mut malformed, _) = completed_row(&fx, "delivered");
@@ -556,11 +560,8 @@ async fn completed_idle_row_releases_front(channel: u64, o_owned: bool, host: Op
             completed.current_msg_id
         );
     }
-    let waiting = mailbox
-        .v2_request(|slot| slot.as_ref().unwrap().json())
-        .await
-        .unwrap();
-    assert_eq!(waiting["items"][0]["message_id"], next);
+    let waiting = discord::mailbox_queue_snapshots(&fx.shared).await;
+    assert_eq!(waiting[&channel][0].message_id.get(), next);
     assert!(starts.try_recv().is_err());
 
     deliver_through(end);
@@ -585,11 +586,11 @@ async fn completed_idle_row_releases_front(channel: u64, o_owned: bool, host: Op
         host.is_some()
     );
     assert!(retry::load(&PROVIDER, channel.get(), completed.user_msg_id).is_none());
-    let queue = mailbox
-        .v2_request(|slot| slot.as_ref().unwrap().json())
-        .await
-        .unwrap();
-    assert_eq!(queue["items"].as_array().unwrap().len(), 0);
+    assert!(
+        !discord::mailbox_queue_snapshots(&fx.shared)
+            .await
+            .contains_key(&channel)
+    );
 
     use discord::tmux::tmux_watcher::terminal_relay_plan::{
         TerminalRelayPlanContext, TerminalRelayPlanLocals, TerminalRelayPlanOutcome,
@@ -650,13 +651,10 @@ async fn completed_idle_row_releases_front(channel: u64, o_owned: bool, host: Op
             monitor_auto_turn_synthetic_msg_id: &mut None,
             monitor_auto_turn_ledger_generation: &mut None,
         };
+        let relay = Box::pin(run_terminal_relay_plan(&context, locals, &mut state));
         assert!(
             matches!(
-                await_within(
-                    run_terminal_relay_plan(&context, locals, &mut state),
-                    WAIT_CAP
-                )
-                .await,
+                await_within(relay, WAIT_CAP).await,
                 TerminalRelayPlanOutcome::ContinueWatcherLoop
             ),
             "the covered frame must bypass all sending and finalization"
@@ -666,10 +664,9 @@ async fn completed_idle_row_releases_front(channel: u64, o_owned: bool, host: Op
     assert!(starts.try_recv().is_err());
     let kept = fx.row().unwrap();
     assert_eq!(kept.user_msg_id, next);
-    assert_eq!(
-        kept.save_generation,
-        before.as_ref().unwrap().save_generation
-    );
+    let successor = before.as_ref().unwrap();
+    assert_eq!(kept.turn_nonce, successor.turn_nonce);
+    assert_eq!(kept.last_offset, successor.last_offset);
     assert!(kept.full_response.is_empty());
     let count: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM turns WHERE turn_id=$1 AND terminal_outcome='completed'",
