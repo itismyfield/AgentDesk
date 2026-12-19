@@ -511,6 +511,7 @@ pub async fn prepare_recorded(
 }
 
 pub struct ApprovedTurn<'a> {
+    pub heartbeat_interval: std::time::Duration,
     pub handoff: Option<tokio::sync::oneshot::Sender<()>>,
     pub placement: Placement,
     pub request: &'a ProviderTurnRequest,
@@ -697,6 +698,7 @@ async fn launch_and_prompt(
         return Err("agy recorded execution binding changed".into());
     }
     let mut observer = Writer {
+        heartbeat_interval: turn.heartbeat_interval,
         root: turn.root,
         handoff: turn.handoff,
         live,
@@ -747,6 +749,7 @@ fn problem(error: impl std::fmt::Debug) -> String {
 }
 
 struct Writer<'a, 'b, P, L> {
+    heartbeat_interval: std::time::Duration,
     root: &'a Path,
     handoff: Option<tokio::sync::oneshot::Sender<()>>,
     live: &'a mut LiveReplay<'b>,
@@ -837,6 +840,39 @@ impl<P: LiveTransport, L: DeliveryLease> RecordedObserver for Writer<'_, '_, P, 
         }
         self.raw = Some(session.to_owned());
         Ok(())
+    }
+
+    fn heartbeat_interval(&self) -> std::time::Duration {
+        self.heartbeat_interval
+    }
+
+    async fn heartbeat(&mut self) -> Result<(), String> {
+        let owner = &self.record.owner;
+        match sqlx::query(
+            "UPDATE sessions SET last_heartbeat=NOW()
+               WHERE provider='antigravity' AND identity_kind='discord_channel'
+                 AND discord_token_hash=$1 AND channel_id=$2 AND instance_id=$3
+                 AND hosted_execution=$4 AND raw_provider_session_id=$5
+                 AND active_turn_nonce=$6 AND active_dispatch_id IS NULL AND status='turn_active'",
+        )
+        .bind(&owner.discord_token_hash)
+        .bind(&owner.channel_id)
+        .bind(&owner.owner_node)
+        .bind(sqlx::types::Json(&self.record))
+        .bind(&self.raw)
+        .bind(self.turn_nonce.to_string())
+        .execute(self.pool)
+        .await
+        {
+            Ok(result) if result.rows_affected() != 1 => {
+                Err("agy recorded heartbeat ownership changed".into())
+            }
+            Err(error) => {
+                tracing::warn!(channel = self.channel, %error, "agy recorded heartbeat unavailable");
+                Ok(())
+            }
+            Ok(_) => Ok(()),
+        }
     }
 
     async fn observed(&mut self, prompt: &RecordedPrompt) -> Result<(), String> {
