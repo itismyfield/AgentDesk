@@ -7,6 +7,9 @@ from dataclasses import dataclass, field
 import re
 from typing import Optional, Union
 
+from scripts.dev_instance.driver import acp_receipt_ids
+from scripts.dev_instance.profile import snowflake
+
 LATE_WINDOW_S = 5.0
 # The relay's one-shot fresh-session line (session_panel.rs `SessionPanelKind::Fresh`) on a turn's first body.
 SESSION_BANNER = re.compile(r"🆕 새 세션 시작(?: \(최근 대화 \d+개를 읽어들였습니다\))?\n+")
@@ -43,6 +46,9 @@ class Turn:
     guid: str = None
     acp: Optional[Union[dict, str]] = None
     after: str = None
+
+    def completion_prefixes(self):
+        return self.footer_prefix, "-# ✅", "-# 완료"
 
     def observe(self, row, now):
         """Fold one provider-authored row; an edit of the same ID replaces its body."""
@@ -108,6 +114,68 @@ class StopTurn(Turn):
         ) if missing]
 
 
+@dataclass
+class BusyTurn(Turn):
+    proof: dict = None
+    log_id: str = None
+    attempted: bool = False
+    steer_id: str = None
+    steering_error: str = None
+    written: bool = False
+    restart: dict = field(default_factory=dict)
+    responses: set = field(default_factory=set)
+    posted: set = field(default_factory=set)
+    quiet_since: float = None
+    failure: str = "observation_failed"
+
+    def terminal(self):
+        return (self.written and self.failure is None and self.quiet_since is not None
+                and self.observed_until >= self.quiet_since + LATE_WINDOW_S)
+
+    def completion(self, state, bot, rows, polled_at):
+        if len(rows) >= 100:
+            return "observation_truncated"
+        authored = {snowflake(row["id"]): row.get("content") or "" for row in rows
+                    if row.get("author", {}).get("id") == bot and row["author"].get("bot") is True}
+        self.posted.update(authored)
+        replies = {key for key, content in authored.items() if self.expected in content}
+        self.responses.update(replies)
+        self.observed_until = polled_at
+        if len(self.responses) > 1:
+            return "duplicate_post"
+        if self.expected not in self.acp["body"]:
+            return "acp_marker_missing"
+        self.restart["cards_pending"] = sum(card["pending"] is not None for card in state["live"]["cards"])
+        if self.restart["cards_pending"]:
+            return "cards_pending"
+        if not state.get("footer") or not state.get("receipts"):
+            return "receipts_missing"
+        body, owned = acp_receipt_ids(state, bot)
+        if owned is None or not self.posted <= owned or not replies <= body:
+            return "unmatched_post"
+        self.restart["receipt_ids"] = sorted(owned, key=int)
+        if set(authored) != owned or not replies:
+            return "response_unobserved"
+        footer = str(state["footer"]["message"])
+        if not split_footer(authored[footer], self.completion_prefixes())[1]:
+            return "no_completion_footer"
+        self.restart["footer_id"] = footer
+        if self.idle_at is None:
+            return "mailbox_not_idle"
+        return None
+
+    def evidence(self):
+        return {
+            "input_while_busy": {"observed": self.written, "original": self.input_id, "message_id": self.steer_id,
+                                 "marker": self.expected, "steering_error": self.steering_error,
+                                 "turn": self.proof, "relay_id": self.log_id},
+            "restart_resume": {**self.restart, "observed": self.terminal(), "mailbox_idle": self.idle_at is not None,
+                               "response_ids": sorted(self.responses, key=int), "posted_ids": sorted(self.posted, key=int),
+                               "duplicate_posts": max(0, len(self.responses) - 1), "quiet_since": self.quiet_since,
+                               "observed_until": self.observed_until},
+        }
+
+
 def judge_turn(turn, last):
     if isinstance(turn, StopTurn):
         return turn.reasons()
@@ -158,7 +226,11 @@ def verdict(turns, health_nonce_before, health_nonce_after):
     """Combine the T1 → L → T2 turns into one E-65 result."""
     reasons = {}
     for index, (name, turn) in enumerate(turns):
-        found = judge_turn(turn, last=name == "T2" or index == len(turns) - 1)
+        if isinstance(turn, BusyTurn):
+            if not turn.terminal():
+                reasons["restart_resume" if turn.written else name] = [turn.failure or "late_window_unobserved"]
+            continue
+        found = judge_turn(turn, last=name in ("T2", "stop_followup") or index == len(turns) - 1)
         if found:
             reasons[name] = found
     for index, (name, turn) in enumerate(turns):

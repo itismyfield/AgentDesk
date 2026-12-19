@@ -609,6 +609,7 @@ class AgyRotation(CellFixture):
             max_aux=2, pg_pool=4, pg_reserve=1)))
 
         def up(argv, *, stdout, **kwargs):
+            self.assertNotIn("--agy-acp-restart-once", argv)
             child = mock.Mock(stdin=io.StringIO())
             try:
                 spec = manifest.read_json(Path(argv[argv.index("--resources") + 1]))
@@ -665,15 +666,16 @@ class AgyRotation(CellFixture):
         self.assertEqual(read_json(self.state / "status.json", {})["agy"]["live_24h"], 0)
 
     def test_acp_cell_runs_e66_alone_and_publishes_functional_evidence_apart_from_usage(self):
-        stop = {"key": "E-66/stop_command", "complete": True, "status": "PASS"}
-        self.reply({**REPORT, "transmissions": 6, "assertions": [*REPORT["assertions"], stop]})
+        extra = [{"key": f"E-66/{name}", "complete": True, "status": "PASS"}
+                 for name in ("stop_command", "input_while_busy", "restart_resume")]
+        self.reply({**REPORT, "transmissions": 8, "assertions": [*REPORT["assertions"], *extra]})
         self.tick(100)
         call = self.calls()[0]
         self.assertEqual(call["argv"][:4], ["--scenario", "E-66", "--cell", "agy-acp"])
         self.assertEqual(json.loads(call["lease"])["key"], channel_lock.resource_key(self.runner["resource"]))
         value = self.latest()
         row = value["occurrences"][0]
-        self.assertEqual((row["functional_status"], row["transmissions"], row["request_time"]["requests"]), ("PASS", 6, 1))
+        self.assertEqual((row["functional_status"], row["transmissions"], row["request_time"]["requests"]), ("PASS", 8, 1))
         self.assertEqual((value["usage_complete"], value["result"], value["instance_id"]), (False, "UNEVALUABLE", "i1"))
         agy = read_json(self.state / "status.json", {})["agy"]
         self.assertEqual((agy["live_24h"], agy["functional_24h"], agy["attempts_24h"]), (1, {"PASS": 1}, {"scheduled": 1}))
@@ -689,9 +691,11 @@ class AgyRotation(CellFixture):
             self.runner_path.write_text(json.dumps(self.runner))
             self.tick(100 + 43200 * (index + 1))
             self.assertEqual(self.latest()["occurrences"][0]["functional_status"], "UNEVALUABLE", index)
-        self.reply({**REPORT, "status": "FAIL", "assertions": [*REPORT["assertions"], {**stop, "status": "FAIL"}]})
-        self.tick(100 + 43200 * 4)
-        self.assertEqual(self.latest()["occurrences"][0]["functional_status"], "FAIL")
+        for index, failed in enumerate(extra, 4):
+            assertions = [{**item, "status": "FAIL"} if item == failed else item for item in extra]
+            self.reply({**REPORT, "status": "FAIL", "transmissions": 8, "assertions": [*REPORT["assertions"], *assertions]})
+            self.tick(100 + 43200 * index)
+            self.assertEqual(self.latest()["occurrences"][0]["functional_status"], "FAIL")
 
     def test_single_input_holder_and_fail_closed_idle_after_a_holder_dies(self):
         single = self.runner["resource"]
@@ -776,17 +780,18 @@ class AgyRotation(CellFixture):
             clock[0] += 200  # Building or checking the instance for this head.
             return "u1"
 
-        def live(_config, uuid, _head, scenario_run):
+        def live(_config, uuid, _head, scenario_run, *, agy_acp_restart_once):
+            self.assertTrue(agy_acp_restart_once)
             clock[0] += 100  # `up` until the verified run is live.
-            return scenario_run(uuid)
+            return scenario_run(uuid, restart=mock.Mock(side_effect=AssertionError("no budget")))
 
-        def execute(_base, _uuid, _spec, profiles, budget_until, **_older):
+        def execute(_base, _uuid, spec, profiles, budget_until, restart):
             granted["until"] = budget_until
             server = AcpServer(READY_DETAIL)
             server.now = clock[0]
             admitted = Admission({**MANIFEST, "root": str(self.root), "profile": {**MANIFEST["profile"], "name": "agy-acp"}},
                                  ADMITTED.run, ADMITTED.observed)
-            result = scenario.run_e65(admitted, server, scenario.load_spec(), local=server.local, clock=server.clock,
+            result = scenario.run_e65(admitted, server, spec, restart=restart, local=server.local, clock=server.clock,
                                       sleep=server.sleep, run_id="r1", acp={"agent": "antigravity", "author": "42"},
                                       send=server.deliver, budget_until=budget_until)
             granted["delivered"] = server.delivered
