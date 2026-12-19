@@ -20,6 +20,13 @@ pub struct ChannelRecentContextManifestInput {
     pub audit_reason: String,
     pub(super) pair_context_offset: usize,
     pub(super) allow_launch_previous: bool,
+    pub(super) codex_restart_pairs: Option<RestartPairs>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct RestartPairs {
+    fresh: bool,
+    pairs: Vec<(String, String)>,
 }
 
 impl ChannelRecentContextManifestInput {
@@ -30,16 +37,30 @@ impl ChannelRecentContextManifestInput {
             audit_reason: format!("{reason};pairs=0"),
             pair_context_offset: 0,
             allow_launch_previous: false,
+            codex_restart_pairs: None,
         }
     }
 
     pub(super) fn with_launch_previous(
         &self,
-        mut previous: PreviousProviderSession,
+        previous: Option<PreviousProviderSession>,
     ) -> Option<Self> {
         if !self.allow_launch_previous || self.pair_context_offset != 0 {
             return None;
         }
+        if let Some(restart) = &self.codex_restart_pairs {
+            let reason = match previous {
+                Some(_) => "resume_failed",
+                None if restart.fresh => "fresh_session",
+                None => return None,
+            };
+            return Some(render_bounded_context(
+                restart.pairs.clone(),
+                reason,
+                previous.as_ref(),
+            ));
+        }
+        let mut previous = previous?;
         let budget =
             CHANNEL_RECENT_CONTEXT_MAX_CHARS.saturating_sub(self.rendered_context.chars().count());
         let mut reference = render_previous_session(&previous);
@@ -59,6 +80,7 @@ impl ChannelRecentContextManifestInput {
                 self.pair_count
             ),
             allow_launch_previous: false,
+            codex_restart_pairs: None,
         })
     }
 
@@ -84,6 +106,7 @@ pub async fn load_channel_recent_context<T>(
     dispatch_profile: DispatchProfile,
     active_dispatch_id_for_prompt: Option<&str>,
     session_retry_context: Option<&T>,
+    codex_restart: bool,
 ) -> Option<ChannelRecentContextManifestInput> {
     let recent_pairs = configured_recent_pairs();
     let gate = InjectionGateInputs {
@@ -93,18 +116,33 @@ pub async fn load_channel_recent_context<T>(
         dispatch_profile,
         active_dispatch_id_for_prompt,
     };
+    let retry = session_retry_context.is_some();
     if let Some(reason) = injection_disabled_reason(&gate) {
         let mut disabled = ChannelRecentContextManifestInput::disabled(reason);
         disabled.allow_launch_previous = session_id.is_some()
+            && !retry
             && injection_disabled_reason(&InjectionGateInputs {
                 session_id: None,
                 ..gate
             })
             .is_none();
-        return Some(disabled);
+        if !codex_restart || !disabled.allow_launch_previous {
+            return Some(disabled);
+        }
     }
-    let retry = session_retry_context.is_some();
+    let deferred = |pairs: &[ChannelTranscriptPair]| {
+        let mut input = ChannelRecentContextManifestInput::disabled("resumed_session");
+        input.allow_launch_previous = true;
+        input.codex_restart_pairs = Some(RestartPairs {
+            fresh: session_id.is_none(),
+            pairs: prepare_pairs(pairs),
+        });
+        Some(input)
+    };
     let disabled = |reason| {
+        if session_id.is_some() {
+            return deferred(&[]);
+        }
         Some(ChannelRecentContextManifestInput::disabled(if retry {
             "session_retry_context_active"
         } else {
@@ -146,6 +184,10 @@ pub async fn load_channel_recent_context<T>(
         (Some(RecentContextBoundaryKind::Cleared), _, _) | (None, false, true) => "cleared",
         (None, false, false) => "fresh_session",
     };
+    if codex_restart && (session_id.is_some() || (reason == "fresh_session" && previous.is_none()))
+    {
+        return deferred(&pairs);
+    }
     Some(render_recent_context(&pairs, reason, previous))
 }
 
@@ -190,7 +232,11 @@ fn render_recent_context(
     reason: &str,
     previous: Option<&PreviousProviderSession>,
 ) -> ChannelRecentContextManifestInput {
-    let mut rendered_pairs: Vec<(String, String)> = pairs
+    render_bounded_context(prepare_pairs(pairs), reason, previous)
+}
+
+fn prepare_pairs(pairs: &[ChannelTranscriptPair]) -> Vec<(String, String)> {
+    pairs
         .iter()
         .filter(|pair| {
             !pair.user_message.trim().is_empty() && !pair.assistant_message.trim().is_empty()
@@ -201,7 +247,14 @@ fn render_recent_context(
                 truncate_message(&pair.assistant_message),
             )
         })
-        .collect();
+        .collect()
+}
+
+fn render_bounded_context(
+    mut rendered_pairs: Vec<(String, String)>,
+    reason: &str,
+    previous: Option<&PreviousProviderSession>,
+) -> ChannelRecentContextManifestInput {
     let previous_text = previous.map(render_previous_session).unwrap_or_default();
     let mut pair_text = render_block(&rendered_pairs);
     let pair_budget =
@@ -221,6 +274,7 @@ fn render_recent_context(
         ),
         pair_context_offset,
         allow_launch_previous: previous.is_none() && reason == "fresh_session",
+        codex_restart_pairs: None,
     }
 }
 
@@ -383,12 +437,13 @@ mod tests {
                 profile,
                 dispatch,
                 Option::<&()>::None,
+                false,
             )
             .await
             .unwrap();
             assert!(planned.rendered_context.is_empty());
             assert!(!channel_recent_context_manifest_layer(Some(&planned)).enabled);
-            let fallback = planned.with_launch_previous(previous.clone());
+            let fallback = planned.with_launch_previous(Some(previous.clone()));
             assert_eq!(fallback.is_some(), permit);
             if let Some(input) = fallback {
                 let reference = format!("provider=claude session_id=native-id path={path:?}");
@@ -417,12 +472,12 @@ mod tests {
                     true,
                 );
                 assert!(!post.join("").contains("private-fallback"));
-                assert!(input.with_launch_previous(previous.clone()).is_none());
+                assert!(input.with_launch_previous(Some(previous.clone())).is_none());
             }
         }
         let already =
             render_recent_context(&[pair("question", "answer")], "cleared", Some(&previous));
-        assert!(already.with_launch_previous(previous).is_none());
+        assert!(already.with_launch_previous(Some(previous)).is_none());
         let disabled = InjectionGateInputs {
             session_id: None,
             scheduled_snapshot: false,
@@ -529,7 +584,7 @@ mod tests {
             let profile = DispatchProfile::Full;
             let retry = retry.then_some(&());
             let input = load_channel_recent_context(
-                pg, id, None, false, false, false, profile, None, retry,
+                pg, id, None, false, false, false, profile, None, retry, false,
             );
             input.await.unwrap()
         }

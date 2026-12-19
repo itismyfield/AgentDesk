@@ -966,6 +966,7 @@ pub(super) async fn handle_text_message(
             dispatch_profile,
             None,
             session_retry_context.as_ref(),
+            false,
         )
         .await;
         let selected_strategy = super::turn_context::panel_strategy(
