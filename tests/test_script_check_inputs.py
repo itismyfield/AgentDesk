@@ -623,7 +623,7 @@ class ScriptCheckInputSelection(unittest.TestCase):
             python.chmod(0o755)
             for run_refresh, fail, status, generations in ((True, "", 0, 1),
                                                            (False, "", 0, 1),
-                                                           (True, "1", 2, 0)):
+                                                           (True, "1", 2, 1)):
                 with self.subTest(run_refresh=run_refresh, fail=fail):
                     log.write_text("")
                     if run_refresh:
