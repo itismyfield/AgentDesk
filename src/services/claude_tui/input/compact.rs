@@ -160,9 +160,9 @@ fn send_herdr(pane: &HerdrTarget, logical: &str, current: &dyn Fn() -> bool) -> 
     }
 }
 
-struct CurrentPane<'a> {
-    pane: &'a HerdrTarget,
-    current: &'a dyn Fn() -> bool,
+pub(crate) struct CurrentPane<'a> {
+    pub(crate) pane: &'a HerdrTarget,
+    pub(crate) current: &'a dyn Fn() -> bool,
 }
 
 impl MutationGate for CurrentPane<'_> {
