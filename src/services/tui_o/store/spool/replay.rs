@@ -452,7 +452,10 @@ impl ChannelStore {
         scope: ReplayScope,
     ) -> Option<bool> {
         let spool = self.sources.get(&source_key(source))?;
-        if !spool.cursor.retired || self.ledger.violation().is_some() || self.ledger.unresolved().is_some() {
+        if !spool.cursor.retired
+            || self.ledger.violation().is_some()
+            || self.ledger.unresolved().is_some()
+        {
             return None;
         }
         let proof = spool.replay_proof(&self.ledger)?;
