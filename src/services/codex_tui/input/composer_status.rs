@@ -306,6 +306,18 @@ pub(super) fn line_is_codex_compact_prompt_marker(line: &str) -> bool {
     trimmed == "›" || trimmed.starts_with("› ")
 }
 
+pub(super) fn default_context_footer(line: &str) -> Option<bool> {
+    let prefix = line.trim().strip_suffix("% context left")?;
+    let (idle, percent) = match prefix.strip_prefix("? for shortcuts  ") {
+        Some(percent) => (true, percent.trim_start_matches(' ')),
+        None => (false, prefix),
+    };
+    (!percent.is_empty()
+        && percent.bytes().all(|b| b.is_ascii_digit())
+        && percent.parse::<u8>().is_ok_and(|value| value <= 100))
+    .then_some(idle)
+}
+
 pub(super) fn line_is_codex_compact_status_line(line: &str) -> bool {
     let Some(line) = without_agent_shortcut(line) else {
         return false;

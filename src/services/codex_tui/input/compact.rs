@@ -74,7 +74,6 @@ pub(super) fn composer_matches(screen: &str, entered: bool) -> bool {
     if overlay
         || shown.queued
         || shown.attachments
-        || composer_content::pane_has_codex_active_turn_in_pane(&plain)
         || composer_status::pane_has_interactive_modal(&plain)
         || composer_status::guarded_modal(&plain, Some(composer.top))
         || composer_status::action_banner_above(&rows, composer.top)
