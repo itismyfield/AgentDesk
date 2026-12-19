@@ -289,23 +289,6 @@ impl DiscordPort for GatewayPort {
         async move { port.post_origin(channel, content, origin).await }
     }
 
-    fn mark_joined(&self, channel: u64, message: u64) -> impl Future<Output = ()> + Send + 'static {
-        let http = Arc::clone(&self.http);
-        async move {
-            let (channel_id, message_id) = (ChannelId::new(channel), MessageId::new(message));
-            let added = super::super::reaction_lifecycle::try_add_reaction_raw_detailed(
-                &http,
-                channel_id,
-                message_id,
-                '➕',
-                "tui_o_joined",
-            );
-            if let Err(error) = added.await {
-                tracing::warn!(channel, message, %error, "[tui_o] joined mark not added");
-            }
-        }
-    }
-
     fn post_unit_attachment(
         &self,
         channel: u64,

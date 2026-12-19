@@ -1,4 +1,3 @@
-from functools import partial
 import json
 from pathlib import Path
 import time
@@ -33,7 +32,7 @@ def load_spec(path=SPEC):
     return spec
 
 
-def local_json(url, deadline, *, registered=False):
+def local_json(url, deadline):
     if not url.startswith("http://127.0.0.1:"):
         raise InstanceError("instance request must stay on loopback")
     try:
@@ -43,11 +42,6 @@ def local_json(url, deadline, *, registered=False):
             if response.status != 200 or len(data) > 65536:
                 raise InstanceError("instance response refused")
             return json.loads(data)
-    except urllib.error.HTTPError as error:
-        with error:
-            if not registered and error.code == 409 and b"mailbox is not registered" in error.read(4096):
-                return None
-        raise InstanceError("instance response refused") from None
     except (urllib.error.URLError, OSError, ValueError):
         raise InstanceError("instance endpoint unavailable") from None
 
@@ -96,35 +90,49 @@ def inflight_session(root, channel, input_id):
     try:
         row = read_json(Path(root) / "runtime/discord_inflight/antigravity" / f"{channel}.json")
     except InstanceError:
-        return None
+        return None, None
     if str(row.get("user_msg_id")) == input_id and isinstance(row.get("session_id"), str) and row["session_id"]:
-        return row["session_id"]
-    return None
+        return row["session_id"], row.get("turn_nonce")
+    return None, None
 
 
-def observe(turn, client, channel, bot, lease_url, root, *, last, deadline, local, clock, sleep, poll):
+def mailbox_busy(detail, channel):
+    boxes = detail.get("mailboxes") if isinstance(detail, dict) else None
+    if not isinstance(boxes, list) or not all(isinstance(box, dict) for box in boxes):
+        raise InstanceError("mailbox status unavailable")
+    targets = [box for box in boxes if box.get("provider") == "antigravity" and str(box.get("channel_id")) == str(channel)]
+    if len(targets) > 1:
+        raise InstanceError("ambiguous mailbox")
+    return any(box.get("has_cancel_token") is not False or box.get("queue_depth") != 0
+               or box.get("queue_holds_input") is not False or box.get("agent_turn_status") != "idle" for box in targets)
+
+
+def observe(turn, client, channel, bot, health_url, root, *, last, deadline, local, clock, sleep, poll):
     while True:
         now = clock()
         for row in client.channel_messages(channel, turn.after or turn.input_id):
             if str(row.get("author", {}).get("id")) == bot:
                 turn.observe(row, now)
         try:
-            lease = local(lease_url, deadline)
+            busy = mailbox_busy(local(health_url, deadline), channel)
         except InstanceError:
-            lease = "unreadable"
-        if isinstance(lease, dict) and str(lease.get("user_message_id")) == turn.input_id:
-            turn.lease_turn, turn.idle_at = lease, None
-        elif lease is None and turn.lease_turn is not None and turn.idle_at is None:
-            turn.idle_at = now
+            busy = True
         if turn.guid is None:
-            turn.session = turn.session or inflight_session(root, channel, turn.input_id)
+            session, nonce = inflight_session(root, channel, turn.input_id)
+            turn.session = turn.session or session
         else:
             state = agy_acp_evidence.delivery_state(root, int(channel), int(turn.input_id))
-            if (state is not None and turn.lease_turn is not None
-                    and state["key"]["nonce"] != turn.lease_turn.get("turn_nonce")):
-                raise InstanceError("recorded ACP nonce differs from observed turn lease")
+            nonce = state["key"]["nonce"] if state is not None else None
             turn.acp = agy_acp_evidence.delivery_terminal(state) if state is not None else None
             turn.session = turn.acp["conversation"] if isinstance(turn.acp, dict) else None
+        if nonce:
+            if turn.identity and turn.identity["turn_nonce"] != nonce:
+                raise InstanceError("execution changed for the same original")
+            turn.identity = {"user_message_id": turn.input_id, "turn_nonce": nonce}
+        if busy:
+            turn.idle_at = None
+        elif turn.identity and turn.idle_at is None:
+            turn.idle_at = now
         turn.observed_until = now
         if turn.acp == "Failed":
             return
@@ -136,10 +144,8 @@ def observe(turn, client, channel, bot, lease_url, root, *, last, deadline, loca
         sleep(min(poll, max(0, deadline - now)))
 
 
-def observe_stop(turn, client, manifest, lease_url, deadline, *, local, clock, sleep, poll):
+def observe_stop(turn, client, manifest, health_url, deadline, *, local, clock, sleep, poll):
     channel, bot = manifest["profile"]["channels"][0], manifest["profile"]["bots"]["antigravity"]
-    if local is local_json:
-        local = partial(local, registered=True)
     while clock() < deadline:
         polled_at = clock()
         rows = client.channel_messages(channel, turn.after)
@@ -161,10 +167,10 @@ def observe_stop(turn, client, manifest, lease_url, deadline, *, local, clock, s
             except InstanceError:
                 pass
         try:
-            lease = local(lease_url, deadline)
+            busy = mailbox_busy(local(health_url, deadline), channel)
         except InstanceError:
-            lease = "unreadable"
-        turn.idle_at = clock() if lease is None and turn.command_id is not None else None
+            busy = None
+        turn.idle_at = clock() if busy is False and turn.command_id is not None else None
         current = agy_acp_evidence.turn_state(manifest, int(turn.input_id), turn.proof)
         ready = turn.command_id is None and current is not None and agy_acp_evidence.pending(manifest, current[1])
         if current is not None:
@@ -184,18 +190,14 @@ def observe_stop(turn, client, manifest, lease_url, deadline, *, local, clock, s
                     if (row["id"] == str(receipt.get("message"))
                             and (row.get("content") or "").splitlines()[:1] == ["-# Antigravity 실행 실패"]):
                         turn.failed_footer = row["id"]
-        if isinstance(lease, dict) and current is not None:
-            if (lease.get("provider") != "antigravity" or str(lease.get("channel_id")) != str(channel)
-                    or str(lease.get("user_message_id")) != turn.input_id
-                    or lease.get("turn_nonce") != turn.proof["nonce"]):
-                return
-            turn.lease_turn = lease
+        if current is not None:
+            turn.identity = {"user_message_id": turn.input_id, "turn_nonce": turn.proof["nonce"]}
         if turn.done_at is not None or turn.phase == "other_terminal" or isinstance(turn.acp, dict) or turn.rejected:
             return
         if turn.command_id is None:
             if turn.phase in ("cancelling", "cancelled") or turn.acp is not None:
                 return
-            if ready and isinstance(lease, dict) and turn.phase == "writable" and clock() < deadline:
+            if ready and busy and turn.phase == "writable" and clock() < deadline:
                 turn.attempted = True
                 turn.command_id = client.send_announce(channel, "!stop")
         now = clock()
@@ -218,7 +220,7 @@ def run_e65(admitted, client, spec, *, local=local_json, clock=time.monotonic, s
     manifest = admitted.manifest
     channel, bot = manifest["profile"]["channels"][0], manifest["profile"]["bots"]["antigravity"]
     base, root = manifest["api"]["self_url"], manifest["root"]
-    lease_url = f"{base}/api/turn-lease/antigravity/{channel}"
+    health_url = f"{base}/api/health/detail"
     run_id = run_id or uuid.uuid4().hex[:12]
     steps = [step for step in spec["turns"] if step["name"] in step_names(spec["id"], acp is not None)]
     result = {"scenario": spec["id"], "run_id": run_id, "instance_id": manifest["instance_id"],
@@ -227,10 +229,10 @@ def run_e65(admitted, client, spec, *, local=local_json, clock=time.monotonic, s
     if "stop_command" in step_names(spec["id"], acp is not None):
         result["stop_command"] = None
     try:
-        busy = local(lease_url, clock() + spec["preflight_s"])
+        busy = mailbox_busy(local(health_url, clock() + spec["preflight_s"]), channel)
     except InstanceError:
-        return {**result, "status": "UNEVALUABLE(precondition)", "reasons": {"preflight": ["lease_unreadable"]}}
-    if busy is not None:
+        return {**result, "status": "UNEVALUABLE(precondition)", "reasons": {"preflight": ["mailbox_unreadable"]}}
+    if busy:
         return {**result, "status": "UNEVALUABLE(precondition)", "reasons": {"preflight": ["channel_busy"]}}
     if acp is not None:
         try:
@@ -267,10 +269,10 @@ def run_e65(admitted, client, spec, *, local=local_json, clock=time.monotonic, s
             if is_stop:
                 if budget_until is not None:
                     deadline = min(deadline, budget_until)
-                observe_stop(turn, client, manifest, lease_url, deadline,
+                observe_stop(turn, client, manifest, health_url, deadline,
                              local=local, clock=clock, sleep=sleep, poll=spec["poll_s"])
             else:
-                observe(turn, client, channel, bot, lease_url, root, last=last, deadline=deadline,
+                observe(turn, client, channel, bot, health_url, root, last=last, deadline=deadline,
                         local=local, clock=clock, sleep=sleep, poll=spec["poll_s"])
         except (InstanceError, OSError, ValueError, KeyError, TypeError, AttributeError):
             failure = "observation_failed" if turn is not None else "send_unconfirmed"
@@ -280,7 +282,7 @@ def run_e65(admitted, client, spec, *, local=local_json, clock=time.monotonic, s
             result["stop_command"] = {"observed": turn.terminal(), "message_id": turn.command_id, "consumed": turn.consumed,
                                       "turn": turn.proof, "relay_id": turn.log_id,
                                       "cancel_phase": turn.phase, "terminal": "Failed" if turn.acp == "Failed" else None,
-                                      "lease_released": turn.idle_at is not None, "failed_footer": turn.failed_footer,
+                                      "mailbox_idle": turn.idle_at is not None, "failed_footer": turn.failed_footer,
                                       "rejected": turn.rejected}
         if turn is not None:
             turns.append((step["name"], turn))

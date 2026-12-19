@@ -185,7 +185,6 @@ async fn completed_through(intake: &Intake, answers: usize, source: Option<&Path
         loop {
             let posts = intake.posts.to(CHANNEL);
             if intake.mailbox.has_active_turn().await == Ok(false)
-                && inflight::load_inflight_state_read_only(&ProviderKind::Claude, CHANNEL).is_none()
                 && posts
                     .iter()
                     .filter(|text| text.contains("HTTP session answered"))
@@ -234,18 +233,9 @@ async fn completed_through(intake: &Intake, answers: usize, source: Option<&Path
             ChannelId::new(CHANNEL),
         )
         .await;
-        let history =
-            crate::services::tui_input::human_frame::history::v2::Registry::runtime().unwrap();
-        let native: Vec<_> = history
-            .native_classification_registrations()
-            .unwrap()
-            .into_iter()
-            .filter(|r| r.ticket.channel_id == CHANNEL)
-            .map(|r| history.native_settlement(&r.namespace, &r.ticket))
-            .collect();
         panic!(
-            "{error}: row={:?}, O={:?}, bridge={:?}, state={state}, activity={activity:?}, native={native:?}, debt={debt:?}, drives={:?}, {}",
-            inflight::load_inflight_state_read_only(&ProviderKind::Claude, CHANNEL),
+            "{error}: active={:?}, O={:?}, bridge={:?}, state={state}, activity={activity:?}, debt={debt:?}, drives={:?}, {}",
+            intake.mailbox.has_active_turn().await,
             intake.posts.to(CHANNEL),
             intake.mock.written_texts(),
             super::super::super::OwnerTurn::drive_results(CHANNEL),
@@ -524,12 +514,12 @@ fn external_herdr_http_machine_start_joins_the_same_running_turn_pg() {
     native_busy(&started);
     intake.runtime.block_on(async {
         let app = app(&fx, &intake).await;
-        intake.install_holder(&fx, &started).await;
-        let holder = intake.mailbox.cancel_token().await.unwrap().unwrap();
+        let holder = intake.install_active_execution(&fx).await;
         let heads = answer_on_enter(&fx, &intake, &started, true);
+        let attempts = super::super::super::OwnerTurn::drive_results(CHANNEL).len();
         let http = call_source(&app, "start", "", "api").await;
         assert_eq!(http.0, StatusCode::OK, "{}", http.1);
-        assert_same_busy_holder(&fx, &intake, &heads, &holder, before).await;
+        assert_same_busy_holder(&fx, &intake, &heads, &holder, before, attempts).await;
         assert_eq!(launcher.creates.load(Ordering::SeqCst), 1);
         fallback.assert_none();
     });
@@ -556,8 +546,7 @@ fn external_herdr_busy_machine_input_cannot_answer_an_approval_or_survive_its_ca
     );
     intake.runtime.block_on(async {
         let app = app(&fx, &intake).await;
-        intake.install_holder(&fx, &started).await;
-        let holder = intake.mailbox.cancel_token().await.unwrap().unwrap();
+        let holder = intake.install_active_execution(&fx).await;
         let attempts = super::super::super::OwnerTurn::drive_results(CHANNEL).len();
         let accepted = call_source(&app, "start", "", "api").await;
         assert_eq!(accepted.0, StatusCode::OK, "{}", accepted.1);
@@ -614,7 +603,7 @@ fn external_herdr_busy_machine_input_cannot_answer_an_approval_or_survive_its_ca
 }
 
 #[test]
-fn external_herdr_http_start_owing_a_receipt_is_kept_unsent_behind_a_running_turn_pg() {
+fn external_herdr_wake_watch_with_origin_is_injected_during_a_running_turn_pg() {
     let fx = Fixture::new("http-receipt-busy", None);
     let launcher = Arc::new(Launcher::default());
     let (_, started) = reconnect::launch(&fx, &launcher);
@@ -625,34 +614,12 @@ fn external_herdr_http_start_owing_a_receipt_is_kept_unsent_behind_a_running_tur
     native_busy(&started);
     intake.runtime.block_on(async {
         let app = app(&fx, &intake).await;
-        intake.install_holder(&fx, &started).await;
+        let holder = intake.install_active_execution(&fx).await;
+        let heads = answer_on_enter(&fx, &intake, &started, true);
         let attempts = super::super::super::OwnerTurn::drive_results(CHANNEL).len();
-        let accepted = call_source(&app, "start", "receipt-busy-origin", "api").await;
+        let accepted = call_source(&app, "start", "receipt-busy-origin", "wake-watch").await;
         assert_eq!(accepted.0, StatusCode::OK, "{}", accepted.1);
-        let outcome = tokio::time::timeout(LIMIT, async {
-            loop {
-                let results = super::super::super::OwnerTurn::drive_results(CHANNEL);
-                if let Some(result) = results
-                    .iter()
-                    .skip(attempts)
-                    .find(|result| result.as_str() != "loop-settled")
-                {
-                    break result.clone();
-                }
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .unwrap();
-        assert!(outcome.contains("start_target_unready"), "{outcome}");
-        assert_eq!(fx.rig.sends().len(), before);
-        let state = intake
-            .mailbox
-            .v2_request(|slot| slot.as_ref().unwrap().json())
-            .await
-            .unwrap();
-        assert_eq!(state["items"].as_array().unwrap().len(), 1, "{state}");
-        assert_eq!(state["retained_inputs"], json!([]));
+        assert_same_busy_holder(&fx, &intake, &heads, &holder, before, attempts).await;
     });
 }
 
@@ -662,39 +629,53 @@ async fn assert_same_busy_holder(
     heads: &Mutex<Vec<Value>>,
     holder: &Arc<CancelToken>,
     before: usize,
+    attempts: usize,
 ) {
-    let state = tokio::time::timeout(LIMIT, async {
+    tokio::time::timeout(LIMIT, async {
         loop {
             let state = intake
                 .mailbox
                 .v2_request(|slot| slot.as_ref().unwrap().json())
                 .await
                 .unwrap();
-            if heads.lock().unwrap().len() >= 2
+            let results = super::super::super::OwnerTurn::drive_results(CHANNEL);
+            let delivered = results
+                .iter()
+                .skip(attempts)
+                .find(|result| result.as_str() != "loop-settled");
+            if let Some(outcome) = delivered {
+                assert_eq!(outcome, "Ok(())");
+            }
+            if delivered.is_some()
+                && heads.lock().unwrap().len() >= 2
                 && state["items"] == json!([])
                 && state["head_injection"].is_null()
             {
-                break state;
+                break;
             }
             tokio::task::yield_now().await;
         }
     })
     .await
-    .unwrap();
-    assert_eq!(fx.rig.sends().len(), before + 2);
-    assert_eq!(state["retained_inputs"], json!([]));
+    .unwrap_or_else(|_| {
+        panic!(
+            "busy delivery timed out: sends={}, results={:?}",
+            fx.rig.sends().len() - before,
+            super::super::super::OwnerTurn::drive_results(CHANNEL)
+        )
+    });
+    let sends = fx.rig.sends();
+    assert_eq!(sends.len(), before + 2);
+    assert!(sends[before]["text"].as_str().unwrap().contains(INPUT));
+    assert_eq!(sends[before + 1]["keys"], json!(["enter"]));
+    let waiting = discord::queue_io::waiting_inputs::list_waiting_inputs(&intake.mailbox)
+        .await
+        .unwrap();
+    assert!(waiting.is_empty());
     assert!(Arc::ptr_eq(
         holder,
         &intake.mailbox.cancel_token().await.unwrap().unwrap()
     ));
-    let nonce = heads.lock().unwrap()[0]["attempt"]["nonce"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    assert_eq!(
-        crate::services::claude_tui::host_input::busy::observed(&nonce),
-        1
-    );
     let notices: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM message_outbox WHERE source='retained_input_notice' AND target=$1",
     )
@@ -705,407 +686,11 @@ async fn assert_same_busy_holder(
     assert_eq!(notices, 0);
 }
 
-fn body_posted(root: &std::path::Path, key: &str) -> bool {
-    use crate::services::tui_o::shadow::{ShadowProvider, UnitKey, UnitKind};
-    use crate::services::tui_o::store::{delivery_evidence, ledger::PieceOutcome};
-    let key = UnitKey {
-        channel_id: CHANNEL,
-        provider: ShadowProvider::Claude,
-        native_key: key.into(),
-        kind: UnitKind::Body,
-    };
-    delivery_evidence::local(
-        root,
-        CHANNEL,
-        &[(key.clone(), 0)],
-        tokio::time::Instant::now() + Duration::from_millis(500),
-    )
-    .and_then(|ledger| {
-        ledger
-            .latest_piece(&key, 0)
-            .map(|(_, piece)| matches!(piece.outcome, Some(PieceOutcome::Posted(id)) if id != 0))
-    })
-    .unwrap_or(false)
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ExitTranscript {
-    PendingTail,
-    AllPosted,
-    TruncatedWithoutOpener,
-    SummaryWithoutOpener,
-    AssistantAfterClosedTurn,
-}
-
-fn execution_gone(transcript: ExitTranscript) {
-    use ExitTranscript::*;
-    let residual = transcript == PendingTail;
-    let no_opener = matches!(
-        transcript,
-        TruncatedWithoutOpener | SummaryWithoutOpener | AssistantAfterClosedTurn
-    );
-    let tag = match transcript {
-        PendingTail => "residual",
-        AllPosted => "all-posted",
-        TruncatedWithoutOpener => "truncated",
-        SummaryWithoutOpener => "summary",
-        AssistantAfterClosedTurn => "assistant-only",
-    };
-    let fx = Fixture::new(&format!("http-execution-gone-{tag}"), None);
-    let hooks = crate::services::claude_tui::hook_server::hook_receiver_router();
-    let launcher = Arc::new(Launcher::default());
-    let (nonce, started) = reconnect::launch(&fx, &launcher);
-    let before = fx.rig.sends().len();
-    let registry_guard = fx.rig.registry_on_this_thread();
-    let admission_guard = open_admission();
-    let hook_endpoint = crate::services::claude_tui::hook_server::publish_hook_endpoint(
-        "http://127.0.0.1:1".into(),
-    );
-    assert_eq!(
-        started.hook(
-            &fx,
-            "Stop",
-            &json!({"session_id":started.session,"transcript_path":started.path})
-        ),
-        202
-    );
-    let prior_end = if no_opener {
-        let previous = (chrono::Utc::now() - chrono::Duration::minutes(1)).to_rfc3339();
-        append(
-            &started.path,
-            &[
-                json!({"type":"user","uuid":uuid(),"sessionId":started.session,"timestamp":previous,
-                "message":{"role":"user","content":"the previous turn"}}),
-                json!({"type":"system","subtype":"turn_duration","sessionId":started.session,
-                "timestamp":previous,"durationMs":100}),
-            ],
-        );
-        Some(std::fs::metadata(&started.path).unwrap().len())
-    } else {
-        None
-    };
-    let gate = Arc::new(OutputGate::default());
-    inflight::install_turn_start_sink();
-    let intake = Intake::with_launch(
-        &fx,
-        &started,
-        ExpectedPin::Verified,
-        gate.clone(),
-        (true, None),
-        Default::default(),
-    );
-    let _release = OutputGateRelease(gate.clone());
-    let (path, session) = (started.path.clone(), started.session.clone());
-    let pasted = Mutex::new(String::new());
-    fx.rig.on_send(move |params| {
-        if let Some(text) = params["text"].as_str().filter(|text| !text.is_empty()) {
-            *pasted.lock().unwrap() = text
-                .trim_start_matches("\u{1b}[200~")
-                .trim_end_matches("\u{1b}[201~")
-                .into();
-        }
-        if !no_opener
-            && params["keys"] == json!(["enter"])
-            && params["text"].as_str().is_none_or(str::is_empty)
-        {
-            append(
-                &path,
-                &[json!({"type":"user","uuid":uuid(),"sessionId":session,
-                "timestamp":chrono::Utc::now().to_rfc3339(),
-                "message":{"role":"user","content":pasted.lock().unwrap().clone()}})],
-            );
-        }
-    });
-    let fallback = FallbackCount::new();
-    intake.runtime.block_on(async {
-        let app = app(&fx, &intake).await;
-        let response = call(&app, "start", "external-execution-gone-origin").await;
-        assert_eq!(response.0, StatusCode::OK, "{}", response.1);
-        let actor = tokio::time::timeout(LIMIT, async {
-            loop {
-                if let Some(actor) = intake.mailbox.cancel_token().await.unwrap()
-                    && actor
-                        .herdr_interrupt_state()
-                        .is_some_and(|state| state.turn_start.get().is_some())
-                    && fx.rig.sends().len() == before + 2
-                {
-                    break actor;
-                }
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .unwrap();
-        let row = inflight::load_inflight_state_read_only(&ProviderKind::Claude, CHANNEL).unwrap();
-        assert_eq!(
-            row.runtime_kind,
-            Some(crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui)
-        );
-        assert_eq!(row.tmux_session_name.as_deref(), Some(fx.logical()));
-        assert!(
-            !discord::is_synthetic_headless_message_id_raw(row.current_msg_id),
-            "the response anchor is absent or a real Discord message"
-        );
-        let root = crate::config::runtime_root().unwrap();
-        let make_body = |id: &str, text: &str| {
-            json!({
-                "type":"assistant","uuid":uuid(),"sessionId":started.session,
-                "timestamp":chrono::Utc::now().to_rfc3339(), "apiBlockIndex":0,
-                "message":{"id":id,"role":"assistant","content":[{"type":"text","text":text}],
-                    "stop_reason":"tool_use"}
-            })
-        };
-        if let Some(prior_end) = prior_end {
-            assert!(prior_end > 0);
-            assert_eq!(
-                row.herdr_turn_start.as_ref().unwrap().start.offset,
-                prior_end
-            );
-            assert_eq!(std::fs::metadata(&started.path).unwrap().len(), prior_end);
-        }
-        match transcript {
-            AllPosted => {
-                append(
-                    &started.path,
-                    &[make_body("live-A", "HTTP session answered A")],
-                );
-                tokio::time::timeout(LIMIT, async {
-                    while !body_posted(&root, "live-A:0") {
-                        tokio::task::yield_now().await;
-                    }
-                })
-                .await
-                .expect("A has an O receipt before the provider exits");
-            }
-            TruncatedWithoutOpener | SummaryWithoutOpener => {
-                let tail = if transcript == TruncatedWithoutOpener {
-                    r#"{"type":"user","uuid":"truncated"#.to_owned()
-                } else {
-                    json!({"type":"summary","summary":"not an assistant response"}).to_string()
-                };
-                let mut file = std::fs::OpenOptions::new()
-                    .append(true)
-                    .open(&started.path)
-                    .unwrap();
-                std::io::Write::write_all(&mut file, tail.as_bytes()).unwrap();
-            }
-            AssistantAfterClosedTurn => {
-                gate.held.store(true, Ordering::SeqCst);
-                append(
-                    &started.path,
-                    &[make_body("live-A", "HTTP session answered A")],
-                );
-            }
-            PendingTail => {}
-        }
-        if residual {
-            append(
-                &started.path,
-                &[make_body("live-A", "HTTP session answered A")],
-            );
-            tokio::time::timeout(LIMIT, async {
-                while !body_posted(&root, "live-A:0") {
-                    tokio::task::yield_now().await;
-                }
-            })
-            .await
-            .expect("A is already Posted in O");
-            gate.held.store(true, Ordering::SeqCst);
-            append(
-                &started.path,
-                &[make_body("live-B", "HTTP session answered B")],
-            );
-            tokio::time::timeout(LIMIT, gate.entered.notified())
-                .await
-                .expect("B is prepared but its real POST is blocked");
-            assert!(!body_posted(&root, "live-B:0"));
-            let tail = make_body("live-C", "HTTP session answered C");
-            let mut file = std::fs::OpenOptions::new()
-                .append(true)
-                .open(&started.path)
-                .unwrap();
-            std::io::Write::write_all(&mut file, tail.to_string().as_bytes()).unwrap();
-        }
-        let notice =
-            "⚠️ 공급자 프로세스가 종료되어 진행 중이던 응답을 이어붙이지 못했습니다.".to_owned();
-        let context = super::super::context_of(&nonce);
-        fx.rig.show_panes(&[PANE]);
-        fx.rig
-            .foreground(&[crate::services::session_host::herdr_socket_rig_tests::SHELL]);
-        fx.rig.provider_seen(&context, false);
-        if !residual {
-            use discord::recovery_engine::herdr_row_end::{row_end_hook_tests, row_end_pass};
-            let pass = || row_end_pass(&intake.shared, &ProviderKind::Claude);
-            if transcript == AssistantAfterClosedTurn {
-                tokio::time::timeout(LIMIT, async {
-                    while crate::services::tui_o::store::restart_end::read_durable(&root, CHANNEL)
-                        .unwrap()
-                        .is_empty()
-                    {
-                        pass().await;
-                        tokio::task::yield_now().await;
-                    }
-                })
-                .await
-                .expect("assistant-only replay publishes the authenticated end before delivery");
-                assert!(!body_posted(&root, "live-A:0"));
-                assert!(intake.mailbox.has_active_turn().await.unwrap());
-                gate.open();
-            }
-            tokio::time::timeout(LIMIT, async {
-                while intake.mailbox.has_active_turn().await.unwrap() {
-                    pass().await;
-                    tokio::task::yield_now().await;
-                }
-            })
-            .await
-            .expect("the ended source must not hold the mailbox");
-            let answers = usize::from(matches!(transcript, AllPosted | AssistantAfterClosedTurn));
-            completed(&intake, answers).await;
-            pass().await;
-            row_end_hook_tests::settled_tasks().await;
-            assert!(actor.is_completion_cleanup());
-            let notices = intake.mock.delivered_texts();
-            assert_eq!(
-                notices.iter().filter(|text| *text == &notice).count(),
-                usize::from(transcript != AssistantAfterClosedTurn)
-            );
-            assert!(
-                !notices.iter().any(
-                    |text| text.contains("재시작") || text.contains("[Interrupted by restart]")
-                )
-            );
-            assert_eq!(
-                intake
-                    .posts
-                    .to(CHANNEL)
-                    .iter()
-                    .filter(|text| text.contains("HTTP session answered A"))
-                    .count(),
-                answers
-            );
-            fallback.assert_none();
-            return;
-        }
-        use crate::services::tui_o::store::restart_end;
-        use discord::recovery_engine::herdr_row_end::{row_end_hook_tests, row_end_pass};
-        let (finished, mut passes) = tokio::sync::mpsc::unbounded_channel();
-        let _finished = row_end_hook_tests::on_pass_finished(CHANNEL, finished);
-        let provider = ProviderKind::Claude;
-        let pass = || row_end_pass(&intake.shared, &provider);
-        tokio::time::timeout(LIMIT, async {
-            loop {
-                pass().await;
-                passes.recv().await.unwrap();
-                if !restart_end::read_durable(&root, CHANNEL)
-                    .unwrap()
-                    .is_empty()
-                {
-                    break;
-                }
-                assert!(intake.mailbox.has_active_turn().await.unwrap());
-            }
-        })
-        .await
-        .expect("an authenticated physical end wakes O while B is held");
-        assert!(!body_posted(&root, "live-B:0"));
-        assert!(
-            intake
-                .mailbox
-                .cancel_token()
-                .await
-                .unwrap()
-                .is_some_and(|token| Arc::ptr_eq(&token, &actor))
-        );
-        assert!(!actor.is_completion_cleanup());
-        assert!(!intake.mock.written_texts().contains(&notice));
-        gate.open();
-        tokio::time::timeout(LIMIT, async {
-            while !body_posted(&root, "live-C:0") {
-                tokio::task::yield_now().await;
-            }
-            while intake.mailbox.has_active_turn().await.unwrap() {
-                pass().await;
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("the physical tail gets an O receipt before settlement");
-        completed(&intake, 3).await;
-        pass().await;
-        row_end_hook_tests::settled_tasks().await;
-        assert!(actor.is_completion_cleanup());
-        assert_eq!(restart_end::read_durable(&root, CHANNEL).unwrap().len(), 1);
-        for suffix in ["A", "B", "C"] {
-            let expected = format!("HTTP session answered {suffix}");
-            assert_eq!(
-                intake
-                    .posts
-                    .to(CHANNEL)
-                    .iter()
-                    .filter(|text| text.contains(&expected))
-                    .count(),
-                1
-            );
-        }
-        assert!(
-            !intake
-                .mock
-                .written_texts()
-                .iter()
-                .any(|text| text.contains("공급자 프로세스")
-                    || text.contains("재시작")
-                    || text.contains("[Interrupted by restart]"))
-        );
-        fallback.assert_none();
-    });
-    drop(intake);
-    drop(hook_endpoint);
-    drop(hooks);
-    drop(admission_guard);
-    drop(registry_guard);
-}
-
-#[test]
-fn external_herdr_http_exit_drains_pending_and_unterminated_body_once_pg() {
-    execution_gone(ExitTranscript::PendingTail);
-}
-
-#[test]
-fn external_herdr_http_exit_with_all_progress_posted_notices_once_pg() {
-    execution_gone(ExitTranscript::AllPosted);
-}
-
-#[test]
-fn external_herdr_http_exit_without_opener_consumes_nonbody_tail_pg() {
-    execution_gone(ExitTranscript::TruncatedWithoutOpener);
-    execution_gone(ExitTranscript::SummaryWithoutOpener);
-}
-
-#[test]
-fn external_herdr_http_exit_replays_assistant_only_after_prior_turn_pg() {
-    execution_gone(ExitTranscript::AssistantAfterClosedTurn);
-}
-
 #[derive(Default)]
 pub(super) struct OutputGate {
     held: AtomicBool,
     entered: tokio::sync::Notify,
     release: tokio::sync::Notify,
-}
-
-impl OutputGate {
-    fn open(&self) {
-        self.held.store(false, Ordering::SeqCst);
-        self.release.notify_one();
-    }
-}
-
-struct OutputGateRelease(Arc<OutputGate>);
-impl Drop for OutputGateRelease {
-    fn drop(&mut self) {
-        self.0.open();
-    }
 }
 
 struct GatedPosts {

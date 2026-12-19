@@ -262,6 +262,8 @@ pub mod services {
         pub mod mailbox_probe;
         pub mod mailbox_stop;
         pub mod metrics;
+        #[cfg(unix)]
+        pub mod native_owners;
         pub mod outbound;
         pub mod pg_wakeup;
         pub mod placeholder_cleanup;
@@ -514,13 +516,6 @@ pub mod services {
             TMUX_WATCHER_STALE_HEARTBEAT_MS, TmuxWatcherBinding, TmuxWatcherHandle,
             TmuxWatcherRegistry, TmuxWatcherRegistryGuard, lock_tmux_watcher_registry,
             tmux_watcher_now_ms,
-        };
-        #[cfg(any(unix, test, feature = "test-support"))]
-        pub(crate) use tui_direct_pending_start::turn_retirement::claude::note_ended as note_takeover_ended;
-        #[cfg(any(test, feature = "test-support"))]
-        pub use tui_direct_pending_start::turn_retirement::claude::{
-            confirmed_now as claude_takeover_confirmed_now,
-            test_support::seed_takeover as seed_claude_takeover,
         };
         pub(in crate::services::discord) use turn_admission::prepend_monitor_auto_turn_origin;
         use turn_bridge::spawn_turn_bridge;

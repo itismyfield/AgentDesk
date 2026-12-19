@@ -433,7 +433,6 @@ fn m2t_u9_manual_retire_inside_the_terminate_cas_window_pg() {
         OperatorTerminate, TerminationResult, terminate_explicit_herdr_for_test, test_turn,
     };
     use crate::services::discord::krx_session_host_test_host::herdr_termination_rig as herdr;
-    use crate::services::discord::turn_lease;
     let path = concat!(
         module_path!(),
         "::m2t_u9_manual_retire_inside_the_terminate_cas_window_pg"
@@ -508,23 +507,6 @@ fn m2t_u9_manual_retire_inside_the_terminate_cas_window_pg() {
             Some((51, Some("turn-a".into())))
         );
 
-        // The operator's lease release is the recovery: it ends exactly that turn.
-        let registry = crate::services::discord::health::HealthRegistry::new();
-        registry.register("claude".into(), shared.clone()).await;
-        let provider = crate::services::provider::ProviderKind::Claude;
-        let lease = turn_lease::inspect(&registry, &provider, channel).await;
-        let lease = lease.expect("the lease is inspectable").expect("a lease");
-        let request = turn_lease::ReleaseRequest {
-            expected: lease,
-            reason: "terminate raced a manual retire".into(),
-        };
-        let released = turn_lease::release(&registry, request).await.unwrap();
-        assert_eq!(released["status"], "operator_released", "{released}");
-        assert!(test_turn::active(&shared, channel).await.is_none());
-        assert_eq!(test_turn::inflight(channel), None);
-        assert!(!token.cancelled.load(std::sync::atomic::Ordering::Relaxed));
-        assert_eq!(rig.writes().len(), 1, "the release writes nothing to Herdr");
-        drop(switches);
         pool.close().await;
         db.drop().await;
     });

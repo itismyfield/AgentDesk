@@ -6,19 +6,18 @@ use crate::services::discord::queue_io::waiting_inputs::{
 use crate::services::discord::queue_io::{
     CancelledInput, cancel_queued_primary_message_with_audit, mailbox_cancel_all_waiting,
 };
-use crate::services::turn_orchestrator::pending_queue_persistence::{
+use crate::services::turn_orchestrator::{
     load_channel_pending_dispatch_marker_checked, load_channel_pending_queue_checked,
 };
 use poise::serenity_prelude::MessageId;
 
 /// No queue file on disk and no mailbox in memory: the runtime has nothing for the channel.
 fn nothing_kept(shared: &SharedData, channel_id: ChannelId) -> bool {
-    let present =
-        crate::services::turn_orchestrator::pending_queue_persistence::channel_queue_files_present(
-            &shared.provider,
-            &shared.token_hash,
-            channel_id,
-        );
+    let present = crate::services::turn_orchestrator::channel_queue_files_present(
+        &shared.provider,
+        &shared.token_hash,
+        channel_id,
+    );
     present == Some(0) && shared.mailboxes.peek(channel_id).is_none()
 }
 
@@ -176,7 +175,7 @@ impl HealthRegistry {
                 report.error = result.persistence_error;
                 report.removed = (result.removed.into_iter())
                     .map(|item| {
-                        let author = (item.author_id.get(), item.author_is_bot);
+                        let author = item.author_id.get();
                         WaitingInput::new(author, item.message_id.get(), None, item.text, false)
                     })
                     .collect();
@@ -184,7 +183,7 @@ impl HealthRegistry {
             None => {
                 let cleared = mailbox_cancel_all_waiting(&shared, &kind, channel_id).await;
                 let input = |item: CancelledInput, retained| {
-                    WaitingInput::new((item.author, item.bot), item.id, None, item.text, retained)
+                    WaitingInput::new(item.author, item.id, None, item.text, retained)
                 };
                 report.removed = cleared
                     .queued

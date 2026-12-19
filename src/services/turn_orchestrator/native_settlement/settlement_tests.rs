@@ -283,7 +283,7 @@ fn control_and_result_race_fixes_one_outcome() {
 }
 
 #[test]
-fn floor_stops_at_the_first_open_source_and_caps_hold_admission() {
+fn retired_sources_do_not_consume_active_debt_and_sparse_closure_preserves_open_proof() {
     let mut settlement = limited(0, 3);
     for ordinal in 1..=3 {
         plan(&mut settlement, &format!("s{ordinal}"), ordinal, ordinal).unwrap();
@@ -293,7 +293,7 @@ fn floor_stops_at_the_first_open_source_and_caps_hold_admission() {
         let key = format!("s{ordinal}");
         settle_to_retired(&mut settlement, &key, ordinal, 20);
     }
-    assert_eq!(plan(&mut settlement, "s4", 4, 4), Err(AdmissionHeld));
+    plan(&mut settlement, "s4", 4, 4).unwrap();
     durable(&mut settlement, close(1)).unwrap();
     durable(&mut settlement, close(3)).unwrap();
 
@@ -302,13 +302,143 @@ fn floor_stops_at_the_first_open_source_and_caps_hold_admission() {
     };
     assert_eq!(seen(&settlement, 1), Provenance::BelowFloor);
     assert_eq!(seen(&settlement, 2), Provenance::Attempt(id("s2")));
-    assert_eq!(seen(&settlement, 3), Provenance::Attempt(id("s3")));
+    assert_eq!(seen(&settlement, 3), Provenance::BelowFloor);
     assert_eq!(seen(&settlement, 9), Provenance::Unknown);
 
     durable(&mut settlement, close(2)).unwrap();
     assert_eq!(seen(&settlement, 2), Provenance::BelowFloor);
     assert_eq!(seen(&settlement, 3), Provenance::BelowFloor);
-    plan(&mut settlement, "s4", 4, 4).unwrap();
+}
+
+#[test]
+fn a_single_open_source_admits_turn_257_after_256_terminal_turns() {
+    let mut settlement = fresh();
+    for input in 1..=256 {
+        let key = input.to_string();
+        let row = input * 2;
+        plan(&mut settlement, &key, input, input).unwrap();
+        settle_to_retired(&mut settlement, &key, 1, row);
+    }
+    assert_eq!(
+        settlement.provenance(&source(1), ReceiptKind::User, 2),
+        Provenance::Attempt(id("1"))
+    );
+    assert_eq!(
+        settlement.provenance(&source(1), ReceiptKind::User, 512),
+        Provenance::Attempt(id("256"))
+    );
+    plan(&mut settlement, "257", 257, 257).unwrap();
+    settle_to_retired(&mut settlement, "257", 1, 514);
+    assert_eq!(
+        settlement.provenance(&source(1), ReceiptKind::User, 514),
+        Provenance::Attempt(id("257"))
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn durable_execution_seal_waits_for_retirement_before_reclaiming_provenance() {
+    let mut settlement = limited(0, 2);
+    plan(&mut settlement, "closed", 1, 3).unwrap();
+    keyed_with_receipt(&mut settlement, "closed", 3, 20);
+    let binding = SourceBinding {
+        namespace: id("closed").namespace,
+        channel: CHANNEL,
+        logical: "logical".into(),
+        nonce: "run".into(),
+        ordinal: 3,
+        session: "session".into(),
+        file: [1, 3],
+        start: 0,
+    };
+    settlement.committed.floor.routes.insert(
+        source(3),
+        SourceRoute {
+            serial: 1,
+            binding: binding.clone(),
+            floor: 0,
+            from: None,
+            release: None,
+            seal: None,
+        },
+    );
+    durable(
+        &mut settlement,
+        SettlementEvent::SealSource {
+            source: source(3),
+            seal: SourceSeal {
+                binding,
+                through: 1000,
+                digest: "0".repeat(64),
+            },
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        settlement.provenance(&source(3), ReceiptKind::User, 20),
+        Provenance::Attempt(id("closed"))
+    );
+    durable(
+        &mut settlement,
+        targeted(plan_for("successor", 2, 4), "next-run"),
+    )
+    .unwrap();
+    finish(&mut settlement, "closed", executed(20));
+    assert_eq!(
+        settlement.provenance(&source(3), ReceiptKind::User, 20),
+        Provenance::BelowFloor
+    );
+    assert_eq!(
+        settlement.provenance(&source(2), ReceiptKind::User, 20),
+        Provenance::Unknown
+    );
+}
+
+#[test]
+fn closed_source_keeps_absorbed_input_ownership_for_a_lagging_notice_reader() {
+    let mut settlement = limited(0, 1);
+    durable(&mut settlement, targeted(plan_for("closed", 1, 3), "run")).unwrap();
+    settle_to_retired(&mut settlement, "closed", 3, 20);
+    let attr = settlement
+        .committed
+        .attempts
+        .get_mut(&id("closed"))
+        .unwrap()
+        .attribution
+        .as_mut()
+        .unwrap();
+    attr.live = Some(Box::new(phase::LiveRegistration {
+        ticket: crate::domain::human_input::native_source::Ticket {
+            key: serde_json::to_value(&attr.key).unwrap(),
+            channel_id: CHANNEL,
+            source: None,
+            owning_episode: None,
+            extra: Default::default(),
+        },
+        exact_frame_hash: String::new(),
+        frame_class_hash: String::new(),
+        receipts: Vec::new(),
+        absorbed_membership: Some((20, 21)),
+        queue_refusal: None,
+        source_grant: None,
+        planned_epoch: EPOCH,
+    }));
+    durable(&mut settlement, close(3)).unwrap();
+    assert_eq!(
+        settlement.provenance(&source(3), ReceiptKind::User, 20),
+        Provenance::Attempt(id("closed"))
+    );
+    let kept = settlement
+        .attempt(&id("closed"))
+        .unwrap()
+        .attribution
+        .as_ref()
+        .unwrap();
+    assert_eq!(
+        kept.live.as_ref().unwrap().absorbed_membership,
+        Some((20, 21))
+    );
+    plan(&mut settlement, "successor", 2, 4).unwrap();
 }
 
 #[test]
@@ -911,21 +1041,38 @@ mod store {
     async fn first_key_waits_for_its_own_sync_and_never_replays() {
         let (_dir, root, _) = owned_root();
         let _env = crate::config::set_agentdesk_root_for_test(&root.1);
-        let (ma, ka, a) = reserve_sources(&root, 905401, "first", &[42]).await;
-        let (mb, kb, b) = reserve_sources(&root, 905402, "first", &[42]).await;
+        let (ma, ka, a) = reserve_sources(&root, 905401, "channel-first", &[42]).await;
+        let (mb, kb, b) = reserve_sources(&root, 905402, "channel-first", &[42]).await;
         let mut left = native(&root, 905401);
         let mut right = native(&root, 905402);
         let (gate, watch) = block_path(&path(&root, 905401));
         let keys = AtomicUsize::new(0);
-        let first = left.with_first_key(EPOCH, &ma, &ka, &a, |key, text, _| {
-            assert_eq!(key, &ka);
-            assert_eq!(text, "original");
+        let first = async {
+            let (id, permit) = left.prepare_first_key(&ma, &ka, &a, 10_000).await?;
+            assert!(matches!(
+                left.settlement().attempt(&id).unwrap().phase,
+                AttemptPhase::Planned { .. }
+            ));
+            let _writer = permit.consume(&ka).map_err(StoreError::Reservation)?;
+            let key = ka.clone();
+            ma.v2_request(move |slot| {
+                slot.as_mut()
+                    .unwrap()
+                    .approve_native_first_key(&key, &|| 10_000)
+            })
+            .await
+            .map_err(StoreError::Reservation)?;
+            left.authorize_first_key(&id).await?;
             assert_eq!(watch.flushed(Step::ParentSync).len(), 2);
-            keys.fetch_add(1, Ordering::SeqCst)
-        });
+            Ok::<_, StoreError>(keys.fetch_add(1, Ordering::SeqCst))
+        };
         let other = async {
             let blocked = entered(gate.clone()).await;
-            let sibling = right.with_first_key(EPOCH, &mb, &kb, &b, |_, _, _| 1);
+            let sibling = async {
+                let (id, _permit) = right.prepare_first_key(&mb, &kb, &b, 10_000).await?;
+                right.authorize_first_key(&id).await?;
+                Ok::<_, StoreError>(1)
+            };
             let result = tokio::time::timeout(WAIT_CAP, sibling).await;
             let before = keys.load(Ordering::SeqCst);
             gate.release();
@@ -939,8 +1086,8 @@ mod store {
         let saved = ma.v2_request(|s| s.as_ref().unwrap().json()).await.unwrap();
         assert_eq!(saved["items"][0]["message_id"], 42);
         assert_eq!(saved["head_injection"]["phase"], "may_have_sent");
-        let attempt = evidence_contract::native_id("first");
-        let event = evidence_contract::on("first", MarkKeyed);
+        let attempt = evidence_contract::native_id("channel-first");
+        let event = evidence_contract::on("channel-first", MarkKeyed);
         assert_eq!(left.wait_commit(), Ok(None));
         assert!(left.commit_new(EPOCH, event.clone()).await.is_err());
         drop(left);
@@ -948,11 +1095,30 @@ mod store {
         let stored = again.settlement().attempt(&attempt).unwrap();
         assert!(stored.phase.may_have_sent());
         assert_eq!(again.apply(EPOCH, event), Err(Refused(StaleEpoch)));
-        let replay = again.with_first_key(EPOCH + 1, &ma, &ka, &a, |_, _, _| {
-            keys.fetch_add(1, Ordering::SeqCst)
-        });
         let duplicate = StoreError::Reservation("stale native reservation".into());
-        assert_eq!(replay.await, Err(duplicate));
+        assert_eq!(
+            again.prepare_first_key(&ma, &ka, &a, 10_001).await.err(),
+            Some(duplicate)
+        );
+        assert_eq!(keys.load(Ordering::SeqCst), 1);
+
+        let (m, key, item) = reserve_sources(&root, 905407, "interrupted", &[43]).await;
+        let mut interrupted = native(&root, 905407);
+        let (id, _permit) = interrupted
+            .prepare_first_key(&m, &key, &item, 10_000)
+            .await
+            .unwrap();
+        drop(interrupted);
+        drop(_permit);
+        let mut resumed = native(&root, 905407);
+        resumed.recover_no_first_keys(&m).await.unwrap();
+        let saved = m.v2_request(|s| s.as_ref().unwrap().json()).await.unwrap();
+        assert_eq!(saved["items"][0]["message_id"], 43);
+        assert!(saved["head_injection"].is_null());
+        assert!(matches!(
+            resumed.settlement().attempt(&id).unwrap().phase,
+            AttemptPhase::Abandoned { .. }
+        ));
         assert_eq!(keys.load(Ordering::SeqCst), 1);
     }
 

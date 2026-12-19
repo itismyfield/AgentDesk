@@ -32,8 +32,9 @@ class StopServer(AcpServer):
             raise InstanceError("fixture followup delivery refused")
         if name != "stop_command":
             body = "\n".join(judge.long_lines("r1")) if name == "L" else text.rsplit(" ", 1)[-1]
-            if name != "stop_followup" or self.failure != "followup":
-                acp_delivery(self.root, "r1", name, terminal={"Done": {"conversation": self.session, "body": body}})
+            unfinished = name == "stop_followup" and self.failure == "followup"
+            acp_delivery(self.root, "r1", name, stage=None if unfinished else "Complete",
+                         terminal={"Done": {"conversation": self.session, "body": body}})
             return reply
         message = int(self.inputs[-1][0])
         self.key = {"destination": int(CHANNEL), "id": message, "nonce": str(uuid.UUID(int=message))}
@@ -110,7 +111,7 @@ class StopServer(AcpServer):
 
     def local(self, url, deadline):
         row = super().local(url, deadline)
-        if not self.delivered or not self.delivered[-1][2].endswith("-stop_command") or "turn-lease" not in url:
+        if not self.delivered or not self.delivered[-1][2].endswith("-stop_command") or "health/detail" not in url:
             return row
         if self.failure == "budget":
             self.now = 90
@@ -120,12 +121,11 @@ class StopServer(AcpServer):
             self.cancel_frames()
         if self.failure == "unregistered" and self.stop_id:
             raise InstanceError("missing mailbox")
-        if self.failure == "lease" and self.stop_id:
-            row = {"user_message_id": self.key["id"], "turn_nonce": self.key["nonce"]}
-        if row is not None:
-            row.update(provider="antigravity", channel_id=int(CHANNEL))
-            if self.failure == "foreign":
-                row.update(user_message_id=self.key["id"] + 1)
+        mailbox = row["mailboxes"][0]
+        if self.failure == "busy" and self.stop_id:
+            mailbox.update(has_cancel_token=True, agent_turn_status="active")
+        if self.failure == "foreign":
+            mailbox.update(channel_id=str(int(CHANNEL) + 1))
         return row
 
     def channel_messages(self, channel, after):
@@ -161,7 +161,7 @@ class StopCommand(unittest.TestCase):
         self.assertEqual(spec["pending"], ["input_while_busy", "restart_resume"])
         self.assertEqual([step["name"] for step in spec["turns"]], ["T1", "L", "T2", "stop_command", "stop_followup"])
         cell = Cell(good)
-        with mock.patch.object(scenario, "inflight_session", return_value="s1"):
+        with mock.patch.object(scenario, "inflight_session", lambda root, channel, input_id: ("s1", f"t{input_id}")):
             headless = scenario.run_e65(ADMITTED, cell, spec, local=cell.local, clock=cell.clock,
                                         sleep=cell.sleep, run_id="r1")
         self.assertEqual((headless["status"], headless["transmissions"]), ("PASS", 3))
@@ -174,10 +174,10 @@ class StopCommand(unittest.TestCase):
 
     def test_e66_stop_requires_current_cancel_failed_release_no_done_and_a_completed_followup(self):
         cases = [(None, None), ("escalated", None), ("timeout", "stop_not_cancelled"),
-                 ("lease", "lease_not_released"), ("unsettled", "stop_not_settled"),
+                 ("busy", "mailbox_not_idle"), ("unsettled", "stop_not_settled"),
                  ("done_footer", "unexpected_completion_footer"), ("followup", "followup_not_completed"),
                  ("unrelated", "stop_not_cancelled"), ("refusal", "stop_not_cancelled"),
-                 ("unregistered", "lease_not_released"), ("late_done", "unexpected_completion_footer"),
+                 ("unregistered", "mailbox_not_idle"), ("late_done", "unexpected_completion_footer"),
                  ("normal_done", "unexpected_completion_footer"), ("not_consumed", "stop_command_not_consumed"),
                  ("wrong_receipt", "failed_footer_unobserved"), ("budget", "stop_not_sent"),
                  ("check_done", "unexpected_completion_footer"), ("checkmark", "unexpected_completion_footer"),

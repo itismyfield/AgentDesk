@@ -58,7 +58,7 @@ impl LocalCodexSource {
         if !matches!(current_execution_cached(channel.get()), Execution::Tmux)
             || !crate::services::tui_o::turn_mode::transcript_turns(channel.get())
             || !matches!(
-                inflight::load_inflight_state_read_only_result(&ProviderKind::Codex, channel.get()),
+                inflight::legacy_channel_state_result(&ProviderKind::Codex, channel.get()),
                 Ok(None)
             )
         {

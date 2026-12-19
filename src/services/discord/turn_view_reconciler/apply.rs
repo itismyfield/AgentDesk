@@ -26,7 +26,85 @@ pub(super) fn display_result(target: TurnViewTarget, state: TurnViewState, resul
     );
 }
 
+const CONSUMED: &str = "native_consumed";
 impl TurnViewReconciler {
+    pub(in crate::services::discord) async fn confirm_joined(
+        &self,
+        shared: &SharedData,
+        channel: u64,
+        message: u64,
+    ) {
+        if reaction_lifecycle::is_real_discord_message_id_value(message) {
+            let target = TurnViewTarget::intake_user_message(
+                ChannelId::new(channel),
+                MessageId::new(message),
+            );
+            let _ = self.native_marker(shared, target, '➕').await;
+        }
+    }
+
+    pub(super) async fn native_marker(
+        &self,
+        shared: &SharedData,
+        target: TurnViewTarget,
+        emoji: char,
+    ) -> TurnViewDelivery {
+        let lock = self.target_lock(target);
+        let guard = lock.lock().await;
+        let result = if self
+            .recently_finalized_state(target, shared.restart.current_generation)
+            .is_some()
+        {
+            TurnViewDelivery::Delivered
+        } else if let Some(identity) = self.resolve_identity(
+            shared,
+            target.kind,
+            TurnViewIdentity::IntakeShared,
+            CONSUMED,
+        ) {
+            self.apply_reaction(shared, target, emoji, true, &identity, CONSUMED)
+                .await
+        } else {
+            TurnViewDelivery::Failed
+        };
+        drop(guard);
+        drop(lock);
+        self.prune_target_lock_if_idle(target);
+        result
+    }
+
+    pub(in crate::services::discord) async fn confirm_consumed(
+        &self,
+        shared: &SharedData,
+        channel: ChannelId,
+        message: MessageId,
+    ) -> TurnViewDelivery {
+        let target = TurnViewTarget::intake_user_message(channel, message);
+        let lock = self.target_lock(target);
+        let _guard = lock.lock().await;
+        let Some(identity) = self.resolve_identity(
+            shared,
+            target.kind,
+            TurnViewIdentity::IntakeShared,
+            CONSUMED,
+        ) else {
+            return TurnViewDelivery::Failed;
+        };
+        for emoji in ['✅', '📬', '⏳', '➕', '🔄'] {
+            let delivery = self
+                .apply_reaction(shared, target, emoji, emoji == '✅', &identity, CONSUMED)
+                .await;
+            if !delivery.delivered() {
+                return delivery;
+            }
+        }
+        let owner = TurnViewOwner::for_message(channel, message, shared.restart.current_generation);
+        let applied = Self::applied_target(owner, TurnViewState::Completed, identity, None);
+        self.targets.insert(target, applied.clone());
+        self.finalize_target_locked(target, &applied, CONSUMED, &lock);
+        TurnViewDelivery::Delivered
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn apply_diff_or_cold_terminal(
         &self,
@@ -258,14 +336,23 @@ impl TurnViewReconciler {
                     .and_then(|host| host.parse::<std::net::SocketAddr>().ok())
                     .is_some_and(|address| address.ip().is_loopback())
         );
-        let result = reaction_lifecycle::try_reaction_raw_with_shared_detailed(
-            http,
-            shared,
-            target.channel_id,
-            target.message_id,
-            request,
-        )
-        .await;
+        let result = if source == CONSUMED {
+            reaction_lifecycle::try_reaction_raw_once_on_channel_detailed(
+                http,
+                (target.channel_id, target.channel_id, target.message_id),
+                request,
+            )
+            .await
+        } else {
+            reaction_lifecycle::try_reaction_raw_with_shared_detailed(
+                http,
+                shared,
+                target.channel_id,
+                target.message_id,
+                request,
+            )
+            .await
+        };
 
         let Err(error) = result else {
             return TurnViewDelivery::Delivered;
