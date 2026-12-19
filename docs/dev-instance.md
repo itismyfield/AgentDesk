@@ -163,6 +163,31 @@ lease를 남기지 않는다. 등록된 인스턴스는 이 경우에도 `down`�
 `OBSERVED`다. 결과에는 입력·응답 메시지 ID가 남고 로그 사본은 공급자와 실행별로 분리된다.
 모의 시험 통과는 실제 WSL 응답이나 양 공급자 HIGH 검증을 대신하지 않는다.
 
+## 드라이버 입력 대상: 새 스레드 또는 시험 부모 채널
+
+`tui-live`에서 Claude와 Codex의 기본 입력 대상은 `thread`다. 드라이버가 해당
+공급자의 시험 부모 아래에 새 스레드를 만든다. `--input-target channel`은 스레드
+없이 **선언된 부모 자체**에 한 번 보낸다(Claude는 `channels[0]`, Codex는
+`channels[1]`). 임의 채널 ID는 받지 않으며 직접 입력이 실패해도 스레드로 다시 보내지 않는다.
+
+```sh
+python3 -m scripts.dev_instance.driver --instance <uuid> --provider claude --input-target channel
+python3 -m scripts.dev_instance.driver --instance <uuid> --provider claude --input-target thread
+```
+
+`features.herdr_claude: true`는 `tui_writer`와 `tui_turn`이 모두 켜진
+`tui-live`의 첫 번째 시험 부모에만 Herdr를 선택한다. 직접 입력을 먼저 새 인스턴스에서
+관측한다. 이때는 입력 뒤 기록된 Herdr 발사 성공 로그가 같은 부모·세션의 새 실행과
+일치해야 한다. 기존 실행의 재관측은 발사 증거가 아니다. 스레드에서 받은 응답만으로는
+부모의 Herdr 경로를 검증한 것이 아니다.
+
+두 대상 모두 인스턴스의 같은 대화 기록에서 채널·입력 ID, 요청과 응답의 실행별
+마커를 확인하고, Discord에서도 해당 공급자 봇의 응답을 확인한다. Codex의 ✅ 조건도
+같다. 결과 JSON은 `input_target`, `message_id`, `response_ids`와 실제 대상의
+`thread_id` 또는 `channel_id`를 구분한다. Herdr 부모 직접 입력 시
+`herdr_launch_log`에는 성공 로그 한 줄에서 경로·프로세스 정보를 뺀 발췌가 남는다.
+tmux 부모에서는 이 필드가 `null`이다. 응답이 없으면 어느 쪽도 `OBSERVED`가 아니다.
+
 ## Antigravity ACP 시험 인스턴스
 
 `agy-acp` 프로필은 `agy-headless`와 같은 Test-Antigravity 앱과 `driver` 역할,
