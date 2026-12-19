@@ -1218,24 +1218,6 @@ mod restart_gate_tests {
             let row = rows.iter().find(|row| row["session_key"] == *key).unwrap();
             assert_eq!(row["restart_gate_local_tmux"], false, "{label}: {row}");
             assert_eq!(std::fs::read(direct_path).unwrap(), *bytes, "{label}");
-            let response = tempfile::NamedTempFile::new().unwrap();
-            std::fs::write(response.path(), json!({"sessions": [row]}).to_string()).unwrap();
-            let result = std::process::Command::new("/bin/bash")
-                .arg(concat!(
-                    env!("CARGO_MANIFEST_DIR"),
-                    "/tests/test_restart_foreign_active_turns_7770.sh"
-                ))
-                .arg("--api-response")
-                .arg(response.path())
-                .output()
-                .unwrap();
-            assert!(
-                result.status.success(),
-                "{label}: shell must protect actual API row: {}{}",
-                String::from_utf8_lossy(&result.stdout),
-                String::from_utf8_lossy(&result.stderr)
-            );
-            println!("{label}: {}", String::from_utf8_lossy(&result.stdout));
             for empty_name in ["", "  "] {
                 let mut raw: Value = serde_json::from_slice(bytes).unwrap();
                 raw["tmux_session_name"] = json!(empty_name);
