@@ -845,6 +845,13 @@ pub struct HerdrTurnLines {
 }
 
 impl HerdrTurnLines {
+    pub(crate) fn in_classifier_source(session: &str, idle_boundary: bool) -> Self {
+        Self {
+            stream: StreamLineState::for_claude_source(session, idle_boundary),
+            ..Self::default()
+        }
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub fn process_for_test(&mut self, line: &str, sender: &Sender<StreamMessage>) -> bool {
         self.process(line, sender)

@@ -4,6 +4,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use super::restart_end::VerifiedEnd;
+use crate::services::agent_protocol::claude_record::ClaudeRecord;
 use crate::services::codex_tui::rollout_index::strict_parent_session;
 use crate::services::tui_o::shadow::capture::{
     Fingerprint, SourceCapture, observation::ObservationCapture,
@@ -834,12 +835,10 @@ fn scoped_facts(
             && value["sessionId"]
                 .as_str()
                 .is_none_or(|seen| seen == binding.source.session_id)
-            && TuiTurnState::claude_classifier_task_notice(value)
+            && ClaudeRecord::new(value).classifier_task_notice()
         {
-            let task = TuiTurnState::claude_classifier_task_opener(
-                value,
-                Some(&binding.source.session_id),
-            );
+            let task =
+                ClaudeRecord::new(value).classifier_task_opener(Some(&binding.source.session_id));
             return vec![RecordFact::TurnStart(task.map(str::to_owned))];
         }
     }

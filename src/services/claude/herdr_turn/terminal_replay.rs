@@ -4,17 +4,11 @@ use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::sync::mpsc;
 
-use super::{
-    HerdrTurnLines, SourceFileIdentity, StreamLineState, is_turn_output, is_turn_prompt,
-    start_offset,
+use super::{HerdrTurnLines, SourceFileIdentity, is_turn_output, is_turn_prompt, start_offset};
+use crate::services::agent_protocol::claude_record::{
+    ClaudeClassifierTurn, ClaudeRecord, FirstRecord, claude_sidechain_record,
 };
-use crate::services::agent_protocol::{NativeTerminalKind, StreamMessage};
-use crate::services::claude_tui::source_verify::{
-    FirstRecord, OpenedTranscript, observe_open_transcript,
-};
-use crate::services::tui_turn_state::{
-    ClaudeClassifierTurn, TuiTurnState, claude_sidechain_record,
-};
+use crate::services::agent_protocol::{JSONL_TURN_WINDOW_BYTES, NativeTerminalKind, StreamMessage};
 use serde_json::Value;
 
 /// A turn's provider terminal as `HerdrTurnLines` accepts it, and the record range it read.
@@ -298,13 +292,6 @@ impl Replay {
 }
 
 impl HerdrTurnLines {
-    pub(crate) fn in_classifier_source(session: &str, idle_boundary: bool) -> Self {
-        Self {
-            stream: StreamLineState::for_claude_source(session, idle_boundary),
-            ..Self::default()
-        }
-    }
-
     pub(super) fn process_unterminated(
         &mut self,
         line: &str,
@@ -312,7 +299,7 @@ impl HerdrTurnLines {
     ) -> bool {
         if self.classifier_task_seen
             && serde_json::from_str(line)
-                .is_ok_and(|row| TuiTurnState::claude_classifier_target(&row, None).is_some())
+                .is_ok_and(|row| ClaudeRecord::new(&row).classifier_target(None).is_some())
         {
             return true;
         }
@@ -359,17 +346,13 @@ impl ClassifierTrail {
 pub(super) fn classifier_prefix_idle(file: &File, start: u64, session: &str) -> Option<bool> {
     let mut source = file;
     source.seek(SeekFrom::Start(0)).ok()?;
-    let OpenedTranscript::Opened {
-        first: FirstRecord::Session(actual),
-        ..
-    } = observe_open_transcript(file).ok()?
-    else {
+    let FirstRecord::Session(actual) = FirstRecord::read(&mut source).ok()? else {
         return None;
     };
     if actual != session {
         return None;
     }
-    let begin = start.saturating_sub(TuiTurnState::CLAUDE_CLASSIFIER_PREFIX_BYTES);
+    let begin = start.saturating_sub(JSONL_TURN_WINDOW_BYTES);
     let mut trail = ClassifierTrail::new(session, begin == 0)?;
     source.seek(SeekFrom::Start(begin)).ok()?;
     let mut prefix = Vec::new();

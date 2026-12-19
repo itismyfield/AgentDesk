@@ -174,7 +174,7 @@ pub(super) fn candidates(
     binding: &SourceBinding,
     facts: &[&Fact],
     registrations: &[Registration],
-    classifier_owner: Option<&NoticeOrigin>,
+    classifier_owner: Option<&(String, String)>,
 ) -> Vec<MembershipReceipt> {
     let eligible: Vec<_> = registrations.iter().filter(|r| !r.not_sent).collect();
     if eligible.is_empty() {

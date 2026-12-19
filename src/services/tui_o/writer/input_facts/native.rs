@@ -9,8 +9,6 @@ use super::{ShadowProvider, SourceBinding};
 use crate::services::tui_input::human_frame::history::v2::native::frame_hashes;
 #[cfg(unix)]
 use crate::services::tui_input::human_frame::history::v2::native::{Disposition, Ticket};
-#[cfg(unix)]
-use crate::services::tui_o::writer::input_notices::NoticeOrigin;
 use serde_json::Value;
 #[cfg(unix)]
 mod codex;
@@ -119,10 +117,9 @@ impl EvidenceRegistration {
 
 #[cfg(unix)]
 impl Ticket {
-    fn matches_execution(&self, origin: &NoticeOrigin) -> bool {
+    fn matches_execution(&self, (owner, nonce): &(String, String)) -> bool {
         self.source.as_ref().is_some_and(|source| {
-            source.target["owner"] == origin.logical_session
-                && source.target["execution_nonce"] == origin.execution_nonce
+            source.target["owner"] == *owner && source.target["execution_nonce"] == *nonce
         })
     }
 
@@ -201,6 +198,7 @@ mod projection {
     mod fold;
     mod membership;
     use super::*;
+    use crate::services::agent_protocol::claude_record::ClaudeRecord;
     use crate::services::tui_o::shadow::capture::{
         MAX_PARTIAL_BYTES, PrefixConsumer, SourceCapture,
     };
@@ -583,7 +581,7 @@ mod projection {
         fn confirmed_receipts(
             &self,
             registrations: &[Registration],
-            classifier_owner: Option<&NoticeOrigin>,
+            classifier_owner: Option<&(String, String)>,
         ) -> Vec<MembershipReceipt> {
             if self.binding.provider == ShadowProvider::Codex {
                 return self.rollout.receipts(&self.binding, registrations);
@@ -672,7 +670,7 @@ mod projection {
         pub(crate) fn observe_tasks(
             &self,
             registrations: &[Registration],
-            owner: impl FnOnce() -> Option<NoticeOrigin>,
+            owner: impl FnOnce() -> Option<(String, String)>,
             observed: &mut Observation,
         ) {
             if !self.classifier_task {
@@ -745,9 +743,7 @@ mod projection {
             let mut boundaries = Vec::new();
             let strict = terminal::strict(&facts);
             let task = matches!(facts.as_slice(), [RecordFact::TurnStart(Some(_))])
-                && crate::services::tui_turn_state::TuiTurnState::claude_classifier_task_notice(
-                    value,
-                );
+                && ClaudeRecord::new(value).classifier_task_notice();
             for fact in facts {
                 if let (
                     RecordFact::Idle(Some(close)),

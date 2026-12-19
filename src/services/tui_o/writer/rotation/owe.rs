@@ -624,7 +624,9 @@ impl NativeSources {
             evidence,
             receipts,
         };
-        projection.observe_tasks(&stamp.registrations, classifier_owner, &mut observed);
+        let execution =
+            || classifier_owner().map(|origin| (origin.logical_session, origin.execution_nonce));
+        projection.observe_tasks(&stamp.registrations, execution, &mut observed);
         Ok((observed, barriers))
     }
 }

@@ -7,8 +7,9 @@
 //! `terminal_usage` child and resolves through the parent glob below.
 
 use super::*;
-use crate::services::agent_protocol::claude_record::{ClaudeKind as Kind, ClaudeRecord};
-use crate::services::tui_turn_state::ClaudeClassifierTurn;
+use crate::services::agent_protocol::claude_record::{
+    ClaudeClassifierTurn, ClaudeKind as Kind, ClaudeRecord,
+};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StreamLineState {

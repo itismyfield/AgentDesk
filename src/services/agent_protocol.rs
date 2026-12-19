@@ -3,6 +3,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::sync::OnceLock;
 
+pub(crate) const JSONL_TURN_WINDOW_BYTES: u64 = 1024 * 1024;
+
 pub(crate) mod claude_record;
 mod handoff_kind;
 pub use handoff_kind::RuntimeHandoffKind;

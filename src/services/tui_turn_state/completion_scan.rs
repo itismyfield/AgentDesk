@@ -2,7 +2,7 @@ use super::*;
 
 /// Widened re-scan ceiling for when the default 64KB tail lacks a terminator
 /// (#3030); bounds the one-time widen so hot call sites never read a multi-MB file.
-const TURN_STATE_MAX_TAIL_BYTES: u64 = 1024 * 1024;
+const TURN_STATE_MAX_TAIL_BYTES: u64 = crate::services::agent_protocol::JSONL_TURN_WINDOW_BYTES;
 
 /// Strict, relay-offset-independent "is the last turn fully over?" probe used
 /// by `jsonl_ready_for_input`'s `offset_behind` path — without it, a written
@@ -145,9 +145,7 @@ fn scan_strict_terminator(
                 Some(false) => {}
             }
         }
-        if *provider == ProviderKind::Claude
-            && TuiTurnState::claude_classifier_task_opener(&json, None).is_some()
-        {
+        if claude.is_some_and(|row| row.classifier_task_opener(None).is_some()) {
             return StrictTerminatorScan::Busy;
         }
         let classified = match provider {
@@ -194,8 +192,6 @@ pub(super) fn claude_classifier_stopped(window: &JsonlTailWindow) -> Option<bool
 }
 
 impl TuiTurnState {
-    pub(crate) const CLAUDE_CLASSIFIER_PREFIX_BYTES: u64 = TURN_STATE_MAX_TAIL_BYTES;
-
     pub(crate) fn claude_classifier_target<'a>(
         row: &'a Value,
         session: Option<&str>,
@@ -203,108 +199,8 @@ impl TuiTurnState {
         ClaudeRecord::new(row).classifier_target(session)
     }
 
-    pub(crate) fn claude_classifier_task_notice(row: &Value) -> bool {
-        let record = ClaudeRecord::new(row);
-        if !record.native_notification()
-            || !record.compatible_user_role()
-            || record.sidechain
-            || record.compact_summary
-        {
-            return false;
-        }
-        let text = match &row["message"]["content"] {
-            Value::String(text) => Some(text.as_str()),
-            Value::Array(blocks) => match blocks.as_slice() {
-                [text] if text["type"] == "text" => text["text"].as_str(),
-                _ => None,
-            },
-            _ => None,
-        };
-        text.and_then(whole_task_notification).is_some()
-    }
-
-    pub(crate) fn claude_classifier_task_opener<'a>(
-        row: &'a Value,
-        session: Option<&str>,
-    ) -> Option<&'a str> {
-        let native = row["sessionId"]
-            .as_str()
-            .filter(|id| !id.trim().is_empty())?;
-        if session.is_some_and(|expected| expected != native)
-            || !Self::claude_classifier_task_notice(row)
-        {
-            return None;
-        }
-        row["uuid"]
-            .as_str()
-            .filter(|id| uuid::Uuid::parse_str(id).is_ok_and(|id| !id.is_nil()))
-    }
-
     pub(crate) fn claude_prompt_id(row: &Value) -> Option<&str> {
         ClaudeRecord::new(row).prompt_id()
-    }
-}
-
-#[derive(Default, Debug, Clone, PartialEq, Eq)]
-pub struct ClaudeClassifierTurn {
-    opener: Option<(String, Option<String>, bool)>,
-    pub(crate) idle: bool,
-}
-
-impl ClaudeClassifierTurn {
-    pub fn new(idle: bool) -> Self {
-        Self { idle, opener: None }
-    }
-
-    pub(crate) fn is_open(&self) -> bool {
-        self.opener.is_some()
-    }
-
-    pub fn task(&self) -> Option<&str> {
-        match &self.opener {
-            Some((id, _, true)) => Some(id),
-            _ => None,
-        }
-    }
-
-    pub fn observe<'a>(&mut self, value: &'a Value, session: Option<&str>) -> Option<&'a str> {
-        let row = ClaudeRecord::new(value);
-        let row_session = value["sessionId"].as_str();
-        if row.sidechain
-            || session
-                .zip(row_session)
-                .is_some_and(|(known, seen)| known != seen)
-        {
-            return None;
-        }
-        let refused = self.opener.as_ref().and_then(|(id, opener_session, task)| {
-            let expected = session.or(opener_session.as_deref());
-            row.classifier_target(expected)
-                .filter(|target| *target == id && (!*task || row_session == expected))
-        });
-        if refused.is_some() || row.turn_end() {
-            *self = Self::new(true);
-        } else if let Some(id) = row.prompt_id() {
-            self.opener = Some((
-                id.to_owned(),
-                row_session.or(session).map(str::to_owned),
-                false,
-            ));
-            self.idle = false;
-        } else if self.idle
-            && let Some(id) = TuiTurnState::claude_classifier_task_opener(value, session)
-        {
-            self.opener = Some((id.to_owned(), row_session.map(str::to_owned), true));
-            self.idle = false;
-        } else if row.root_prompt() {
-            *self = Self::default();
-        } else if row.root_output()
-            || (self.idle && TuiTurnState::claude_classifier_task_notice(value))
-            || (!row.meta && row.turn_state() == Some(TuiTurnState::UserSubmitted))
-        {
-            self.idle = false;
-        }
-        refused
     }
 }
 
@@ -325,58 +221,7 @@ fn claude_classifier_ends_turn(
         turn.observe(&prior, None);
     }
     let stopped = turn.observe(row.raw, None).is_some();
-    (stopped || from_start || turn.opener.is_some() || turn.idle).then_some(stopped)
-}
-
-fn whole_task_notification(text: &str) -> Option<()> {
-    let mut body = text
-        .trim()
-        .strip_prefix("<task-notification>")?
-        .strip_suffix("</task-notification>")?
-        .trim();
-    let (mut id, mut status) = (false, false);
-    while !body.is_empty() {
-        let (tag, content) = body.strip_prefix('<')?.split_once('>')?;
-        let close = format!("</{tag}>");
-        let (value, next) = content.split_once(close.as_str())?;
-        let value = value.trim();
-        match tag {
-            "task-id" | "task_id"
-                if !id
-                    && !value.is_empty()
-                    && value
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')) =>
-            {
-                id = true
-            }
-            "status"
-                if !status
-                    && matches!(
-                        value,
-                        "completed"
-                            | "done"
-                            | "finished"
-                            | "success"
-                            | "failed"
-                            | "error"
-                            | "killed"
-                            | "aborted"
-                            | "stopped"
-                            | "cancelled"
-                            | "canceled"
-                            | "timed_out"
-                    ) =>
-            {
-                status = true
-            }
-            "tool-use-id" | "tool_use_id" | "output-file" | "output_file" | "summary"
-            | "result" | "usage" | "duration" => {}
-            _ => return None,
-        }
-        body = next.trim_start();
-    }
-    (id && status).then_some(())
+    (stopped || from_start || turn.is_open() || turn.idle).then_some(stopped)
 }
 
 /// Under settlement and a caller's Herdr policy, a Codex `turn_aborted` ends the latest

@@ -2,8 +2,11 @@ use serde_json::Value;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
+pub use crate::services::agent_protocol::claude_record::ClaudeClassifierTurn;
 use crate::services::agent_protocol::claude_record::ClaudeRecord;
-pub(crate) use crate::services::agent_protocol::claude_record::claude_sidechain_record;
+pub(crate) use crate::services::agent_protocol::claude_record::{
+    claude_interrupt_text, claude_sidechain_record,
+};
 use crate::services::agent_protocol::{RuntimeHandoffKind, codex_payload_turn_id};
 use crate::services::provider::ProviderKind;
 
@@ -13,7 +16,7 @@ const TURN_STATE_TAIL_BYTES: u64 = 64 * 1024;
 mod claude_meta;
 pub use claude_meta::native_notification_turn_open;
 pub(crate) use claude_meta::{
-    CompactionStep, IdleCompaction, claude_idle_without_marker, claude_interrupt_text,
+    CompactionStep, IdleCompaction, claude_idle_without_marker,
     closed_compactions as claude_closed_compactions,
 };
 #[path = "tui_turn_state/completion_scan.rs"]
@@ -22,8 +25,8 @@ mod completion_scan;
 #[path = "tui_turn_state/idle_compaction_tests.rs"]
 pub mod idle_compaction_tests;
 pub use self::completion_scan::{
-    ClaudeClassifierTurn, envelope_is_turn_end_terminator, jsonl_completion_scan_idle,
-    jsonl_strict_terminator_idle, jsonl_turn_end_terminator_idle,
+    envelope_is_turn_end_terminator, jsonl_completion_scan_idle, jsonl_strict_terminator_idle,
+    jsonl_turn_end_terminator_idle,
 };
 #[cfg(test)]
 use self::completion_scan::{is_interactive_mode_housekeeping_type, is_torn_trailing_fragment};

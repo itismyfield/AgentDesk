@@ -12,6 +12,7 @@ use super::tool_cards::{ToolCardRun, ToolMeta};
 use super::tool_images::{self, ImageBody};
 pub use super::turn_summary::SummaryInputs;
 use super::turn_summary::TurnSummaryRun;
+use crate::services::agent_protocol::claude_record::ClaudeClassifierTurn;
 use crate::services::tui_o::shadow::identity::{
     RecordFact, UnitContent, classify_with_version, codex_announced_body,
 };
@@ -22,7 +23,7 @@ use crate::services::tui_o::shadow::{
     UnitKind,
 };
 use crate::services::tui_o::store::ledger::SettledCoord;
-use crate::services::tui_turn_state::{ClaudeClassifierTurn, TuiTurnState};
+use crate::services::tui_turn_state::TuiTurnState;
 use crate::utils::format::is_no_reply_only;
 
 pub use crate::services::tui_o::store::ledger::exclusion_reason::{
