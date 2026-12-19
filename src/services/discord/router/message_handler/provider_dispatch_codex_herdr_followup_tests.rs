@@ -532,24 +532,22 @@ fn codex_bound_child_replaces_changed_options_in_parent_workspace_pg() {
             "pane_count":panes.len(),"tab_count":tabs.len()}],"tabs":tabs,"panes":panes,"layouts":[],"agents":[]
         }}));
     };
+    let close_targets = || {
+        fx.rig.requests().into_iter().filter(|request| {
+            request["method"]
+                .as_str()
+                .is_some_and(|method| method.ends_with(".close"))
+        })
+    };
     show_workspace(false);
     assert!(replace(&fx, &ports, None).is_err());
     assert_eq!(fx.record(), predecessor);
-    assert!(
-        fx.rig
-            .requests()
-            .iter()
-            .all(|r| r["method"] != SINGLE_PANE_TERMINATION)
-    );
+    assert!(close_targets().next().is_none());
     show_workspace(true);
     let path = replace(&fx, &ports, None).unwrap();
     reuse(&fx, &ports, &path, "child-followup");
     assert!(
-        fx.rig
-            .requests()
-            .iter()
-            .all(|request| request["method"] != "workspace.close"
-                && (request["method"] != SINGLE_PANE_TERMINATION
-                    || request["params"]["pane_id"] == PANE))
+        close_targets().all(|request| request["method"] == SINGLE_PANE_TERMINATION
+            && request["params"]["pane_id"] == PANE)
     );
 }

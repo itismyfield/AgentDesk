@@ -427,7 +427,7 @@ mod tests;
 mod user_default_validator_tests;
 
 pub(crate) mod test_instance_validation {
-    use super::{Config, EndpointMode};
+    use super::Config;
 
     pub(crate) fn validate_session_hosts(config: &Config) -> Result<(), String> {
         let Some(instance) = crate::config::test_instance::current()? else {
@@ -444,7 +444,7 @@ pub(crate) mod test_instance_validation {
         let hosts = &config.session_hosts.herdr;
         if config.cluster.instance_id.as_deref() != Some(instance)
             || hosts.endpoints.iter().any(|(key, endpoint)| {
-                endpoint.mode != EndpointMode::UserDefault
+                endpoint.mode != super::EndpointMode::UserDefault
                     || key != &expected.endpoint_key
                     || endpoint.execution_node != instance
                     || endpoint.socket_path != expected.socket
