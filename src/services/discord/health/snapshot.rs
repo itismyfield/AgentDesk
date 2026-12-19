@@ -1654,13 +1654,13 @@ mod tests {
             }
             dedupe::register_tmux_runtime_binding(&name, current);
             restore();
-            if case == "stale-frontier" {
+            if matches!(case, "stale-frontier" | "other-session") {
                 delivery_record::write_delivered_frontier(
                     &provider,
                     channel.get(),
                     &name,
                     DeliveredCommit {
-                        range: (0, end + 1),
+                        range: (0, end + u64::from(case == "stale-frontier")),
                         generation_mtime_ns: generation,
                         attempts: 1,
                         panel_msg_id: Some(27),
@@ -1668,14 +1668,13 @@ mod tests {
                     },
                 )
                 .unwrap();
-            } else {
+            }
+            if case != "stale-frontier" {
                 let mut receipt = receipt(generation, end);
                 if case == "other-session" {
                     receipt.tmux_session_name = format!("{name}-other");
-                    delivery_record::record_current_pinned_delivery(&receipt, 27).unwrap();
-                } else {
-                    delivery_record::record_historical_pinned_delivery(&receipt, 27).unwrap();
                 }
+                delivery_record::record_historical_pinned_delivery(&receipt, 27).unwrap();
             }
             match case {
                 "wrong-generation" => {
