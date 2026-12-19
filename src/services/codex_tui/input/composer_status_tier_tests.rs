@@ -105,6 +105,33 @@ fn codex_history_cannot_authorize_delivery_through_an_approval() {
 }
 
 #[test]
+fn codex_indented_menus_block_delivery_but_numbered_drafts_do_not() {
+    use crate::services::codex_tui::busy_inject::{Veto, screen};
+    use crate::services::tui_input::actor::gate::{PaneVerdict, judge_pane};
+    use crate::services::tui_o::shadow::ShadowProvider;
+
+    let observed = [
+        "Run command?\n› 1. Yes\n  2. No\n  Enter to confirm · Esc to cancel",
+        "  Update available · 0.160.0 → 9.9.9\n  Release notes: https://example.test\n› 1. Update now (runs `npm install -g @openai/codex`)\n  2. Skip\n  3. Skip until next version\n  enter continue · esc skip",
+        "Select an option\n› 1) Continue\n  2) Cancel\n  Press enter to continue\n",
+        "Welcome to Codex\n› 1. Sign in with ChatGPT\n  2. Use an API key",
+        "› 1. write notes\n  2. send feedback",
+    ]
+    .map(|body| {
+        let pane = format!("{body}\n\n  gpt-5.4 · Fast off · Context 100% left");
+        (
+            judge_pane(ShadowProvider::Codex, &pane),
+            screen::delivery_veto(&pane),
+        )
+    });
+    let modal = (PaneVerdict::Modal, Some(Veto::Modal));
+    assert_eq!(
+        observed,
+        [modal, modal, modal, modal, (PaneVerdict::Ready, None)]
+    );
+}
+
+#[test]
 fn boxed_composer_keeps_active_and_modal_vetoes() {
     let empty = "╭────────╮\n│ ▌      │\n╰────────╯\nCtrl+J newline";
     let ready = boxed_composer_evidence(empty);

@@ -2317,6 +2317,24 @@ mod sentinel_tests {
     }
 
     #[test]
+    fn claude_ready_prompt_accepts_zero_tool_idle_and_draft_panes() {
+        let ready = ["", "unfinished draft"].map(|text| {
+            let pane = format!(
+                "⏺ previous response
+✻ Brewed for 2s
+─────────────────────────────────────────────────────────────────────────────
+❯\u{00a0}{text}
+─────────────────────────────────────────────────────────────────────────────
+  🤖 Opus(H) │ ██░░░░░░░░ │ 24%
+  CLAUDE.md: 1, MCP: 2 │ Tools: 0 done
+  ⏵⏵ bypass permissions on"
+            );
+            tmux_capture_indicates_claude_tui_ready_for_input(&pane)
+        });
+        assert_eq!(ready, [true, true]);
+    }
+
+    #[test]
     fn ready_for_input_rejects_freshly_submitted_prompt_with_bypass_banner() {
         // #3463/#3524: the banner-present companion to
         // A just-submitted prompt (footer `Tools: 0 done`, no output produced
