@@ -815,7 +815,6 @@ src/services/dispatched_sessions/hosted_cleanup/thread_gc.rs:63:        if delet
 |---|---|---|---|
 | `scripts/deploy-release.sh:422,423` | start_release_tmux_fallback | 종료/생성 → release dcserver | 아니오 · 배포 서버 대체가 선행 |
 | `scripts/deploy-release.sh:1342,2452` | _rollback_release_binary / _spawn_detached_helper | 종료/생성 → release 또는 배포 helper | 아니오 · 운영도구 |
-| `scripts/_defaults.sh:1863` | _foreign_active_turns_or_empty | 관찰 → 로컬 tmux list-sessions와 API의 local row 대조 | 아니오 · 운영도구 |
 | `scripts/dev_instance/resources.py:246,251–253,264` | create_herdr / _start_tmux | dev 전용 Herdr 또는 tmux 서버 기동 | 아니오 · 격리 시험 |
 | `scripts/e2e/tui_relay/tmux.py:47,65,96,104,115,137` | has_session / list_panes / send_keys / capture_pane / kill_pane / kill_session | 셀 세션·pane 관찰/입력/종료 | 아니오 · E2E |
 | `scripts/e2e/tui_relay/midturn_kill.py:142,148`; `scripts/e2e/tui_relay/surface_assertions.py:312` | _panes / _tmux_server_pid / probe_hosts | 관찰 → pane 목록·서버 PID·시험 세션 존재 | 아니오 · E2E |
