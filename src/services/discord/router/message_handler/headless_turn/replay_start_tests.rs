@@ -313,11 +313,14 @@ impl Host {
     }
 
     pub(crate) fn capture_turn(
+        &self,
         channel: ChannelId,
+        phase: &str,
     ) -> impl Future<Output = (String, Option<String>)> {
         use super::super::provider_dispatch::{INPUT_PROMPT_PROBE, input_result};
         use crate::services::discord::turn_bridge::resume_pin_tests::BRIDGE_COMPLETION_PROBE;
-        let answer = input_result::set_result(channel.get(), "fixture answer".into());
+        let response = format!("fixture answer {channel} {phase}");
+        let answer = input_result::set_result(channel.get(), response.clone());
         let (capture, submitted) = tokio::sync::oneshot::channel();
         *INPUT_PROMPT_PROBE.lock().unwrap() = Some((channel.get(), capture));
         let (entered, release) = super::super::hold_input_effect_for_tests(channel.get());
@@ -336,6 +339,12 @@ impl Host {
                 .await
                 .expect("bridge completion")
                 .unwrap();
+            assert_eq!(
+                self.mock.post_count(channel.get(), &response),
+                1,
+                "{response}"
+            );
+            assert_eq!(self.mock.visible_delivery_count(&response), 1, "{response}");
             (input.prompt, input.session_id)
         }
     }

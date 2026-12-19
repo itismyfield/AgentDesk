@@ -47,13 +47,17 @@ async fn turn_start_thread_clear_busy_delivery_contract_pg() {
         .await
         .unwrap();
         let app = router(Some(host.pool.clone()), Some(host.registry.clone()));
+        let outbox = tokio::spawn(crate::server::outbox_worker::message_outbox_loop(
+            Arc::new(host.pool.clone()),
+            Some(host.registry.clone()),
+        ));
         let uri = format!("/agents/{agent}/turn/start");
         let prompt = "콜드 스레드에서 첫 요청을 처리해 줘";
         let request = json!({
             "channel_id":thread.to_string(), "prompt":prompt,
             "source":"wake-watch", "origin_id":"cold-thread-start"
         });
-        let capture = HeadlessHost::capture_turn(thread);
+        let capture = host.capture_turn(thread, "cold");
         let (status, body) = post(&app, &uri, &request.to_string()).await;
         assert_eq!(
             status,
@@ -73,7 +77,7 @@ async fn turn_start_thread_clear_busy_delivery_contract_pg() {
         assert_eq!(session, None);
         let old_marker = "context-before-9747-reset";
         let warm = json!({"channel_id":parent.to_string(), "prompt":old_marker}).to_string();
-        let capture = HeadlessHost::capture_turn(parent);
+        let capture = host.capture_turn(parent, "warm");
         let (status, body) = post(&app, &uri, &warm).await;
         assert_eq!(status, StatusCode::OK, "{body}");
         assert!(capture.await.0.contains(old_marker));
@@ -147,7 +151,7 @@ async fn turn_start_thread_clear_busy_delivery_contract_pg() {
             "prompt":"fresh-context-9747", "source":"wake-watch","origin_id":"reset-in-place"})
             .to_string();
             HeadlessHost::count_dispatches(target);
-            let capture = HeadlessHost::capture_turn(target);
+            let capture = host.capture_turn(target, "reset");
             let (first, second) = tokio::join!(post(&app, &uri, &fresh), post(&app, &uri, &fresh));
             for answer in [&first, &second] {
                 assert_eq!(
@@ -239,6 +243,7 @@ async fn turn_start_thread_clear_busy_delivery_contract_pg() {
             assert_eq!(answer["retryable"], true);
             assert_eq!(HeadlessHost::dispatches(parent), 0);
         }
+        outbox.abort();
         drop(app);
         host.close().await;
     }
