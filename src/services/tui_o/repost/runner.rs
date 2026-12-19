@@ -26,6 +26,7 @@ use super::o_piece_delivery::{
 use super::projection::ReceiptOverlay;
 use super::provenance::{ProvenanceEntry, ProvenanceLog};
 use super::send::BoundedTransport;
+use crate::services::tui_o::payload::echo_text;
 use crate::services::tui_o::store::ledger::{LedgerState, PieceOutcome, PieceRecord};
 
 /// How long a granted slot stays open before another holder may settle it as abandoned.
@@ -230,7 +231,7 @@ impl Runner {
                     same_payload: rows
                         .iter()
                         .filter(|(other, _)| other.key != *key && !resolved(&other.key))
-                        .filter(|(other, _)| other.payload_sha256 == row.payload_sha256)
+                        .filter(|(other, _)| echo_text(&other.payload) == echo_text(&row.payload))
                         .map(|(other, _)| other.key.clone())
                         .collect(),
                 },

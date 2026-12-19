@@ -11,6 +11,7 @@ decision-request/Gone.cfg	DecisionRequest	-	-
 decision-request/GuardByThread.cfg	DecisionRequest	NoIntakeLeak	-
 decision-request/Handoff.cfg	DecisionRequest	ExecutionAuthorized	-
 decision-request/Lost.cfg	DecisionRequest	ChoiceRecorded	-
+decision-request/Moderation403Repatch.cfg	DecisionRequest	NoStarterRepatchAfterMod403	-
 decision-request/NoClaimCas.cfg	DecisionRequest	AttemptOnce	-
 decision-request/NoDiscard.cfg	DecisionRequest	NoFailureQueue	-
 decision-request/NoIntakeGuard.cfg	DecisionRequest	NoIntakeLeak	-

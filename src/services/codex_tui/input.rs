@@ -103,7 +103,6 @@ pub mod compact;
 pub(crate) mod composer_content;
 mod composer_lock;
 pub mod submission;
-pub use submission::owned_preserved_plan;
 #[cfg(any(test, feature = "test-support"))]
 pub use submission::{draft_notice_event_for_test, enqueue_draft_notice_for_test};
 pub use submission::{
@@ -427,27 +426,9 @@ pub enum TuiInputAction {
 /// to a Codex TUI composer. Multiline prompts use a paste buffer so
 /// embedded newlines do not get interpreted as `Enter` submissions.
 pub fn plan_prompt_submit(prompt: &str) -> Result<Vec<TuiInputAction>, String> {
-    let normalized_prompt;
-    let prompt = if prompt.contains('\r') {
-        normalized_prompt = prompt.replace("\r\n", "\n").replace('\r', "\n");
-        normalized_prompt.as_str()
-    } else {
-        prompt
-    };
-    plan_submit_bytes(prompt)
-}
-
-/// The plan for an approved Decision opinion: its frame's bytes go out with no line-ending rewrite.
-pub(crate) fn plan_preserved_submit(
-    frame: &crate::services::tui_input::human_frame::PreservedFrame,
-) -> Result<Vec<TuiInputAction>, String> {
-    plan_submit_bytes(frame.as_str())
-}
-
-fn plan_submit_bytes(prompt: &str) -> Result<Vec<TuiInputAction>, String> {
     validate_prompt_text(prompt)?;
     validate_prompt_not_empty(prompt)?;
-    let mut actions = if prompt.contains('\n') {
+    let mut actions = if prompt.contains(['\n', '\r']) {
         vec![TuiInputAction::PasteBuffer(prompt.to_string())]
     } else {
         split_literal_chunks(prompt, DEFAULT_LITERAL_CHUNK_CHARS)

@@ -23,6 +23,7 @@ use crate::services::tui_o::shadow::{
 };
 use crate::services::tui_o::store::ledger::SettledCoord;
 use crate::services::tui_turn_state::TuiTurnState;
+use crate::utils::format::is_no_reply_only;
 
 pub use crate::services::tui_o::store::ledger::exclusion_reason::{
     TOOL_CALL_CARD, TOOL_CALL_PANEL, TOOL_RESULT_INTERNAL,
@@ -844,7 +845,14 @@ impl UnitDeriver {
         {
             out.extend(cards.close());
         }
-        if let UnitPlan::Excluded(reason) = planned {
+        let exclusion = match (planned, unit_key.kind, &content) {
+            (UnitPlan::Excluded(reason), _, _) => Some(reason),
+            (_, UnitKind::Body, UnitContent::Payload(text)) if is_no_reply_only(text) => {
+                Some("no_reply")
+            }
+            _ => None,
+        };
+        if let Some(reason) = exclusion {
             out.push(Derived::Excluded {
                 unit_key,
                 reason: reason.into(),
