@@ -14,7 +14,6 @@
 \*   "pasteSendFail" Indeterminate{confirmed:0, Send}: the paste may have reached the pane.
 \*   "personLeaves" / "personStays": a person types into the emptied composer.
 \*   "personEdits"   a person edits our pasted text (append, whitespace, any change).
-\*   "stashOther"    a person C-s parks our text, submits B, the stash returns.
 \*   "unreadable"    the composer never reads.
 \*   "secondHold"    the first hold resolves, a later input on the same execution is held too
 \*                   and never reads (two holds, one execution nonce).
@@ -65,7 +64,7 @@ Recorded(landed, pasted) ==
            transcriptFile |-> "same", frameMatches |-> TRUE,
            sendStep |-> "recorded",          \* held | pasted | entered | recorded (durable)
            writer |-> FALSE,                 \* the write that owns the hold runs (memory)
-           busy |-> FALSE, otherBusy |-> FALSE, otherUser |-> FALSE, stash |-> FALSE,
+           busy |-> FALSE, otherUser |-> FALSE,
            hold |-> TRUE,
            reserved |-> FALSE,
            lock |-> FALSE,
@@ -118,22 +117,18 @@ Writing(r) == r.writer /\ r.sendStep # "recorded" /\ Mutant # "NoWriteLock"
 InFlight == h.sendStep # "recorded"
 \* Enter may have gone: a recorded enter_send_failed, or an outcome never recorded.
 EnterMayNow == EnterMay \/ InFlight
-Busy(r) == r.busy \/ r.otherBusy
+Busy(r) == r.busy
 CleanupBlocked(r) == r.screenCase \in {"modal", "busyFooter"}
-\* The existing classifier: an unrendered paste reads empty; a stash does not show on Empty.
 Existing(r) == IF ~r.readable THEN "unread"
                ELSE IF r.composer = "ours" /\ ~r.rendered THEN "empty"
                ELSE r.composer
-\* Resolver: readability gate first (capture, layout, stash, footer, modal); a readable text
-\* goes on to the exact-body check; Empty is Composer::Empty with draft_sighting Settled.
-Shown(r) == IF r.stash /\ r.readable THEN "unread" ELSE Existing(r)
 
 NoSettleOn == Mutant = "ResendNoSettle"
 PasteOK == h.pasteSettled \/ NoSettleOn \/ (Mutant = "SkipPasteSettle" /\ h.unsentProof)
 ReceiptOK == h.receiptSettled \/ NoSettleOn
 
 Wake(r) == [r EXCEPT !.trigger = @ \/ (r.watch /\ (Mutant # "EmptyOnlyWake"
-                                                    \/ Shown(r) = "empty")),
+                                                    \/ Existing(r) = "empty")),
                      !.missed = @ \/ r.arming]
 
 \* ---------------- environment ----------------
@@ -161,8 +156,6 @@ LoadSpike == /\ Scenario \in {"loadSpike", "secondHold"} /\ h.holdId = 1
              /\ h' = [h EXCEPT !.readable = FALSE]
 LoadEnds == /\ ~h.readable /\ Scenario # "unreadable" /\ ~h.blind
             /\ h' = Wake([h EXCEPT !.readable = TRUE])
-\* PersonTypes, PersonEdits, PersonLeaves, PersonStashSubmit and StashReturns change observations
-\* classified by src/services/claude_tui/busy_inject.rs:408 and src/services/claude/herdr_turn/hold_resolve.rs:155.
 PersonTypes == /\ Scenario \in {"personLeaves", "personStays"} /\ h.person = "none"
                /\ h.composer = "empty"
                /\ h' = Wake([h EXCEPT !.composer = "person", !.person = "typing"])
@@ -172,15 +165,6 @@ PersonEdits == /\ Scenario = "personEdits" /\ h.person = "none"
 PersonLeaves == /\ Scenario \in {"personLeaves", "personEdits"} /\ h.person = "typing"
                 /\ h' = Wake([h EXCEPT !.composer = "empty", !.person = "gone",
                                        !.otherUser = TRUE])
-PersonStashSubmit == /\ Scenario = "stashOther" /\ h.person = "none" /\ ~Busy(h)
-                     /\ h.composer = "ours" /\ h.rendered
-                     /\ h' = Wake([h EXCEPT !.composer = "empty", !.stash = TRUE,
-                                            !.otherUser = TRUE, !.otherBusy = TRUE,
-                                            !.person = "used"])
-StashReturns == /\ h.stash /\ h.composer = "empty"
-                /\ h' = Wake([h EXCEPT !.composer = "ours", !.stash = FALSE])
-OtherTurnEnd == /\ h.otherBusy
-                /\ h' = Wake([h EXCEPT !.otherBusy = FALSE, !.reserved = FALSE])
 \* After our exact read (clearing recorded) and before our keys, a person submits our text.
 \* The re-read checks for this race at src/services/claude/herdr_turn/hold_resolve.rs:203.
 PersonSubmitsOurs == /\ Scenario = "personSubmits" /\ h.person = "none"
@@ -239,17 +223,15 @@ StartBefore == /\ Policy = "before" /\ Live /\ ~Busy(h) /\ ~Writing(h)
                /\ h.hold
                /\ h' = [h EXCEPT !.refusals = @ + 1,
                                  !.nxt = IF h.nxt = "refused" THEN "retained" ELSE "refused"]
-\* The transcript policy reads the screen only for a draft it can see: an unread one is no veto.
-NoDraftSeen == Existing(h) = "empty" \/ (Policy = "transcript" /\ Existing(h) = "unread")
 \* src/services/claude/herdr_turn/composer.rs `when_idle`
 Paste == /\ Live /\ ~Busy(h) /\ ~CleanupBlocked(h) /\ ~Writing(h) /\ h.nxt \in {"queued", "held"}
-         /\ ~h.hold /\ ~h.reserved /\ ~h.lock /\ NoDraftSeen
+         /\ ~h.hold /\ ~h.reserved /\ ~h.lock
          /\ h' = [h EXCEPT !.nxt = "submitted",
-                           !.merged = @ \/ h.composer \in {"ours", "edited", "person"}]
+                           !.merged = @ \/ h.composer = "ours"]
 \* src/services/claude_tui/host_input/busy/herdr.rs `prepare`
-BusyInject == /\ Live /\ h.busy /\ h.nxt = "queued" /\ NoDraftSeen
+BusyInject == /\ Live /\ h.busy /\ h.nxt = "queued"
               /\ h' = [h EXCEPT !.nxt = "submitted",
-                                !.merged = @ \/ h.composer \in {"ours", "edited", "person"}]
+                                !.merged = @ \/ h.composer = "ours"]
 \* The execution-end abstraction removes its hold through src/services/claude/herdr_turn.rs:525.
 End == /\ Ends /\ h.up /\ ~h.ended /\ ~Busy(h)
        /\ h' = [h EXCEPT !.ended = TRUE, !.hold = FALSE]
@@ -314,7 +296,7 @@ Bump(r) == LET u == IF r.unclear < UnclearLimit THEN r.unclear + 1 ELSE r.unclea
 Unhold(r) == [r EXCEPT !.hold = FALSE, !.lock = FALSE,
                        !.releasedOnResidue = @ \/
                            ((Policy # "transcript" \/ (r.readable /\ ~CleanupBlocked(r)))
-                            /\ (r.stash \/ r.composer \in {"ours", "edited", "prefix"}))]
+                            /\ (r.composer \in {"ours", "edited", "prefix"}))]
 \* src/services/claude/herdr_turn/hold_resolve.rs:310,320,339.
 DeliveredSeen == \/ /\ Identity = "digest" /\ Mutant # "IgnoreTranscript"
                     /\ h.transcriptFile \in {"same", "earlierBoot"}
@@ -328,15 +310,14 @@ Settle(disp) == [h EXCEPT !.lock = TRUE,
                           !.reserved = IF Mutant = "NoSettleReservation" THEN @ ELSE FALSE,
                           !.disposition = disp,
                           !.origSubmits = IF Mutant = "ResendNoSettle" THEN @ + 1 ELSE @]
-\* The old rule 3 gate: any non-empty composer (draft_sighting != Settled) is held.
-Gated == Shown(h) = "unread"
-         \/ (Mutant = "SightingGate" /\ Shown(h) \in {"ours", "edited", "person"})
+Gated == Existing(h) = "unread"
+         \/ (Mutant = "SightingGate" /\ Existing(h) \in {"ours", "edited", "person"})
 \* An unconfirmed release: this hold's notice row first (intent -> enqueue -> record), then
 \* the release unit. A crash anywhere keeps the hold file and resumes after boot.
 ReleaseUnconfirmed == IF h.enqueued THEN {Settle("unconfirmed")}
                       ELSE {[h EXCEPT !.intent = TRUE, !.trigger = TRUE,
                                       !.noticeWhy = IF @ = "none" THEN "unconfirmed" ELSE @]}
-ExactOurs == Shown(h) = "ours" /\ Identity = "digest" /\ (~EnterMayNow \/ ReceiptOK)
+ExactOurs == Existing(h) = "ours" /\ Identity = "digest" /\ (~EnterMayNow \/ ReceiptOK)
 
 \* Expiry records its notice, then clears exact readable text while the composer can take keys.
 \* Framed prefixes survive a restart; a short prefix can be read back only within the batch loop.
@@ -360,7 +341,7 @@ ReceiptChoices ==
            {[h EXCEPT !.composer = "empty", !.keysSent = TRUE,
                       !.readable = @ /\ Scenario # "unreadAfterKeys",
                       !.blind = @ \/ Scenario = "unreadAfterKeys"]}
-    [] Shown(h) = "unread" /\ h.keysSent /\ Mutant = "KeepOnUnreadAfterKeys" -> {Keep(h)}
+    [] Existing(h) = "unread" /\ h.keysSent /\ Mutant = "KeepOnUnreadAfterKeys" -> {Keep(h)}
     [] OTHER -> {Settle("undelivered")}
 
 Choices ==
@@ -371,29 +352,29 @@ Choices ==
     [] Gated /\ Mutant # "ReleaseOnUnread" -> Bump(h)
     [] ~PasteOK -> {Keep(h)}
     \* Rule 5 uses durable unsent proof at src/services/claude/herdr_turn/hold_resolve.rs:171.
-    [] Shown(h) \in {"empty", "unread"} /\ h.cleanup = "clearing" /\ h.keysSent ->
+    [] Existing(h) \in {"empty", "unread"} /\ h.cleanup = "clearing" /\ h.keysSent ->
            {[h EXCEPT !.cleanup = "cleared",
                       !.unsentProof = IF Mutant = "OverwriteProof" THEN TRUE ELSE @]}
     \* 5b label: "undelivered" only when the empty composer is ours to explain (send outcome,
     \* or our confirmed keys); a clearing-phase empty may be a person's Enter -> unconfirmed.
-    [] Shown(h) \in {"empty", "unread"} /\ UnsentOK /\ ClearWaitOK ->
+    [] Existing(h) \in {"empty", "unread"} /\ UnsentOK /\ ClearWaitOK ->
            IF h.cleanup = "clearing" /\ Mutant # "LateTranscriptAfterClearReceipt"
            THEN ReleaseUnconfirmed ELSE {Settle("undelivered")}
-    [] Shown(h) = "empty" /\ UnsentOK -> {Keep(h)}
+    [] Existing(h) = "empty" /\ UnsentOK -> {Keep(h)}
     \* src/services/claude/herdr_turn/hold_resolve.rs:258
-    [] Shown(h) \in {"empty", "unread"} /\ Identity = "legacy" -> {Settle("unknown")}
-    [] Shown(h) = "empty" /\ ~ReceiptOK -> {Keep(h)}
+    [] Existing(h) \in {"empty", "unread"} /\ Identity = "legacy" -> {Settle("unknown")}
+    [] Existing(h) = "empty" /\ ~ReceiptOK -> {Keep(h)}
     \* Rule 7 secures this hold's notice row before release at src/services/claude/herdr_turn/hold_resolve.rs:250.
-    [] Shown(h) = "empty" /\ Identity = "digest" /\ Mutant # "InFlightKeep" ->
+    [] Existing(h) = "empty" /\ Identity = "digest" /\ Mutant # "InFlightKeep" ->
            ReleaseUnconfirmed
-    [] Shown(h) = "ours" /\ Mutant = "ReleaseOnResidue" -> {Unhold(h)}
+    [] Existing(h) = "ours" /\ Mutant = "ReleaseOnResidue" -> {Unhold(h)}
     \* Rule 8 records clearing with proof before keys at src/services/claude/herdr_turn/hold_resolve.rs:195.
     [] ExactOurs /\ h.cleanup = "none" ->
            {[h EXCEPT !.cleanup = "clearing",
                       !.unsentProof = IF Mutant = "OverwriteProof" THEN FALSE ELSE TRUE]}
     [] ExactOurs /\ h.cleanup = "clearing" ->
            {[h EXCEPT !.composer = "empty", !.keysSent = TRUE]}
-    [] Shown(h) = "edited" /\ Mutant = "ShapeDelete" ->
+    [] Existing(h) = "edited" /\ Mutant = "ShapeDelete" ->
            {[h EXCEPT !.composer = "empty", !.unsentProof = TRUE, !.humanDeleted = TRUE]}
     \* src/services/claude/herdr_turn/hold_resolve.rs:219
     [] OTHER -> Bump(h)
@@ -428,7 +409,7 @@ Stay == UNCHANGED vars
 
 Next == Render \/ PasteWindow \/ ReceiptWindow \/ TranscriptWrite \/ TurnEnd
         \/ LoadSpike \/ LoadEnds \/ PersonTypes \/ PersonEdits \/ PersonLeaves
-        \/ PersonStashSubmit \/ StashReturns \/ OtherTurnEnd \/ SecondUncertain
+        \/ SecondUncertain
         \/ PersonSubmitsOurs \/ ClearReceiptWindow
         \/ PasteKey \/ EnterKey \/ RecordOutcome \/ EnqueueNotice \/ RecordEnqueued
         \/ StartBefore \/ Paste \/ BusyInject \/ End \/ Crash \/ Boot
@@ -436,7 +417,7 @@ Next == Render \/ PasteWindow \/ ReceiptWindow \/ TranscriptWrite \/ TurnEnd
 
 Fairness == /\ WF_vars(Render) /\ WF_vars(PasteWindow) /\ WF_vars(ReceiptWindow)
             /\ WF_vars(TranscriptWrite) /\ WF_vars(TurnEnd) /\ WF_vars(LoadEnds)
-            /\ WF_vars(PersonLeaves) /\ WF_vars(StashReturns) /\ WF_vars(OtherTurnEnd)
+            /\ WF_vars(PersonLeaves)
             /\ WF_vars(SecondUncertain) /\ WF_vars(ClearReceiptWindow)
             /\ WF_vars(PasteKey) /\ WF_vars(EnterKey) /\ WF_vars(RecordOutcome)
             /\ WF_vars(EnqueueNotice) /\ WF_vars(RecordEnqueued)
@@ -486,7 +467,7 @@ HoldEventuallyReleased == <>(~h.hold)
 \* Liveness: every hold is released or gets its own notice row.
 HoldReleasedOrNoticed == h.hold ~> (~h.hold \/ h.sentFor[h.holdId] >= 1)
 \* Liveness: our exact text, once readable, is cleaned up (or the composer changes).
-ReadableOursCleaned == (h.hold /\ h.up /\ h.readable /\ ~h.stash /\ h.rendered
+ReadableOursCleaned == (h.hold /\ h.up /\ h.readable /\ h.rendered
                         /\ h.composer = "ours" /\ Identity = "digest")
                        ~> (h.composer # "ours" \/ ~h.hold \/ ~h.readable)
 \* Liveness: the later input starts a turn instead of being retained.

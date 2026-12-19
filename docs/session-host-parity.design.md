@@ -137,7 +137,7 @@ GC의 **실제 row delete 성공** 뒤 같은 child/init provenance·row/nonce/g
 | 소유·소비 묶음 | 대표 좌표와 전수 범위 | 공통 함수/operation으로 가는 조각 |
 |---|---|---|
 | boot 원천·host factory | `config/session_hosts.rs:158,349,350`, `herdr_launch.rs:59,65`, `turn_host.rs:157,186` | 원천은 경계 내부로 한정, policy resolver를 통과. H1 |
-| launch·absence | `claude.rs:2607`, `claude/tui_session_launch.rs:38,53`, `codex.rs:1426,1527`, `codex/absence_launch.rs:78,294`, `codex/tui_session_launch/{first_input.rs:216,launch_policy.rs:70}`, `discord/codex_absence.rs:30` | H1; 기존 admission/refusal 유지 |
+| launch·absence | [`claude.rs`의 tmux 생성 가드](https://github.com/itismyfield/AgentDesk/blob/4e0db0cccd59169a09f25fe162d8cc1b2755e96e/src/services/claude.rs#L2607), `claude/tui_session_launch.rs:38,53`, `codex.rs:1426,1527`, `codex/absence_launch.rs:78,294`, `codex/tui_session_launch/{first_input.rs:216,launch_policy.rs:70}`, `discord/codex_absence.rs:30` | H1; 기존 admission/refusal 유지 |
 | intake·queue·actual source | `discord/router/intake_gate/busy_inject.rs:86`, `router/message_handler/intake_turn.rs:1110,1754`, `queue_dispatch.rs:253`, `queue_io/input_owner/claude_handoff.rs:219`, `router/message_handler/tui_followup/nameless_gate.rs:79`, `session_runtime.rs:433` | #8114가 없앨 중복 재구현 금지. H1 |
 | synthetic source·O actor·notice | `src/services/discord/tui_prompt_relay.rs`의 `owner_channel_for_tmux_session`, `tui_prompt_relay/synthetic_start/admission_fence.rs:168`, `tui_prompt_dedupe/hosted_source.rs:64`, `tui_o/writer/actor.rs:423`, `tui_o/writer/input_notices/admission.rs:104`, `tui_prompt_dedupe/runtime_binding/codex_policy/absent_open.rs:67` | O 조각은 필요한 output adapter만, 나머지 H2. actual source pin 유지 |
 | API 주입·presence | `discord/health/turn_deliver/inject.rs:312`, `inject/herdr.rs:48`, `turn_presence/activity/unbound.rs:305,525`, `unbound/completed_scheduled.rs:162`, `unbound/herdr_bound.rs:18` | API T1/T2와 H2 |
@@ -316,7 +316,7 @@ src/services/auto_queue/runtime/verified_reset_pg_tests.rs:159:            admin
 src/services/auto_queue/runtime/verified_reset_pg_tests.rs:178:            admin_host_guard::verified_reset_tests::accepted_queue_len(shared, self.channel).await,
 src/services/auto_queue/runtime/verified_reset_pg_tests.rs:183:            admin_host_guard::verified_reset_tests::pending_dispatch_bytes(shared, self.channel),
 src/services/auto_queue/runtime/verified_reset_pg_tests.rs:204:        admin_host_guard::verified_reset_tests::assert_reset_race_session(
-src/services/claude.rs:2607:    if crate::services::herdr_launch::herdr_configured_for_tui_launch(report_channel_id) {
+https://github.com/itismyfield/AgentDesk/blob/4e0db0cccd59169a09f25fe162d8cc1b2755e96e/src/services/claude.rs#L2607    if crate::services::herdr_launch::herdr_configured_for_tui_launch(report_channel_id) {
 src/services/claude/tui_session_launch.rs:36:    use crate::services::herdr_launch::{HERDR_NOT_ADMITTED, herdr_configured_for_tui_launch};
 src/services/claude/tui_session_launch.rs:38:    if herdr_configured_for_tui_launch(channel_id) {
 src/services/claude/tui_session_launch.rs:53:    if herdr_configured_for_tui_launch(channel_id) {
@@ -738,14 +738,14 @@ src/services/dispatched_sessions/hosted_cleanup/thread_gc.rs:63:        if delet
 | `src/services/claude_tui/busy_inject/stash.rs:80` | `submit_with_keys` | 입력 → `load_busy_text` | 예 · create/submit 위임 |
 | `src/services/claude_tui/busy_inject/stash.rs:105` | `submit_with_keys` | 입력 → `busy_input` | 예 · create/submit 위임 |
 | `src/services/claude_tui/busy_inject/stash.rs:135` | `submit_with_keys` | 버퍼 정리 → `discard_busy_buffer` | 아니오 · T |
-| `src/services/claude_tui/busy_inject/stash.rs:152` | `key` | 입력 → `busy_input` | 예 · create/submit 위임 |
+| [`claude_tui/busy_inject/stash.rs` L152](https://github.com/itismyfield/AgentDesk/blob/f7730305c88e98c3e8879ed352bd9e93346e7056/src/services/claude_tui/busy_inject/stash.rs#L152) | `key` | 입력 → `busy_input` | 예 · create/submit 위임 |
 | `src/services/claude_tui/host_input.rs:656` | `capture_draft_with` | 관찰 → `capture_draft_with` | 아니오 · T |
 | `src/services/claude_tui/host_input.rs:684` | `observe_legacy` | 관찰 → `capture_raw` | 아니오 · T |
 | `src/services/claude_tui/host_input.rs:701` | `legacy_present` | 관찰 → `legacy_has_session` | 아니오 · T |
 | `src/services/claude_tui/host_input.rs:719` | `legacy_retire` | 종료 → `kill` | 아니오 · T |
-| `src/services/claude_tui/host_input/busy/tmux.rs:83` | `loads` | 입력 → `load_busy_text` | 예 · create/submit 위임 |
-| `src/services/claude_tui/host_input/busy/tmux.rs:85` | `loads` | 버퍼 정리 → `discard_busy_buffer` | 아니오 · T |
-| `src/services/claude_tui/input/draft_hold.rs:170` | `confirm_workspace_trust` | 관찰 → `capture_bounded` | 아니오 · T |
+| [`claude_tui/host_input/busy/tmux.rs` L83](https://github.com/itismyfield/AgentDesk/blob/f7730305c88e98c3e8879ed352bd9e93346e7056/src/services/claude_tui/host_input/busy/tmux.rs#L83) | `loads` | 입력 → `load_busy_text` | 예 · create/submit 위임 |
+| [`claude_tui/host_input/busy/tmux.rs` L85](https://github.com/itismyfield/AgentDesk/blob/f7730305c88e98c3e8879ed352bd9e93346e7056/src/services/claude_tui/host_input/busy/tmux.rs#L85) | `loads` | 버퍼 정리 → `discard_busy_buffer` | 아니오 · T |
+| [당시 작업 공간 신뢰 메뉴 판독](https://github.com/itismyfield/AgentDesk/blob/f7730305c88e98c3e8879ed352bd9e93346e7056/src/services/claude_tui/input/draft_hold.rs#L170) | `confirm_workspace_trust` | 관찰 → `capture_bounded` | 아니오 · T |
 | `src/services/codex.rs:946` | `cleanup_existing_codex_tui_session` | 종료 → `kill` | 아니오 · T |
 | `src/services/codex.rs:1087` | `resolve_codex_tui_tail_result` | 종료 → `kill` | 아니오 · T |
 | `src/services/codex/tui_session_launch/first_input.rs:110` | `create` | 생성 → `create_session` | 예 · create/submit 위임 |

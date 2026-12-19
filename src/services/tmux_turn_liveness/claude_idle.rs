@@ -1,4 +1,3 @@
-//! A live provider cannot prove the absence of a person's draft or selector.
 use crate::services::claude_tui::activity::{
     self, Background,
     processes::{self, Descendants},

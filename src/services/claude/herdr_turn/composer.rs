@@ -1,10 +1,5 @@
-//! A person's draft and every unreadable or busy composer stay untouched.
 use crate::services::claude::herdr_unanswered_stop::settled_end;
 use crate::services::claude_tui::busy_inject::screen::Screen;
-use crate::services::claude_tui::busy_inject::{
-    ComposerOwner, composer_owner, composer_unreadable, draft_sighting,
-};
-use crate::services::claude_tui::composer_lock::DraftSighting;
 use crate::services::claude_tui::host_input::{InputRefusal, InputRun, run_herdr};
 use crate::services::claude_tui::input::{
     PromptReadinessSnapshot, TuiInputAction, final_prompt_ready,
@@ -92,23 +87,18 @@ fn observation(capture: Option<&str>) -> ControlFlow<bool> {
         crate::services::claude_tui::prompt_readiness::normalize_prompt_readiness_panel_in_capture(
             &plain,
         );
-    let owner = composer_owner(pane);
-    if matches!(owner, ComposerOwner::Person | ComposerOwner::AgentDesk)
-        || crate::services::tmux_common::tmux_capture_indicates_claude_tui_interactive_modal(&plain)
-    {
+    if crate::services::tmux_common::tmux_capture_indicates_claude_tui_interactive_modal(&plain) {
         return ControlFlow::Break(false);
     }
     let snapshot = PromptReadinessSnapshot {
         prompt_marker_detected:
             crate::services::tmux_common::tmux_capture_indicates_claude_tui_ready_for_input(&plain),
-        prompt_draft_detected: owner != ComposerOwner::Empty,
         tmux_pane_alive: true,
         capture_available: true,
         pane_tail: plain,
     };
     if final_prompt_ready(&snapshot) {
-        // An `/exit` also leaves a draft stashed under an empty composer behind.
-        ControlFlow::Break(draft_sighting(pane) == DraftSighting::Settled)
+        ControlFlow::Break(true)
     } else {
         ControlFlow::Continue(())
     }
@@ -159,8 +149,6 @@ pub(super) fn retry_screen(
         .map_or(Screen::Unknown, |((), screen, _)| screen)
 }
 
-/// The capture precedes the gated paste; it never clears a draft or confirms a dialog. Only the
-/// input a settled stop's own turn left behind, which is no draft, is cleared first.
 pub fn run_ready(
     session: &str,
     path: &Path,
@@ -288,27 +276,23 @@ fn screen_refusal(session: &str, path: &Path, pane: Option<&str>) -> Option<Scre
     }
     let controls = ModalScan::Submit.measured_controls(pane);
     if let Some(matched_line) = controls.matched_line
-        && (!composer_unreadable(pane) || settled_end(path).is_none() || controls.selector)
+        && (crate::services::claude_tui::busy_inject::screen::typed(pane).is_some()
+            || settled_end(path).is_none()
+            || controls.selector)
     {
         return Some(Screen::Modal {
             branch: "measured_controls",
             matched_line,
         });
     }
-    matches!(
-        composer_owner(pane),
-        ComposerOwner::Person | ComposerOwner::AgentDesk
-    )
-    .then_some(Screen::Unknown)
+    None
 }
 
-/// Sends `/exit` only after its existing composer and stash checks.
 pub(crate) fn run_exit(target: &HerdrTarget, plan: &[TuiInputAction]) -> InputRun {
     let capture = || target.capture_ansi(-80);
     when_ready_to_exit(capture, None, || run_herdr(target, plan, None))
 }
 
-/// The existing exit wait also refuses a stashed draft.
 pub(crate) fn when_ready_to_exit(
     mut capture: impl FnMut() -> Option<String>,
     cancel: Option<&CancelToken>,

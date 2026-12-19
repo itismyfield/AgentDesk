@@ -1,5 +1,3 @@
-//! The A leaf under an owner, read from the transport trace: ready before any key, the payload
-//! start just before content, and paste/Enter that only the pinned pane identity runs.
 use super::*;
 use crate::services::claude_tui::input::submission::tests::{events, renderer, wait};
 use crate::services::claude_tui::owner_input::{self, Commit, Hold, Pin};
@@ -19,7 +17,6 @@ const FAST: Timing = Timing {
     confirm_window: std::time::Duration::from_secs(1),
     confirm_poll: std::time::Duration::from_millis(10),
 };
-/// Long enough for a test to replace the pane process between paste and Enter.
 const SLOW: Timing = Timing {
     lock_retries: &[],
     settle: std::time::Duration::from_millis(1500),
@@ -37,7 +34,6 @@ struct Rig {
     nonce: String,
 }
 
-/// A distinct execution nonce per rig name.
 fn hex(name: &str) -> String {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -45,7 +41,6 @@ fn hex(name: &str) -> String {
     format!("{:016x}{:016x}", hasher.finish(), name.len())
 }
 
-/// Replaces the pane's process: same pane id, new pane_pid.
 #[derive(Clone)]
 struct Swap {
     real: PathBuf,
@@ -137,7 +132,6 @@ impl Rig {
         serde_json::json!({"host":"tmux","owner":self.name,"root":root,"execution_nonce":self.nonce,"_attempt":"leaf-attempt"})
     }
 
-    /// Pane writes and owner callbacks in the order the leaf issued them.
     fn steps(&self) -> Vec<String> {
         let text = fs::read_to_string(&self.trace).unwrap_or_default();
         text.lines()
@@ -148,8 +142,6 @@ impl Rig {
                     "load"
                 } else if line.contains("paste-buffer") {
                     "paste"
-                } else if line.ends_with(" C-s") {
-                    "C-s"
                 } else if line.contains(" Enter") {
                     "Enter"
                 } else {
@@ -165,12 +157,9 @@ impl Rig {
         events(&self.renderer)
     }
 
-    /// Runs the leaf under an owner whose lease fails from the `lease_fails_at`-th pin and whose
-    /// start commit fails when `start_fails`; `between` runs at the start commit.
     fn run(
         &self,
         timing: &Timing,
-        stash: bool,
         lease_fails_at: usize,
         start_fails: bool,
         before: impl FnOnce(&Self),
@@ -220,7 +209,7 @@ impl Rig {
             hold,
             || {
                 before(self);
-                submit(&self.pane, "4a0leaf", TEXT, timing, stash)
+                submit(&self.pane, "4a0leaf", TEXT, timing)
             },
         );
         let reason = proof.map(|proof| {
@@ -237,28 +226,12 @@ fn after_load(steps: &[String]) -> Vec<&str> {
     steps[at..].iter().map(String::as_str).collect()
 }
 
-/// Once C-s or content may have reached the pane no refusal is a not-sent proof: a failed start
-/// after C-s is a stash failure, a swap before paste holds the paste, one after paste the Enter.
 #[test]
 fn owner_refusal_after_a_key_never_proves_not_sent() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let rig = Rig::new("a4-start-fault");
-    let (outcome, proof, starts) = rig.run(&FAST, true, usize::MAX, true, |_| {}, || {});
-    assert_eq!(outcome, Outcome::Failed(WriteFailure::Stash));
-    assert_eq!(after_load(&rig.steps()), ["load", "pin", "C-s", "start"]);
-    assert_eq!((starts, proof), (1, None));
-    assert_eq!(rig.events(), ["C-s"]);
-
     let rig = Rig::new("a4-swap-paste");
     let swap = rig.swap();
-    let (outcome, proof, _) = rig.run(
-        &FAST,
-        false,
-        usize::MAX,
-        false,
-        |_| {},
-        move || swap.replace(),
-    );
+    let (outcome, proof, _) = rig.run(&FAST, usize::MAX, false, |_| {}, move || swap.replace());
     assert_eq!(outcome, Outcome::Failed(WriteFailure::Paste));
     assert_eq!(proof, None);
     assert_eq!(after_load(&rig.steps()), ["load", "pin", "start", "paste"]);
@@ -274,7 +247,7 @@ fn owner_refusal_after_a_key_never_proves_not_sent() {
             swap.replace();
         });
     };
-    let (outcome, proof, _) = rig.run(&SLOW, false, usize::MAX, false, |_| {}, between);
+    let (outcome, proof, _) = rig.run(&SLOW, usize::MAX, false, |_| {}, between);
     assert_eq!(outcome, Outcome::Failed(WriteFailure::Enter));
     assert_eq!(proof, None);
     assert_eq!(

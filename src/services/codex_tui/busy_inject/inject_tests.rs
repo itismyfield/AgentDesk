@@ -6,7 +6,6 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::*;
-
 #[path = "expanded_contract_tests.rs"]
 mod expanded_contract_tests;
 
@@ -318,10 +317,9 @@ fn missing_receipt_succeeds_and_enter_is_never_repeated() {
 /// Screens a paste would land wrong on are refused before any buffer, paste or Enter, and the
 /// ledger never hears of them.
 #[test]
-fn draft_queue_and_hidden_composer_are_refused_before_the_paste() {
+fn overlays_are_refused_before_the_paste() {
     let _runtime = crate::config::TestRuntimeRootGuard::new();
     let cases = [
-        ("busy_draft.ansi", Veto::DraftNavigationUnproven),
         ("overlay.ansi", Veto::Modal),
         ("review_picker.ansi", Veto::Modal),
     ];

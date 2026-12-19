@@ -1,9 +1,9 @@
 use super::*;
 #[cfg(test)]
-use crate::services::claude_tui::submission_fence::with_scope;
-use crate::services::claude_tui::submission_fence::{PreSubmitPersistenceRefused, SubmissionFence};
+use crate::services::claude_tui::submission_fence::{
+    PreSubmitPersistenceRefused, SubmissionFence, with_scope,
+};
 use crate::services::tui_input::submission_tmux::guarded::transport_tests::Fixture;
-use std::cell::Cell;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -231,15 +231,6 @@ fn events_in(file: &Path) -> Vec<String> {
     text.lines().map(str::to_string).collect()
 }
 
-struct Authority {
-    admitted: Cell<bool>,
-}
-impl StashAuthority for Authority {
-    fn admits(&self, _: &str) -> bool {
-        self.admitted.get()
-    }
-}
-
 pub fn renderer(f: &Fixture, name: &str, mode: &str) -> PathBuf {
     renderer_with(
         f,
@@ -332,13 +323,6 @@ while True:
     if pending.startswith(b'\x12'):
         if (root/'body').exists(): (root/'body').write_text((root/'body').read_text()+' changed by person')
         render('tampered'); pending=pending[1:]
-    if pending.startswith(b'\x13'):
-        if (root/'inflight').exists():
-            state=json.loads(pathlib.Path((root/'inflight').read_text()).read_text())
-            (root/'phase-at-stash').write_text(state['managed_submission']['phase'])
-        if (root/'draft-bytes').exists(): (root/'draft-bytes').rename(root/'draft-stash')
-        if (root/'draft-chip').exists(): (root/'draft-chip').rename(root/'draft-stash-chip')
-        event('C-s'); pending=pending[1:]; render('stashed')
     if pending.startswith(b'\x1b[200~') and b'\x1b[201~' in pending:
         body, pending = pending[6:].split(b'\x1b[201~',1)
         (root/'body').write_bytes(body); event('paste')
@@ -388,8 +372,6 @@ while True:
         else: record(body)
         if (root/'foreign-after').exists(): record('foreign after expected')
         if (root/'foreign-absorbed-after').exists(): absorb_foreign('after')
-        if (root/'draft-stash').exists(): (root/'draft-stash').rename(root/'draft-bytes')
-        if (root/'draft-stash-chip').exists(): (root/'draft-stash-chip').rename(root/'draft-chip')
         render('after'); pending=b''
         if answers.exists():
             answer_number += 1
@@ -529,11 +511,9 @@ pub fn events(root: &Path) -> Vec<String> {
 }
 
 /// A fresh pane gets no key, and no attempt is claimed, before its input box is drawn; then the
-/// managed attempt pastes and enters once, whether or not the channel may stash.
 #[test]
-fn fresh_pane_waits_before_one_submission_on_listed_and_unlisted_channels() {
+fn fresh_pane_waits_before_one_submission() {
     use crate::services::agent_protocol::RuntimeHandoffKind;
-    use crate::services::claude_tui::busy_inject::StashChannelGuard;
     use crate::services::claude_tui::submission_fence::IdleStashContext;
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -580,98 +560,94 @@ fn fresh_pane_waits_before_one_submission_on_listed_and_unlisted_channels() {
     let f = Fixture::after_shared_test_env_lock();
     let shim = f.root.path().join("tmux");
     let original = fs::read_to_string(&shim).unwrap();
-    for listed in [true, false] {
-        for (i, fault) in ["unpainted", "partial", "banner"].into_iter().enumerate() {
-            let channel = 6_899_950 + i as u64 + if listed { 0 } else { 10 };
-            let _listed = StashChannelGuard::new(if listed { channel } else { channel + 100 });
-            let name = format!("fresh-{listed}-{fault}");
-            let before = match fault {
-                "partial" => "❯ \n",
-                "banner" => "Ready for input (type message + Enter)\n",
-                _ => "Claude is starting…\n",
-            };
-            let root = renderer_with(
-                &f,
-                &name,
-                "fresh",
-                before.into(),
-                "{\"type\":\"system\",\"subtype\":\"turn_duration\"}\n",
-                PROMPT,
-            );
-            // The first draft capture lets the renderer draw its input box.
-            let hook = format!(
-                "capture=0; escapes=0\nfor arg in \"$@\"; do\n case \"$arg\" in capture-pane) capture=1;; -e) escapes=1;; esac\ndone\n\
+    for (i, fault) in ["unpainted", "partial", "banner"].into_iter().enumerate() {
+        let channel = 6_899_950 + i as u64;
+        let name = format!("fresh-{fault}");
+        let before = match fault {
+            "partial" => "❯ \n",
+            "banner" => "Ready for input (type message + Enter)\n",
+            _ => "Claude is starting…\n",
+        };
+        let root = renderer_with(
+            &f,
+            &name,
+            "fresh",
+            before.into(),
+            "{\"type\":\"system\",\"subtype\":\"turn_duration\"}\n",
+            PROMPT,
+        );
+        let hook = format!(
+            "capture=0; escapes=0\nfor arg in \"$@\"; do\n case \"$arg\" in capture-pane) capture=1;; -e) escapes=1;; esac\ndone\n\
                  if [ \"$capture\" = 1 ] && [ ! -f {release} ]; then\n\
                   {real} -L {socket} -f /dev/null \"$@\"\n touch {release}\n\
                   polls=0\n while [ ! -f {ready} ]; do\n\
                    polls=$((polls + 1))\n [ \"$polls\" -lt 400 ] || exit 1\n sleep 0.01\n done\n exit 0\nfi\n",
-                release = quote(&root.join("release")),
-                ready = quote(&root.join("composer-ready")),
-                real = quote(&f.real),
-                socket = f.socket,
-            );
-            fs::write(
-                &shim,
-                original.replacen("#!/bin/sh\n", &format!("#!/bin/sh\n{hook}"), 1),
-            )
-            .unwrap();
-            let transcript = root.join("transcript");
-            let attempt = Arc::new(Attempt {
-                session: name.clone(),
-                channel,
-                root: root.clone(),
-                claimed: AtomicUsize::new(0),
-                outcomes: Mutex::new(Vec::new()),
-            });
-            crate::services::tui_prompt_dedupe::register_tmux_runtime_binding(
-                &name,
-                crate::services::tui_prompt_dedupe::TuiRuntimeBinding {
-                    runtime_kind: RuntimeHandoffKind::ClaudeTui,
-                    output_path: transcript.display().to_string(),
-                    relay_output_path: None,
-                    input_fifo_path: None,
-                    session_id: None,
-                    last_offset: 0,
-                    relay_last_offset: None,
-                },
-            );
-            crate::services::claude_tui::readiness::test_support::pre_source(&name, &transcript);
-            let token = Arc::new(CancelToken::new());
-            let (stop, stopped) = std::sync::mpsc::channel();
-            let timer_token = token.clone();
-            let timer = std::thread::spawn(move || {
-                if stopped.recv_timeout(Duration::from_secs(4)).is_err() {
-                    timer_token
-                        .cancelled
-                        .store(true, std::sync::atomic::Ordering::SeqCst);
-                }
-            });
-            let result = guarded_outcome::with_owner(Some(attempt.clone()), || {
-                with_scope(Some(attempt.clone()), || {
-                    crate::services::claude_tui::input::send_prompt_with_readiness(
-                        &name,
-                        PROMPT,
-                        PromptReadinessKind::FreshTurn,
-                        Some(&token),
-                    )
-                })
-            });
-            let _ = stop.send(());
-            timer.join().unwrap();
-            eprintln!(
-                "fresh entry listed={listed} fault={fault} effects={:?} result={result:?}",
-                events(&root)
-            );
-            assert!(result.is_ok(), "listed={listed}, fault={fault}: {result:?}");
-            assert_eq!(*attempt.outcomes.lock().unwrap(), [InputRun::Applied]);
-            assert_eq!(attempt.claimed.load(Ordering::SeqCst), 1);
-            wait("fresh-submit", || {
-                events(&root).contains(&"Enter".to_string())
-            });
-            assert_eq!(events(&root), ["paste", "Enter"], "{name}");
-            assert_eq!(fs::read_to_string(root.join("body")).unwrap(), PROMPT);
-            fs::write(&shim, &original).unwrap();
-        }
+            release = quote(&root.join("release")),
+            ready = quote(&root.join("composer-ready")),
+            real = quote(&f.real),
+            socket = f.socket,
+        );
+        fs::write(
+            &shim,
+            original.replacen("#!/bin/sh\n", &format!("#!/bin/sh\n{hook}"), 1),
+        )
+        .unwrap();
+        let transcript = root.join("transcript");
+        let attempt = Arc::new(Attempt {
+            session: name.clone(),
+            channel,
+            root: root.clone(),
+            claimed: AtomicUsize::new(0),
+            outcomes: Mutex::new(Vec::new()),
+        });
+        crate::services::tui_prompt_dedupe::register_tmux_runtime_binding(
+            &name,
+            crate::services::tui_prompt_dedupe::TuiRuntimeBinding {
+                runtime_kind: RuntimeHandoffKind::ClaudeTui,
+                output_path: transcript.display().to_string(),
+                relay_output_path: None,
+                input_fifo_path: None,
+                session_id: None,
+                last_offset: 0,
+                relay_last_offset: None,
+            },
+        );
+        crate::services::claude_tui::readiness::test_support::pre_source(&name, &transcript);
+        let token = Arc::new(CancelToken::new());
+        let (stop, stopped) = std::sync::mpsc::channel();
+        let timer_token = token.clone();
+        let timer = std::thread::spawn(move || {
+            if stopped.recv_timeout(Duration::from_secs(4)).is_err() {
+                timer_token
+                    .cancelled
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        });
+        let result = guarded_outcome::with_owner(Some(attempt.clone()), || {
+            with_scope(Some(attempt.clone()), || {
+                crate::services::claude_tui::input::send_prompt_with_readiness(
+                    &name,
+                    PROMPT,
+                    PromptReadinessKind::FreshTurn,
+                    Some(&token),
+                )
+            })
+        });
+        let _ = stop.send(());
+        timer.join().unwrap();
+        eprintln!(
+            "fresh entry fault={fault} effects={:?} result={result:?}",
+            events(&root)
+        );
+        assert!(result.is_ok(), "fault={fault}: {result:?}");
+        assert_eq!(*attempt.outcomes.lock().unwrap(), [InputRun::Applied]);
+        assert_eq!(attempt.claimed.load(Ordering::SeqCst), 1);
+        wait("fresh-submit", || {
+            events(&root).contains(&"Enter".to_string())
+        });
+        assert_eq!(events(&root), ["paste", "Enter"], "{name}");
+        assert_eq!(fs::read_to_string(root.join("body")).unwrap(), PROMPT);
+        fs::write(&shim, &original).unwrap();
     }
 }
 
@@ -772,7 +748,6 @@ fn fresh_swallowed_enter_preserves_payload_and_never_retries() {
         assert!(pane.contains("prepared question"), "{pane}");
         let transcript = fs::read_to_string(root.join("transcript")).unwrap();
         assert!(!transcript.contains("\"user\""), "{transcript}");
-        assert!(!composer_lock::draft_guarded(&name));
     }
 }
 

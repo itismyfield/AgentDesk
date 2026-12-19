@@ -118,7 +118,7 @@ impl SubmissionTmux {
 }
 
 impl GuardedPane {
-    pub(crate) fn capture_draft(&self) -> Option<String> {
+    pub(crate) fn capture_pane(&self) -> Option<String> {
         capture_guarded(&self.geometry)
     }
 

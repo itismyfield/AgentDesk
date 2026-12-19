@@ -1482,7 +1482,7 @@ fn ended_codex_rollout_requires_an_idle_pane_without_an_agent_indicator() {
     assert!(proven(&shortcut));
     assert!(proven(&format!("1. Previous answer\n{shortcut}")));
     assert!(proven(&format!("{IDLE}\n  ← for agents · ? for shortcuts")));
-    assert!(refused(&shortcut.replace('›', "› unfinished draft")));
+    assert!(proven(&shortcut.replace('›', "› unfinished draft")));
     assert!(refused(&format!("Approval required\n{shortcut}")));
     for suffix in [
         " · ← for agents",
