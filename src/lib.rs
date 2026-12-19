@@ -86,9 +86,9 @@ mod enum_label_macros;
 
 mod bootstrap;
 mod cli;
+mod cluster_join;
 // Legacy path shims remain available while runtime-layout migrations settle.
 pub(crate) use adk_engine::compat;
-use adk_engine::dispatch;
 // Config helpers are shared by CLI/server/tests, with some provider-onboarding
 // helpers only called from rollout flows.
 use adk_runtime::config;
@@ -96,12 +96,9 @@ pub(crate) use adk_runtime::config_live_reload;
 pub(crate) use adk_runtime::credential;
 // Database repositories intentionally expose cross-route helpers that are only
 // wired from selected API/maintenance paths.
+use adk_engine::github;
 use adk_runtime::db;
 use adk_runtime::domain;
-// Policy-engine loader/runtime helpers cover hot-reload and test-only entry
-// points outside the default server launch path.
-use adk_engine::engine;
-use adk_engine::github;
 // Error-code helpers are kept for API response boundaries that only some
 // routes currently surface.
 use adk_runtime::error;
@@ -112,20 +109,9 @@ use adk_runtime::eventbus;
 // so service-layer handlers reference it without a service→server backflow (#3037).
 pub(crate) use adk_engine::api_caller_observability;
 use adk_engine::app_state;
-pub(crate) use adk_engine::kanban;
 mod launch;
-pub(crate) use adk_engine::manual_intervention;
 use adk_runtime::logging;
-// Pipeline policy structs include retry/override fields retained for policy
-// compatibility across staged rollout paths.
-#[cfg(test)]
-pub(crate) use adk_runtime::phase_gate;
-pub(crate) use adk_runtime::pipeline;
-pub(crate) use adk_runtime::queue_contract;
 pub(crate) use adk_runtime::receipt;
-// Reconciliation sweep jobs are invoked by maintenance scheduling, not by every
-// compile target.
-pub(crate) use adk_engine::reconcile;
 // Runtime layout exposes migration helpers used by setup and repair commands.
 pub(crate) use adk_runtime::runtime_layout;
 mod server;
@@ -245,17 +231,9 @@ pub use services::routines::agent_executor::test_support as routine_agent_execut
 /// ```
 pub use services::claude_command::ClaudeBinary;
 
-// Supervisor test hooks are intentionally retained for dispatch/runtime tests.
-pub(crate) use adk_engine::supervisor;
 use adk_engine::ui;
 // Utility detectors are shared opportunistically across provider paths.
 use adk_runtime::utils;
-// `#[macro_export]` puts the macro at the runtime crate root; callers keep `crate::auto_queue_log!`.
-#[cfg(test)]
-pub(crate) use adk_runtime::auto_queue_log;
-
-#[cfg(test)]
-pub(crate) use ke_services_test_host::high_risk_recovery;
 
 use anyhow::{Context, Result};
 
@@ -267,12 +245,11 @@ thread_local! {
 }
 
 pub fn run_from_args() -> Result<()> {
+    adk_runtime::services::discord_http::validate_discord_api_base_override();
     config::test_instance::initialize().map_err(anyhow::Error::msg)?;
     services::process_boot::initialize();
-    services::discord::install_codex_absence_reader();
-    services::discord::install_engine_probes();
     services::discord::outbound::install_engine_ports();
-    services::discord::settings::install_dispatch_ports();
+    services::discord::install_codex_absence_reader();
     // A failure-marker handoff restarts this executable as a short-lived writer.
     // Dispatch it before Clap so no public/hidden CLI surface is needed and the
     // writer can outlive the one-shot hook relay process that launched it.
@@ -293,7 +270,12 @@ pub fn run_from_args() -> Result<()> {
         .with(|slot| slot.borrow_mut().take())
         .unwrap_or_else(cli::args::parse);
     match outcome {
-        cli::args::ParseOutcome::Command { command, json } => cli::execute(command, json),
+        cli::args::ParseOutcome::Command { command, json } => cli::execute(
+            command,
+            json,
+            #[cfg(unix)]
+            services::discord::commands::control::native::clear_ports,
+        ),
         cli::args::ParseOutcome::RunServer => {
             config::test_instance::environment::refuse_service_management()
                 .map_err(anyhow::Error::msg)?;
@@ -307,15 +289,7 @@ pub fn run_from_args() -> Result<()> {
 include!("config/runtime_root_guard/test_process.rs");
 
 #[cfg(test)]
-mod ke_assembly_test_host;
-#[cfg(test)]
 mod ke_auto_queue_test_host;
-#[cfg(all(test, unix))]
-mod ke_auto_queue_unix_test_host;
-#[cfg(test)]
-mod ke_engine_test_host;
-#[cfg(all(test, unix))]
-mod ke_engine_unix_test_host;
 #[cfg(test)]
 mod ke_routines_tests;
 #[cfg(test)]
@@ -328,8 +302,6 @@ mod krx_claude_tests;
 mod krx_config_tests;
 #[cfg(all(test, unix))]
 mod krx_config_unix_tests;
-#[cfg(test)]
-mod krx_db_b_tests;
 #[cfg(test)]
 mod krx_db_tests;
 #[cfg(test)]
@@ -346,36 +318,6 @@ use adk_test_support::test_support;
 /// Managed writer lifetime contracts; hosting and ownership admission remain internal.
 pub mod home_runtime {
     pub use crate::services::tui_o::writer::host::{ManagedWriterHandle, WriterStopped};
-}
-
-/// Dormant server-campaign ADK adapter contracts; initiation stays behind the final host gate.
-pub mod campaign_adapter {
-    pub use crate::db::server_campaigns::evidence_store;
-    pub use crate::domain::campaign::lifecycle::{HoldReason, NextAction, StepKey};
-    pub use crate::domain::campaign::{
-        pipeline, pipeline_fields, profile, review_gate, verification_run,
-    };
-    #[cfg(any(test, feature = "test-support"))]
-    pub use crate::services::campaign_execution::stage_fsm;
-    pub use crate::services::campaign_execution::{
-        adk_adapter, adk_observe, adk_profile, adk_resources, adk_workspace, candidate_seal,
-        ci_exception, deploy_observe, effect_envelope, evidence, evidence_gate, execution_pin,
-        host_gate, host_worker, landing_effects, landing_merge, landing_prepare, main_integration,
-        pipeline_rules, resource_admission, review_dispatch, runtime_profile, verification_driver,
-        verification_runner, verification_spec,
-    };
-}
-
-/// Dormant Decision input contracts: an approved event's single delivery, its boot recovery and
-/// its byte-keeping plans. The service that approves events calls them; no request reaches them.
-pub mod decision_input {
-    pub use crate::services::claude_tui::input::plan_preserved_submit as claude_preserved_plan;
-    pub use crate::services::codex_tui::input::owned_preserved_plan as codex_preserved_plan;
-    pub use crate::services::discord::decision_drain::recover_boot;
-    pub use crate::services::discord::health::decision_target::{
-        FirstAttempt, Normalized, Normalizer, deliver_once,
-    };
-    pub use crate::services::tui_input::human_frame::{PreservedFrame, preserved_decision_body};
 }
 
 /// Dormant iMessage reply contracts for admission and claim/ACK integration.

@@ -29,7 +29,7 @@ use crate::services::tui_prompt_dedupe::{
 };
 use HerdrExecutionMatch::{Match, Mismatch};
 
-const CHANNEL: &str = "1479671301387059300";
+const CHANNEL: &str = "900000000084795001";
 const PANE: &str = "pane-7";
 
 /// The launch's Herdr side: E7 off, one created pane, its root and provider processes.
@@ -79,6 +79,14 @@ impl HerdrExecutionReader for Pane {
         let ported = crate::services::session_host::recover_in_effect();
         assert!(ported, "the pane is read only through the recover port");
         self.reading.clone()
+    }
+
+    fn read_pane_with_peer(&self, pane: &str) -> (HerdrPaneReading, Option<ServerWitness>) {
+        (self.read_pane(pane), Some(ServerWitness::for_test(1)))
+    }
+
+    fn reconnect_scope_is_current(&self) -> bool {
+        true
     }
 }
 
@@ -210,6 +218,7 @@ impl Herdr {
             })
         };
         let launch = HerdrLaunch {
+            child: None,
             endpoint: Some(endpoint),
             owner: self.owner.clone(),
             channel_id: Some(self.channel),
@@ -217,7 +226,6 @@ impl Herdr {
             resume: false,
             provider_root,
             resume_start: None,
-            takeover_ended: crate::services::discord::HERDR_OWNER_PORT.takeover_ended,
         };
         let host: Arc<dyn HerdrLaunchHost> = Arc::new(launcher);
         let outcome = self
@@ -330,6 +338,8 @@ fn herdr_launch_attach_logs_before_it_publishes_and_binds_only_on_its_own_source
     {
         // Fresh transcript: one Source of this execution with the file's own identity, then Bound.
         let herdr = &mut Herdr::new("fresh");
+        assert!(herdr.owner.channel_id.starts_with("900000000084"));
+        assert_eq!(herdr.owner.channel_id, herdr.channel.to_string());
         let a = uuid();
         let nonce = herdr.launch(&a);
         let transcript = herdr.ingress.transcript(&a);
@@ -470,6 +480,194 @@ fn herdr_launch_attach_logs_before_it_publishes_and_binds_only_on_its_own_source
     }
 }
 
+#[test]
+fn restart_publish_requires_the_same_peer_source_and_nonce_at_effect_pg() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct Reading<'a> {
+        pane: &'a Pane,
+        peer_swaps: bool,
+        refusal: Option<usize>,
+        current: bool,
+        restorable: bool,
+        scopes: AtomicUsize,
+        reads: AtomicUsize,
+        after_first: &'a (dyn Fn() + Sync),
+    }
+    impl HerdrExecutionReader for Reading<'_> {
+        fn endpoint(&self) -> Option<&HerdrEndpointId> {
+            self.pane.endpoint()
+        }
+
+        fn read_pane(&self, id: &str) -> HerdrPaneReading {
+            self.pane.read_pane(id)
+        }
+
+        fn read_pane_with_peer(&self, id: &str) -> (HerdrPaneReading, Option<ServerWitness>) {
+            let count = self.reads.fetch_add(1, Ordering::SeqCst);
+            if self.refusal == Some(count) {
+                return (HerdrPaneReading::Missing, None);
+            }
+            if count == 1 {
+                (self.after_first)();
+            }
+            let witness = if self.peer_swaps && count != 0 { 2 } else { 1 };
+            (self.read_pane(id), Some(ServerWitness::for_test(witness)))
+        }
+
+        fn reconnect_scope_is_current(&self) -> bool {
+            let observed = self.scopes.fetch_add(1, Ordering::SeqCst);
+            self.current && (observed == 0 || self.restorable)
+        }
+    }
+
+    for fault in [
+        "peer",
+        "refuse-first",
+        "refuse-second",
+        "generation",
+        "route",
+        "successor",
+        "source",
+        "closing",
+        "own-clear",
+        "clear-route",
+        "exact",
+    ] {
+        let herdr = &mut Herdr::new(fault);
+        let session = uuid();
+        let transcript = herdr.ingress.transcript(&session);
+        let nonce = herdr.launch(&session);
+        let pane = herdr.pane(&nonce, |_| {});
+        assert!(matches!(
+            herdr.launched(&nonce, &session, &pane),
+            HerdrSourceAttach::Published { bound: true, .. }
+        ));
+        if matches!(fault, "own-clear" | "clear-route") {
+            use binding_events::{BindingCause, CauseSource, HookSignal, Proposal};
+            let cleared = uuid();
+            let absent = transcript.with_file_name(format!("{cleared}.jsonl"));
+            let path = absent.to_str().unwrap();
+            let hook = HookSignal::from_payload_for_test(
+                "session_start",
+                &json!({
+                    "source": "clear", "session_id": cleared, "transcript_path": path,
+                }),
+            );
+            let proposal = Proposal {
+                channel_id: herdr.channel,
+                provider: "claude",
+                tmux_session: herdr.logical(),
+                session_id: Some(&cleared),
+                path,
+                replaced: None,
+                cause: CauseSource::Hook(BindingCause::Clear),
+                hook: Some(&hook),
+            };
+            with_tmux_source_authority(herdr.logical(), |_| {
+                binding_events::record_pending(&proposal).unwrap();
+            });
+            assert!(awaits_own_clear(herdr.channel, herdr.logical(), &nonce));
+        }
+        let previous = herdr.log();
+        let HostedLookup::Found(row) = herdr.rt.block_on(load(&herdr.pool, &herdr.owner)) else {
+            panic!("canonical Bound row");
+        };
+        dedupe::reset_state_for_tests();
+        dedupe::release_herdr_execution(herdr.logical(), &nonce);
+        let logical = herdr.logical().to_owned();
+        let after_first = || match fault {
+            "successor" => dedupe::admit_herdr_execution(&logical, "successor"),
+            "source" => {
+                std::fs::rename(&transcript, transcript.with_extension("original")).unwrap();
+                std::fs::write(&transcript, "{}\n").unwrap();
+            }
+            "closing" => session_host::shut_execution_for_test(&nonce),
+            _ => {}
+        };
+        let refusal = match fault {
+            "refuse-first" => Some(0),
+            "refuse-second" => Some(1),
+            _ => None,
+        };
+        if refusal.is_some() {
+            dedupe::admit_herdr_execution(&logical, &nonce);
+        }
+        let reader = Reading {
+            pane: &pane,
+            refusal,
+            peer_swaps: fault == "peer",
+            current: fault != "generation" && refusal.is_none(),
+            restorable: !matches!(fault, "route" | "clear-route"),
+            scopes: AtomicUsize::new(0),
+            reads: AtomicUsize::new(0),
+            after_first: &after_first,
+        };
+        let attached = herdr.rt.block_on(attach_restarted_herdr_source(
+            &herdr.pool,
+            &row,
+            herdr.channel,
+            &reader,
+        ));
+        assert_eq!(
+            reader.reads.load(Ordering::SeqCst),
+            if refusal == Some(0) { 1 } else { 2 }
+        );
+        assert_eq!(
+            herdr.log(),
+            previous,
+            "{fault} cannot append a different source"
+        );
+        if refusal.is_some() {
+            assert_eq!(attached, HerdrSourceAttach::Refused(HostReconcile::Missing));
+            assert_eq!(dedupe::herdr_listing(&logical), Some((nonce, false)));
+        } else if fault == "exact" {
+            assert!(matches!(
+                attached,
+                HerdrSourceAttach::Published { bound: true, .. }
+            ));
+            assert!(dedupe::admitted_herdr_source_at(
+                herdr.channel,
+                &logical,
+                &nonce
+            ));
+        } else if fault == "own-clear" {
+            assert_eq!(attached, HerdrSourceAttach::AwaitingClear);
+            assert!(
+                herdr.bound().is_none(),
+                "a clear can admit its own nonce without republishing the old source"
+            );
+            assert_eq!(dedupe::herdr_listing(&logical), Some((nonce, true)));
+        } else if matches!(fault, "route" | "clear-route") {
+            assert_eq!(attached, HerdrSourceAttach::NotPublished, "{fault}");
+            assert!(herdr.bound().is_none(), "{fault}");
+            assert!(
+                !admitted_herdr_source_is_live(herdr.channel, &logical),
+                "{fault}"
+            );
+            assert_eq!(
+                dedupe::herdr_listing(&logical),
+                Some((nonce, false)),
+                "{fault}"
+            );
+        } else {
+            let expected = if fault == "source" {
+                HerdrSourceAttach::SourceUnproven
+            } else {
+                HerdrSourceAttach::NotPublished
+            };
+            assert_eq!(attached, expected, "{fault}");
+            assert!(herdr.bound().is_none(), "{fault}");
+            let listing = match fault {
+                "successor" => Some(("successor".into(), true)),
+                "source" => Some((nonce, false)),
+                _ => None,
+            };
+            assert_eq!(dedupe::herdr_listing(&logical), listing);
+        }
+    }
+}
+
 /// The gateway side of an O writer host reading the binding log the launch wrote; the posts
 /// survive a restart so each result's posts can be counted.
 struct LaunchedLog {
@@ -521,11 +719,7 @@ impl crate::services::tui_o::writer::host::HostIo for LaunchedLog {
         Ok(crate::services::tui_o::writer::host::Custody::Free)
     }
 
-    fn legacy(&self) -> Arc<dyn crate::services::tui_o::writer::adoption::LegacyView> {
-        Arc::new(crate::services::tui_o::writer::adoption::NoLegacy)
-    }
-
-    fn legacy_busy(&self, _: u64) -> impl Future<Output = bool> + Send {
+    fn intake_busy(&self, _: u64) -> impl Future<Output = bool> + Send {
         std::future::ready(false)
     }
 
@@ -808,6 +1002,38 @@ fn a_codex_idle_poll_reads_the_admitted_herdr_source_as_no_drift_pg() {
         matches!(attached, HerdrSourceAttach::Published { bound: true, .. }),
         "{attached:?}"
     );
+
+    let expected = herdr
+        .bound()
+        .expect("the launch published its Codex source");
+    let HostedLookup::Found(row) = herdr.rt.block_on(load(&herdr.pool, &herdr.owner)) else {
+        panic!("canonical Codex row");
+    };
+    dedupe::release_herdr_execution(&logical, &nonce);
+    dedupe::reset_state_for_tests();
+    assert_eq!(herdr.bound(), None);
+    let restored = herdr.rt.block_on(attach_restarted_herdr_source(
+        &herdr.pool,
+        &row,
+        channel,
+        &reader,
+    ));
+    assert!(matches!(
+        restored,
+        HerdrSourceAttach::Published { bound: true, .. }
+    ));
+    let actual = herdr
+        .bound()
+        .expect("the restart restored the same Codex source");
+    assert_eq!(
+        (actual.session_id, actual.output_path, actual.last_offset),
+        (
+            expected.session_id,
+            expected.output_path,
+            expected.last_offset
+        )
+    );
+    assert_eq!(herdr.log().last(), Some(&latest));
 
     let _selected = crate::services::tui_o::cutover::test_override::force_candidates(&[(
         channel,

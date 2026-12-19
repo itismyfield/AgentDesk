@@ -576,18 +576,6 @@ pub(super) async fn reconcile_managed_tmux_runtime_kind_for_config(
     );
 }
 
-#[cfg(test)]
-#[allow(dead_code)] // #3034: test-only runtime-kind mismatch classifier (no live caller).
-pub(super) fn runtime_kind_mismatch_requires_recreate(
-    observed_runtime_kind: Option<RuntimeHandoffKind>,
-    expected_runtime_kind: Option<RuntimeHandoffKind>,
-) -> bool {
-    matches!(
-        (observed_runtime_kind, expected_runtime_kind),
-        (Some(observed), Some(expected)) if observed != expected
-    )
-}
-
 pub(super) fn apply_prelaunch_runtime_kind(
     state: &mut InflightTurnState,
     runtime_kind: Option<RuntimeHandoffKind>,
@@ -651,50 +639,10 @@ pub(super) use feature_settings::{
     codex_goals_override_for_turn, feature_key, native_fast_mode_override_for_turn,
 };
 
-pub(super) fn select_final_path<'a>(
-    dispatch: &'a str,
-    workspace: Option<&'a str>,
-    authoritative: bool,
-) -> &'a str {
-    workspace.filter(|_| !authoritative).unwrap_or(dispatch)
-}
-
-pub(super) async fn apply_final_thread_workspace(
-    shared: &Arc<SharedData>,
-    channel_id: ChannelId,
-    thread_parent: Option<&(ChannelId, Option<String>)>,
-    selection: (&mut String, bool),
-) -> bool {
-    let (dispatch_path, authoritative) = selection;
-    let data = shared.core.lock().await;
-    let channel_name = data
-        .sessions
-        .get(&channel_id)
-        .and_then(|session| session.channel_name.as_deref());
-    let workspace = resolve_thread_workspace(channel_id, channel_name, thread_parent);
-    let has_workspace = workspace.is_some();
-    *dispatch_path =
-        select_final_path(dispatch_path, workspace.as_deref(), authoritative).to_owned();
-    has_workspace
-}
-
-pub(super) fn dispatch_type_bypasses_provider_worktree_isolation(
-    dispatch_type: Option<&str>,
-) -> bool {
-    dispatch_type
-        .map(str::trim)
-        .map(|value| value.to_ascii_lowercase())
-        .is_some_and(|value| matches!(value.as_str(), "review" | "e2e-test" | "consultation"))
-}
-
 pub(super) fn should_force_provider_worktree_isolation(
     non_main_provider_channel: bool,
     isolate_override: Option<bool>,
-    dispatch_type: Option<&str>,
 ) -> bool {
-    if dispatch_type_bypasses_provider_worktree_isolation(dispatch_type) {
-        return false;
-    }
     isolate_override.unwrap_or(non_main_provider_channel)
 }
 
@@ -724,7 +672,6 @@ pub(super) async fn ensure_provider_worktree_isolation(
     current_path: &mut String,
     provider: &ProviderKind,
     channel_name: Option<&str>,
-    dispatch_type: Option<&str>,
 ) -> ProviderWorktreeIsolationOutcome {
     if let Some(workspace) =
         crate::services::agent_recovery::inherit_workspace(&channel_id.get().to_string())
@@ -745,7 +692,6 @@ pub(super) async fn ensure_provider_worktree_isolation(
     if !should_force_provider_worktree_isolation(
         policy.non_main_provider_channel,
         policy.isolate_override,
-        dispatch_type,
     ) {
         return ProviderWorktreeIsolationOutcome::default();
     }
@@ -817,7 +763,7 @@ pub(super) async fn ensure_provider_worktree_isolation(
         }
     }
     if let Some(mut inflight) =
-        super::super::super::inflight::load_inflight_state(provider, channel_id.get())
+        super::super::super::inflight::legacy_channel_state(provider, channel_id.get())
     {
         inflight.set_worktree_context(
             Some(worktree_path.clone()),
@@ -881,25 +827,6 @@ mod host_tests;
 mod thread_role_inheritance_tests {
     use super::*;
 
-    #[test]
-    fn prelaunch_claude_tui_seed_omits_wrapper_output_but_preserves_fifo() {
-        let seed = prelaunch_inflight_runtime_seed_from_paths(
-            "AgentDesk-claude-seed",
-            "/runtime/wrapper-stream.log".to_string(),
-            "/runtime/input.fifo".to_string(),
-            true,
-            Some(RuntimeHandoffKind::ClaudeTui),
-            None,
-        );
-        assert_eq!(seed.0.as_deref(), Some("AgentDesk-claude-seed"));
-        assert_eq!(
-            seed.1, None,
-            "ClaudeTui must wait for RuntimeReady transcript binding"
-        );
-        assert_eq!(seed.2.as_deref(), Some("/runtime/input.fifo"));
-        assert_eq!(seed.3, 0);
-    }
-
     // #5264 PR-B: absent exact raw-seed evidence, a CodexTui prelaunch must still seed the
     // wrapper transcript's end offset under the same `session_exists` gate the general
     // branch applies. Seeding 0 for a live session makes the whole existing transcript look
@@ -946,86 +873,6 @@ mod thread_role_inheritance_tests {
         );
     }
 
-    #[test]
-    fn managed_linked_worktree_skips_provider_reisolation_without_session_state() {
-        let root = tempfile::tempdir().unwrap();
-        let _env = crate::config::set_agentdesk_root_for_test(root.path());
-        let repo = root.path().join("repo");
-        std::fs::create_dir(&repo).unwrap();
-
-        let git = |args: &[&str]| {
-            crate::services::git::GitCommand::new()
-                .repo(&repo)
-                .args(args)
-                .run_output()
-                .unwrap();
-        };
-        git(&["init", "-b", "main"]);
-        git(&["config", "user.email", "provider-isolation@test.invalid"]);
-        git(&["config", "user.name", "Provider Isolation Test"]);
-        std::fs::write(repo.join("README"), "test").unwrap();
-        git(&["add", "README"]);
-        git(&["commit", "-m", "initial"]);
-
-        let (worktree_path, _) = create_git_worktree(
-            repo.to_str().unwrap(),
-            "restart-reisolation",
-            "test-provider",
-        )
-        .unwrap();
-
-        let mut session = DiscordSession {
-            session_id: Some("preserved-session".to_string()),
-            memento_context_loaded: true,
-            memento_reflected: false,
-            current_path: Some(worktree_path.clone()),
-            history: Vec::new(),
-            pending_uploads: Vec::new(),
-            cleared: false,
-            channel_id: Some(43_170_001),
-            channel_name: Some("restart-reisolation".to_string()),
-            category_name: None,
-            last_active: tokio::time::Instant::now(),
-            worktree: None,
-            born_generation: 0,
-        };
-        reconstruct_managed_worktree_metadata(
-            &mut session,
-            &ProviderKind::Claude,
-            ChannelId::new(43_170_001),
-            &worktree_path,
-        );
-
-        assert!(session.worktree.is_some());
-        assert_eq!(session.session_id.as_deref(), Some("preserved-session"));
-
-        let mut conflicted_session = DiscordSession {
-            worktree: None,
-            ..session.clone()
-        };
-        assert!(!reconstruct_unowned_managed_worktree(
-            &mut conflicted_session,
-            Some("owner-channel"),
-            &ProviderKind::Claude,
-            ChannelId::new(43_170_003),
-            &worktree_path,
-        ));
-        assert!(conflicted_session.worktree.is_none());
-
-        git(&["-C", &worktree_path, "checkout", "--detach"]);
-        let mut detached_session = DiscordSession {
-            worktree: None,
-            ..session.clone()
-        };
-        reconstruct_managed_worktree_metadata(
-            &mut detached_session,
-            &ProviderKind::Claude,
-            ChannelId::new(43_170_002),
-            &worktree_path,
-        );
-        assert!(detached_session.worktree.is_none());
-    }
-
     fn bind_parent(
         root: &std::path::Path,
         id: ChannelId,
@@ -1049,6 +896,13 @@ mod thread_role_inheritance_tests {
     fn thread_inherits_parent_role_workspace_and_memory_scope_by_default() {
         let root = tempfile::tempdir().unwrap();
         let _env = crate::config::set_agentdesk_root_for_test(root.path());
+        let memory_prompt = "prompts/proactive-memory-guidance.md";
+        std::fs::create_dir_all(root.path().join("prompts")).unwrap();
+        std::fs::copy(
+            std::path::Path::new(crate::runtime_layout::REPO_ROOT).join(memory_prompt),
+            root.path().join(memory_prompt),
+        )
+        .unwrap();
         let prompt = root.path().join("parent-role.md");
         let workspace = root.path().join("parent-memory-workspace");
         std::fs::write(&prompt, "PARENT ROLE PROMPT").unwrap();
@@ -1082,8 +936,6 @@ mod thread_role_inheritance_tests {
             ),
             None,
             None,
-            None,
-            None,
             Some(&memory),
             true,
             true,
@@ -1101,51 +953,5 @@ mod thread_role_inheritance_tests {
         let unbound = resolve_thread_role_binding(child, Some("thread"), Some(&unbound_parent));
         assert!(unbound.role_binding.is_none());
         assert_eq!(unbound.memory_channel_id(child), child);
-    }
-    #[test]
-    fn redirect_uses_final_parent_for_inheritance_and_fast_mode_key() {
-        let root = tempfile::tempdir().unwrap();
-        let _env = crate::config::set_agentdesk_root_for_test(root.path());
-        let prompt = std::path::Path::new("/tmp/final-parent-role.md");
-        let workspace = std::path::Path::new("/tmp/final-parent-workspace");
-        let incoming_channel = ChannelId::new(43_170_401);
-        let final_thread = ChannelId::new(43_170_402);
-        let final_parent = (ChannelId::new(43_170_403), Some("final-parent".to_string()));
-        bind_parent(root.path(), final_parent.0, prompt, workspace, None);
-
-        let resolved =
-            resolve_thread_role_binding(final_thread, Some("dispatch-thread"), Some(&final_parent));
-        assert_eq!(
-            resolved
-                .role_binding
-                .as_ref()
-                .map(|binding| binding.role_id.as_str()),
-            Some("parent-role")
-        );
-        assert_eq!(resolved.memory_channel_id(final_thread), final_parent.0);
-        assert_eq!(
-            resolve_thread_workspace(final_thread, Some("dispatch-thread"), Some(&final_parent))
-                .as_deref(),
-            workspace.to_str()
-        );
-        let shared = crate::services::discord::make_shared_data_for_tests();
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        let fast_mode_key = rt.block_on(feature_key(
-            &shared,
-            &ProviderKind::Claude,
-            final_thread,
-            Some(&final_parent),
-        ));
-        assert_eq!(fast_mode_key, final_parent.0);
-        assert_ne!(fast_mode_key, incoming_channel);
-        let workspace = workspace.to_str();
-        let inherited = select_final_path("/default", workspace, false);
-        assert_eq!(inherited, workspace.unwrap());
-        let should_update = dispatch_session_path_should_update;
-        assert!(should_update(true, None, false, false, "/in", inherited));
-        assert_eq!(select_final_path("/explicit", workspace, true), "/explicit");
     }
 }

@@ -1,4 +1,3 @@
-use crate::services::agent_protocol::StreamMessage;
 use crate::services::discord::gateway::TurnGateway;
 use crate::services::discord::inflight::InflightTurnState;
 use crate::services::discord::tmux_watcher_registry::WatcherClaimIncarnation;
@@ -11,8 +10,6 @@ use poise::serenity_prelude::{ChannelId, MessageId, UserId};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64};
 use std::sync::mpsc;
 use std::sync::{Arc, atomic::Ordering};
-
-pub(in crate::services::discord) use crate::services::discord::turn_bridge::resume_pin_tests::probes::*;
 
 fn handle() -> TmuxWatcherHandle {
     TmuxWatcherHandle {
@@ -73,18 +70,10 @@ fn c1_cancelled_registered_pin_leaves_all_effects_untouched() {
 
 #[test]
 fn c1_actual_postlude_resume_pin_runtime_proof() {
-    actual_postlude_runtime_proof(None, "own");
+    actual_postlude_runtime_proof();
 }
 
-#[test]
-fn sa2_actual_postlude_keeps_a_thread_result_in_its_conversation_pg() {
-    // A per-run result shown on its own thread is talk there; a silent per-run one is not.
-    for case in ["per_run_thread", "per_run_silent"] {
-        actual_postlude_runtime_proof(Some("오늘 브리핑입니다"), case);
-    }
-}
-
-fn actual_postlude_runtime_proof(response: Option<&str>, case: &str) {
+fn actual_postlude_runtime_proof() {
     let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[]);
     let _lock = crate::config::shared_test_env_lock()
         .lock()
@@ -95,43 +84,16 @@ fn actual_postlude_runtime_proof(response: Option<&str>, case: &str) {
         root.path(),
     );
     tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
-        use crate::db::session_transcripts::{clear_fence_pg_tests::CLEARED, fetch_recent_channel_prompt_context, record_recent_context_boundary};
-        use crate::services::discord::health::routine_ports::build_routine_agent_executor;
-        use crate::services::routines::{NewRoutine, RoutineStore};
-        let db = if response.is_some() { Some(crate::db::dispatch_test_db::DispatchPostgresTestDb::create("sa2_postlude", "SA2 actual caller").await) } else { None };
-        let pool = if let Some(db) = &db { Some(db.connect_and_migrate_with_max_connections(4).await) } else { None };
-        let shared = crate::services::discord::make_shared_data_for_tests_with_storage(pool.clone());
+        let shared = crate::services::discord::make_shared_data_for_tests();
         let owner = ChannelId::new(580899);
-        let channel = owner.get().to_string();
-        let turn_id = format!("discord:{channel}:9001");
-        let (store, run_id) = if let Some(pool) = &pool {
-            let store = RoutineStore::new_with_timezone_and_checkpoint_limit(Arc::new(pool.clone()), "UTC", 1024);
-            let routine = store.attach_routine(NewRoutine { agent_id: None, fallback_agent_id: None, max_retries: None, script_ref: Some("fixture".into()), name: "fixture".into(), status: None, execution_strategy: "fresh".into(), schedule: None, next_due_at: None, checkpoint: None, discord_thread_id: None, timeout_secs: None }).await.unwrap();
-            let run = store.claim_run_now(&routine.id).await.unwrap().unwrap();
-            let thread = if case == "foreign_attempt" { "sibling" } else { &channel };
-            // `replacement`: the in-flight run already moved on to a later turn id.
-            let started = if case == "replacement" { format!("{turn_id}:replacement") } else { turn_id.clone() };
-            assert!(store.mark_agent_turn_started(&run.run_id, &started, Some(serde_json::json!({"channel_id": channel, "discord_thread_id": thread})), "fixture", "fresh").await.unwrap());
-            record_recent_context_boundary(Some(pool), &channel, &CLEARED).await.unwrap();
-            crate::services::discord::session_runtime::rebind_channel_session(&shared, &ProviderKind::Codex, owner, root.path().to_str().unwrap(), "live-session").await;
-            (Some(store), run.run_id)
-        } else { (None, String::new()) };
-        // `failed_capture`: the bridge observed nothing, so it carries the -1 sentinel.
-        let observer = if case == "failed_capture" { crate::services::discord::make_shared_data_for_tests_with_storage(None) } else { shared.clone() };
         let (_, rx) = mpsc::channel();
         let clear_fence = tokio::sync::OnceCell::new();
-        let _rx = crate::services::discord::turn_bridge::bridge_entry_persist::capture_bridge_clear_fence(&observer, owner, rx, &clear_fence).await;
-        if case == "clear" { record_recent_context_boundary(pool.as_ref(), &channel, &CLEARED).await.unwrap(); }
+        let _rx = crate::services::discord::turn_bridge::bridge_entry_persist::capture_bridge_clear_fence(&shared, owner, rx, &clear_fence).await;
         let h = handle();
         shared.tmux_watchers.insert(owner, copy_handle(&h));
         let pin = capture(&shared, "/C1-source.jsonl").unwrap();
-        let _mailbox = shared.mailbox(owner);
-        let mut durable = InflightTurnState::new(ProviderKind::Codex, owner.get(), None, 1, 2, 0, String::new(), None, None, None, None, 0);
-        if case.starts_with("per_run_") {
-            use crate::services::discord::routine_presentation::ProcessThread;
-            durable.routine_presentation = durable.routine_presentation.clone().isolate_run();
-            durable.routine_presentation.process_thread = (case == "per_run_thread").then(|| ProcessThread { parent_channel_id: 1, channel_id: owner.get(), provider: "codex".into(), turn_nonce: "fixture".into() });
-        }
+        let _ = shared.mailbox(owner);
+        let durable = InflightTurnState::new(ProviderKind::Codex, owner.get(), None, 1, 2, 0, String::new(), None, None, None, None, 0);
         let gateway: Arc<dyn TurnGateway> = Arc::new(crate::services::discord::gateway::HeadlessGateway);
         let mut bridge = TurnBridgeContext { provider: ProviderKind::Codex,
 gateway: gateway.clone(),
@@ -153,78 +115,16 @@ current_msg_id: None,
 response_sent_offset: 0,
 full_response: String::new(),
 tmux_last_offset: None,
+selector_generation: None,
 new_session_id: None,
 defer_watcher_resume: false,
 reuse_status_panel_message: false,
 completion_tx: None,
 is_external_input_tui_direct: false,
 inflight_state: durable.clone(), };
-        if case.starts_with("bridge_") {
-
-            bridge.user_msg_id = Some(MessageId::new(9001));
-            bridge.user_text_owned = "브리핑".into();
-            bridge.adk_session_key = Some("isolated-routine-attempt".into());
-            bridge.inflight_state.user_msg_id = 9001;
-            bridge.inflight_state.session_key = Some("isolated-routine-attempt".into());
-            let token = Arc::new(CancelToken::from_persisted_turn_nonce(bridge.inflight_state.turn_nonce.clone()));
-            crate::services::discord::inflight::save_inflight_state(&bridge.inflight_state).unwrap();
-            let (completed_tx, completed_rx) = tokio::sync::oneshot::channel();
-            bridge.completion_tx = Some(completed_tx);
-            shared.tmux_watchers.remove(&owner);
-            let (captured_tx, captured_rx) = tokio::sync::oneshot::channel();
-            let (resume_tx, resume_rx) = tokio::sync::oneshot::channel();
-            *BRIDGE_CAPTURE_PROBE.lock().unwrap() = Some((owner, captured_tx, resume_rx));
-            *WRONG_CAPTURE_CHANNEL.lock().unwrap() = (case == "bridge_channel").then_some(owner);
-            let (tx, rx) = mpsc::channel();
-            let start_bridge = crate::services::discord::turn_bridge::spawn_turn_bridge;
-            start_bridge(shared.clone(), token, rx, bridge);
-            tokio::time::timeout(std::time::Duration::from_secs(10), captured_rx).await.unwrap().unwrap();
-            if case == "bridge_clear" { record_recent_context_boundary(pool.as_ref(), &channel, &CLEARED).await.unwrap(); }
-            resume_tx.send(()).unwrap();
-            tx.send(StreamMessage::Done { result: "NO_REPLY".into(), session_id: Some("routine-provider-session".into()) }).unwrap();
-            drop(tx);
-            // Stand in for the delivery worker, not for bridge/postlude execution.
-            let worker = async {
-                loop {
-                    sqlx::query("UPDATE message_outbox SET status='sent', sent_at=NOW() WHERE status='pending'")
-                        .execute(pool.as_ref().unwrap()).await.unwrap();
-                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-                }
-            };
-            tokio::select! {
-                result = tokio::time::timeout(std::time::Duration::from_secs(10), completed_rx) => { result.unwrap().unwrap(); },
-                _ = worker => unreachable!(),
-            }
-            let (pairs, _) = fetch_recent_channel_prompt_context(pool.as_ref().unwrap(), &channel, 10).await.unwrap();
-            assert_eq!(pairs.len(), usize::from(case == "bridge_own"), "actual bridge case={case}");
-            drop((shared, store));
-            pool.as_ref().unwrap().close().await;
-            db.unwrap().drop().await;
-            return;
-        }
         let future = crate::services::discord::turn_bridge::resume_pin_tests::completion_postlude_fixture(
-            &mut bridge, durable, &shared, pin, clear_fence, response.map(|body| (body, turn_id, case)),
+            &mut bridge, durable, &shared, pin, clear_fence, None,
         );
-        if let Some(response) = response {
-            // A foreign mailbox/watcher must retain its live channel state even on success.
-            assert!(_mailbox.try_start_turn(Arc::new(CancelToken::new()), UserId::new(2), MessageId::new(3)).await);
-            tokio::time::timeout(std::time::Duration::from_secs(10), future).await.unwrap();
-            let session = shared.core.lock().await.sessions.get(&owner).unwrap().clone();
-            assert_eq!((session.session_id.as_deref(), session.history.len()), (Some("live-session"), 0));
-            unchanged(&h);
-            assert_eq!(_mailbox.snapshot().await.active_user_message_id, Some(MessageId::new(3)));
-            let pool = pool.as_ref().unwrap();
-            let (pairs, _) = fetch_recent_channel_prompt_context(pool, &channel, 10).await.unwrap();
-            assert_eq!(pairs.iter().map(|pair| &*pair.assistant_message).collect::<Vec<_>>(), if matches!(case, "own" | "per_run_thread") { vec![response] } else { vec![] }, "case={case}");
-            let outcomes = build_routine_agent_executor(Arc::new(pool.clone()), None, 1800).poll_agent_runs(store.as_ref().unwrap(), 10, false).await.unwrap();
-            let completes = case == "own" || case.starts_with("per_run_");
-            assert_eq!(outcomes.len(), usize::from(completes), "case={case}");
-            if completes { assert_eq!((&*outcomes[0].run_id, &*outcomes[0].status), (&*run_id, "succeeded")); }
-            drop((shared, store));
-            pool.close().await;
-            db.unwrap().drop().await;
-            return;
-        }
         tokio::pin!(future);
         // Poll the real caller through its resume effect; stop before unrelated downstream work.
         tokio::select! {

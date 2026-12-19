@@ -3,11 +3,11 @@
 
 use std::path::PathBuf;
 
-use poise::serenity_prelude::{ChannelId, MessageId, UserId};
+use poise::serenity_prelude::{ChannelId, MessageId};
 use serde::{Deserialize, Serialize};
 
 use super::policy::DiscordOutboundPolicy;
-use crate::domain::outbound::ids::{OutboundChannelId, OutboundMessageId, OutboundUserId};
+use crate::domain::outbound::ids::{OutboundChannelId, OutboundMessageId};
 use crate::domain::outbound::intent::OutboundIntent;
 pub(crate) use crate::domain::outbound::key::{OutboundDedupKey, OutboundDeliveryId};
 use crate::domain::outbound::key::{OutboundOperationKey, OutboundTargetKey};
@@ -30,9 +30,6 @@ pub enum OutboundTarget {
         parent: ChannelId,
         thread: ChannelId,
     },
-    /// Send a direct message to a Discord user. The delivery implementation
-    /// will resolve/create the DM channel before posting.
-    DmUser(UserId),
 }
 
 impl From<OutboundTarget> for OutboundTargetKey {
@@ -44,9 +41,6 @@ impl From<OutboundTarget> for OutboundTargetKey {
             OutboundTarget::Thread { parent, thread } => Self::Thread {
                 parent: outbound_channel_id(parent),
                 thread: outbound_channel_id(thread),
-            },
-            OutboundTarget::DmUser(user) => Self::DmUser {
-                user: outbound_user_id(user),
             },
         }
     }
@@ -80,10 +74,6 @@ pub(crate) fn outbound_message_id(id: MessageId) -> OutboundMessageId {
     OutboundMessageId::new(id.get())
 }
 
-pub(crate) fn outbound_user_id(id: UserId) -> OutboundUserId {
-    OutboundUserId::new(id.get())
-}
-
 impl From<OutboundIntent> for DiscordOutboundMessage {
     fn from(intent: OutboundIntent) -> Self {
         let target = match intent.target {
@@ -94,7 +84,6 @@ impl From<OutboundIntent> for DiscordOutboundMessage {
                 parent: ChannelId::new(parent.get()),
                 thread: ChannelId::new(thread.get()),
             },
-            OutboundTargetKey::DmUser { user } => OutboundTarget::DmUser(UserId::new(user.get())),
         };
         let operation = match intent.operation {
             OutboundOperationKey::Send => OutboundOperation::Send,
@@ -310,10 +299,6 @@ mod tests {
                         thread: ChannelId::new(raw),
                     },
                     serde_json::json!({"kind": "thread", "ids": {"parent": "7", "thread": raw.to_string()}}),
-                ),
-                (
-                    OutboundTarget::DmUser(UserId::new(raw)),
-                    serde_json::json!({"kind": "dm_user", "ids": raw.to_string()}),
                 ),
             ] {
                 assert_eq!(serde_json::to_value(target).unwrap(), expected_wire);

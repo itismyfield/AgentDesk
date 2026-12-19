@@ -93,8 +93,8 @@ pub mod session_identity_tests;
 pub mod session_inventory;
 
 pub use availability::{
-    cached_unavailable_due_to_missing, invalidate_cache as invalidate_availability_cache,
-    is_available, mark_available_from_live_session,
+    invalidate_cache as invalidate_availability_cache, is_available,
+    mark_available_from_live_session,
 };
 
 /// Get tmux version string (e.g. "tmux 3.4").
@@ -458,11 +458,6 @@ pub fn kill_session(session_name: &str, reason: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// Kill a tmux session, returning full Output for error inspection.
-pub fn kill_session_output(session_name: &str, reason: &str) -> std::io::Result<Output> {
-    kill_session_output_internal(session_name, reason)
-}
-
 /// Kill a tmux session, enforcing a caller-supplied timeout.
 pub fn kill_session_output_timeout(
     session_name: &str,
@@ -481,25 +476,6 @@ pub fn send_keys(session_name: &str, keys: &[&str]) -> Result<Output, String> {
     let mut args = vec!["send-keys", "-t", &target];
     args.extend(keys);
     tmux_output(&args).map_err(|e| format!("tmux send-keys failed: {e}"))
-}
-
-/// Send keys to a tmux session, enforcing a caller-supplied timeout.
-pub fn send_keys_timeout(
-    session_name: &str,
-    keys: &[&str],
-    timeout: Duration,
-) -> Result<Output, String> {
-    session_identity::require_managed_with_program(
-        session_name,
-        std::path::Path::new("tmux"),
-        timeout,
-    )?;
-    let target = exact_target(session_name);
-    let mut args = vec!["send-keys", "-t", &target];
-    args.extend(keys);
-    let mut command = tmux_command().map_err(|e| format!("tmux send-keys spawn failed: {e}"))?;
-    command.args(&args);
-    wait_for_tmux_output(command, timeout, "tmux send-keys")
 }
 
 /// Send literal text to a tmux session without interpreting tmux key names.
@@ -670,7 +646,6 @@ pub fn capture_pane_with_escapes(session_name: &str, scroll_back: i32) -> Option
 }
 
 pub use session_list::list_session_names;
-pub use session_list::list_session_names_with_timeout;
 
 /// A single tmux session as enumerated by [`list_sessions_with_pane_command`].
 /// Field order mirrors the tmux `-F` format string in that helper.
@@ -699,40 +674,23 @@ pub struct EnumeratedSession {
 /// nonetheless `splitn(2, '|')` to avoid surprises from operator-created
 /// sessions.
 pub fn list_sessions_with_pane_command() -> Result<Vec<EnumeratedSession>, String> {
-    let out = tmux_output([
-        "list-sessions",
-        "-F",
-        "#{session_name}|#{pane_current_command}|#{pane_pid}",
-    ])
-    .map_err(|e| format!("tmux list-sessions failed: {e}"))?;
-    if !out.status.success() {
-        return Err("tmux list-sessions returned non-zero".to_string());
+    const FORMAT: &str = "#{session_name}|#{pane_current_command}|#{pane_pid}";
+    let failed = |e| format!("tmux list-sessions failed: {e}");
+    let mut command = tmux_command().map_err(failed)?;
+    command.args(["list-sessions", "-F", FORMAT]);
+    command.env("LC_ALL", "C");
+    instance_scope::validate_command(&command).map_err(failed)?;
+    #[cfg(unix)]
+    let context = session_inventory::Namespace::capture(&command, None);
+    let out = command.output().map_err(failed)?;
+    if out.status.success() {
+        return Ok(session_list::parse_panes(&out.stdout));
     }
-    let text = String::from_utf8_lossy(&out.stdout);
-    let mut sessions = Vec::new();
-    for line in text.lines() {
-        if line.is_empty() {
-            continue;
-        }
-        let mut parts = line.splitn(3, '|');
-        let session_name = parts.next().unwrap_or("").trim().to_string();
-        if session_name.is_empty() || validate_target(&session_name).is_err() {
-            continue;
-        }
-        let pane_current_command = parts.next().unwrap_or("").trim().to_string();
-        let pane_pid = parts
-            .next()
-            .unwrap_or("")
-            .trim()
-            .parse::<u32>()
-            .unwrap_or(0);
-        sessions.push(EnumeratedSession {
-            session_name,
-            pane_current_command,
-            pane_pid,
-        });
+    #[cfg(unix)]
+    if context.absence(&out).is_some() {
+        return Ok(Vec::new());
     }
-    Ok(sessions)
+    Err("tmux list-sessions returned non-zero".to_string())
 }
 
 /// Read the command line of a live process by PID, used as a fallback
@@ -916,9 +874,6 @@ impl From<bool> for PaneLiveness {
 }
 
 mod liveness;
-
-#[cfg(any(test, feature = "test-support"))]
-pub use liveness::tests as liveness_tests;
 
 /// Probe a session's pane liveness as a three-state answer (see [`PaneLiveness`]).
 pub fn pane_liveness(session_name: &str) -> PaneLiveness {
@@ -1384,43 +1339,6 @@ pub mod timeout_tests {
             PaneLiveness::Live
         );
         unsafe { std::env::remove_var("FAKE_TMUX_MODE") };
-    }
-
-    #[test]
-    fn send_keys_timeout_reports_hung_tmux() {
-        let temp = tempfile::TempDir::new().expect("temp dir");
-        write_fake_tmux(temp.path(), "sleep 5");
-        let _path = PathOverride::prepend(temp.path());
-
-        let error = send_keys_timeout(
-            "AgentDesk-timeout-fixture",
-            &["/compact", "Enter"],
-            Duration::from_millis(20),
-        )
-        .expect_err("hung tmux should time out");
-
-        assert!(error.contains("timed out"), "unexpected error: {error}");
-    }
-
-    #[test]
-    fn send_keys_timeout_preserves_tmux_stderr_on_fast_failure() {
-        let temp = tempfile::TempDir::new().expect("temp dir");
-        write_fake_tmux(temp.path(), "echo 'no such session' >&2; exit 2");
-        let _path = PathOverride::prepend(temp.path());
-
-        let output = send_keys_timeout(
-            "AgentDesk-timeout-fixture",
-            &["/compact", "Enter"],
-            Duration::from_secs(1),
-        )
-        .expect("fake tmux should exit before timeout");
-
-        assert!(!output.status.success());
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(
-            stderr.contains("no such session"),
-            "stderr should be preserved, got: {stderr:?}"
-        );
     }
 
     #[test]

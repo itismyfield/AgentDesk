@@ -24,7 +24,12 @@ DESIGN_READY
 4. **원자적 채택**: intake hold와 gateway epoch, adoption lock을 유지한 상태에서 final recheck와 durable init publication을 끝낸다. write가 오류를 반환해도 실제 init이 readable하면 기존 settled 판정으로 Committed를 복구한다. 실패를 이유로 새 init을 중복 발행하지 않는다 (`activation.rs:234-278`).
 5. **무효화 우선**: Cancel/Terminate/clear/stop, incarnation 변경, binding 이동을 final recheck가 관찰하면 그 시도는 commit하지 않는다. 이미 commit된 init/posted ledger는 유지하며 기존 stop/clear/recovery가 처리한다. 부분 B에 새로운 kill/delete/cleanup 권한을 추가하지 않는다.
 
-### 첫 admission의 Legacy 전송 보류 계약
+L1①c의 `LateSpec`에서 채택을 기다리는 Legacy 송신·복구 경로는 제거됐다.
+`LateConflictingSend`는 현역 게시 fence가 사라졌을 때만 경쟁 전송을 일으키는 변형이다.
+동일 prefix·incarnation·binding과 fence 아래 재확인, 이미 시작한 현역 송신의 custody는 유지한다.
+아래 Legacy 재개 설명은 삭제 전 설계의 기록이다.
+
+### 첫 admission의 Legacy 전송 보류 계약 (역사적 설계)
 
 provider가 첫 출력을 만들기 전에 fresh local admission의 현재 execution nonce·turn nonce·order·첫 prompt에 연결된 보류를 설치한다. `mark_turn_admitted`의 send snapshot만으로 이 보류가 구현되었다고 보지 않는다. 같은 admission의 Legacy body는 실제 send claim 전에 기다리며, 이 대기는 O ownership이나 delivery evidence가 아니다. durable init이 없는 동안 `owned=true`를 반환해 body를 버리지 않는다. commit 시에는 기존 O capture/identity/ledger가 같은 source를 재생하고 보류된 Legacy continuation은 실제 O ownership을 다시 읽는다. unsupported prefix, 최종 Refuse, lifecycle 무효화, launch/actor 종료는 보류를 끝내며, 기존 custody/continuation으로 정상 Legacy 전달을 재개한다. send counter의 초기·final 검사는 유지한다.
 
@@ -107,7 +112,7 @@ final recheck가 authority를 확인하는 동안만 guard를 얻었다 놓는 �
 | warm/resume discovery | `codex_tui/rollout_tail.rs:295`, `:420`, `:443`, `codex_tui/tail_launch.rs:75-99` | 기존 resume proof/offset 유지 |
 | post-tail binding | `codex/tui_session_launch.rs:431`, `codex.rs:556`, `codex_tui/session.rs:304-375` | lateBefore 바인딩 순서 |
 | ordinary hook / launched publication | `tui_prompt_dedupe/runtime_binding/codex_hook.rs:15`, `:299-345`, `:441`, `runtime_binding.rs:257-273` | current incarnation authority 확인. shadow first proof(:93-192)는 publication이 아님 |
-| verified ingress / resolution | `runtime_binding/codex_verified.rs:534`, `:616`, `:732`, `:771`, `codex/absence_launch.rs:390` | verified proof는 별도. cold 변경으로 우회 금지 |
+| verified ingress / resolution | `runtime_binding/codex_verified.rs:534`, `:616`, `:732`, `:771`, `codex/absence_launch.rs:361` | verified proof는 별도. cold 변경으로 우회 금지 |
 | durable event / wake | `tui_prompt_dedupe/binding_events.rs:564-589`, `tui_o/writer/late_adopt.rs:25-35` | bind와 check가 별도 전이 |
 | rehydrate / manual rebind | `runtime_binding.rs:350-428`, `runtime_binding/pane_registration.rs:88`, `:249`, `discord/recovery_engine/manual_rebind/episode_handoff.rs:135`, `discord/tui_prompt_relay/herdr_source.rs:314` | restarted→restore. init 복원과 새 commit 구분 |
 | Codex dead/orphan eviction / explicit remove | `discord/tui_prompt_relay/rehydration.rs:217`, `:236`, `:665`, `:721`, `runtime_binding.rs:927-961`, `:147-153`, `session_resume.rs` (`clear_resume_runtime_binding`) | `LateInvalidate`의 rebound/evicted; source authority와 init 직렬화 요구 |
@@ -120,7 +125,7 @@ final recheck가 authority를 확인하는 동안만 guard를 얻었다 놓는 �
 
 `lateRevision`은 0(출력 없음), 1(첫 출력까지), 2(checked buffered prefix 뒤 한 번 더 기록이 추가됨)의 유한 ghost다. `lateCheckedRevision`은 initial judge가 읽은 revision이며, 둘이 다르면 eligible append도 Again→재판정해야 한다. `lateCheckedOutput`은 initial에서 buffered 출력을 봤는지 보존하여 그 경우에만 final 재분류를 생략하는 mutant를 표현한다. `LateAppend`는 최신 전체 prefix 분류를 eligible/식별 불가/두 번째 입력/다른 턴/rewrite 중 하나로 바꾼다. append를 무제한 기록열로 모델링하지 않는다.
 
-`lateBadCommit`는 commit 시점의 잘못된 증거·stale revision을 기록한다. lifecycle 변경 뒤 과거 정상 commit을 소급 위반으로 세지 않는다. `lateRestored`는 restart 후 durable init 복원이다. commit 수 0/1(restore mutant만 2), skip 수 0/1은 첫 채택 한 번의 범위다. 기존 모델 변수 0 고정은 비활성 placeholder다. `LateReserved`는 fresh admission부터 결정을 기다리는 전송 보류이며 ownership이 아니다. Refuse/무효화 이후 Legacy 전송을 허용하지만 Committed는 Legacy 전송을 억제한다. source rebind와 eviction은 `LateInvalidate`의 별도 값으로 표현하며 원자적 commit 전후로만 발생한다. 실제 Rust guard 수명은 별도 경합 시험으로 증명해야 한다.
+`lateBadCommit`는 commit 시점의 잘못된 증거·stale revision을 기록한다. lifecycle 변경 뒤 과거 정상 commit을 소급 위반으로 세지 않는다. `lateRestored`는 restart 후 durable init 복원이다. commit 수 0/1(restore mutant만 2), skip 수 0/1은 첫 채택 한 번의 범위다. 기존 모델 변수 0 고정은 비활성 placeholder다. L1①c 이후 실제 경로는 Legacy 전송을 재개하지 않으며 경쟁 송신은 별도의 변형에서만 발생한다. source rebind와 eviction은 `LateInvalidate`의 별도 값으로 표현하며 원자적 commit 전후로만 발생한다. 실제 Rust guard 수명은 별도 경합 시험으로 증명해야 한다.
 
 ## 상태 차트 및 cfg 전/후
 

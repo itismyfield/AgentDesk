@@ -134,7 +134,6 @@ async fn collect_turn_stream_body(
         return CollectOutcome::ContinueWatcherLoop;
     }
     all_data.push_str(&decoded_data.text);
-    let initial_buffer_start_offset = all_data_start_offset;
     let turn_data_start_offset = continuation
         .as_ref()
         .map_or(all_data_start_offset, |turn| turn.turn_data_start_offset);
@@ -346,25 +345,17 @@ async fn collect_turn_stream_body(
         .as_ref()
         .and_then(|identity| identity.turn_start_offset)
         .unwrap_or(turn_data_start_offset);
+    let unverified = mixed_read_provenance || (!initial_buffer_was_empty && continuation.is_none());
     tool_state.set_native_codex_read_source(
-        o_evidence_source(
-            initial_source_authority,
-            mixed_read_provenance
-                || (!initial_buffer_was_empty
-                    && !continuation.as_ref().is_some_and(|turn| {
-                        turn.source_authority.source_file == initial_source_authority.source_file
-                            && turn.source_authority.relay_epoch()
-                                == initial_source_authority.relay_epoch()
-                    })),
-        ),
-        initial_source_authority.relay_epoch(),
+        o_evidence_source(source_authority, unverified),
+        source_authority.relay_epoch(),
     );
     let initial_outcome = process_watcher_lines_for_turn(
         &mut all_data,
         &mut state,
         &mut full_response,
         &mut tool_state,
-        Some(initial_buffer_start_offset),
+        Some(all_data_start_offset),
         Some(turn_terminal_start_offset),
     );
     #[cfg(any(test, feature = "test-support"))]
@@ -372,7 +363,7 @@ async fn collect_turn_stream_body(
     let initial_chunk_forward = forwarded_chunk(
         &decoded_data.text,
         initial_buffer_len,
-        initial_buffer_start_offset,
+        all_data_start_offset,
         initial_outcome.pre_turn_bytes_skipped,
         initial_source_authority,
         ctx.watcher_instance_id,
@@ -418,11 +409,8 @@ async fn collect_turn_stream_body(
             supervisor_turn_state.first_forwarded_sequence,
         )
     };
-    all_data_start_offset = advance_buffer_start_offset(
-        initial_buffer_start_offset,
-        initial_buffer_len,
-        all_data.len(),
-    );
+    all_data_start_offset =
+        advance_buffer_start_offset(all_data_start_offset, initial_buffer_len, all_data.len());
     let live_events_dirty = flush_placeholder_live_events(&shared, channel_id, &mut tool_state);
     let mut found_result = initial_outcome.found_result;
     let mut terminal_kind = initial_outcome.terminal_kind;
@@ -548,11 +536,6 @@ async fn collect_turn_stream_body(
         let mut last_ready_probe_at: Option<std::time::Instant> = None;
         let mut last_liveness_probe_at = tokio::time::Instant::now();
         let mut tmux_death_observed = false;
-        let mut ready_for_input_failure_notice: Option<String> = None;
-        let mut ready_for_input_stall_dispatch_id: Option<String> = None;
-        let mut ready_for_input_stall_inflight_snapshot: Option<
-            crate::services::discord::inflight::InflightTurnState,
-        > = None;
         let mut streaming_suppressed_by_recent_stop = false;
         let mut streaming_suppressed_by_missing_inflight = false;
         let mut fresh_ready_for_input_idle = false;
@@ -598,11 +581,7 @@ async fn collect_turn_stream_body(
                     .await;
                     let (auto_compacted, _chunk_forwarded_to_session_relay) =
                         match stream_chunk::process_stream_chunk(stream_chunk::StreamChunkState {
-                            shared: &shared,
-                            watcher_provider: &watcher_provider,
-                            tmux_session_name: &tmux_session_name,
-                            channel_id,
-                            watcher_instance_id: ctx.watcher_instance_id,
+                            ctx,
                             source_authority,
                             mixed_read_provenance: &mut mixed_read_provenance,
                             retained_source: parser.retained_source.is_some(),
@@ -704,7 +683,6 @@ async fn collect_turn_stream_body(
                             cancel: &cancel,
                             jsonl_notify: &jsonl_notify,
                             dead_marker_notify: &dead_marker_notify,
-                            watcher_thread_channel_id,
                             data_start_offset,
                             current_offset: &mut current_offset,
                             last_liveness_probe_at: &mut last_liveness_probe_at,
@@ -717,11 +695,6 @@ async fn collect_turn_stream_body(
                             task_notification_kind,
                             ready_for_input_tracker: &mut ready_for_input_tracker,
                             fresh_ready_for_input_idle: &mut fresh_ready_for_input_idle,
-                            ready_for_input_stall_inflight_snapshot:
-                                &mut ready_for_input_stall_inflight_snapshot,
-                            ready_for_input_stall_dispatch_id:
-                                &mut ready_for_input_stall_dispatch_id,
-                            ready_for_input_failure_notice: &mut ready_for_input_failure_notice,
                             fresh_assistant_text_seen,
                             last_output_at: &last_output_at,
                         },
@@ -825,9 +798,6 @@ async fn collect_turn_stream_body(
         active_read_state = Some(ActiveReadState {
             last_output_at,
             tmux_death_observed,
-            ready_for_input_failure_notice,
-            ready_for_input_stall_dispatch_id,
-            ready_for_input_stall_inflight_snapshot,
             fresh_ready_for_input_idle,
         });
     }

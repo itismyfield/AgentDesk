@@ -6,9 +6,7 @@ use super::pieces::PieceWork;
 use super::{AlarmSink, DeliveryLease, DiscordPort};
 use crate::services::tui_o::shadow::{UnitKey, UnitKind};
 use crate::services::tui_o::store::ledger::{LedgerState, PieceOutcome};
-use crate::services::tui_o::store::restart_notice::{self, Intent};
-
-pub(crate) const TEXT: &str = "재시작으로 턴이 끊겼습니다.";
+use crate::services::tui_o::store::restart_notice::{self, INCOMPLETE_RESPONSE_NOTICE, Intent};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Notice {
@@ -70,12 +68,12 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
             tool_card_members: Vec::new(),
             unit_key: key.clone(),
             index: 0,
-            payload: TEXT.to_string(),
+            payload: INCOMPLETE_RESPONSE_NOTICE.to_owned(),
             output_origin: None,
             notice_origin: None,
             reply: None,
         };
-        self.send_piece(&piece, None, None, None).await;
+        self.send_piece(&piece, None, None, None, None).await;
         settled(self.store().ledger(), &key).unwrap_or(Notice::Pending)
     }
 

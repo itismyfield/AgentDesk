@@ -25,7 +25,7 @@ pub struct Override {
 }
 
 pub type Value = Result<Option<Override>, String>;
-type Versions = HashMap<(PathBuf, u64), watch::Sender<Value>>;
+type Versions = HashMap<PathBuf, watch::Sender<Value>>;
 static VERSIONS: LazyLock<Mutex<Versions>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 static WRITE: Mutex<()> = Mutex::new(());
 
@@ -36,12 +36,16 @@ pub enum Published {
     PublishedUnsynced(String),
 }
 
-fn path(root: &Path, channel: u64) -> PathBuf {
-    root.join(DIR_NAME).join(format!("{channel}.json"))
+fn path(root: &Path, channel: u64, kind: ToolCardSwitch) -> PathBuf {
+    let suffix = match kind {
+        ToolCardSwitch::Tool => "",
+        ToolCardSwitch::Thinking => ".thinking",
+    };
+    root.join(DIR_NAME).join(format!("{channel}{suffix}.json"))
 }
 
-fn read(root: &Path, channel: u64) -> Value {
-    let file = match fs::File::open(path(root, channel)) {
+fn read(path: &Path) -> Value {
+    let file = match fs::File::open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error.to_string()),
@@ -60,28 +64,18 @@ fn read(root: &Path, channel: u64) -> Value {
     Ok(Some(value))
 }
 
-fn sender(root: &Path, channel: u64) -> watch::Sender<Value> {
+fn sender(root: &Path, channel: u64, kind: ToolCardSwitch) -> watch::Sender<Value> {
     let mut versions = VERSIONS.lock().unwrap_or_else(PoisonError::into_inner);
     versions
-        .entry((root.to_path_buf(), channel))
-        .or_insert_with(|| {
-            let value = read(root, channel);
+        .entry(path(root, channel, kind))
+        .or_insert_with_key(|path| {
+            let value = read(path);
             if let Err(error) = &value {
                 tracing::warn!(channel, %error, "tool card preference unreadable; cards disabled");
             }
             watch::channel(value).0
         })
         .clone()
-}
-
-pub fn status(root: &Path, channel: u64) -> Value {
-    sender(root, channel).borrow().clone()
-}
-
-pub fn global_enabled() -> bool {
-    crate::config_live_reload::current()
-        .and_then(|config| config.tui_o.as_ref().map(|o| o.tool_cards.enabled))
-        .unwrap_or(true)
 }
 
 pub fn effective(global: bool, value: &Value) -> bool {
@@ -91,16 +85,31 @@ pub fn effective(global: bool, value: &Value) -> bool {
             .is_ok_and(|v| v.as_ref().is_none_or(|v| v.enabled))
 }
 
-pub struct ToolCardSwitch;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolCardSwitch {
+    Tool,
+    Thinking,
+}
 
 impl ToolCardSwitch {
+    pub fn status(self, root: &Path, channel: u64) -> Value {
+        sender(root, channel, self).borrow().clone()
+    }
+
+    pub fn global_enabled(self) -> bool {
+        self == Self::Thinking
+            || crate::config_live_reload::current()
+                .and_then(|config| config.tui_o.as_ref().map(|o| o.tool_cards.enabled))
+                .unwrap_or(true)
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub fn for_channel_for_test(channel: u64) -> Arc<dyn Fn() -> bool + Send + Sync> {
-        Self::for_channel(channel)
+        Self::Tool.for_channel(channel)
     }
 
     /// Only constructing a reader performs file I/O; each decision reads live config and watch.
-    pub(crate) fn for_channel(channel: u64) -> Arc<dyn Fn() -> bool + Send + Sync> {
+    pub(crate) fn for_channel(self, channel: u64) -> Arc<dyn Fn() -> bool + Send + Sync> {
         let Some(root) = crate::config::runtime_root() else {
             tracing::warn!(
                 channel,
@@ -108,51 +117,58 @@ impl ToolCardSwitch {
             );
             return Arc::new(|| false);
         };
-        Self::for_root(&root, channel, Arc::new(global_enabled))
+        self.for_root(&root, channel, Arc::new(move || self.global_enabled()))
     }
 
     fn for_root(
+        self,
         root: &Path,
         channel: u64,
         global: Arc<dyn Fn() -> bool + Send + Sync>,
     ) -> Arc<dyn Fn() -> bool + Send + Sync> {
-        let preference = sender(root, channel);
+        let preference = sender(root, channel, self);
         let unreadable = preference.borrow().is_err();
         if unreadable {
             // Serialize recovery with writes so a reread cannot replace a newer toggle.
             let _write = WRITE.lock().unwrap_or_else(PoisonError::into_inner);
             let still_unreadable = preference.borrow().is_err();
             if still_unreadable {
-                let _ = preference.send_replace(read(root, channel));
+                let _ = preference.send_replace(read(&path(root, channel, self)));
             }
         }
         let value = preference.subscribe();
         Arc::new(move || effective(global(), &value.borrow()))
     }
-}
 
-pub fn set(root: &Path, channel: u64, enabled: bool, by: u64) -> Result<Published, String> {
-    let _write = WRITE.lock().unwrap_or_else(PoisonError::into_inner);
-    let value = Override {
-        schema: 1,
-        enabled,
-        by,
-        at: Utc::now(),
-    };
-    let bytes = serde_json::to_vec(&value).map_err(|error| error.to_string())?;
-    let dir = root.join(DIR_NAME);
-    durable::ensure_dir(&dir).map_err(|error| error.to_string())?;
-    durable::sweep_tmp(&dir).map_err(|error| error.to_string())?;
-    let target = path(root, channel);
-    let published = match durable::replace(&target, &bytes) {
-        Ok(()) => Published::Durable,
-        Err(error) if fs::read(&target).is_ok_and(|now| now == bytes) => {
-            Published::PublishedUnsynced(error.to_string())
-        }
-        Err(error) => return Err(error.to_string()),
-    };
-    let _ = sender(root, channel).send_replace(Ok(Some(value)));
-    Ok(published)
+    pub fn set(
+        self,
+        root: &Path,
+        channel: u64,
+        enabled: bool,
+        by: u64,
+    ) -> Result<Published, String> {
+        let _write = WRITE.lock().unwrap_or_else(PoisonError::into_inner);
+        let value = Override {
+            schema: 1,
+            enabled,
+            by,
+            at: Utc::now(),
+        };
+        let bytes = serde_json::to_vec(&value).map_err(|error| error.to_string())?;
+        let dir = root.join(DIR_NAME);
+        durable::ensure_dir(&dir).map_err(|error| error.to_string())?;
+        durable::sweep_tmp(&dir).map_err(|error| error.to_string())?;
+        let target = path(root, channel, self);
+        let published = match durable::replace(&target, &bytes) {
+            Ok(()) => Published::Durable,
+            Err(error) if fs::read(&target).is_ok_and(|now| now == bytes) => {
+                Published::PublishedUnsynced(error.to_string())
+            }
+            Err(error) => return Err(error.to_string()),
+        };
+        let _ = sender(root, channel, self).send_replace(Ok(Some(value)));
+        Ok(published)
+    }
 }
 
 #[cfg(test)]

@@ -2,6 +2,7 @@
 use super::*;
 use crate::services::process_boot::{Gauge, cache};
 use serde_json::{Value, json};
+use std::num::NonZeroU64;
 use std::sync::{Arc, Mutex};
 
 #[cfg(unix)]
@@ -9,12 +10,10 @@ pub mod carried;
 #[cfg(unix)]
 mod channel_views;
 mod collision;
+mod journal;
 pub(super) mod keyless;
-mod lock_observation;
 mod migration;
 pub mod native;
-#[cfg(unix)]
-mod native_binding;
 pub mod native_delivery;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub mod native_support;
@@ -24,49 +23,8 @@ mod read_stamp;
 pub(super) mod reader;
 mod retention;
 mod slots;
+pub mod transcript_evidence;
 use slots::Slots;
-
-/// A 64-bit content digest; equal digests stand for equal bytes.
-fn digest(bytes: &[u8]) -> u64 {
-    let hash = blake3::hash(bytes);
-    let mut head = [0; 8];
-    head.copy_from_slice(&hash.as_bytes()[..8]);
-    u64::from_le_bytes(head)
-}
-
-#[cfg(all(test, unix))]
-mod digest_observation {
-    pub(super) use super::read_stamp::tests::{IndexWork, record_digest};
-}
-
-#[cfg(not(all(test, unix)))]
-mod digest_observation {
-    #[inline(always)]
-    pub(super) fn record_digest(_: &blake3::Hasher) {}
-
-    #[cfg(unix)]
-    #[derive(Default)]
-    pub(super) struct IndexWork;
-
-    #[cfg(unix)]
-    impl IndexWork {
-        #[inline(always)]
-        pub(super) fn visit(&mut self, _: u64, _: impl FnOnce() -> bool) {}
-        #[inline(always)]
-        pub(super) fn rebuild(&mut self) {}
-        #[inline(always)]
-        pub(super) fn channel_digest(&mut self, _: u64, _: usize) {}
-    }
-}
-
-fn encoded_digest(value: &impl Serialize) -> Result<u64, String> {
-    let mut hasher = blake3::Hasher::new();
-    serde_json::to_writer(&mut hasher, value).map_err(|e| e.to_string())?;
-    digest_observation::record_digest(&hasher);
-    let mut head = [0; 8];
-    head.copy_from_slice(&hasher.finalize().as_bytes()[..8]);
-    Ok(u64::from_le_bytes(head))
-}
 
 pub use crate::domain::human_input::native_source::Source;
 
@@ -134,27 +92,23 @@ struct Bound {
     entry: Entry,
     registration: Registration,
 }
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone)]
 struct Passive {
     registration: Option<Registration>,
     entry: Option<Entry>,
     state: String,
-    /// When a prune pass first saw the entry retired, in seconds since the epoch.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     retired_at: Option<u64>,
 }
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(transparent)]
+#[derive(Clone)]
 struct Digested<T> {
     value: T,
-    #[serde(skip)]
-    digest: Option<u64>,
+    registered_at: Option<NonZeroU64>,
 }
 impl<T> From<T> for Digested<T> {
     fn from(value: T) -> Self {
         Self {
             value,
-            digest: None,
+            registered_at: None,
         }
     }
 }
@@ -166,18 +120,7 @@ impl<T> std::ops::Deref for Digested<T> {
 }
 impl<T> std::ops::DerefMut for Digested<T> {
     fn deref_mut(&mut self) -> &mut T {
-        self.digest = None;
         &mut self.value
-    }
-}
-impl<T: Serialize> Digested<T> {
-    fn digest(&mut self) -> Result<u64, String> {
-        if let Some(digest) = self.digest {
-            return Ok(digest);
-        }
-        let digest = encoded_digest(&self.value)?;
-        self.digest = Some(digest);
-        Ok(digest)
     }
 }
 impl Passive {
@@ -218,29 +161,6 @@ struct Snapshot {
     passive: Slots<Digested<Passive>>,
 }
 impl Snapshot {
-    fn write(&self, out: impl std::io::Write) -> std::io::Result<()> {
-        let mut out = std::io::BufWriter::with_capacity(1 << 16, out);
-        serde_json::to_writer(&mut out, self)?;
-        std::io::Write::flush(&mut out)
-    }
-    fn digest(&self) -> Result<blake3::Hash, String> {
-        let mut hasher = blake3::Hasher::new();
-        self.write(&mut hasher).map_err(|e| e.to_string())?;
-        digest_observation::record_digest(&hasher);
-        Ok(hasher.finalize())
-    }
-    fn shape(&mut self) -> Result<u64, String> {
-        let mut parts = vec![
-            u64::from(self.version),
-            encoded_digest(&self.live)?,
-            encoded_digest(&self.planned)?,
-        ];
-        for at in 0..self.passive.len() {
-            parts.push(self.passive.digest_at(at)?);
-        }
-        let bytes: Vec<u8> = parts.into_iter().flat_map(u64::to_le_bytes).collect();
-        Ok(digest(&bytes))
-    }
     fn locate(&self, namespace: &str, key: &Value) -> Option<(&Registration, Option<&Entry>)> {
         if let Some(at) = self.live.find(namespace, key) {
             return Some((&self.live[at].registration, Some(&self.live[at].entry)));
@@ -268,13 +188,6 @@ impl Snapshot {
     }
 }
 
-/// What a transaction found under the ledger lock.
-enum Ledger<'a> {
-    /// A V1 store, which the V1 writer still changes in place.
-    V1,
-    V2(&'a mut Snapshot),
-}
-
 type PendingPublication = Option<(blake3::Hash, blake3::Hash)>;
 const CANDIDATE_UNCONFIRMED: &str = "history candidate durability unconfirmed";
 const PUBLICATION_UNCONFIRMED: &str = "history publication unconfirmed; preserve registration";
@@ -285,11 +198,6 @@ pub struct Registry {
     cached: Arc<Mutex<read_stamp::Cache>>,
     /// (old, candidate) of a publication whose durability is unconfirmed.
     pending: Arc<Mutex<PendingPublication>>,
-    locks: Arc<lock_observation::Locks>,
-    encode_fault: Arc<std::sync::atomic::AtomicBool>,
-    /// The file stamp whose directory entry this process last confirmed durable.
-    #[cfg(unix)]
-    confirmed: Arc<Mutex<Option<crate::services::tui_o::shadow::capture::Fingerprint>>>,
     /// When a blocking transaction last pruned retired evidence.
     pruned: Arc<Mutex<Option<std::time::Instant>>>,
     /// Active slot limit for this handle; only tests lower it below `CAPACITY`.
@@ -298,26 +206,19 @@ pub struct Registry {
 impl Registry {
     pub fn at(path: PathBuf) -> Self {
         Self {
-            locks: Arc::new(lock_observation::Locks::new(&path)),
             path,
             cached: Arc::default(),
             pending: Arc::new(Mutex::new(None)),
-            encode_fault: Arc::default(),
-            #[cfg(unix)]
-            confirmed: Arc::default(),
             pruned: Arc::default(),
             capacity: CAPACITY,
         }
-    }
-    fn capacity(&self) -> usize {
-        self.capacity
     }
     pub fn runtime() -> Result<Self, String> {
         Ok(Self::shared(path()?))
     }
     /// The process's one handle for `path`: callers share its parse cache, unconfirmed publication
     /// and in-process lock instead of reparsing and re-encoding the whole file on every call.
-    fn shared(path: PathBuf) -> Self {
+    pub fn shared(path: PathBuf) -> Self {
         static SHARED: std::sync::LazyLock<Mutex<std::collections::HashMap<PathBuf, Registry>>> =
             std::sync::LazyLock::new(Default::default);
         static GAUGE: Gauge<{ cache::REGISTRY }> = Gauge::new();
@@ -346,27 +247,16 @@ impl Registry {
         check: impl FnOnce(&Snapshot) -> Result<(), String>,
         apply: impl FnOnce(&mut Snapshot) -> Result<T, String>,
     ) -> Result<T, String> {
-        self.locked(false, check, |ledger| match ledger {
-            Ledger::V2(state) => apply(state),
-            Ledger::V1 => Err("a migrating transaction found a V1 store".into()),
-        })
+        self.locked(false, check, apply)
     }
-    /// One transaction under the `cached` mutex and the `.lock` flock. A `keyless` writer gets a V1
-    /// file as [`Ledger::V1`] instead of migrating, and V1's success without a directory fsync.
     #[track_caller]
     fn locked<T>(
         &self,
         keyless: bool,
         check: impl FnOnce(&Snapshot) -> Result<(), String>,
-        apply: impl FnOnce(Ledger<'_>) -> Result<T, String>,
+        apply: impl FnOnce(&mut Snapshot) -> Result<T, String>,
     ) -> Result<T, String> {
-        use crate::services::discord::runtime_store::{
-            AtomicWriteContext, durable_publish::FlushStatus,
-        };
-        let mut observation = self.locks.observe(None);
-        let mut cached = observation
-            .cache
-            .hold(self.cached.lock().unwrap_or_else(|e| e.into_inner()));
+        let mut cached = self.cached.lock().unwrap_or_else(|e| e.into_inner());
         std::fs::create_dir_all(self.path.parent().ok_or("history parent missing")?)
             .map_err(|e| e.to_string())?;
         let lock = std::fs::OpenOptions::new()
@@ -377,58 +267,30 @@ impl Registry {
             .open(self.path.with_extension("lock"))
             .map_err(|e| e.to_string())?;
         lock.lock().map_err(|e| e.to_string())?;
-        let _lock = observation.history.hold(lock);
-        let context = || AtomicWriteContext::new("injected_frames_v2");
-        let mut pending = observation
-            .publication
-            .hold(self.pending.lock().unwrap_or_else(|e| e.into_inner()));
+        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
         let present =
             self.refresh_transaction_cache(&mut cached, &mut pending, CANDIDATE_UNCONFIRMED)?;
-        if keyless && present && cached.legacy() {
-            cached.clear();
-            return apply(Ledger::V1);
-        }
         check(cached.state().ok_or("history cache unavailable")?)?;
         let state = cached.state_mut().ok_or("history cache unavailable")?;
-        let applied = apply(Ledger::V2(state)).and_then(|result| {
-            self.prune_due(state);
-            if self.encode_fault.load(std::sync::atomic::Ordering::SeqCst) {
-                return Err("history encoding failed".to_string());
+        let pruned = present && self.prune_due(state);
+        let result = apply(state).and_then(|result| {
+            self.commit_journal(&mut cached, &mut pending, keyless)?;
+            #[cfg(unix)]
+            if pruned {
+                cached.reap_orphans(&self.path);
             }
             Ok(result)
         });
-        let (result, shape) = match applied.and_then(|result| Ok((result, cached.changed()?))) {
-            Ok(value) => value,
-            Err(error) => {
-                cached.clear();
-                return Err(error);
-            }
-        };
-        let Some(shape) = shape else {
-            cached.measure();
-            return Ok(result);
-        };
-        let published = cached.publish(&self.path, context());
-        match published {
-            Ok((FlushStatus::Flushed, candidate)) => {
-                cached.published(candidate, shape)?;
-                #[cfg(unix)]
-                self.note_confirmed();
-                Ok(result)
-            }
-            // The V1 writer it replaces confirms a rename alone on Windows (no directory fsync).
-            Ok((FlushStatus::UnflushedPlatform, candidate)) if keyless => {
-                cached.published(candidate, shape)?;
-                Ok(result)
-            }
-            status => {
-                let old = cached.take_digest();
-                if let Ok((_, candidate)) = status {
-                    *pending = old.map(|old| (old, candidate));
-                }
-                Err(PUBLICATION_UNCONFIRMED.into())
+        if result.is_err() {
+            cached.clear();
+            if pruned {
+                *self
+                    .pruned
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner()) = None;
             }
         }
+        result
     }
     pub fn prepare(&self, namespace: &str, input: &Value) -> Result<(), String> {
         let key = json!({"identity":input["identity"],"attempt":input["attempt"]});
@@ -461,7 +323,7 @@ impl Registry {
         {
             return Err("missing full attempt identity".into());
         }
-        let capacity = self.capacity();
+        let capacity = self.capacity;
         let bind = self.transaction(|state| {
             if let Some((registered, _)) = state.locate(namespace, &key) {
                 if registered.frame.hash != hash(frame)
@@ -581,38 +443,34 @@ impl Registry {
                 }
                 Some("retained")
             };
-            let mut live = Vec::new();
-            for bound in state.live.drain(..) {
-                if let Some(status) = disposition(&bound.registration) {
-                    let mut passive = Passive {
-                        registration: Some(bound.registration),
-                        entry: Some(bound.entry),
-                        state: status.into(),
-                        retired_at: None,
-                    };
-                    passive.compact();
-                    state.passive.push(passive.into());
-                } else {
-                    live.push(bound);
-                }
+            let remove_bound = state
+                .live
+                .extract_if(|bound| disposition(&bound.registration).is_some());
+            for bound in remove_bound {
+                let status = disposition(&bound.registration).ok_or("frame projection changed")?;
+                let mut passive = Passive {
+                    registration: Some(bound.registration),
+                    entry: Some(bound.entry),
+                    state: status.into(),
+                    retired_at: None,
+                };
+                passive.compact();
+                state.passive.push(passive.into());
             }
-            state.live = live.into();
-            let mut planned = Vec::new();
-            for registration in state.planned.drain(..) {
-                if let Some(status) = disposition(&registration) {
-                    let mut passive = Passive {
-                        registration: Some(registration),
-                        entry: None,
-                        state: status.into(),
-                        retired_at: None,
-                    };
-                    passive.compact();
-                    state.passive.push(passive.into());
-                } else {
-                    planned.push(registration);
-                }
+            let remove_planned = state
+                .planned
+                .extract_if(|registration| disposition(registration).is_some());
+            for registration in remove_planned {
+                let status = disposition(&registration).ok_or("frame projection changed")?;
+                let mut passive = Passive {
+                    registration: Some(registration),
+                    entry: None,
+                    state: status.into(),
+                    retired_at: None,
+                };
+                passive.compact();
+                state.passive.push(passive.into());
             }
-            state.planned = planned.into();
             // Evidence only advances: retained to abandoned or settled, abandoned to settled.
             let rank = |state: &str| {
                 ["retained", collision::ABANDONED, "settled"]
@@ -637,25 +495,27 @@ impl Registry {
     fn inspect<T>(&self, apply: impl FnOnce(&Snapshot) -> Result<T, String>) -> Result<T, String> {
         self.inspect_cache(|cache| apply(cache.state().ok_or("history cache missing")?))
     }
-    /// `apply` over the cache once it holds the file's current history, under the history lock.
     #[track_caller]
     fn inspect_cache<T>(
         &self,
         apply: impl FnOnce(&mut read_stamp::Cache) -> Result<T, String>,
     ) -> Result<T, String> {
-        let mut observation = self.locks.observe(None);
-        let mut cache = observation
-            .cache
-            .hold(self.cached.lock().unwrap_or_else(|e| e.into_inner()));
-        let lock = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(self.path.with_extension("lock"))
-            .map_err(|e| e.to_string())?;
-        lock.lock().map_err(|e| e.to_string())?;
-        let _lock = observation.history.hold(lock);
+        let mut cache = self.cached.lock().unwrap_or_else(|e| e.into_inner());
+        let mut options = std::fs::File::options();
+        options.read(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK);
+        let _lock = match options.open(self.path.with_extension("lock")) {
+            Ok(lock) => {
+                if !lock.metadata().map_err(|e| e.to_string())?.is_file() {
+                    return Err("history lock is not a regular file".into());
+                }
+                lock.lock_shared().map_err(|e| e.to_string())?;
+                Some(lock)
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error.to_string()),
+        };
         cache.refresh(&self.path, std::time::SystemTime::now(), read_stamp::fstat)?;
         apply(&mut cache)
     }
@@ -667,7 +527,7 @@ impl Registry {
                 .ok_or_else(|| "source not bound".into())
         })
     }
-    pub fn registered(&self, namespace: &str, key: &Value, path: &Path, frame: &str) -> bool {
+    fn registered(&self, namespace: &str, key: &Value, path: &Path, frame: &str) -> bool {
         self.inspect(|state| {
             Ok(state.locate(namespace, key).is_some_and(|(r, e)| {
                 r.frame.hash == hash(frame)
@@ -736,18 +596,41 @@ impl Registry {
         .ok()
         .flatten()
     }
-    pub fn json(&self) -> Result<Value, String> {
+    fn snapshot_json(&self) -> Result<Value, String> {
         self.inspect(|state| serde_json::to_value(state).map_err(|e| e.to_string()))
+    }
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn json(&self) -> Result<Value, String> {
+        self.snapshot_json()
+    }
+}
+
+#[derive(Clone)]
+enum ScopedAttempt {
+    Ledger(Registry),
+    #[cfg(unix)]
+    Channel {
+        ticket: Box<native::Ticket>,
+        frame_hash: String,
+        class_hash: String,
+    },
+}
+
+impl ScopedAttempt {
+    fn ledger(&self) -> Option<&Registry> {
+        match self {
+            Self::Ledger(registry) => Some(registry),
+            #[cfg(unix)]
+            Self::Channel { .. } => None,
+        }
     }
 }
 
 #[derive(Clone)]
 struct Context {
-    registry: Registry,
+    attempt: ScopedAttempt,
     namespace: String,
     key: Value,
-    /// A diagnostic receipt thread's copy: it records receipts and registers nothing.
-    receipt_only: bool,
 }
 thread_local! { static CONTEXT: std::cell::RefCell<Option<Context>> = const { std::cell::RefCell::new(None) }; }
 struct Scope(Option<Context>);
@@ -758,6 +641,11 @@ impl Drop for Scope {
 }
 fn context() -> Option<Context> {
     CONTEXT.with(|slot| slot.borrow().clone())
+}
+fn with_context<T>(context: Context, f: impl FnOnce() -> T) -> T {
+    let previous = CONTEXT.with(|slot| slot.replace(Some(context)));
+    let _scope = Scope(previous);
+    f()
 }
 pub fn with_attempt<T>(
     registry: &Registry,
@@ -774,17 +662,46 @@ pub fn with_attempt<T>(
     if let Some(source) = source {
         source.validate(key)?;
     }
-    let previous = CONTEXT.with(|slot| {
-        slot.replace(Some(Context {
-            registry: registry.clone(),
+    Ok(with_context(
+        Context {
+            attempt: ScopedAttempt::Ledger(registry.clone()),
             namespace: namespace.into(),
             key: key.clone(),
-            receipt_only: false,
-        }))
-    });
-    let _scope = Scope(previous);
-    Ok(f())
+        },
+        f,
+    ))
 }
+
+#[cfg(unix)]
+pub fn with_channel_attempt<T>(
+    namespace: &str,
+    ticket: &native::Ticket,
+    frame: &str,
+    f: impl FnOnce() -> T,
+) -> Result<T, String> {
+    Ok(with_context(
+        Context {
+            attempt: ScopedAttempt::Channel {
+                ticket: Box::new(ticket.clone()),
+                frame_hash: hash(frame),
+                class_hash: hash(frame.trim()),
+            },
+            namespace: namespace.into(),
+            key: ticket.key.clone(),
+        },
+        f,
+    ))
+}
+
+#[cfg(unix)]
+pub fn scoped_channel_ticket() -> Result<(String, native::Ticket), String> {
+    let context = context().ok_or("native attempt scope unavailable")?;
+    if let ScopedAttempt::Channel { ticket, .. } = context.attempt {
+        return Ok((context.namespace, *ticket));
+    }
+    Err("native channel attempt scope unavailable".into())
+}
+
 pub(super) fn scoped_register(
     args: (&str, &str, &str, &str),
     path: &Path,
@@ -792,12 +709,22 @@ pub(super) fn scoped_register(
     frame: &str,
 ) -> Option<Result<(), String>> {
     let c = context()?;
-    if c.receipt_only {
-        return Some(Err("a receipt scope registers nothing".into()));
-    }
     let (provider, session, nonce, _) = args;
-    let registered = c.registry.registered(&c.namespace, &c.key, path, frame);
-    let source = c.registry.source(&c.namespace, &c.key);
+    let (registered, source) = match c.attempt {
+        ScopedAttempt::Ledger(registry) => (
+            registry.registered(&c.namespace, &c.key, path, frame),
+            registry.source(&c.namespace, &c.key),
+        ),
+        #[cfg(unix)]
+        ScopedAttempt::Channel {
+            ticket, frame_hash, ..
+        } => (
+            registered_source(&ticket, &frame_hash, path, frame).is_some(),
+            ticket
+                .source
+                .ok_or_else(|| "native attempt source unavailable".into()),
+        ),
+    };
     Some(source.and_then(|s| {
         (registered
             && c.key["attempt"]["nonce"] == nonce
@@ -808,10 +735,31 @@ pub(super) fn scoped_register(
             .ok_or_else(|| "adapter registration differs from prepared attempt".into())
     }))
 }
+#[cfg(unix)]
+fn registered_source<'a>(
+    ticket: &'a native::Ticket,
+    frame_hash: &str,
+    path: &Path,
+    frame: &str,
+) -> Option<&'a Source> {
+    ticket.source.as_ref().filter(|s| {
+        s.transcript == path && frame_hash == hash(frame) && s.validate(&ticket.key).is_ok()
+    })
+}
+
 pub(super) fn scoped_registered(id: &str, path: &Path, frame: &str) -> Option<bool> {
     let c = context()?;
     Some(
-        c.key["attempt"]["nonce"] == id && c.registry.registered(&c.namespace, &c.key, path, frame),
+        c.key["attempt"]["nonce"] == id
+            && match c.attempt {
+                ScopedAttempt::Ledger(registry) => {
+                    registry.registered(&c.namespace, &c.key, path, frame)
+                }
+                #[cfg(unix)]
+                ScopedAttempt::Channel {
+                    ticket, frame_hash, ..
+                } => registered_source(&ticket, &frame_hash, path, frame).is_some(),
+            },
     )
 }
 pub(super) fn scoped_receipt(
@@ -823,19 +771,28 @@ pub(super) fn scoped_receipt(
     frame: &str,
 ) -> Option<Option<bool>> {
     let c = context()?;
-    Some(
-        (c.key["attempt"]["nonce"] == id)
-            .then(|| {
-                c.registry
-                    .receipt(&c.namespace, &c.key, (path, offset, kind, row, frame))
-            })
-            .flatten(),
-    )
+    if c.key["attempt"]["nonce"] != id {
+        return Some(None);
+    }
+    Some(match c.attempt {
+        ScopedAttempt::Ledger(registry) => {
+            registry.receipt(&c.namespace, &c.key, (path, offset, kind, row, frame))
+        }
+        #[cfg(unix)]
+        ScopedAttempt::Channel {
+            ticket, frame_hash, ..
+        } => registered_source(&ticket, &frame_hash, path, frame)
+            .filter(|source| offset >= source.offset)
+            .map(|_| true),
+    })
 }
 pub(super) fn scoped_receipt_row(id: &str, path: &Path) -> Option<Option<String>> {
     let c = context()?;
+    let Some(registry) = c.attempt.ledger() else {
+        return Some(None);
+    };
     Some(
-        c.registry
+        registry
             .inspect(|state| {
                 Ok(state
                     .locate(&c.namespace, &c.key)
@@ -854,8 +811,25 @@ pub(super) fn scoped_observed(
     row: Option<&str>,
 ) -> Option<ObservedAttempt> {
     let c = context()?;
+    let Some(registry) = c.attempt.ledger() else {
+        return Some(match c.attempt {
+            #[cfg(unix)]
+            ScopedAttempt::Channel {
+                ticket, class_hash, ..
+            } if ticket.source.as_ref().is_some_and(|source| {
+                source.provider == provider && source.target["owner"] == session
+            }) && prompts
+                .iter()
+                .flat_map(|p| class_hashes(p))
+                .any(|h| h == class_hash) =>
+            {
+                ObservedAttempt::Pending
+            }
+            _ => ObservedAttempt::None,
+        });
+    };
     Some(
-        c.registry
+        registry
             .inspect(|state| {
                 let matching = (!state.abandoned(&c.namespace, &c.key))
                     .then(|| state.locate(&c.namespace, &c.key))
@@ -890,36 +864,6 @@ pub(super) fn scoped() -> bool {
     context().is_some()
 }
 
-/// The exact attempt a diagnostic receipt thread records into: its registry, namespace and key,
-/// and nothing that writes a pane (no writer lease, payload permit or content scope).
-pub(crate) struct ReceiptContext(Context);
-impl ReceiptContext {
-    pub(crate) fn capture() -> Option<Self> {
-        context().map(|c| {
-            Self(Context {
-                receipt_only: true,
-                ..c
-            })
-        })
-    }
-    /// Runs `f` with this attempt's history scope on the calling thread; a registration under it
-    /// is refused, so only the receipt of the already prepared frame is recorded.
-    pub(crate) fn enter<T>(&self, f: impl FnOnce() -> T) -> T {
-        let previous = CONTEXT.with(|slot| slot.replace(Some(self.0.clone())));
-        let _scope = Scope(previous);
-        f()
-    }
-}
-
-/// Whether the file is the V2 writer's; a missing file is not.
-pub(super) fn is_v2(path: &Path) -> Result<bool, String> {
-    match compat::v2_prefix(path) {
-        Ok(v2) => Ok(v2),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(e.to_string()),
-    }
-}
-
 /// Live, unabandoned passive and stand-in unbound entries as one V1 list, each beside the passive
 /// slot of a keyless entry (no registration), the only kind a non-scoped writer may change.
 fn owned(
@@ -927,6 +871,12 @@ fn owned(
     include: impl Fn(&OwnedEntry<'_>) -> bool,
     mut on_materialize: impl FnMut(),
 ) -> impl Iterator<Item = (Entry, Option<usize>)> {
+    candidates(state)
+        .filter(move |(candidate, _)| include(candidate))
+        .map(move |(candidate, slot)| (materialize(candidate, &mut on_materialize), slot))
+}
+
+fn candidates(state: &Snapshot) -> impl Iterator<Item = (OwnedEntry<'_>, Option<usize>)> {
     let live = (state.live.iter()).map(|b| (OwnedEntry::Bound(&b.entry), None));
     let planned = state.planned.iter().map(|r| (OwnedEntry::Unbound(r), None));
     let passive = state.passive.iter().enumerate().filter_map(|(at, p)| {
@@ -939,12 +889,10 @@ fn owned(
             (None, None) => None,
         }
     });
-    live.chain(planned)
-        .chain(passive)
-        .filter(move |(candidate, _)| include(candidate))
-        .map(move |(candidate, slot)| (materialize(candidate, &mut on_materialize), slot))
+    live.chain(planned).chain(passive)
 }
 
+#[derive(Clone, Copy)]
 enum OwnedEntry<'a> {
     Bound(&'a Entry),
     Unbound(&'a Registration),
@@ -986,7 +934,14 @@ mod tests;
 
 pub fn scoped_source() -> Option<Result<Source, String>> {
     let c = context()?;
-    Some(c.registry.source(&c.namespace, &c.key).and_then(|source| {
+    let source = match c.attempt {
+        ScopedAttempt::Ledger(registry) => registry.source(&c.namespace, &c.key),
+        #[cfg(unix)]
+        ScopedAttempt::Channel { ticket, .. } => ticket
+            .source
+            .ok_or_else(|| "native attempt source unavailable".into()),
+    };
+    Some(source.and_then(|source| {
         source.validate(&c.key)?;
         Ok(source)
     }))

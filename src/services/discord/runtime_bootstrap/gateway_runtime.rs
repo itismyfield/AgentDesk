@@ -80,21 +80,39 @@ pub(super) async fn run_bot_start_gateway_runtime(
 
     let intents = discord_gateway_intents();
 
-    let client = serenity::ClientBuilder::new(token, intents)
+    let http = adk_runtime::services::discord_http::build_serenity_http(token);
+    let loopback = http.proxy.is_some();
+    let client = serenity::ClientBuilder::new_with_http(http, intents)
         .framework(framework)
         .await
         .expect("Failed to create Discord client");
 
-    let gateway_lease_task = gateway_lease.map(|lease| {
-        run_bot_spawn_gateway_lease_keepalive(
+    if loopback {
+        let mut url = client.ws_url.lock().await;
+        *url = adk_runtime::services::discord_http::validated_gateway_url(&url).unwrap_or_else(
+            |reason| {
+                eprintln!("Discord loopback Gateway rejected: {reason}");
+                std::process::exit(1);
+            },
+        );
+    }
+
+    let gateway_lease_task = if let Some(lease) = gateway_lease {
+        let Some(task) = run_bot_spawn_gateway_lease_keepalive(
             lease,
             &shared,
             &provider,
             crate::utils::discord::discord_token_hash(token),
             client.shard_manager.clone(),
             handback_breaker,
-        )
-    });
+        ) else {
+            GatewayLeaseOutcome::Failed.release_boot_slot(&shared);
+            return;
+        };
+        Some(task)
+    } else {
+        None
+    };
 
     run_bot_run_gateway_backend(
         client,

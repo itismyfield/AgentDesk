@@ -37,7 +37,17 @@ pub struct SessionTranscriptEvent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub offset_ms: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub exec_ms: Option<i64>,
+    pub exec_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queued_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_usd: Option<serde_json::Number>,
 }
 
 impl SessionTranscriptEvent {
@@ -53,6 +63,11 @@ impl SessionTranscriptEvent {
             parent_span_id: None,
             offset_ms: None,
             exec_ms: None,
+            tokens: None,
+            queued_ms: None,
+            waiting_ms: None,
+            model: None,
+            cost_usd: None,
         }
     }
 

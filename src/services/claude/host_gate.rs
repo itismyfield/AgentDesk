@@ -50,7 +50,7 @@ pub(super) fn returned_dead_pane(
 ) -> Result<bool, String> {
     use crate::services::platform::tmux::{PaneLiveness, pane_liveness};
     use crate::services::provider_teardown::TeardownClearance;
-    if !matches!(teardown, Some(TeardownClearance::Returned)) {
+    if !matches!(teardown, Some(TeardownClearance::Returned(_))) {
         return Ok(false);
     }
     match pane_liveness(name) {
@@ -169,19 +169,6 @@ pub fn host_poll_probe(
     };
     let (name, transcript) = (name.to_string(), transcript.to_string());
     SessionProbe::tmux_with_structured_output(name, provider, runtime_kind, transcript)
-}
-
-/// A wrapper follow-up's poll probe: a failed pane probe keeps polling instead of reading
-/// dead, so it never asks for the session to be recreated.
-#[cfg(unix)]
-pub(super) fn tmux_wrapper_poll_probe(tmux_session_name: &str) -> SessionProbe {
-    let runtime_kind =
-        crate::services::tmux_common::resolve_tmux_runtime_kind_marker(tmux_session_name);
-    let target = SessionProbeTarget::Tmux(tmux_session_name.to_string());
-    match SessionProbe::for_target(&target, ProviderKind::Claude, runtime_kind) {
-        Ok(probe) => probe,
-        Err(_) => SessionProbe::tmux(tmux_session_name.to_string(), ProviderKind::Claude),
-    }
 }
 
 #[cfg(test)]

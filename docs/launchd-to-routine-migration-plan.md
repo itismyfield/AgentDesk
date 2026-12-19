@@ -1,3 +1,4 @@
+<!-- doc-path-refs: removed scripts/queue-stability-batch.sh -->
 # launchd → AgentDesk Routine Migration Plan (#2202 §2/§3)
 
 This document tracks the remaining launchd cron jobs migrated to AgentDesk
@@ -7,13 +8,12 @@ de-duplicates by removing the launchd plist once parity is confirmed.
 
 ## Routine scripts
 
-All routine scripts live under `routines/migrated-launchd/`. Each routine's
-`tick()` returns `action: "agent"` with a prompt instructing the attached
-agent to invoke the repo-deployed entrypoint under
-`${AGENTDESK_ROOT_DIR:-$HOME/.adk/release}/scripts/launchd-migrated/`. The entrypoints
-were copied from the original `~/.local/bin/*.sh` launchd targets and are
-deployed by `adk-release`, so leadership can move between eligible nodes
-without a manual script rsync.
+The original migration below is historical. Current migrated routines and
+their entrypoints are operator-owned and are not included in the release asset
+contract. Place the registration and its entrypoint under the same configured
+routine root, preserving the `script_ref`. Use `routines.additional_dirs` for
+operator-owned roots. An entrypoint is selected by `metadata.migrated_launchd`
+or `metadata.portable`; there is no name-based fallback.
 
 ### Entry scripts vs Node helpers
 
@@ -87,10 +87,10 @@ This section is for the legacy operator cutover from the original
 launchd routines unattached until each optional connector is configured
 and validated.
 
-Run on whichever node is the cluster leader. The workspace containing
-`routines/migrated-launchd/` must be deployed before the script loader
-will see the new files, and `scripts/launchd-migrated/` must be deployed
-under `${AGENTDESK_ROOT_DIR:-$HOME/.adk/release}/scripts/launchd-migrated/`.
+The grouped commands below document the historical cutover. For current
+installs, validate the selected operator-owned files and their metadata on all
+eligible nodes before attaching. The release does not provision those files or
+automatically enable a job based on its name.
 
 The attach commands are split into three groups: Group A
 (parallel-run-safe, attach with schedule), Group B (cutover via
@@ -243,90 +243,20 @@ curl -sf "$API/api/routines/$ID9/pause" -X POST
 
 ## Cross-leader prerequisite — script availability
 
-Migrated shell jobs now invoke scripts staged by `adk-release` at
-`${AGENTDESK_ROOT_DIR:-$HOME/.adk/release}/scripts/launchd-migrated/*.sh`; the
-helper `run-claude-message-job.sh` is staged in the same directory and
-called via the script's own directory. Cross-leader failover therefore
-uses the release artifact instead of host-local `~/.local/bin` state.
+Provide the same routine definition, entrypoint, and required local settings
+on each node eligible for the `routine-runtime` lease. Check that the existing
+`script_ref` resolves to the intended configured root on each host. Release
+staging never copies or deletes the old `scripts/launchd-migrated/` (removed) directory.
+Active runs and historical rows are not re-executed by the migration.
 
-Before attaching any migrated job, deploy the release on every node
-eligible to hold the `routine-runtime` lease and verify the directory:
+## Checkpoint on confirmed delivery
 
-```bash
-ls -l "${AGENTDESK_ROOT_DIR:-$HOME/.adk/release}/scripts/launchd-migrated/"*.sh | sort
-```
-
-No supported `preferred-leader` / `execution_scope` knob currently exists
-to pin `routine-runtime` to mac-mini (`WORKER_SPECS` declares it
-hardcoded `LeaderOnly`; the only way to keep the lease on mac-mini is to
-keep mac-book down or out of the cluster). The release-deployed
-entrypoint directory is the supported source of truth for routine
-execution.
-
-## Enable-time validation for migrated routines
-
-`POST /api/routines/<id>/resume` now validates migrated launchd routines
-before flipping the row from `paused` to `enabled`. Validation failure
-returns `409 Conflict`, leaves that routine paused, and does not affect
-core daemon health or other routines.
-
-The built-in checks verify the release-deployed shell entrypoint exists.
-By default the entrypoint is
-`scripts/launchd-migrated/<routine-stem>.sh`, but routine metadata can
-declare a repo-relative override for jobs such as
-`queue-stability-batch`:
-
-```js
-agentdesk.routines.register({
-  name: "queue-stability-batch",
-  metadata: {
-    migrated_launchd: {
-      entrypoint: "scripts/queue-stability-batch.sh"
-    }
-  },
-  tick(ctx) {
-    // ...
-  }
-});
-```
-
-Memory-state jobs also require the resolved
-`AGENTDESK_MIGRATED_AGENTFACTORY_WORKDIR` directory.
-
-If a migrated routine depends on an operator-specific vault, prompt,
-connector, or workdir, declare the stable contract in routine metadata
-or record an operator override in the routine checkpoint before resume:
-
-```bash
-curl -sf "$API/api/routines/<id>" -X PATCH \
-  -H 'Content-Type: application/json' \
-  -d '{
-    "checkpoint": {
-      "migrated_launchd": {
-        "required_connectors": ["obsidian_skill_root"],
-        "required_paths": [
-          {
-            "label": "operator vault",
-            "path": "$OBSIDIAN_VAULT_ROOT",
-            "kind": "dir"
-          }
-        ]
-      }
-    }
-  }'
-```
-
-`required_connectors` accepts connector IDs or objects with
-`id`/`connector`/`capability`, optional `label`, and
-`"required": false`. Current connector IDs include
-`obsidian_agent_prompts` and `obsidian_skill_root`. A required connector
-must be `ready`; `skipped` and `invalid` produce a `409 Conflict` with
-the same setup actions shown by doctor and dashboard settings.
-
-`required_paths` accepts either strings or objects. Object `kind` may be
-`path`, `file`, or `dir`; set `"required": false` for documented optional
-legacy paths. Environment prefixes like `$OBSIDIAN_VAULT_ROOT/foo` and
-`${AGENTDESK_ROOT_DIR}/foo` are expanded without invoking a shell.
+An operator routine can write a complete replacement object in
+`checkpoint.checkpointAfterDelivery`. The runtime applies it only when the
+existing same-turn assistant transcript evidence confirms delivery. An admitted
+turn without that evidence retains the pending checkpoint. Prepare that replacement
+in the routine definition rather than relying on a per-job product hook.
+Existing checkpoint data is not migrated or replayed by deployment.
 
 ## Verification window (≥24 hours)
 
@@ -337,11 +267,7 @@ protocol instead:
 
 ### Stage-paused → cutover protocol (jobs with Discord side effects: 2, 5, 6, 7, 11)
 
-`POST /api/routines` inserts migrated launchd rows as `status='paused'`.
-Older releases inserted every row as `status='enabled'`, which created a
-claim race if attach landed near the cron fire time. The current cutover
-protocol still attaches without a schedule first, then verifies the paused
-row, then PATCHes the schedule in:
+Attach without a schedule, explicitly pause the new routine, and only then set the schedule.
 
 **Critical ordering:** PATCH the schedule **before** booting out
 launchd, so the routine's `next_due_at` is computed and verifiable
@@ -366,8 +292,7 @@ re-runs at dcserver boot).
    ```
    Note `schedule` is omitted — the routine has no `next_due_at`, so it
    cannot fire.
-2. Verify the row is paused. Calling pause again is idempotent but no
-   longer required for migrated launchd routines:
+2. Pause the row before setting its schedule:
    ```bash
    curl -sf "$API/api/routines/<id>/pause" -X POST
    ```

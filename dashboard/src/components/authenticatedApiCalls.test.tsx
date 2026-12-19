@@ -10,12 +10,13 @@ import ReceiptWidget from "./dashboard/ReceiptWidget";
 import { HomeUsageCard } from "./home/HomeActivityCards";
 import OnboardingWizard from "./OnboardingWizard";
 import SettingsView from "./SettingsView";
+import { useRuntimeConfigDraft } from "./settings/useSettingsDrafts";
 import { StatsAccountLimits } from "./stats/StatsAccountLimits";
 
 // A server with auth_token set: every /api call except the public probe needs this Bearer.
 const TOKEN = "tab-only-token";
 type Reply = { status?: number; body: unknown };
-type Handler = (init: RequestInit) => Reply;
+type Handler = (init: RequestInit) => Reply | Promise<Reply>;
 type Call = { key: string; authorization: string | null; body?: unknown };
 
 let routes: Record<string, Handler> = {};
@@ -33,7 +34,7 @@ function serve(table: Record<string, Handler>) {
     const authorization = new Headers(init.headers).get("Authorization");
     calls.push({ key, authorization, body: typeof init.body === "string" ? JSON.parse(init.body) : undefined });
     const reply: Reply = authorization === `Bearer ${TOKEN}`
-      ? (routes[key]?.(init) ?? { body: {} })
+      ? await (routes[key]?.(init) ?? { body: {} })
       : { status: 401, body: { error: "unauthorized", message: "Bearer token required" } };
     return new Response(JSON.stringify(reply.body), { status: reply.status ?? 200 });
   }));
@@ -142,7 +143,7 @@ describe("dashboard widgets under token authentication", () => {
         <HomeUsageCard
           tr={(_ko, en) => en}
           isKo={false}
-          runtimeState={{ data: { current: { dispatchRateLimitGateEnabled: true, dispatchRateLimitGateDangerPct: 90 }, defaults: {} }, failed: false, at: 1 }}
+          runtimeState={{ data: { current: { dispatchRateLimitGateEnabled: true, dispatchRateLimitGateDangerPct: 90 }, defaults: {}, explicit_keys: [], key_metadata: {} }, failed: false, at: 1 }}
         />
       </MemoryRouter>,
     );
@@ -215,13 +216,12 @@ describe("dashboard widgets under token authentication", () => {
 });
 
 describe("settings under token authentication", () => {
-  const entry = { key: "kanban_probe_label", value: "before", category: "pipeline", label_ko: "프로브", label_en: "Probe label" };
+  const entry = { key: "probe_label", value: "before", category: "system", label_ko: "프로브", label_en: "Probe label" };
 
   it("loads and saves settings config with the tab token from the single save bar", async () => {
     serve({
       "GET /api/settings/config": ok({ entries: [entry] }),
       "PATCH /api/settings/config": ok({ ok: true }),
-      "GET /api/github-repos": ok({ repos: [], viewer_login: "" }),
       "GET /api/agents": ok({ agents: [] }),
     });
     const notify = vi.fn();
@@ -241,17 +241,57 @@ describe("settings under token authentication", () => {
     await act(async () => { buttonByText(view, "Save").click(); });
     await settle();
     expectBearer("PATCH /api/settings/config");
-    expect(callsTo("PATCH /api/settings/config")[0].body).toEqual({ kanban_probe_label: "after" });
+    expect(callsTo("PATCH /api/settings/config")[0].body).toEqual({ probe_label: "after" });
     expect(notify).toHaveBeenCalledWith("Saved settings.", "success");
+  });
+
+  it("saves one runtime key without a read-modify-write and keeps local drafts through the response", async () => {
+    const defaults = { rateLimitWarningPct: 80, rateLimitStaleSec: 600, dispatchRateLimitGateEnabled: true };
+    const snapshot = (current: typeof defaults, explicit_keys: string[]) => ({
+      current, defaults, explicit_keys, key_metadata: {},
+    });
+    let sendResponse!: (reply: Reply) => void;
+    const response = new Promise<Reply>((resolve) => { sendResponse = resolve; });
+    serve({
+      "GET /api/settings/runtime-config": ok(snapshot({ ...defaults, rateLimitWarningPct: 85 }, ["rateLimitWarningPct"])),
+      "PATCH /api/settings/runtime-config": () => response,
+    });
+
+    function Probe() {
+      const draft = useRuntimeConfigDraft();
+      return <>
+        <button onClick={() => draft.change("rateLimitStaleSec", 900)}>Edit stale</button>
+        <button onClick={() => void draft.saveKey("rateLimitWarningPct", 80, false)}>Reset warning</button>
+        <button onClick={() => draft.change("rateLimitWarningPct", 86)}>Edit warning</button>
+        <output>{JSON.stringify({ saved: draft.saved, values: draft.values, dirty: [...draft.changedKeys].sort() })}</output>
+      </>;
+    }
+
+    const view = await render(<Probe />);
+    await act(async () => { buttonByText(view, "Edit stale").click(); });
+    await act(async () => { buttonByText(view, "Reset warning").click(); });
+    expectBearer("PATCH /api/settings/runtime-config");
+    expect(callsTo("PATCH /api/settings/runtime-config")[0].body).toEqual({ rateLimitWarningPct: null });
+    await act(async () => { buttonByText(view, "Edit warning").click(); });
+    await act(async () => {
+      sendResponse({ body: snapshot({ ...defaults, dispatchRateLimitGateEnabled: false }, ["dispatchRateLimitGateEnabled"]) });
+    });
+
+    expect(callsTo("GET /api/settings/runtime-config")).toHaveLength(1);
+    expect(JSON.parse(view.querySelector("output")!.textContent!)).toEqual({
+      saved: { ...defaults, dispatchRateLimitGateEnabled: false },
+      values: { rateLimitWarningPct: 86, rateLimitStaleSec: 900, dispatchRateLimitGateEnabled: false },
+      dirty: ["rateLimitStaleSec", "rateLimitWarningPct"],
+    });
   });
 });
 
 describe("onboarding wizard under token authentication", () => {
   it("hydrates from status and syncs the draft with the tab token", async () => {
     serve({
-      "GET /api/onboarding/status": ok({ setup_mode: "fresh", bot_tokens: { command: "server-command-token" } }),
+      "GET /api/onboarding/status": ok({ setup_mode: "fresh", bot_tokens: { provider: "server-command-token" } }),
       "GET /api/onboarding/draft": ok({ draft: null }),
-      "PUT /api/onboarding/draft": ok({ ok: true }),
+      "PUT /api/onboarding/draft": ok({ ok: true, available: true }),
     });
     const view = await render(<OnboardingWizard isKo={false} onComplete={() => {}} />);
     expectBearer("GET /api/onboarding/status");

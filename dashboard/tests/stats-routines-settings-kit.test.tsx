@@ -1,3 +1,4 @@
+import { routineDefaults } from "./routineDefaults";
 // @vitest-environment happy-dom
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -187,7 +188,9 @@ describe("Slice 4 — Stats: one-click Claude account switch, account labels, Br
             cache_discount: 0.2,
             active_days: 2,
             average_daily_tokens: 5700,
-            peak_day: { date: "2026-11-24", total_tokens: 7600 },
+            total_messages: 12,
+            total_sessions: 3,
+            peak_day: { date: "2026-11-24", total_tokens: 7600, cost: 0.88 },
           }}
           daily={daily}
           loading={false}
@@ -234,17 +237,15 @@ describe("Slice 4 — Routines: v3 ScheduledRuns board + one-click POST /api/rou
         {
           id: "rt-far",
           agent_id: "ops",
-          script_ref: "far.js",
+          ...routineDefaults, script_ref: "far.js",
           name: "far-routine",
           status: "enabled",
-          execution_strategy: "fresh",
           schedule: "0 9 15 * *",
           next_due_at: new Date(baseNow + 10 * 86_400_000).toISOString(),
           last_run_at: null,
           last_result: null,
           checkpoint: null,
           discord_thread_id: null,
-          timeout_secs: 300,
           in_flight_run_id: null,
           created_at: "2026-11-01T00:00:00Z",
           updated_at: "2026-11-24T00:00:00Z",
@@ -263,18 +264,16 @@ describe("Slice 4 — Routines: v3 ScheduledRuns board + one-click POST /api/rou
           routines: [
             {
               id: "rt-briefing",
-              agent_id: "obujang",
+              agent_id: "fixture-owner",
               script_ref: "morning-briefing.js",
               name: "morning-briefing",
               status: "enabled",
-              execution_strategy: "fresh",
               schedule: "0 9 * * *",
               next_due_at: new Date(Date.now() + 7200_000).toISOString(),
               last_run_at: null,
               last_result: "어제 브리핑 완료",
               checkpoint: null,
               discord_thread_id: null,
-              timeout_secs: 300,
               in_flight_run_id: null,
               created_at: "2026-11-01T00:00:00Z",
               updated_at: "2026-11-24T00:00:00Z",
@@ -315,7 +314,7 @@ describe("Slice 4 — Settings: live runtime health truth, kit IntegrationSettin
       "GET /api/settings/config": () => ({
         body: {
           entries: [
-            { key: "review_enabled", value: "true", baseline: "false", baseline_source: "hardcoded", override_active: true, category: "review", label_ko: "리뷰 활성화", label_en: "Enable review", restart_behavior: "persist-live-override" },
+            { key: "context_compact_percent", value: "80", baseline: "70", baseline_source: "hardcoded", override_active: true, category: "context", label_ko: "압축 기준", label_en: "Compact threshold", restart_behavior: "persist-live-override" },
             { key: "server_port", value: "8791", baseline: "8791", baseline_source: "yaml", category: "system", label_ko: "서버 포트", label_en: "Server port", editable: false, restart_behavior: "config-only" },
           ],
         },
@@ -324,11 +323,11 @@ describe("Slice 4 — Settings: live runtime health truth, kit IntegrationSettin
         body: {
           current: {
             dispatchRateLimitGateEnabled: true,
-            staleDispatchedTerminalStatuses: "completed,failed,cancelled",
+            rateLimitStaleSec: 180,
           },
           defaults: {
             dispatchRateLimitGateEnabled: true,
-            staleDispatchedTerminalStatuses: "completed,failed",
+            rateLimitStaleSec: 300,
           },
         },
       }),
@@ -338,6 +337,15 @@ describe("Slice 4 — Settings: live runtime health truth, kit IntegrationSettin
       "GET /api/health/detail": () => ({
         body: {
           status: "healthy",
+          version: "2.4.1",
+          db: true,
+          dashboard: true,
+          deferred_hooks: 0,
+          queue_depth: 0,
+          watcher_count: 0,
+          recovery_duration: 0,
+          degraded_reasons: [],
+          startup_degraded_reasons: [],
           providers: [
             { name: "claude", connected: true, active_turns: 1, queue_depth: 0, sessions: 3, restart_pending: false, last_turn_at: null },
             { name: "codex", connected: true, active_turns: 0, queue_depth: 0, sessions: 2, restart_pending: false, last_turn_at: null },
@@ -366,7 +374,6 @@ describe("Slice 4 — Settings: live runtime health truth, kit IntegrationSettin
       "GET /api/settings/prompt-manifest-retention": () => ({
         body: { enabled: true, retention_days: 30, restart_required_for_config_changes: true, total_stored_bytes: 1024, layer_count: 4, truncated_count: 0 },
       }),
-      "GET /api/github-repos": () => ({ body: { repos: [], viewer_login: "" } }),
       "GET /api/agents": () => ({ body: { agents: [] } }),
     });
 
@@ -391,14 +398,14 @@ describe("Slice 4 — Settings: live runtime health truth, kit IntegrationSettin
     const advToggle = view.querySelector<HTMLButtonElement>("[data-testid='settings-advanced-toggle']")!;
     expect(advToggle.getAttribute("aria-expanded")).toBe("false");
 
-    const chipsWrap = view.querySelector("[data-testid='setting-chips-review_enabled']")!;
+    const chipsWrap = view.querySelector("[data-testid='setting-chips-context_compact_percent']")!;
     expect(chipsWrap.className).toContain("flex-nowrap");
     expect(chipsWrap.className).not.toContain("flex-col");
 
     const searchInput = view.querySelector<HTMLInputElement>("[data-testid='settings-search-input']")!;
-    await act(async () => typeInto(searchInput, "staleDispatchedTerminalStatuses"));
+    await act(async () => typeInto(searchInput, "rateLimitStaleSec"));
     await settle(2);
-    expect(view.querySelector("[data-testid='setting-row-staleDispatchedTerminalStatuses']")).not.toBeNull();
+    expect(view.querySelector("[data-testid='setting-row-rateLimitStaleSec']")).not.toBeNull();
   });
 
   it("defers /api/skills/* calls on StatsPageView mount and isolates skill errors from top-level stats banner", async () => {

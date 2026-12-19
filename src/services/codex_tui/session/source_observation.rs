@@ -153,9 +153,13 @@ pub fn verify_codex_hook_source(
     claim: &CodexHookSourceClaim<'_>,
 ) -> Result<VerifiedCodexHookSource, CodexHookSourceRejection> {
     #[cfg(any(test, feature = "test-support"))]
-    let before_identity = BEFORE_FINAL_IDENTITY.take();
-    #[cfg(not(any(test, feature = "test-support")))]
-    let before_identity = None::<fn()>;
+    let hook = BEFORE_FINAL_IDENTITY.take();
+    let before_identity = move || {
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(hook) = hook {
+            hook();
+        }
+    };
     let id = uuid::Uuid::parse_str(claim.session_id)
         .ok()
         .filter(|id| id.hyphenated().to_string() == claim.session_id)
@@ -312,7 +316,7 @@ fn verify_rollout(
     id: uuid::Uuid,
     suffix: &str,
     expected: CodexRolloutSource,
-    before_identity: Option<impl FnOnce()>,
+    before_identity: impl FnOnce(),
 ) -> Result<VerifiedCodexHookSource, CodexHookSourceRejection> {
     use CodexHookSourceRejection as Reject;
     if !rollout_file_name_matches(path, suffix) {
@@ -343,9 +347,7 @@ fn verify_rollout(
             found: source.map(ToString::to_string),
         });
     }
-    if let Some(hook) = before_identity {
-        hook();
-    }
+    before_identity();
     // The header came from this descriptor; the path must still resolve, inside root, to it.
     let current = rooted_rollout(&root, path, suffix)?;
     if current != canonical || path_identity(&current) != identity {

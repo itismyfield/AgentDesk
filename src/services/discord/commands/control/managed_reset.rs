@@ -60,7 +60,8 @@ pub(in crate::services::discord) fn reset_managed_process_session(session_name: 
     if crate::services::tui_prompt_dedupe::codex_verified_requires_proof(session_name) {
         return false;
     }
-    end_managed_process_session(session_name).reset
+    let ended = end_managed_process_session(session_name);
+    ended.reset && !ended.tmux_unconfirmed
 }
 
 /// What ending a managed session did: whether anything ended, and whether a tmux session that
@@ -117,16 +118,10 @@ fn end_process(
     #[cfg(not(unix))]
     let _ = authority;
     let mut reset = false;
-    let lingering_pid =
-        crate::services::session_backend::process_session_pid(session_name).map(|pid| pid as i32);
+    #[cfg(any(test, feature = "test-support"))]
     if let Some(handle) = crate::services::session_backend::remove_process_session(session_name) {
         crate::services::session_backend::terminate_process_handle(handle);
         reset = true;
-    } else if let Some(pid) = lingering_pid {
-        if let Ok(pid) = u32::try_from(pid) {
-            crate::services::process::kill_pid_tree(pid);
-            reset = true;
-        }
     }
 
     #[cfg(unix)]

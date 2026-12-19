@@ -1,5 +1,31 @@
 use super::worktree::{is_managed_worktree_path, restored_worktree_belongs_to_parent};
 use super::*;
+use crate::services::discord::session_locator::{before_deadline, candidates_pg};
+use std::time::Instant;
+
+pub fn session_entry(
+    sessions: &mut std::collections::HashMap<ChannelId, DiscordSession>,
+    channel_id: ChannelId,
+) -> &mut DiscordSession {
+    sessions
+        .entry(channel_id)
+        .or_insert_with(|| DiscordSession {
+            session_id: None,
+            memento_context_loaded: false,
+            selector_generation: 0,
+            memento_reflected: false,
+            current_path: None,
+            history: Vec::new(),
+            pending_uploads: Vec::new(),
+            cleared: false,
+            channel_id: Some(channel_id.get()),
+            channel_name: None,
+            category_name: None,
+            last_active: tokio::time::Instant::now(),
+            worktree: None,
+            born_generation: crate::services::discord::runtime_store::process_generation(),
+        })
+}
 
 pub fn session_path_is_usable(current_path: &str) -> bool {
     std::path::Path::new(current_path).is_dir()
@@ -149,93 +175,128 @@ pub struct RestoredCwd {
     pub channel_scoped: bool,
 }
 
-pub fn restore_session_cwd_from_db(
+async fn cwd_keys(
+    pool: &sqlx::PgPool,
+    token_hash: &str,
+    provider: &ProviderKind,
+    channel_name: &str,
+    channel_id: u64,
+    deadline: Option<Instant>,
+) -> Option<[String; 2]> {
+    let tmux_name = provider.build_tmux_session_name(channel_name);
+    let raw = crate::services::discord::adk_session::build_session_key_candidates(
+        token_hash, provider, &tmux_name,
+    );
+    before_deadline(
+        deadline,
+        candidates_pg(pool, token_hash, provider, raw, Some(channel_id)),
+    )
+    .await?
+    .ok()
+}
+
+async fn find_cwd(
+    pool: &sqlx::PgPool,
+    token_hash: &str,
+    provider: &ProviderKind,
+    channel_name: &str,
+    channel_id: u64,
+    deadline: Option<Instant>,
+    require_path: bool,
+) -> Option<RestoredCwd> {
+    let keys = cwd_keys(
+        pool,
+        token_hash,
+        provider,
+        channel_name,
+        channel_id,
+        deadline,
+    )
+    .await?;
+    let channel = channel_id.to_string();
+    for key in keys {
+        let query = resolve_cwd_for_session_key(pool, &key, &channel);
+        if let Some(restored) = before_deadline(deadline, query).await?.ok()?
+            && (!require_path || !restored.path.is_empty())
+        {
+            return Some(restored);
+        }
+    }
+    None
+}
+
+pub async fn restore_session_cwd_from_db(
     pg_pool: Option<&sqlx::PgPool>,
     token_hash: &str,
     provider: &ProviderKind,
     channel_name: &str,
     channel_id: u64,
+    deadline: Option<Instant>,
 ) -> Option<RestoredCwd> {
-    let tmux_name = provider.build_tmux_session_name(channel_name);
-    let session_keys = crate::services::discord::session_locator::candidates(
-        pg_pool,
+    find_cwd(
+        pg_pool?,
         token_hash,
         provider,
-        &tmux_name,
-        Some(channel_id),
+        channel_name,
+        channel_id,
+        deadline,
+        false,
     )
-    .ok()?;
-    let channel_id = channel_id.to_string();
-    let pg_pool = pg_pool?;
-    crate::utils::async_bridge::block_on_pg_result(
-        pg_pool,
-        move |pool| async move {
-            for session_key in session_keys {
-                if let Some(restored) =
-                    resolve_cwd_for_session_key(&pool, &session_key, &channel_id).await?
-                {
-                    return Ok(Some(restored));
-                }
-            }
-            Ok(None)
-        },
-        |message| message,
-    )
-    .ok()
-    .flatten()
+    .await
 }
 
 /// #3216 GAP 2: correct `sessions.cwd` to the live tmux pane cwd, scoped by
 /// `channel_id` so a name collision can't write another channel's row (#3207).
 /// A legacy NULL-channel_id row is matched too, so it self-heals onto this
 /// channel.
-pub(super) fn correct_session_cwd_to_tmux(
+pub(super) async fn correct_session_cwd_to_tmux(
     pg_pool: Option<&sqlx::PgPool>,
     token_hash: &str,
     provider: &ProviderKind,
     channel_name: &str,
     channel_id: u64,
     tmux_cwd: &str,
+    deadline: Option<Instant>,
 ) {
     let Some(pool) = pg_pool else {
         return;
     };
-    let tmux_name = provider.build_tmux_session_name(channel_name);
-    let Ok(session_keys) = crate::services::discord::session_locator::candidates(
-        pg_pool,
+    let Some(session_keys) = cwd_keys(
+        pool,
         token_hash,
         provider,
-        &tmux_name,
-        Some(channel_id),
-    ) else {
+        channel_name,
+        channel_id,
+        deadline,
+    )
+    .await
+    else {
         return;
     };
     let channel_id_str = channel_id.to_string();
-    let tmux_cwd = tmux_cwd.to_string();
-    let result = crate::utils::async_bridge::block_on_pg_result(
-        pool,
-        move |bridge_pool| async move {
-            let mut total = 0u64;
-            for session_key in session_keys {
-                let updated = sqlx::query(
-                    "UPDATE sessions \
+    let result = async {
+        let mut total = 0u64;
+        for session_key in session_keys {
+            let update = sqlx::query(
+                "UPDATE sessions \
                      SET cwd = $1, channel_id = $2 \
                      WHERE session_key = $3 \
                        AND (channel_id = $2 OR channel_id IS NULL)",
-                )
-                .bind(&tmux_cwd)
-                .bind(&channel_id_str)
-                .bind(&session_key)
-                .execute(&bridge_pool)
+            )
+            .bind(tmux_cwd)
+            .bind(&channel_id_str)
+            .bind(&session_key)
+            .execute(pool);
+            let updated = before_deadline(deadline, update)
                 .await
+                .ok_or("bridge deadline exceeded during async bridge operation")?
                 .map_err(|err| format!("reconcile cwd for {session_key}: {err}"))?
                 .rows_affected();
-                total += updated;
-            }
-            Ok(total)
-        },
-        |error| error,
-    );
+            total += updated;
+        }
+        Ok::<_, String>(total)
+    }
+    .await;
     match result {
         Ok(updated) if updated > 0 => tracing::info!(
             "  ↻ #3216 reconciled DB cwd to live tmux pane for channel {} ({} row(s))",
@@ -262,42 +323,23 @@ pub(super) fn correct_session_cwd_to_tmux(
 /// `channel_id` to prevent that. #3216 GAP 1: legacy NULL-`channel_id` rows
 /// use [`resolve_cwd_for_session_key`]'s unambiguous single-row fallback so
 /// they keep their transcript-bearing worktree instead of rotating fresh.
-pub fn restore_thread_worktree_path_from_db(
+pub async fn restore_thread_worktree_path_from_db(
     pg_pool: Option<&sqlx::PgPool>,
     token_hash: &str,
     provider: &ProviderKind,
     channel_name: &str,
     channel_id: u64,
+    deadline: Option<Instant>,
 ) -> Option<String> {
-    let tmux_name = provider.build_tmux_session_name(channel_name);
-    let session_keys = crate::services::discord::session_locator::candidates(
-        pg_pool,
+    let restored = find_cwd(
+        pg_pool?,
         token_hash,
         provider,
-        &tmux_name,
-        Some(channel_id),
+        channel_name,
+        channel_id,
+        deadline,
+        true,
     )
-    .ok()?;
-    let channel_id = channel_id.to_string();
-    let pg_pool = pg_pool?;
-    crate::utils::async_bridge::block_on_pg_result(
-        pg_pool,
-        move |pool| async move {
-            for session_key in session_keys {
-                if let Some(restored) =
-                    resolve_cwd_for_session_key(&pool, &session_key, &channel_id).await?
-                {
-                    // Skip an owned row whose cwd is empty/NULL (#3219) — no
-                    // reusable worktree; keep scanning remaining keys.
-                    if !restored.path.is_empty() {
-                        return Ok(Some(restored.path));
-                    }
-                }
-            }
-            Ok(None)
-        },
-        |message| message,
-    )
-    .ok()
-    .flatten()
+    .await?;
+    Some(restored.path)
 }

@@ -9,6 +9,90 @@ const ASTRA: &str = "gpt-6-astra";
 const SOL: &str = "gpt-6.1-sol";
 const LUNA: &str = "gpt-6-luna";
 
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn last_session_path_uses_scoped_pool_without_bridge_pg() {
+    use crate::services::discord::host_defer_gate::tests::map_channel;
+    use crate::services::discord::internal_api::with_scoped_for_tests;
+    use crate::services::discord::make_shared_data_for_tests_with_storage;
+
+    let _root = TestRuntimeRootGuard::new();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let public = db.connect_and_migrate().await;
+    let local = db.connect_and_migrate_with_max_connections(1).await;
+    let shared = make_shared_data_for_tests_with_storage(Some(public.clone()));
+    let fallback = make_shared_data_for_tests_with_storage(Some(local.clone()));
+    let [path, missing, blank, stale] =
+        [819101, 819102, 819103, 819104].map(serenity::ChannelId::new);
+    let key = |channel: serenity::ChannelId| {
+        format!(
+            "discord:last_session:{}:{}",
+            shared.token_hash,
+            channel.get()
+        )
+    };
+    sqlx::query(
+        "INSERT INTO public.kv_meta (key, value)
+         VALUES ($1, '/public'), ($2, '/public'), ($3, '/public'), ($4, '/public')",
+    )
+    .bind(key(path))
+    .bind(key(missing))
+    .bind(key(blank))
+    .bind(key(stale))
+    .execute(&public)
+    .await
+    .unwrap();
+    sqlx::query("CREATE TEMP TABLE kv_meta (LIKE public.kv_meta INCLUDING ALL)")
+        .execute(&local)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO kv_meta (key, value, expires_at)
+         VALUES ($1, ' /local ', NULL), ($2, '   ', NULL), ($3, '/stale', NOW())",
+    )
+    .bind(key(path))
+    .bind(key(blank))
+    .bind(key(stale))
+    .execute(&local)
+    .await
+    .unwrap();
+
+    let read = |channel| {
+        with_scoped_for_tests(
+            0,
+            Some(local.clone()),
+            current_working_dir(&shared, channel),
+        )
+    };
+    let scoped = read(path).await;
+    let absent = [read(missing).await, read(blank).await, read(stale).await];
+    let explicit = with_scoped_for_tests(0, None, current_working_dir(&fallback, stale)).await;
+    let expired = {
+        let _deadline =
+            crate::utils::bridge_deadline::ScopedBridgeDeadline::install(Instant::now());
+        read(path).await
+    };
+    map_channel(&shared, path, "saved-path").await;
+    shared
+        .core
+        .lock()
+        .await
+        .sessions
+        .get_mut(&path)
+        .unwrap()
+        .current_path = Some("/memory".into());
+    let memory = read(path).await;
+    local.close().await;
+    public.close().await;
+    db.drop().await;
+
+    assert_eq!(scoped.as_deref(), Some(" /local "));
+    assert_eq!(absent, [None, None, None]);
+    assert_eq!(explicit.as_deref(), Some("/stale"));
+    assert_eq!(expired, None);
+    assert_eq!(memory.as_deref(), Some("/memory"));
+}
+
 fn fixture(check: impl FnOnce(&Arc<SharedData>, serenity::ChannelId, &Path)) {
     let _hosting = crate::services::provider_hosting::TEST_CONFIG_LOCK
         .lock()
@@ -469,11 +553,9 @@ fn a_launch_drops_a_saved_level_the_current_model_lacks() {
     });
 }
 
-/// A Codex thread's Bound pane on its Herdr parent's endpoint is not restarted for effort yet: the
-/// capability, the save and the restart refuse with the reason, and the pane stays Bound.
 #[cfg(unix)]
 #[test]
-fn a_bound_codex_thread_under_a_herdr_parent_keeps_its_pane_on_effort_pg() {
+fn a_bound_codex_thread_under_a_herdr_parent_accepts_effort_pg() {
     use crate::db::dispatched_sessions::hosted_execution::{HostedState, test_support};
     use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
     fixture(|_, _, _| {
@@ -503,6 +585,14 @@ fn a_bound_codex_thread_under_a_herdr_parent_keeps_its_pane_on_effort_pg() {
             (at.execution_node, at.endpoint_config_key) =
                 (node.clone(), format!("{node}-endpoint"));
             at.socket_addr = "/adk/herdr/agentdesk.sock".into();
+            let rig = crate::services::session_host::herdr_socket_rig_tests::HerdrRig::start();
+            rig.show_panes(&[&at.pane_id]);
+            let _registry = rig.registry_as_on_this_thread(
+                &node,
+                &at.endpoint_config_key,
+                std::path::Path::new(&at.socket_addr),
+                &at.named_session,
+            );
             sqlx::query(
                 "INSERT INTO sessions (session_key, provider, status, identity_kind,
                                        discord_token_hash, channel_id, hosted_execution)
@@ -527,29 +617,23 @@ fn a_bound_codex_thread_under_a_herdr_parent_keeps_its_pane_on_effort_pg() {
                 .model_overrides
                 .insert(channel, ASTRA.into());
 
-            let not_yet = "아직 /effort 변경을 적용할 수 없습니다";
-            let level = validate_effort_entry(&shared, &codex, channel, "ultra").await;
-            assert!(level.unwrap_err().contains(not_yet));
-            let saved = update_channel_effort(&shared, TOKEN, channel, &codex, "ultra").await;
-            assert!(saved.unwrap_err().to_string().contains(not_yet));
-            let notice = super::super::tui_passthrough::effort_save_notice;
-            let notice = notice(&shared, TOKEN, channel, &codex, "ultra").await;
-            assert!(notice.contains(not_yet), "{notice}");
-            let state: String = sqlx::query_scalar(
-                "SELECT hosted_execution->>'state' FROM sessions WHERE channel_id = $1",
-            )
-            .bind(thread.to_string())
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-            assert_eq!(state, "bound", "the pane is kept");
-            let saved = shared.settings.read().await;
+            let level = validate_effort_entry(&shared, &codex, channel, "ultra")
+                .await
+                .unwrap();
+            assert_eq!(level, "ultra");
             assert!(
-                !saved
+                update_channel_effort(&shared, TOKEN, channel, &codex, level)
+                    .await
+                    .unwrap()
+            );
+            assert!(
+                shared
+                    .settings
+                    .read()
+                    .await
                     .channel_effort_levels
                     .contains_key(&thread.to_string())
             );
-            drop(saved);
             pool.close().await;
             db.drop().await;
         })

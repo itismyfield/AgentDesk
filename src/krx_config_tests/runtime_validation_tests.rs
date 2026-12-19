@@ -11,7 +11,7 @@ fn final_boot_boundary_rejects_retired_before_installing_mirrors() {
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     let _reset = ResetHosting;
-    provider_hosting::install_provider_hosting_config(&fixture(Some("pipe"), false, "claude"));
+    provider_hosting::install_provider_hosting_config(&fixture(Some("tui"), false, "claude"));
     let before = provider_hosting::resolve_provider_session_selection(&ProviderKind::Claude);
     let config = fixture(Some("claude_e"), false, "claude");
     let error = tokio::runtime::Builder::new_current_thread()
@@ -32,12 +32,24 @@ fn final_boot_boundary_rejects_retired_before_installing_mirrors() {
 #[test]
 fn runtime_audit_load_preserves_removed_runtime_cause() {
     let _env = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    for legacy in [false, true] {
+    for explicit in [false, true] {
         let dir = tempfile::tempdir().unwrap();
-        let path = if legacy {
-            crate::runtime_layout::legacy_config_file_path(dir.path())
+        let path = if explicit {
+            dir.path().join("config.yaml")
         } else {
             crate::runtime_layout::config_file_path(dir.path())
+        };
+        let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+            "AGENTDESK_ROOT_DIR",
+            dir.path(),
+        );
+        let _config = if explicit {
+            crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+                "AGENTDESK_CONFIG",
+                &path,
+            )
+        } else {
+            crate::config::TestEnvVarGuard::remove_after_shared_test_env_lock("AGENTDESK_CONFIG")
         };
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         write_config(&path, &fixture(Some("claude-e"), false, "claude"));
@@ -64,7 +76,7 @@ blackout_windows:
     - start: "22:00"
       end: "06:00"
 dispatch_routing:
-  default_preferred_labels: [worker]
+  constraints: [blackout]
 "#;
     let config: ClusterConfig = serde_yaml::from_str(yaml).unwrap();
     assert_eq!(
@@ -87,11 +99,7 @@ dispatch_routing:
     assert_eq!(
         config.dispatch_routing,
         ClusterDispatchRoutingConfig {
-            default_preferred_labels: vec!["worker".into()],
-            opt_out_dispatch_types: Vec::new(),
-            constraints: vec!["noop".into()],
-            wait_timeout_secs: None,
-            wake_interval_secs: 30,
+            constraints: vec!["blackout".into()],
         }
     );
 

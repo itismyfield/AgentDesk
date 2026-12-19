@@ -1,7 +1,9 @@
 """Instance-only Discord adapter; credentials and remote effects are synthetic."""
+import contextlib
 import copy
 import importlib
 import importlib.util
+import io
 import json
 from pathlib import Path
 import time
@@ -10,6 +12,7 @@ import uuid
 from unittest import mock
 
 from scripts.dev_instance import identity
+from scripts.dev_instance.config import provider_home
 from tests import test_dev_instance as declarations
 
 
@@ -39,8 +42,6 @@ class DriverTests(unittest.TestCase):
         self.write_record()
         fixture_json(self.root, 'runtime/resources-owner.json', {'sockets':{}})
         self.reads = []
-        self.card_id, self.dispatch_id = str(uuid.uuid4()), str(uuid.uuid4())
-        self.registrations = []
 
     def credential(self,name,value):
         path=self.root/'credential'/name
@@ -56,13 +57,6 @@ class DriverTests(unittest.TestCase):
         return {'test_instance':{k:v for k,v in self.record.items()
                                 if k not in ('verified','supervisor_pid')}}
 
-    def dispatch_request(self, url, body, deadline):
-        self.registrations.append((url, body))
-        if url.endswith('/api/kanban-cards'):return {'card': {'id': self.card_id}}
-        return {'dispatch': {'id': self.dispatch_id, 'kanban_card_id': self.card_id,
-                             'to_agent_id': body['to_agent_id'], 'dispatch_type': 'pm-decision',
-                             'status': 'pending'}}
-
     def modules(self):
         self.assertIsNotNone(importlib.util.find_spec('scripts.dev_instance.driver'),
                              'instance Driver and pre-import identity gate must exist')
@@ -73,12 +67,107 @@ class DriverTests(unittest.TestCase):
     def execute(self, **kwargs):
         driver, _, _ = self.modules()
         return driver.run(self.fixture.base,self.root.name,'claude',10,
-                          identity_request=self.request, dispatch_request=kwargs.pop('dispatch_request', self.dispatch_request), **kwargs)
+                          identity_request=self.request, **kwargs)
+
+    def test_codex_identity_refusal_reports_safe_reason(self):
+        driver, _, _ = self.modules()
+
+        def unavailable(url, deadline, token=None):
+            if url.endswith('/api/health'):
+                raise ConnectionRefusedError(self.tokens['codex_bot_token'])
+            return self.request(url, deadline, token)
+
+        with contextlib.redirect_stderr(io.StringIO()) as errors:
+            result = driver.run(self.fixture.base, self.root.name, 'codex', 10, identity_request=unavailable)
+        self.assertEqual(result, {'status': 'UNEVALUABLE(identity)', 'transmissions': 0})
+        self.assertEqual(len(errors.getvalue().splitlines()), 1)
+        self.assertIn('health', errors.getvalue())
+        self.assertIn('ConnectionRefusedError', errors.getvalue())
+        self.assertNotIn('FAKE_SENTINEL', errors.getvalue())
+
+    def _codex_observed_requires_exact_turn_input_completion_and_transcript(self):
+        from types import SimpleNamespace
+        driver, _, rest = self.modules()
+        for missing in (None, "admission", "provider", "reaction", "empty_reaction", "custom_emoji",
+                        "foreign_input", "foreign_author", "old_turn", "foreign_channel", "assistant",
+                        "unavailable", "over_bound", "no_opt_in"):
+            with self.subTest(missing=missing):
+                manifest = copy.deepcopy(self.manifest)
+                if missing != "no_opt_in":
+                    manifest["codex_login"] = {}
+                admitted = SimpleNamespace(manifest=manifest, run=self.record, observed=self.observed)
+                root, ids, marker = self.root, self.ids, []
+                thread, message = "900008", "900009"
+                parent = manifest["profile"]["channels"][1]
+                if (root/"runtime/discord_inflight/codex"/(thread+".json")).exists():
+                    (root/"runtime/discord_inflight/codex"/(thread+".json")).unlink()
+                def discord(role, method, path, body=None):
+                    if path.endswith("/threads"):
+                        return {"type":11, "id":thread, "parent_id":parent, "owner_id":ids["notify_bot_token"]}
+                    if method == "POST":
+                        marker.append(body["content"].split()[-1])
+                        if missing != "admission":
+                            rollout = provider_home(root, 'codex') / 'sessions/2026/12/19/rollout-test-owned.jsonl'
+                            rollout.parent.mkdir(parents=True, exist_ok=True)
+                            fixture_json(root, rollout, {'type':'session_meta','payload':{'id':'owned'}})
+                            (root/"runtime/discord_inflight/codex").mkdir(parents=True, exist_ok=True)
+                            fixture_json(root, "runtime/discord_inflight/codex/"+thread+".json", {
+                                "provider":"codex", "channel_id":int(thread), "logical_channel_id":int(parent),
+                                "thread_id":int(thread), "request_owner_user_id":int(ids["notify_bot_token"]),
+                                "user_msg_id":int(message), "source_message_ids":[], "turn_nonce":"owned",
+                                "session_id":"owned", "output_path":None})
+                        return {"id":message, "channel_id":thread, "author":{"id":ids["notify_bot_token"]}}
+                    self.assertEqual(role, "announce")
+                    if path.endswith("/messages/"+message):
+                        reactions = [] if missing == "reaction" else [{"count":0 if missing == "empty_reaction" else 1,
+                            "emoji":{"id":"900007" if missing == "custom_emoji" else None, "name":"✅"}}]
+                        return {"id":"900007" if missing == "foreign_input" else message,
+                                "channel_id":thread, "reactions":reactions,
+                                "author":{"id":ids["codex_bot_token" if missing == "foreign_author" else "notify_bot_token"]}}
+                    return [{"id":"900010", "channel_id":thread, "type":0, "content":marker[0],
+                             "author":{"id":ids["claude_bot_token" if missing == "provider" else "codex_bot_token"],
+                                       "bot":True}}]
+                def open_transcript(request, timeout):
+                    self.assertEqual(request.full_url,
+                        manifest["api"]["self_url"]+"/api/agents/codex/transcripts?limit=10")
+                    self.assertIsNone(request.get_header("Authorization"))
+                    if missing == "unavailable":
+                        raise ConnectionRefusedError()
+                    turn_id = f"discord:{thread}:{'900007' if missing == 'old_turn' else message}"
+                    record = {"turn_id":turn_id, "provider":"codex",
+                        "channel_id":"900007" if missing == "foreign_channel" else thread,
+                        "user_message":marker[0], "assistant_message":"" if missing == "assistant" else marker[0],
+                        "events":"x"*(2*1024*1024 if missing == "over_bound" else 18000)}
+                    response = io.BytesIO(json.dumps({"agent_id":"codex","transcripts":[record]}).encode())
+                    response.status = 200
+                    return response
+                @contextlib.contextmanager
+                def transport(deadline):
+                    yield SimpleNamespace(open=open_transcript)
+                now = [1000.0]
+                with mock.patch.object(driver, "admit", return_value=admitted), \
+                     mock.patch.object(identity, "_transport", side_effect=transport), \
+                     mock.patch.object(driver.time, "monotonic", side_effect=lambda: now[0]), \
+                     mock.patch.object(driver.time, "sleep", side_effect=lambda delay: now.__setitem__(0, now[0]+delay)), \
+                     mock.patch.object(driver, "preserve_instance_log", return_value={"status":"SAVED"}):
+                    result = driver.run(self.fixture.base, root.name, "codex", 2,
+                        rest_factory=lambda admitted, deadline: rest.Client(admitted, deadline, request=discord))
+                if missing is None:
+                    self.assertEqual(result["status"], "OBSERVED")
+                    self.assertEqual(result.get("provider"), "codex")
+                    self.assertEqual(result["message_id"], message)
+                    self.assertEqual(result["response_ids"], ["900010"])
+                    self.assertEqual(result["completion_mark"], "✅")
+                    self.assertIs(result["transcript_persisted"], True)
+                else:
+                    self.assertNotEqual(result["status"], "OBSERVED")
+                    if missing == "no_opt_in":
+                        self.assertEqual(result["transmissions"], 0)
 
     def test_id_gate_precedes_assertion_import_and_first_post(self):
         driver, admission, _ = self.modules()
         cases = [('missing',None),('duplicate','900002'),('zero','0'),
-                 ('overflow',str(2**64)),('production','1474932782395293736')]
+                 ('overflow',str(2**64)),('production',min(admission.OPERATING_BOT_IDS, key=int))]
         original = copy.deepcopy(self.manifest)
         for name,value in cases:
             with self.subTest(case=name):
@@ -149,18 +238,51 @@ class DriverTests(unittest.TestCase):
             def create_thread(self,channel,name):
                 self.parent=channel;return '900008'
             def send_prompt(self,channel,text):
-                self.sent+=1;self.marker=text.split('Reply with exactly: ',1)[1].split()[0]
+                self.sent+=1;self.marker=text.split('ADK_INSTANCE_',1)[1].split()[0];self.marker='ADK_INSTANCE_'+self.marker
+                transcript = provider_home(root, 'claude') / 'projects/fixture/native-session.jsonl'
+                transcript.parent.mkdir(parents=True, exist_ok=True)
+                fixture_json(root, transcript, dict(type='user', sessionId='native-session', text=text))
                 path=root/'runtime/discord_inflight/claude';path.mkdir(parents=True,mode=0o700,exist_ok=True)
                 fixture_json(root,'runtime/discord_inflight/claude/'+channel+'.json',{
                     'provider':'claude','channel_id':int(channel),'logical_channel_id':int(parent),
                     'thread_id':int(channel),'request_owner_user_id':int(ids['notify_bot_token']),
                     'user_msg_id':900009,'source_message_ids':[900009],'turn_nonce':'native-turn',
-                    'session_id':'native-session','output_path':str(root/'outputs/owned.jsonl')})
+                    'session_id':'native-session','output_path':None})
                 return '900009'
             def messages(self,channel,after):
                 return [{'id':'900010','channel_id':channel,'type':0,
                          'author':{'id':ids['claude_bot_token'],'bot':True},'content':self.marker}]
         return Fake()
+
+    def test_busy_wake_requires_direct_handoffs_before_terminal(self):
+        driver, _, _ = self.modules()
+        def factory(admitted, deadline):
+            client = self.client(admitted, deadline)
+            messages = client.messages
+            def observe(channel, after):
+                rows = messages(channel, after)
+                if posted:
+                    rows.append(dict(rows[0], id='900012', content=posted[0]['origin_id']))
+                return rows
+            client.messages = observe
+            return client
+        for held in ('false','true'):
+            posted = []
+            def request(method, path, body, headers):
+                self.assertEqual((method, path), ('POST','/api/agents/claude/turn/start'))
+                posted.append(json.loads(body))
+            log = ('owner front handoff channel_id=900008 message_id=900009 delivered=true held=false at_ms=1\n'
+                   f'owner front handoff channel_id=900008 message_id=900011 delivered=true held={held} at_ms=3')
+            with mock.patch.object(driver.http.client, 'HTTPConnection') as http, \
+                 mock.patch.object(driver, 'instance_log', return_value=log.encode()), \
+                 mock.patch.object(driver.time, 'time_ns', return_value=2000000):
+                http.return_value.request.side_effect = request
+                response = http.return_value.getresponse.return_value
+                response.status = 200
+                response.read.return_value = b'{"ok":true,"turn_id":"discord:900008:900011"}'
+                result = self.execute(rest_factory=factory, busy_wake=True)
+            self.assertEqual([item['source'] for item in posted], ['wake-watch'])
+            self.assertEqual(result['status']=='OBSERVED', held=='false', result)
 
     def test_one_allowed_bot_turn_uses_current_instance_and_author_adapter(self):
         driver,_,_=self.modules()
@@ -171,15 +293,18 @@ class DriverTests(unittest.TestCase):
         self.assertEqual(result['transmissions'],2)
         encoded=json.dumps(result)
         for token in self.tokens.values():self.assertNotIn(token.decode(),encoded)
+        self._codex_observed_requires_exact_turn_input_completion_and_transcript()
 
     def test_run_uses_manifest_observation_window_and_shorter_caller_limit(self):
         from types import SimpleNamespace
         driver, _, _ = self.modules()
-        for opt_in, timeout, expected in [(False, 600, 120), (True, 600, 300), (True, 7, 7)]:
-            with self.subTest(opt_in=opt_in, timeout=timeout):
+        for provider, opt_in, timeout, expected in [
+                ('claude', False, 600, 120), ('claude', True, 600, 300), ('claude', True, 7, 7),
+                ('codex', True, 600, 300), ('codex', True, 7, 7)]:
+            with self.subTest(provider=provider, opt_in=opt_in, timeout=timeout):
                 now, deadlines = [1000.0], []
                 manifest = copy.deepcopy(self.manifest)
-                if opt_in:manifest['claude_login'] = {}
+                if opt_in:manifest[f'{provider}_login'] = {}
                 def factory(admitted, deadline):
                     deadlines.append(deadline)
                     child = self.client(admitted, deadline)
@@ -189,8 +314,8 @@ class DriverTests(unittest.TestCase):
                      mock.patch.object(driver.time, 'monotonic', side_effect=lambda: now[0]), \
                      mock.patch.object(driver.time, 'sleep', side_effect=lambda seconds: now.__setitem__(0, now[0]+seconds)), \
                      mock.patch.object(driver, 'preserve_instance_log', return_value={'status': 'SAVED'}):
-                    result = driver.run(self.fixture.base, self.root.name, 'claude', timeout,
-                                        rest_factory=factory, dispatch_request=self.dispatch_request)
+                    result = driver.run(self.fixture.base, self.root.name, provider, timeout,
+                                        rest_factory=factory)
                 self.assertEqual(deadlines, [1000+expected])
                 self.assertEqual(now[0], 1000+expected)
                 self.assertEqual(result['status'], 'UNEVALUABLE(admission)')
@@ -212,7 +337,6 @@ class DriverTests(unittest.TestCase):
         with mock.patch.object(driver, 'admit', return_value=SimpleNamespace(manifest=manifest, run=self.record)), \
              mock.patch.object(driver.time, 'monotonic', side_effect=lambda: now[0]), \
              mock.patch.object(driver.time, 'sleep', side_effect=lambda seconds: now.__setitem__(0, now[0]+seconds)), \
-             mock.patch.object(driver.driver_dispatch.Client, '_http', side_effect=self.dispatch_request), \
              mock.patch.object(driver.discord_rest, 'Client', side_effect=factory), \
              mock.patch.object(driver, 'preserve_instance_log', return_value={'status': 'SAVED'}), \
              contextlib.redirect_stdout(output):
@@ -223,14 +347,20 @@ class DriverTests(unittest.TestCase):
         self.assertEqual(json.loads(output.getvalue())['response_ids'], ['900010'])
 
     def test_non_opt_in_observed_output_golden_is_unchanged(self):
-        import hashlib
         result = self.execute(rest_factory=self.client)
-        encoded = json.dumps(result, sort_keys=True)
-        for value, label in [(str(self.root), '<root>'), (self.manifest['head'], '<head>'),
-                             (self.root.name, '<uuid>'), (self.record['nonce'], '<nonce>'),
-                             (self.card_id, '<card>'), (self.dispatch_id, '<dispatch>')]:
-            encoded = encoded.replace(value, label)
-        self.assertEqual(hashlib.sha256(encoded.encode()).hexdigest(), '678bb6d1e516baa2d0fe661044e687cd05edea198fb50ff6bbb402366613692e')
+        self.assertEqual(result, {
+            'status':'OBSERVED', 'input_source':'allowed_bot', 'human_input_coverage':False,
+            'instance_id':self.root.name, 'nonce':self.record['nonce'], 'head':self.manifest['head'],
+            'authors':self.manifest['profile']['bots'], 'transmissions':2, 'transmission_attempts':2,
+            'thread_id':'900008', 'message_id':'900009', 'response_ids':['900010'],
+            'admission':{
+                'provider':'claude', 'channel_id':900008, 'thread_id':900008,
+                'logical_channel_id':int(self.manifest['profile']['channels'][0]),
+                'request_owner_user_id':900003, 'user_msg_id':900009, 'source_message_ids':[900009],
+                'lineage':'source_lineage', 'turn_nonce':'native-turn', 'session_id':'native-session',
+                'output_path':str(provider_home(self.root, 'claude') / 'projects/fixture/native-session.jsonl'),
+            },
+        })
 
     def test_driver_preserves_log_only_after_an_explicit_login_turn(self):
         from dataclasses import replace
@@ -252,137 +382,15 @@ class DriverTests(unittest.TestCase):
         self.assertEqual(result['log_capture']['status'], 'SAVED')
         self.assertEqual((self.root/result['log_capture']['path']).read_text(), 'EARLY_ADMISSION_EVIDENCE\n')
 
-    def test_dispatch_is_registered_before_discord_send_with_same_id(self):
-        events = []
-        def register(url, body, deadline):
-            events.append(('register', url))
-            return self.dispatch_request(url, body, deadline)
-        def factory(admitted, deadline):
-            child = self.client(admitted, deadline);original = child.send_prompt
-            def send(channel, text):
-                self.assertEqual(len(events), 2)
-                self.assertTrue(text.startswith('DISPATCH:'+self.dispatch_id+'\n'))
-                events.append(('send', text.splitlines()[0]))
-                return original(channel, text)
-            child.send_prompt = send;return child
-        result = self.execute(dispatch_request=register, rest_factory=factory)
-        self.assertEqual(result['status'], 'OBSERVED')
-        self.assertEqual(result['dispatch_id'], self.dispatch_id)
-        self.assertEqual([row[0] for row in events], ['register','register','send'])
-        base = 'http://127.0.0.1:'+str(self.manifest['api']['port'])
-        self.assertEqual([url for url, _ in self.registrations], [base+'/api/kanban-cards', base+'/api/dispatches'])
-        self.assertTrue(self.registrations[1][1]['skip_outbox'])
-        self.assertEqual(self.registrations[1][1]['dispatch_type'], 'pm-decision')
-        self.assertTrue(self.registrations[1][1]['context']['sidecar_dispatch'])
-
-    def test_registration_failure_or_bad_reply_prevents_all_discord_send(self):
-        for mode in ['card-failure','dispatch-failure','bad-card-shape','bad-dispatch-shape','bad-id','wrong-card','wrong-agent','wrong-type','terminal']:
-            calls = []
-            def register(url, body, deadline):
-                calls.append(url)
-                if mode == 'card-failure' or (mode == 'dispatch-failure' and url.endswith('/dispatches')):
-                    raise ValueError('synthetic registration failure')
-                row = self.dispatch_request(url, body, deadline)
-                if mode == 'bad-card-shape' and 'card' in row:return {'card': None}
-                if mode == 'bad-dispatch-shape' and 'dispatch' in row:return {'dispatch': None}
-                if 'dispatch' in row:
-                    if mode == 'bad-id':row['dispatch']['id'] = 'invalid'
-                    if mode == 'wrong-card':row['dispatch']['kanban_card_id'] = str(uuid.uuid4())
-                    if mode == 'wrong-agent':row['dispatch']['to_agent_id'] = 'foreign'
-                    if mode == 'wrong-type':row['dispatch']['dispatch_type'] = 'consultation'
-                    if mode == 'terminal':row['dispatch']['status'] = 'completed'
-                return row
-            factory = mock.Mock()
-            with self.subTest(mode=mode):
-                result = self.execute(dispatch_request=register, rest_factory=factory)
-                self.assertEqual(result['status'], 'UNEVALUABLE(registration)')
-                self.assertEqual(result['transmissions'], 0)
-                self.assertFalse(result['registration_confirmed'])
-                factory.assert_not_called()
-
-    def test_registration_client_refuses_operating_or_foreign_endpoint_before_request(self):
-        from scripts.dev_instance import driver_dispatch
-        from types import SimpleNamespace
-        admitted = SimpleNamespace(manifest=copy.deepcopy(self.manifest), run=copy.deepcopy(self.record))
-        original = copy.deepcopy(admitted.manifest['api'])
-        for api in [{'host':'127.0.0.1','port':8791,'self_url':'http://127.0.0.1:8791'},
-                    {**original, 'self_url':'http://127.0.0.1:8791'},
-                    {**original, 'host':'example.invalid'},
-                    {**original, 'self_url':'http://example.invalid:'+str(original['port'])}]:
-            admitted.manifest['api'] = api
-            admitted.run['port'] = api['port']
-            request = mock.Mock(side_effect=self.dispatch_request)
-            with self.subTest(api=api), self.assertRaises(ValueError):
-                driver_dispatch.Client(admitted, time.monotonic()+1, request=request).create('claude')
-            request.assert_not_called()
-
-    def test_registration_transport_posts_only_to_instance_without_credentials(self):
-        from contextlib import nullcontext
-        from scripts.dev_instance import driver_dispatch
-        from types import SimpleNamespace
-        calls = []
-        parent = self
-        class Response:
-            status = 201
-            def __init__(self, value):self.value = value
-            def read(self, bound):return json.dumps(self.value).encode()
-            def __enter__(self):return self
-            def __exit__(self, *args):pass
-        class Transport:
-            def open(self, request, timeout):
-                calls.append((request.full_url, request.get_method(), request.headers))
-                return Response(parent.dispatch_request(request.full_url, json.loads(request.data), time.monotonic()+1))
-        admitted = SimpleNamespace(manifest=self.manifest, run=self.record)
-        with mock.patch.object(driver_dispatch, '_transport', side_effect=lambda end: nullcontext(Transport())):
-            result = driver_dispatch.Client(admitted, time.monotonic()+1).create('claude')
-        self.assertEqual(result['dispatch_id'], self.dispatch_id)
-        base = 'http://127.0.0.1:'+str(self.manifest['api']['port'])
-        self.assertEqual([row[:2] for row in calls], [(base+'/api/kanban-cards','POST'),(base+'/api/dispatches','POST')])
-        self.assertTrue(all(not any(key.lower()=='authorization' for key in row[2]) for row in calls))
-        self.assertTrue(all(row[2]['User-agent'] for row in calls))
-
-    def test_driver_registration_avoids_alt_channel_409_for_primary_only_agents(self):
-        from contextlib import nullcontext
-        import io, re, urllib.error
-        from scripts.dev_instance import driver_dispatch
-        from types import SimpleNamespace
-        repo = Path(__file__).resolve().parents[1]
-        def rust_literals(relative, pattern):
-            source = re.sub(r'/\*.*?\*/|//[^\n]*', '', (repo / relative).read_text(), flags=re.S)
-            match = re.search(pattern, source, flags=re.S)
-            self.assertIsNotNone(match, relative)
-            return set(re.findall(r'"([^"]+)"', match.group(1)))
-        alt_types = rust_literals('src/dispatch/dispatch_channel.rs', r'fn\s+dispatch_uses_alt_channel\b[^{]*\{([^}]*)\}')
-        self.assertTrue(alt_types and alt_types == rust_literals('src/domain/dispatch_route.rs', r'fn\s+use_counter_model_channel\b[^{]*\{([^}]*)\}'))
-        worktree_types = rust_literals('src/domain/dispatch_route/session_policy.rs', r'fn\s+dispatch_type_requires_fresh_worktree\b[^{]*\{([^}]*)\}')
-        skip_kickoff = (rust_literals('src/dispatch/dispatch_channel.rs', r'fn\s+dispatch_type_skips_kickoff\b[^{]*\{([^}]*)\}')
-                        | rust_literals('src/dispatch/dispatch_channel.rs', r'SIDE_PATH_DISPATCH_TYPES\s*:[^=]*=\s*&\[([^\]]*)\]'))
-        sidecar_keys = rust_literals('src/dispatch/dispatch_create.rs', r'fn\s+dispatch_context_requests_sidecar\b[^{]*\{([^}]*)\}')
-        self.assertIn('sidecar_dispatch', sidecar_keys)
-        agent_channels = {row['id']: set(row['channels']) for row in json.loads((self.root / 'config/agentdesk.yaml').read_text())['agents']}
-        admitted = SimpleNamespace(manifest=self.manifest, run=self.record)
-        for provider in ('claude', 'codex'):
-            posted = []
-            def open_request(request, timeout):
-                body = json.loads(request.data); posted.append(body)
-                if request.full_url.endswith('/api/kanban-cards'):
-                    payload = {'card': {'id': self.card_id}}
-                else:
-                    dtype = body.get('dispatch_type')
-                    if dtype in alt_types and agent_channels[body['to_agent_id']] <= {body['to_agent_id']}:
-                        msg = f"Cannot create {dtype} dispatch: agent '{body['to_agent_id']}' has no counter-model discord channel"
-                        raise urllib.error.HTTPError(request.full_url, 409, 'Conflict', {}, io.BytesIO(json.dumps({'error': msg}).encode()))
-                    if dtype in worktree_types:
-                        raise urllib.error.HTTPError(request.full_url, 409, 'Conflict', {}, io.BytesIO(b'{"error":"fresh worktree required"}'))
-                    payload = {'dispatch': {'id': self.dispatch_id, 'kanban_card_id': body['kanban_card_id'],
-                                            'to_agent_id': body['to_agent_id'], 'dispatch_type': dtype, 'status': 'pending'}}
-                response = io.BytesIO(json.dumps(payload).encode()); response.status = 201
-                return response
-            with self.subTest(provider=provider), mock.patch.object(driver_dispatch, '_transport', side_effect=lambda end: nullcontext(SimpleNamespace(open=open_request))):
-                self.assertEqual(driver_dispatch.Client(admitted, time.monotonic()+1).create(provider),
-                                 {'card_id': self.card_id, 'dispatch_id': self.dispatch_id})
-                self.assertNotIn(posted[1]['dispatch_type'], alt_types | worktree_types)
-                self.assertTrue(posted[1]['dispatch_type'] in skip_kickoff or posted[1]['context'].get('sidecar_dispatch') is True)
+        manifest["codex_login"] = {}
+        with mock.patch.object(driver, "child_environment"):
+            first = driver.preserve_instance_log(manifest, "codex")
+            second = driver.preserve_instance_log(manifest, "codex")
+        paths = {first["path"], second["path"], result["log_capture"]["path"]}
+        self.assertEqual(len(paths), 3)
+        self.assertTrue(first["path"].startswith("outputs/codex-"))
+        for path in paths:
+            self.assertEqual((self.root/path).read_text(), "EARLY_ADMISSION_EVIDENCE\n")
 
     def test_actual_direct_message_receipt_preserves_empty_source_lineage(self):
         driver,_,_=self.modules()
@@ -420,13 +428,22 @@ class DriverTests(unittest.TestCase):
         child=mock.Mock();child.create_thread.side_effect=TimeoutError('synthetic response loss')
         result=self.execute(rest_factory=lambda *args:child)
         self.assertEqual(result['status'],'UNEVALUABLE(observation)')
+        self.assertEqual(result['observation_error'], repr(TimeoutError))
         self.assertIsNone(result['transmissions'])
         self.assertEqual(result['transmission_attempts'],1)
+
+    def test_ambiguous_session_cannot_prove_admission(self):
+        driver, _, _ = self.modules()
+        other = provider_home(self.root, 'claude') / 'projects/other/native-session.jsonl'
+        other.parent.mkdir(parents=True)
+        fixture_json(self.root, other, dict(type='user', sessionId='native-session', text='foreign'))
+        with mock.patch.object(driver, 'MAX_OBSERVE_SECONDS', .05):
+            self.assertEqual(self.execute(rest_factory=self.client)['status'], 'UNEVALUABLE(admission)')
 
     def test_foreign_inflight_axes_cannot_stand_in_for_admission(self):
         driver,_,_=self.modules()
         for key,value in [('provider','codex'),('channel_id',77),('logical_channel_id',77),
-                          ('thread_id',77),('request_owner_user_id',77)]:
+                          ('thread_id',77),('request_owner_user_id',77),('session_id','foreign'),('session_id','*')]:
             with self.subTest(axis=key):
                 def factory(admitted,deadline):
                     child=self.client(admitted,deadline);original=child.send_prompt
@@ -452,9 +469,9 @@ class DriverTests(unittest.TestCase):
                 self.manifest['api']['port'],self.manifest['postgres']['port'],self.root.name))
             fixture_json(self.root,'config/org.yaml',build_org(self.root,profile))
         original=copy.deepcopy(self.manifest['profile'])
-        for role,value in [('driver','1474932782395293736'),('driver','900007')]:
-            with self.subTest(role=role,value=value):
-                profile=copy.deepcopy(original);profile['bots'][role]=value;declare(profile)
+        for case,value in [('production',min(admission.OPERATING_BOT_IDS, key=int)),('notify mismatch','900007')]:
+            with self.subTest(case=case):
+                profile=copy.deepcopy(original);profile['bots']['driver']=value;declare(profile)
                 factory=mock.Mock()
                 with mock.patch.object(driver,'load_assertions') as imported:
                     self.assertEqual(self.execute(rest_factory=factory)['status'],'UNEVALUABLE(identity)')
@@ -554,7 +571,6 @@ class DriverTests(unittest.TestCase):
 
     def test_inline_secret_arguments_are_rejected_without_echo(self):
         driver,_,_=self.modules()
-        import contextlib,io
         output,error=io.StringIO(),io.StringIO()
         with contextlib.redirect_stdout(output),contextlib.redirect_stderr(error):
             code=driver.main(['--instance',self.root.name,'--provider','claude','--token','SENTINEL_INLINE_SECRET'])
@@ -582,7 +598,7 @@ class AgyDriverAdmissionTests(unittest.TestCase):
         fixture.setUp(); self.addCleanup(fixture.doCleanups)
         manifest = fixture.prepare(declarations.agy_profile(), agy_login=declarations.agy_login(fixture.home))
         root = Path(manifest['root'])
-        ids = {'antigravity_bot_token':'1573471163663785994', 'announce_bot_token':'900006', 'notify_bot_token':'900003'}
+        ids = {'antigravity_bot_token':declarations.TEST_ANTIGRAVITY_APP_ID, 'announce_bot_token':'900006', 'notify_bot_token':'900003'}
         for name in ids:
             (root/'credential'/name).write_text('FAKE_SENTINEL_'+name); (root/'credential'/name).chmod(0o600)
         record = {'schema':1, 'instance_id':root.name, 'nonce':str(uuid.uuid4()), 'pid':43210, 'supervisor_pid':43211,
@@ -603,4 +619,266 @@ class AgyDriverAdmissionTests(unittest.TestCase):
             admission.admit(fixture.base, root.name, time.monotonic()+10,
                             request=request(lambda name: '900099' if name == 'antigravity_bot_token' else ids[name]))
 
+class AgyRecordedObservationTests(unittest.TestCase):
+    def setUp(self):
+        self.fixture = declarations.InstanceDeclarationTests(methodName="runTest")
+        self.fixture.setUp()
+        self.addCleanup(self.fixture.doCleanups)
+        profile = declarations.agy_profile()
+        profile.update(name="agy-acp", human_user="900042")
+        profile["features"].update(tui_writer=True, tui_turn=False)
+        self.manifest = self.fixture.prepare(profile, agy_login=declarations.agy_login(self.fixture.home))
+        self.root = Path(self.manifest["root"])
+        self.channel = int(profile["channels"][0])
+        self.original, self.steering = 900071, 900072
+        self.marker, self.execution, self.log = "ADK_ACP_CAPTURED", uuid.uuid4(), uuid.uuid4()
+        self.proof = {"id": self.original, "nonce": str(uuid.uuid4()), "execution": str(self.execution)}
+        self.run = {"nonce": str(uuid.uuid4()), "pid": 31040, "binary_sha256": "b"*64}
+        self.bot = profile["bots"]["antigravity"]
+        self.human = profile["human_user"]
+        self.state = self.root / "o_store" / str(self.channel) / "agy-delivery" / f"{self.original}.json"
+        self.state.parent.mkdir(parents=True)
+        self.row = {"version": 5, "key": {"id": self.original, "destination": self.channel, "nonce": self.proof["nonce"]},
+                    "live": {"execution_nonce": self.proof["execution"], "cards": []}, "ended": None}
+        self.state.write_text(json.dumps(self.row))
+
+    def prefix(self, *, complete=True, second_write=False):
+        relay = self.root / "ar" / self.execution.hex / "relay"
+        relay.mkdir(parents=True, mode=0o700, exist_ok=True)
+        log = bytearray()
+        def append(entry):
+            start = len(log)
+            data = json.dumps(entry).encode()
+            log.extend(len(data).to_bytes(8, "big") + data + bytes(32))
+            return start
+        append({"kind": "header", "header": {"log_id": str(self.log), "execution_nonce": self.proof["execution"],
+                "destination": self.channel, "config_id": "fixture", "wire_version": 1, "log_version": 1,
+                "procedure_version": 1}})
+        intent = append({"kind": "intent", "epoch": 2, "body": {"kind": "steering_prompt",
+                        "destination": self.channel, "id": self.original, "nonce": self.proof["nonce"],
+                        "message": self.steering}})
+        accepted = append({"kind": "accepted", "epoch": 2, "action": {"cause": intent,
+                          "key": f"steering-prompt:{self.proof['nonce']}:{self.steering}",
+                          "members": [f"discord:{self.channel}:{self.steering}"]}})
+        for _ in range(2 if second_write else 1):
+            append({"kind": "write_result", "accepted_start": accepted, "complete": complete})
+        (relay / "relay.log").write_bytes(log)
+        (relay / "durable-end").write_text(json.dumps({"log_id": str(self.log), "end": len(log), "digest": [0]*32}))
+        return relay
+
+    def observe(self, *, duplicate=False, changed=True, authentic_human=True, stage="Complete", failed=False):
+        from types import SimpleNamespace
+        from scripts.dev_instance import driver
+        after = {**self.run, "pid": self.run["pid"] + 1, "restarted_from": self.run["pid"],
+                 "restart_custody": self.proof if changed else None}
+        response = {"id": "900091", "author": {"id": self.bot, "bot": True}, "content": self.marker}
+        human_rows = [{"id": str(message), "author": {"id": self.human, "bot": not authentic_human}}
+                      for message in (self.original, self.steering)]
+        before_client = mock.Mock()
+        before_client.channel_messages.return_value = human_rows
+        after_client = mock.Mock()
+        after_client.channel_messages.return_value = [*human_rows, response,
+            {"id": "900092", "author": {"id": self.bot, "bot": True}, "content": "footer"}]
+        if duplicate:
+            after_client.channel_messages.return_value.append({**response, "id": "900093"})
+        restart_frames = []
+        def ready(event):
+            restart_frames.append(event)
+            fixture_json(self.root, "runtime/instance-run.json", after)
+            terminal = "Failed" if failed else {"Done": {"body": self.marker, "conversation": str(self.log)}}
+            self.row.update(ended=stage, recorded={"terminal": terminal}, receipts=[{"message":900091, "bot":int(self.bot)}],
+                            footer={"message":900092, "bot":int(self.bot)})
+            self.state.write_text(json.dumps(self.row))
+        now = [100.0]
+        with (
+            mock.patch.object(driver, "admit", side_effect=[
+                SimpleNamespace(manifest=self.manifest, run=self.run),
+                SimpleNamespace(manifest=self.manifest, run=after)]),
+            mock.patch.object(driver.time, "monotonic", side_effect=lambda: now[0]),
+            mock.patch.object(driver.time, "sleep", side_effect=lambda delta: now.__setitem__(0, now[0]+delta)),
+        ):
+            result = driver.observe_agy_acp(
+                self.fixture.base, self.root.name, str(self.original), str(self.steering),
+                self.marker, 1, ready=ready, rest_factory=mock.Mock(side_effect=[before_client, after_client]))
+        for client in (before_client, after_client):
+            client.send_prompt.assert_not_called()
+            client.send_announce.assert_not_called()
+        return result, restart_frames
+
+    def test_real_prefix_human_and_exact_owned_restart_prove_one_response(self):
+        self.prefix()
+        result, frames = self.observe()
+        self.assertEqual(result["status"], "OBSERVED")
+        self.assertTrue(result["busy_steering"] and result["restart_survived"])
+        self.assertEqual((result["duplicate_posts"], result["transmissions"]), (0, 0))
+        self.assertEqual(frames, [{"status":"RESTART_READY", "frame":{"root":str(self.root), "nonce":self.run["nonce"],
+            "pid":self.run["pid"], "turn":self.proof, "action":"agy-acp-restart"}}])
+
+    def test_footer_is_not_restart_completion(self):
+        self.prefix()
+        result, _ = self.observe(stage="Footer")
+        self.assertEqual(result["status"], "UNEVALUABLE(completion)")
+
+    def test_failed_record_makes_the_restart_observation_fail(self):
+        self.prefix()
+        result, _ = self.observe(stage="Footer", failed=True)
+        self.assertEqual(result["status"], "FAIL(acp_terminal_failed)")
+
+    def test_duplicate_response_cannot_be_claimed_clean(self):
+        self.prefix()
+        result, _ = self.observe(duplicate=True)
+        self.assertEqual((result["status"], result["duplicate_posts"]), ("FAIL(duplicate_post)", 1))
+
+    def test_changed_process_without_old_turn_custody_is_not_a_restart_proof(self):
+        self.prefix()
+        result, _ = self.observe(changed=False)
+        self.assertEqual(result, {"status": "UNEVALUABLE(restart)", "transmissions": 0})
+
+    def test_no_cooperative_restart_for_an_incomplete_or_duplicated_steering_write(self):
+        for value in ({"complete": False}, {"second_write": True}):
+            with self.subTest(value=value):
+                self.prefix(**value)
+                result, restart = self.observe()
+                self.assertEqual((result, restart), ({"status": "UNEVALUABLE(steering)", "transmissions": 0}, []))
+
+    def test_bot_cannot_stand_in_for_declared_human_steering(self):
+        self.prefix()
+        result, frames = self.observe(authentic_human=False)
+        self.assertEqual((result["status"], frames), ("UNEVALUABLE(steering)", []))
+
+    def test_instance_cli_observer_relays_only_the_owned_restart_frame(self):
+        import contextlib
+        import io
+        from scripts.dev_instance import __main__, driver
+        restart = {"status":"RESTART_READY", "frame":{"root":str(self.root), "nonce":self.run["nonce"],
+                   "pid":self.run["pid"], "turn":self.proof, "action":"agy-acp-restart"}}
+
+        def observe(base, instance_id, original, steering, marker, timeout, *, ready):
+            self.assertEqual((base, instance_id, original, steering, marker, timeout),
+                (self.fixture.base, self.root.name, str(self.original), str(self.steering), self.marker, 18))
+            ready(restart)
+            return {"status":"OBSERVED", "transmissions":0}
+
+        output = io.StringIO()
+        with (contextlib.redirect_stdout(output), mock.patch.object(Path, "home", return_value=self.fixture.home),
+              mock.patch.object(driver, "observe_agy_acp", side_effect=observe)):
+            code = __main__.main(["observe-agy-acp", "--instance", self.root.name,
+                 "--original", str(self.original), "--steering", str(self.steering), "--marker", self.marker, "--timeout", "18"])
+        self.assertEqual(code, 0)
+        self.assertEqual(list(map(json.loads, output.getvalue().splitlines())),
+                         [restart, {"status":"OBSERVED", "transmissions":0}])
+
+    def test_after_stop_custody_needs_the_journal_execution_relay(self):
+        from scripts.dev_instance.agy_acp_evidence import pending
+        self.assertTrue(pending(self.manifest, self.proof))
+        self.assertFalse(pending(self.manifest, self.proof, after_stop=True))
+        self.prefix()
+        self.assertTrue(pending(self.manifest, self.proof, after_stop=True))
+        card = {"pending": {"payload": {}, "attempt": "HandedOff"}, "receipt": None}
+        fixture_json(self.root, self.state.relative_to(self.root),
+                     {**self.row, "live": {**self.row["live"], "cards": [card]}})
+        self.assertTrue(pending(self.manifest, self.proof, after_stop=True))
+        fixture_json(self.root, self.state.relative_to(self.root), {**self.row, "ended": "Inflight"})
+        self.assertFalse(pending(self.manifest, self.proof, after_stop=True))
+
+    def test_private_test_relay_socket_is_not_a_wildcard_cleanup_authorization(self):
+        import os
+        import socket
+        from scripts.dev_instance import down, files
+        relay = self.prefix()
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+            cwd = os.open(".", os.O_RDONLY)
+            try:
+                os.chdir(relay)
+                listener.bind("control.sock")
+            finally:
+                os.fchdir(cwd)
+                os.close(cwd)
+            path = relay / "control.sock"
+            path.chmod(0o600)
+            files.validate_tree(self.root)
+            owner = files._open_dir(self.root)
+            try:
+                entries = down._scan(owner, root=self.root)
+                self.assertIn(path.relative_to(self.root).parts, entries)
+                path.chmod(0o660)
+                with self.assertRaises(files.InstanceError):
+                    files.validate_tree(self.root)
+                path.chmod(0o600)
+                (relay / "durable-end").write_text("{}")
+                with self.assertRaises(files.InstanceError):
+                    files.validate_tree(self.root)
+                with self.assertRaises(files.InstanceError):
+                    down._scan(owner, root=self.root)
+                (self.root / "manifest.json").unlink()
+                (relay / "durable-end").unlink()
+                down._erase(owner, entries, root=self.root)
+                self.assertFalse(path.exists())
+                self.assertEqual(os.listdir(owner), [])
+            finally:
+                os.close(owner)
+
+
 if __name__=='__main__':unittest.main()
+
+
+class AgySingleTurnDriverTests(unittest.TestCase):
+    setUp = AgyRecordedObservationTests.setUp
+    def single_turn(self, *, ready=True, receipt_bot=None, footer_only=False, profile="agy-acp"):
+        from types import SimpleNamespace
+        from scripts.dev_instance import driver
+        from scripts.e2e.agy_cell import scenario
+
+        self.manifest["profile"]["name"] = profile
+        self.manifest["api"]["self_url"] = "http://127.0.0.1:9000"
+        admitted = SimpleNamespace(manifest=self.manifest, run=self.run)
+        client = mock.Mock()
+        factory = mock.Mock(return_value=client)
+        now = [100.0]
+
+        def deliver(base, agent, text, author, guid, deadline):
+            self.assertEqual((base, agent, author, deadline), ("http://127.0.0.1:9000", "antigravity", self.human, 101.0))
+            marker = text.split("Reply with exactly: ")[1]
+            self.row.update(ended="Complete", recorded={"terminal": {"Done": {"body": marker, "conversation": str(self.log)}}},
+                            receipts=[{"message": 900091, "bot": int(receipt_bot or self.bot)}],
+                            footer={"message": 900092, "bot": int(self.bot)})
+            self.state.write_text(json.dumps(self.row))
+            client.channel_messages.return_value = [
+                {"id": "900091", "author": {"id": self.bot, "bot": True}, "content": "" if footer_only else marker},
+                {"id": "900092", "author": {"id": self.bot, "bot": True}, "content": marker if footer_only else "footer"},
+            ]
+            return {"turn_id": f"discord:{self.channel}:{self.original}"}
+
+        with (
+            mock.patch.object(driver, "admit", return_value=admitted),
+            mock.patch.object(driver.time, "monotonic", side_effect=lambda: now[0]),
+            mock.patch.object(driver.time, "sleep", side_effect=lambda delta: now.__setitem__(0, now[0]+delta)),
+            mock.patch.object(scenario, "local_json", return_value={"tui_o_writer_readiness": [
+                {"provider": "antigravity", "channel_id": str(self.channel), "accepts": ready}]}),
+            mock.patch.object(scenario, "snowflake_at", return_value="900070"),
+            mock.patch.object(scenario, "deliver", side_effect=deliver) as send,
+            mock.patch.object(driver, "load_assertions") as load_assertions,
+        ):
+            result = driver.run(self.fixture.base, self.root.name, "agy", 1, rest_factory=factory)
+        load_assertions.assert_not_called()
+        client.create_thread.assert_not_called()
+        client.send_prompt.assert_not_called()
+        client.send_announce.assert_not_called()
+        return result, send.call_count
+
+    def test_single_turn_requires_recorded_acp_and_owned_reply(self):
+        result, sends = self.single_turn()
+        self.assertEqual((result["status"], result.get("response_ids"), result["transmissions"], sends),
+                         ("OBSERVED", ["900091"], 1, 1))
+        for options in ({"receipt_bot": "900002"}, {"footer_only": True}):
+            with self.subTest(options=options):
+                result, sends = self.single_turn(**options)
+                self.assertNotEqual(result["status"], "OBSERVED")
+                self.assertEqual(sends, 1)
+
+    def test_no_send_without_acp_profile_or_writer(self):
+        for options in ({"ready": False}, {"profile": "agy-headless"}):
+            with self.subTest(options=options):
+                result, sends = self.single_turn(**options)
+                self.assertEqual((result["transmissions"], sends), (0, 0))
+                self.assertNotEqual(result["status"], "OBSERVED")

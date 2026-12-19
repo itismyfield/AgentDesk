@@ -16,6 +16,8 @@ pub(super) async fn bootstrap_claimed_turn(
     // re-enters intake with `started == true`. Internal ids back no real
     // Discord message → `None` (no fake link).
     if started {
+        let anchor =
+            crate::logging::intake_stage::Span::start(user_msg_id.get(), "claim_anchor_http");
         shared
             .ui
             .placeholder_live_events
@@ -26,11 +28,15 @@ pub(super) async fn bootstrap_claimed_turn(
                     .then(|| user_msg_id.get()),
             )
             .await;
+        anchor.finish("checked");
     }
 
     if started && let Some(pool) = shared.pg_pool.as_ref().cloned() {
+        let recap =
+            crate::logging::intake_stage::Span::start(user_msg_id.get(), "claim_idle_recap_pg");
         crate::services::discord::session_idle_cleanup::spawn_clear_captured_idle_recap_for_channel(
             http.clone(), pool, channel_id.get(),
         ).await;
+        recap.finish("checked");
     }
 }

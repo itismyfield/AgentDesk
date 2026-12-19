@@ -457,7 +457,6 @@ mod tests {
     fn test_bot(token: &str) -> crate::config::BotConfig {
         crate::config::BotConfig {
             token: Some(token.to_string()),
-            description: Some("test bot".to_string()),
             provider: Some("claude".to_string()),
             agent: Some("dispatcher".to_string()),
             auth: crate::config::DiscordBotAuthConfig {
@@ -490,10 +489,9 @@ mod tests {
             ),
             peer_keywords: Vec::new(),
             peer_directory: true,
-            keywords: Vec::new(),
-            department: None,
             avatar_emoji: None,
             preferred_intake_node_labels: None,
+            o_home: None,
             memory_group: None,
             claude: Default::default(),
         }
@@ -614,8 +612,7 @@ mod tests {
                 .any(|line| line.contains("config hot-reload applied"))
         );
 
-        let both =
-            "server:\n  port: 8799\nreview:\n  enabled: false\nroutines:\n  max_due_per_tick: 14\n";
+        let both = "server:\n  port: 8799\nkanban:\n  relay_alert_threshold: 9\nroutines:\n  max_due_per_tick: 14\n";
         write(&path, both);
         let warnings: Vec<_> = logged_lines(&path)
             .into_iter()
@@ -627,7 +624,7 @@ mod tests {
             "{warnings:#?}"
         );
         assert!(
-            warnings[0].contains("seeded_at_boot=\"review.enabled\""),
+            warnings[0].contains("seeded_at_boot=\"kanban.relay_alert_threshold\""),
             "{warnings:#?}"
         );
         assert!(!warnings[0].contains("max_due_per_tick"), "{warnings:#?}");
@@ -731,10 +728,6 @@ mod tests {
         new = old.clone();
         new.data.dir = old.data.dir.join("moved");
         assert_eq!(restart_required_changes(&old, &new), vec!["data.dir"]);
-
-        new = old.clone();
-        new.policies.hook_timeout_ms = old.policies.hook_timeout_ms.wrapping_add(1);
-        assert_eq!(restart_required_changes(&old, &new), vec!["policies"]);
     }
 
     #[test]
@@ -777,11 +770,6 @@ mod tests {
         let mut old = Config::default();
         old.routines.enabled = true;
         let mut new = old.clone();
-        new.routines.max_agent_polls_per_tick =
-            old.routines.max_agent_polls_per_tick.wrapping_add(1);
-        assert!(restart_required_changes(&old, &new).is_empty());
-
-        new = old.clone();
         new.routines.max_due_per_tick = old.routines.max_due_per_tick.wrapping_add(1);
         assert!(restart_required_changes(&old, &new).is_empty());
 
@@ -918,13 +906,6 @@ mod tests {
             vec!["routines.enabled"]
         );
 
-        let mut headless = base.clone();
-        headless.routines.headless_fresh_agents = true;
-        assert_eq!(
-            restart_required_changes(&base, &headless),
-            vec!["routines.headless_fresh_agents"]
-        );
-
         let mut dir = base.clone();
         dir.routines.dir = PathBuf::from("./alternate-routines");
         assert_eq!(restart_required_changes(&base, &dir), vec!["routines.dir"]);
@@ -952,14 +933,6 @@ mod tests {
         assert_eq!(
             restart_required_changes(&base, &timezone),
             vec!["routines.default_timezone"]
-        );
-
-        let mut agent_timeout = base.clone();
-        agent_timeout.routines.agent_timeout_secs =
-            base.routines.agent_timeout_secs.wrapping_add(1);
-        assert_eq!(
-            restart_required_changes(&base, &agent_timeout),
-            vec!["routines.agent_timeout_secs"]
         );
 
         let mut checkpoint_limit = base.clone();
@@ -1028,24 +1001,20 @@ mod tests {
     #[test]
     fn restart_required_changes_flags_agent_channel_runtime_bindings() {
         let mut old = Config::default();
-        old.agents.push(test_agent_with_claude_channel(
-            "123",
-            Some(false),
-            Some("pipe"),
-        ));
+        old.agents
+            .push(test_agent_with_claude_channel("123", Some(false), None));
 
         let mut runtime_changed = old.clone();
         runtime_changed.agents[0] = test_agent_with_claude_channel("123", Some(false), Some("tui"));
-        // The channel becoming a TUI also joins the default writer selection.
         assert_eq!(
             restart_required_changes(&old, &runtime_changed),
             vec!["agents.*.channels.*.runtime", "tui_o.writer.channels"]
         );
 
         let mut tui_changed = old.clone();
-        tui_changed.agents[0] = test_agent_with_claude_channel("123", Some(true), Some("pipe"));
+        tui_changed.agents[0] = test_agent_with_claude_channel("123", Some(true), Some("tui"));
         assert_eq!(
-            restart_required_changes(&old, &tui_changed),
+            restart_required_changes(&runtime_changed, &tui_changed),
             vec!["agents.*.channels.*.tui_hosting"]
         );
     }
@@ -1081,7 +1050,7 @@ mod tests {
     fn restart_required_changes_preserves_split_duplicate_agent_channel_overrides() {
         let mut old = Config::default();
         old.agents
-            .push(test_agent_with_claude_channel("123", None, Some("pipe")));
+            .push(test_agent_with_claude_channel("123", None, None));
         old.agents
             .push(test_agent_with_claude_channel("123", Some(false), None));
 
@@ -1100,11 +1069,8 @@ mod tests {
     #[test]
     fn restart_required_changes_preserves_duplicate_agent_channel_last_wins() {
         let mut old = Config::default();
-        old.agents.push(test_agent_with_claude_channel(
-            "123",
-            Some(false),
-            Some("pipe"),
-        ));
+        old.agents
+            .push(test_agent_with_claude_channel("123", Some(false), None));
         old.agents.push(test_agent_with_claude_channel(
             "123",
             Some(false),
@@ -1117,11 +1083,8 @@ mod tests {
             Some(false),
             Some("tui"),
         ));
-        new.agents.push(test_agent_with_claude_channel(
-            "123",
-            Some(false),
-            Some("pipe"),
-        ));
+        new.agents
+            .push(test_agent_with_claude_channel("123", Some(false), None));
 
         assert_eq!(
             restart_required_changes(&old, &new),

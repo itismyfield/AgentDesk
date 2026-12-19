@@ -151,30 +151,6 @@ pub(in crate::services::discord) async fn send_long_message_raw_with_required_re
     }
 }
 
-#[cfg(test)]
-pub(in crate::services::discord) async fn send_long_message_raw_with_reference_rollback(
-    http: &serenity::Http,
-    channel_id: ChannelId,
-    rollback_anchor_msg_id: MessageId,
-    text: &str,
-    shared: &Arc<SharedData>,
-    reference: Option<(ChannelId, MessageId)>,
-) -> Result<Vec<MessageId>, Error> {
-    message_ids_from_receipts(
-        send_long_message_raw_with_reference_rollback_policy(
-            http,
-            channel_id,
-            rollback_anchor_msg_id,
-            text,
-            shared,
-            reference,
-            false,
-            None,
-        )
-        .await?,
-    )
-}
-
 /// Keeps the actual POST receipts so the watcher's journal records the returned channel.
 pub(in crate::services::discord) async fn send_long_message_raw_with_reference_rollback_returning_receipts(
     http: &serenity::Http,

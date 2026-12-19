@@ -169,9 +169,9 @@ mod recovery_known_message_ids_tests {
 
     use super::*;
 
-    const RESERVED: u64 = 1_534_895_957_961_867_314;
+    const RESERVED: u64 = 1_567_184_533_400_000_014;
     /// An id the reserved head absorbed by merging — it is NOT the primary.
-    const MERGED_SOURCE: u64 = 1_534_895_957_961_867_300;
+    const MERGED_SOURCE: u64 = 1_567_184_533_400_000_000;
 
     fn queued_intervention(message_id: u64) -> crate::services::turn_orchestrator::Intervention {
         crate::services::turn_orchestrator::Intervention {
@@ -272,8 +272,8 @@ mod recovery_known_message_ids_tests {
     /// merely queued one.
     #[test]
     fn each_source_reports_its_own_arm() {
-        const QUEUED: u64 = 1_534_895_957_961_867_001;
-        const ACTIVE: u64 = 1_534_895_957_961_867_002;
+        const QUEUED: u64 = 1_564_166_000_000_000_000;
+        const ACTIVE: u64 = 1_564_166_000_000_000_001;
         let snapshot = ChannelMailboxSnapshot {
             intervention_queue: vec![queued_intervention(QUEUED)],
             active_user_message_id: Some(MessageId::new(ACTIVE)),
@@ -293,7 +293,7 @@ mod recovery_known_message_ids_tests {
     /// The two views are one walk: whatever the map keys, the set contains.
     #[test]
     fn known_ids_are_exactly_the_arm_map_keys() {
-        const QUEUED: u64 = 1_534_895_957_961_867_003;
+        const QUEUED: u64 = 1_564_166_000_000_000_002;
         let snapshot = ChannelMailboxSnapshot {
             intervention_queue: vec![queued_intervention(QUEUED)],
             active_user_message_id: Some(MessageId::new(RESERVED)),
@@ -314,7 +314,7 @@ mod recovery_known_message_ids_tests {
     /// checkpoint; resolving it the other way would re-open #5996 for it.
     #[test]
     fn active_turn_outranks_a_stale_queue_entry_for_the_same_id() {
-        const BOTH: u64 = 1_534_895_957_961_867_004;
+        const BOTH: u64 = 1_564_166_000_000_000_003;
         let snapshot = ChannelMailboxSnapshot {
             intervention_queue: vec![queued_intervention(BOTH)],
             active_user_message_id: Some(MessageId::new(BOTH)),

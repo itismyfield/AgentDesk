@@ -597,10 +597,6 @@ pub(super) fn discard_watcher_pending_buffer_after_suppressed_turn(
     *all_data_first_forwarded_relay_sequence = None;
 }
 
-#[cfg(test)]
-#[path = "terminal_readiness_tests.rs"]
-mod tests;
-
 /// #5071 T1 S3-0: PURE MOVE from `tmux_watcher.rs`, zero logic change. The root
 /// file sits exactly on its hot-file ratchet ceiling, so the S3 delivery-journal
 /// wiring that must live there needs headroom first. This helper belongs here: it

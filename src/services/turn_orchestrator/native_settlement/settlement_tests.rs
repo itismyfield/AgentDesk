@@ -1,4 +1,8 @@
 use super::*;
+use Command::*;
+use Refusal::*;
+#[cfg(unix)]
+use StoreError::Refused;
 
 #[cfg(unix)]
 #[path = "tests/evidence_contract.rs"]
@@ -6,6 +10,19 @@ mod evidence_contract;
 
 const CHANNEL: u64 = 7;
 const EPOCH: u64 = 1;
+
+fn fresh() -> ChannelSettlement {
+    ChannelSettlement::new(CHANNEL, EPOCH, Budget::default())
+}
+
+fn limited(passive: usize, debt: usize) -> ChannelSettlement {
+    let budget = Budget {
+        passive,
+        debt,
+        ..Budget::default()
+    };
+    ChannelSettlement::new(CHANNEL, EPOCH, budget)
+}
 
 fn id(key: &str) -> AttemptId {
     AttemptId {
@@ -37,11 +54,27 @@ fn receipt(ordinal: u64, row: u64) -> Receipt {
         generation: 1,
         kind: ReceiptKind::User,
         row,
+        end: row + 1,
     }
 }
 
+fn claim(file: u64, row: u64) -> Command {
+    RecordReceipt(receipt(file, row))
+}
+
+fn close(ordinal: u64) -> SettlementEvent {
+    SettlementEvent::CloseSource { ordinal }
+}
+
+fn release() -> Command {
+    CommitControl(Control::OperatorReleased {
+        row: None,
+        hold_bound_notice: None,
+    })
+}
+
 fn executed(row: u64) -> Command {
-    Command::CommitOutcome(Outcome {
+    CommitOutcome(Outcome {
         disposition: Disposition::Executed,
         range: Some([row, row + 1]),
     })
@@ -58,23 +91,60 @@ fn durable(
     Ok(revision)
 }
 
+fn plan_for(key: &str, input: u64, hash: u64) -> SettlementEvent {
+    legacy_plan(id(key), input, 1, hash, 10)
+}
+
+fn legacy_plan(
+    attempt: AttemptId,
+    input: u64,
+    generation: u64,
+    hash: u64,
+    offset: u64,
+) -> SettlementEvent {
+    let hash = FrameHash::LegacyBlake3(hash);
+    SettlementEvent::Plan {
+        attribution: None,
+        attempt,
+        ticket: Ticket { input, generation },
+        frame: Frame { hash, offset },
+    }
+}
+
+fn targeted(mut event: SettlementEvent, execution: &str) -> SettlementEvent {
+    if let SettlementEvent::Plan {
+        attempt,
+        ticket,
+        attribution,
+        ..
+    } = &mut event
+    {
+        let provider = attempt.namespace.split('/').next().unwrap();
+        let source =
+            serde_json::json!({"message_id":ticket.input,"queued_generation":ticket.generation});
+        *attribution = Some(serde_json::from_value(serde_json::json!({"key":{
+            "identity":{"primary":ticket.input,"queued_generation":ticket.generation,"sources":[source]},
+            "attempt":{"nonce":attempt.key,"provider":provider,"source":{"kind":"pre_source"},
+            "target":{"host":"herdr","owner":"fixture-pane","root":"/test","execution_nonce":execution}}
+        },"owning_episode":null})).unwrap());
+    }
+    event
+}
+
+fn on(key: &str, command: Command) -> SettlementEvent {
+    SettlementEvent::Attempt {
+        attempt: id(key),
+        command,
+    }
+}
+
 fn plan(
     settlement: &mut ChannelSettlement,
     key: &str,
     input: u64,
     hash: u64,
 ) -> Result<Option<u64>, Refusal> {
-    durable(
-        settlement,
-        SettlementEvent::Plan {
-            attempt: id(key),
-            ticket: Ticket {
-                input,
-                generation: 1,
-            },
-            frame: Frame { hash, offset: 10 },
-        },
-    )
+    durable(settlement, plan_for(key, input, hash))
 }
 
 fn run(
@@ -82,24 +152,17 @@ fn run(
     key: &str,
     command: Command,
 ) -> Result<Option<u64>, Refusal> {
-    durable(
-        settlement,
-        SettlementEvent::Attempt {
-            attempt: id(key),
-            command,
-        },
-    )
+    durable(settlement, on(key, command))
 }
 
 fn keyed_with_receipt(settlement: &mut ChannelSettlement, key: &str, ordinal: u64, row: u64) {
-    run(settlement, key, Command::BindSource(handle(ordinal))).unwrap();
-    run(settlement, key, Command::MarkKeyed).unwrap();
-    run(
-        settlement,
-        key,
-        Command::RecordReceipt(receipt(ordinal, row)),
-    )
-    .unwrap();
+    for command in [
+        BindSource(handle(ordinal)),
+        MarkKeyed,
+        RecordReceipt(receipt(ordinal, row)),
+    ] {
+        run(settlement, key, command).unwrap();
+    }
 }
 
 fn outcome(settlement: &ChannelSettlement, key: &str) -> Option<Outcome> {
@@ -108,10 +171,12 @@ fn outcome(settlement: &ChannelSettlement, key: &str) -> Option<Outcome> {
 
 #[test]
 fn not_sent_sibling_never_contests_the_absorbed_attempts_receipt() {
-    let mut settlement = ChannelSettlement::new(CHANNEL, EPOCH, Budget::default());
+    #[cfg(unix)]
+    store::mixed_hash_rival();
+    let mut settlement = fresh();
     plan(&mut settlement, "a", 1, 42).unwrap();
     plan(&mut settlement, "b", 1, 42).unwrap();
-    run(&mut settlement, "a", Command::MarkNotSent).unwrap();
+    run(&mut settlement, "a", MarkNotSent).unwrap();
 
     keyed_with_receipt(&mut settlement, "b", 1, 20);
 
@@ -121,14 +186,12 @@ fn not_sent_sibling_never_contests_the_absorbed_attempts_receipt() {
     );
     assert!(!settlement.input_not_sent(1));
     run(&mut settlement, "b", executed(20)).unwrap();
-    assert!(matches!(
-        run(&mut settlement, "a", Command::MarkKeyed),
-        Err(Refusal::Illegal { .. })
-    ));
-    assert!(matches!(
-        run(&mut settlement, "a", executed(20)),
-        Err(Refusal::Illegal { .. })
-    ));
+    for command in [MarkKeyed, executed(20)] {
+        assert!(matches!(
+            run(&mut settlement, "a", command),
+            Err(Illegal { .. })
+        ));
+    }
     assert_eq!(outcome(&settlement, "a"), None);
     assert_eq!(
         outcome(&settlement, "b").unwrap().disposition,
@@ -138,21 +201,19 @@ fn not_sent_sibling_never_contests_the_absorbed_attempts_receipt() {
 
 #[test]
 fn duplicate_receipt_has_one_owner_and_commits_once() {
-    let mut settlement = ChannelSettlement::new(CHANNEL, EPOCH, Budget::default());
+    let mut settlement = fresh();
     plan(&mut settlement, "x", 1, 1).unwrap();
     plan(&mut settlement, "y", 2, 2).unwrap();
     keyed_with_receipt(&mut settlement, "x", 1, 20);
-    run(&mut settlement, "y", Command::BindSource(handle(1))).unwrap();
-    run(&mut settlement, "y", Command::MarkKeyed).unwrap();
+    for cmd in [BindSource(handle(1)), MarkKeyed] {
+        run(&mut settlement, "y", cmd).unwrap();
+    }
     let revision = settlement.revision();
 
+    assert_eq!(run(&mut settlement, "x", claim(1, 20)), Ok(None));
     assert_eq!(
-        run(&mut settlement, "x", Command::RecordReceipt(receipt(1, 20))),
-        Ok(None)
-    );
-    assert_eq!(
-        run(&mut settlement, "y", Command::RecordReceipt(receipt(1, 20))),
-        Err(Refusal::RowOwned("x".into()))
+        run(&mut settlement, "y", claim(1, 20)),
+        Err(RowOwned("x".into()))
     );
     assert_eq!(settlement.revision(), revision);
     assert_eq!(
@@ -160,162 +221,79 @@ fn duplicate_receipt_has_one_owner_and_commits_once() {
         Provenance::Attempt(id("x"))
     );
     assert_eq!(
-        run(&mut settlement, "x", Command::RecordReceipt(receipt(1, 21))),
-        Err(Refusal::ReceiptConflict)
+        run(&mut settlement, "x", claim(1, 21)),
+        Err(ReceiptConflict)
     );
     run(&mut settlement, "x", executed(20)).unwrap();
-    assert_eq!(
-        run(&mut settlement, "x", Command::RecordReceipt(receipt(1, 20))),
-        Ok(None)
-    );
+    assert_eq!(run(&mut settlement, "x", claim(1, 20)), Ok(None));
 }
 
 #[test]
 fn control_and_result_race_fixes_one_outcome() {
-    let mut settlement = ChannelSettlement::new(CHANNEL, EPOCH, Budget::default());
-    plan(&mut settlement, "x", 1, 1).unwrap();
-    plan(&mut settlement, "y", 2, 2).unwrap();
+    let mut settlement = fresh();
+    for (key, n) in [("x", 1), ("y", 2), ("z", 3)] {
+        durable(&mut settlement, targeted(plan_for(key, n, n), "run")).unwrap();
+    }
     keyed_with_receipt(&mut settlement, "x", 1, 20);
     keyed_with_receipt(&mut settlement, "y", 2, 30);
 
-    let cancel = SettlementEvent::Attempt {
-        attempt: id("x"),
-        command: Command::CommitControl(Control::Cancelled),
-    };
-    let revision = settlement.apply(EPOCH, cancel.clone()).unwrap().unwrap();
+    let cancel = CommitControl(Control::Cancelled { row: None });
+    let event = on("x", cancel.clone());
+    let revision = settlement.apply(EPOCH, event.clone()).unwrap().unwrap();
     assert_eq!(
-        settlement.apply(
-            EPOCH,
-            SettlementEvent::Attempt {
-                attempt: id("x"),
-                command: executed(20),
-            }
-        ),
-        Err(Refusal::CommitPending)
+        settlement.apply(EPOCH, on("x", executed(20))),
+        Err(CommitPending)
     );
     assert!(settlement.commit_failed(revision));
     assert_eq!(outcome(&settlement, "x"), None);
-    let retry = settlement.apply(EPOCH, cancel).unwrap().unwrap();
+    let retry = settlement.apply(EPOCH, event).unwrap().unwrap();
     assert!(!settlement.commit_ack(revision));
     assert!(settlement.commit_ack(retry));
-
-    assert_eq!(
-        run(&mut settlement, "x", executed(20)),
-        Err(Refusal::OutcomeFixed)
-    );
-    assert_eq!(
-        run(
-            &mut settlement,
-            "x",
-            Command::CommitControl(Control::Cancelled)
-        ),
-        Ok(None)
-    );
-    run(&mut settlement, "x", Command::AckCleanup).unwrap();
-    assert_eq!(
-        run(&mut settlement, "x", executed(20)),
-        Err(Refusal::OutcomeFixed)
-    );
-
+    for command in [cancel, AckCleanup] {
+        let result = run(&mut settlement, "x", command.clone()).unwrap();
+        assert_eq!(result.is_some(), command == AckCleanup);
+        assert_eq!(run(&mut settlement, "x", executed(20)), Err(OutcomeFixed));
+    }
     run(&mut settlement, "y", executed(30)).unwrap();
-    assert_eq!(
-        run(
-            &mut settlement,
-            "y",
-            Command::CommitControl(Control::OperatorReleased)
-        ),
-        Err(Refusal::OutcomeFixed)
-    );
-    assert_eq!(
-        settlement.apply(
-            EPOCH + 1,
-            SettlementEvent::Attempt {
-                attempt: id("y"),
-                command: Command::CommitControl(Control::OperatorReleased),
-            }
-        ),
-        Err(Refusal::StaleEpoch)
-    );
-    plan(&mut settlement, "z", 3, 3).unwrap();
-    keyed_with_receipt(&mut settlement, "z", 3, 40);
-    let supersession = |by: &str, ordinal, row| Supersession::NativeReceipt {
+    let release = on("y", release());
+    assert_eq!(settlement.apply(EPOCH, release.clone()), Err(OutcomeFixed));
+    assert_eq!(settlement.apply(EPOCH + 1, release), Err(StaleEpoch));
+    keyed_with_receipt(&mut settlement, "z", 2, 29);
+    let proof = |by: &str, ordinal, row| Supersession::NativeReceipt {
         by: id(by),
         receipt: receipt(ordinal, row),
     };
-    let barrier = |proof| Command::RecordBarrier(Barrier::Superseded(proof));
-    assert_eq!(
-        run(&mut settlement, "z", barrier(supersession("x", 2, 30))),
-        Err(Refusal::UnprovenSupersession)
-    );
-    run(&mut settlement, "z", barrier(supersession("y", 2, 30))).unwrap();
-    for refused in [
-        Command::CommitSuperseded {
-            proof: supersession("x", 1, 20),
-            range: None,
-        },
-        Command::CommitOutcome(Outcome {
-            disposition: Disposition::Cancelled,
-            range: None,
-        }),
-    ] {
-        assert!(matches!(
-            run(&mut settlement, "z", refused),
-            Err(Refusal::Illegal { .. })
-        ));
+    let mut apply = |command| run(&mut settlement, "z", command);
+    let barrier = |by| RecordBarrier(Barrier::Superseded(proof(by, 2, 30)));
+    assert_eq!(apply(barrier("x")), Err(UnprovenSupersession));
+    apply(barrier("y")).unwrap();
+    let close = |proof, range| CommitSuperseded { proof, range };
+    use Disposition::{Cancelled, Executed};
+    let bare = CommitOutcome(Outcome {
+        disposition: Cancelled,
+        range: None,
+    });
+    for refused in [close(proof("x", 1, 20), None), bare] {
+        assert!(matches!(apply(refused), Err(Illegal { .. })));
     }
-    run(
-        &mut settlement,
-        "z",
-        Command::CommitSuperseded {
-            proof: supersession("y", 2, 30),
-            range: None,
-        },
-    )
-    .unwrap();
-    assert_eq!(
-        outcome(&settlement, "z").unwrap().disposition,
-        Disposition::Cancelled
-    );
-    assert_eq!(
-        outcome(&settlement, "x").unwrap().disposition,
-        Disposition::Cancelled
-    );
-    assert_eq!(
-        outcome(&settlement, "y").unwrap().disposition,
-        Disposition::Executed
-    );
+    apply(close(proof("y", 2, 30), Some([30, 31]))).unwrap();
+    for (key, expected) in [("z", Cancelled), ("x", Cancelled), ("y", Executed)] {
+        assert_eq!(outcome(&settlement, key).unwrap().disposition, expected);
+    }
 }
 
 #[test]
-fn floor_stops_at_the_first_open_source_and_caps_hold_admission() {
-    let mut settlement = ChannelSettlement::new(
-        CHANNEL,
-        EPOCH,
-        Budget {
-            passive: 0,
-            debt: 3,
-            ..Budget::default()
-        },
-    );
+fn retired_sources_do_not_consume_active_debt_and_sparse_closure_preserves_open_proof() {
+    let mut settlement = limited(0, 3);
     for ordinal in 1..=3 {
         plan(&mut settlement, &format!("s{ordinal}"), ordinal, ordinal).unwrap();
     }
-    assert_eq!(
-        plan(&mut settlement, "s4", 4, 4),
-        Err(Refusal::AdmissionHeld)
-    );
+    assert_eq!(plan(&mut settlement, "s4", 4, 4), Err(AdmissionHeld));
     for ordinal in 1..=3 {
         let key = format!("s{ordinal}");
-        keyed_with_receipt(&mut settlement, &key, ordinal, 20);
-        for command in [executed(20), Command::AckCleanup, Command::Retire] {
-            run(&mut settlement, &key, command).unwrap();
-        }
+        settle_to_retired(&mut settlement, &key, ordinal, 20);
     }
-    assert_eq!(
-        plan(&mut settlement, "s4", 4, 4),
-        Err(Refusal::AdmissionHeld)
-    );
-    let close = |ordinal| SettlementEvent::CloseSource { ordinal };
+    plan(&mut settlement, "s4", 4, 4).unwrap();
     durable(&mut settlement, close(1)).unwrap();
     durable(&mut settlement, close(3)).unwrap();
 
@@ -324,30 +302,152 @@ fn floor_stops_at_the_first_open_source_and_caps_hold_admission() {
     };
     assert_eq!(seen(&settlement, 1), Provenance::BelowFloor);
     assert_eq!(seen(&settlement, 2), Provenance::Attempt(id("s2")));
-    assert_eq!(seen(&settlement, 3), Provenance::Attempt(id("s3")));
+    assert_eq!(seen(&settlement, 3), Provenance::BelowFloor);
     assert_eq!(seen(&settlement, 9), Provenance::Unknown);
 
     durable(&mut settlement, close(2)).unwrap();
     assert_eq!(seen(&settlement, 2), Provenance::BelowFloor);
     assert_eq!(seen(&settlement, 3), Provenance::BelowFloor);
-    plan(&mut settlement, "s4", 4, 4).unwrap();
+}
+
+#[test]
+fn a_single_open_source_admits_turn_257_after_256_terminal_turns() {
+    let mut settlement = fresh();
+    for input in 1..=256 {
+        let key = input.to_string();
+        let row = input * 2;
+        plan(&mut settlement, &key, input, input).unwrap();
+        settle_to_retired(&mut settlement, &key, 1, row);
+    }
+    assert_eq!(
+        settlement.provenance(&source(1), ReceiptKind::User, 2),
+        Provenance::Attempt(id("1"))
+    );
+    assert_eq!(
+        settlement.provenance(&source(1), ReceiptKind::User, 512),
+        Provenance::Attempt(id("256"))
+    );
+    plan(&mut settlement, "257", 257, 257).unwrap();
+    settle_to_retired(&mut settlement, "257", 1, 514);
+    assert_eq!(
+        settlement.provenance(&source(1), ReceiptKind::User, 514),
+        Provenance::Attempt(id("257"))
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn durable_execution_seal_waits_for_retirement_before_reclaiming_provenance() {
+    let mut settlement = limited(0, 2);
+    plan(&mut settlement, "closed", 1, 3).unwrap();
+    keyed_with_receipt(&mut settlement, "closed", 3, 20);
+    let binding = SourceBinding {
+        namespace: id("closed").namespace,
+        channel: CHANNEL,
+        logical: "logical".into(),
+        nonce: "run".into(),
+        ordinal: 3,
+        session: "session".into(),
+        file: [1, 3],
+        start: 0,
+    };
+    settlement.committed.floor.routes.insert(
+        source(3),
+        SourceRoute {
+            serial: 1,
+            binding: binding.clone(),
+            floor: 0,
+            from: None,
+            release: None,
+            seal: None,
+        },
+    );
+    durable(
+        &mut settlement,
+        SettlementEvent::SealSource {
+            source: source(3),
+            seal: SourceSeal {
+                binding,
+                through: 1000,
+                digest: "0".repeat(64),
+            },
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        settlement.provenance(&source(3), ReceiptKind::User, 20),
+        Provenance::Attempt(id("closed"))
+    );
+    durable(
+        &mut settlement,
+        targeted(plan_for("successor", 2, 4), "next-run"),
+    )
+    .unwrap();
+    finish(&mut settlement, "closed", executed(20));
+    assert_eq!(
+        settlement.provenance(&source(3), ReceiptKind::User, 20),
+        Provenance::BelowFloor
+    );
+    assert_eq!(
+        settlement.provenance(&source(2), ReceiptKind::User, 20),
+        Provenance::Unknown
+    );
+}
+
+#[test]
+fn closed_source_keeps_absorbed_input_ownership_for_a_lagging_notice_reader() {
+    let mut settlement = limited(0, 1);
+    durable(&mut settlement, targeted(plan_for("closed", 1, 3), "run")).unwrap();
+    settle_to_retired(&mut settlement, "closed", 3, 20);
+    let attr = settlement
+        .committed
+        .attempts
+        .get_mut(&id("closed"))
+        .unwrap()
+        .attribution
+        .as_mut()
+        .unwrap();
+    attr.live = Some(Box::new(phase::LiveRegistration {
+        ticket: crate::domain::human_input::native_source::Ticket {
+            key: serde_json::to_value(&attr.key).unwrap(),
+            channel_id: CHANNEL,
+            source: None,
+            owning_episode: None,
+            extra: Default::default(),
+        },
+        exact_frame_hash: String::new(),
+        frame_class_hash: String::new(),
+        receipts: Vec::new(),
+        absorbed_membership: Some((20, 21)),
+        queue_refusal: None,
+        source_grant: None,
+        planned_epoch: EPOCH,
+    }));
+    durable(&mut settlement, close(3)).unwrap();
+    assert_eq!(
+        settlement.provenance(&source(3), ReceiptKind::User, 20),
+        Provenance::Attempt(id("closed"))
+    );
+    let kept = settlement
+        .attempt(&id("closed"))
+        .unwrap()
+        .attribution
+        .as_ref()
+        .unwrap();
+    assert_eq!(
+        kept.live.as_ref().unwrap().absorbed_membership,
+        Some((20, 21))
+    );
+    plan(&mut settlement, "successor", 2, 4).unwrap();
 }
 
 #[test]
 fn one_input_result_survives_compression_and_the_floor_refuses_old_evidence() {
-    let mut settlement = ChannelSettlement::new(
-        CHANNEL,
-        EPOCH,
-        Budget {
-            passive: 1,
-            debt: 4,
-            ..Budget::default()
-        },
-    );
+    let mut settlement = limited(1, 4);
     for input in 1..5 {
         let key = format!("n{input}");
         plan(&mut settlement, &key, input, input).unwrap();
-        run(&mut settlement, &key, Command::MarkNotSent).unwrap();
+        run(&mut settlement, &key, MarkNotSent).unwrap();
     }
     assert!(settlement.input_not_sent(4));
 
@@ -355,60 +455,38 @@ fn one_input_result_survives_compression_and_the_floor_refuses_old_evidence() {
     plan(&mut settlement, "b", 21, 43).unwrap();
     keyed_with_receipt(&mut settlement, "a", 2, 20);
     run(&mut settlement, "a", executed(20)).unwrap();
-    run(&mut settlement, "b", Command::BindSource(handle(2))).unwrap();
+    run(&mut settlement, "b", BindSource(handle(2))).unwrap();
     assert_eq!(
-        run(&mut settlement, "b", Command::MarkKeyed),
-        Err(Refusal::InputDelivered("a".into()))
+        run(&mut settlement, "b", MarkKeyed),
+        Err(InputDelivered("a".into()))
     );
-    assert_eq!(
-        durable(&mut settlement, SettlementEvent::CloseSource { ordinal: 2 }),
-        Err(Refusal::SourceLive)
-    );
+    assert_eq!(durable(&mut settlement, close(2)), Err(SourceLive));
 
     plan(&mut settlement, "zc", 22, 50).unwrap();
-    run(&mut settlement, "zc", Command::MarkNotSent).unwrap();
+    run(&mut settlement, "zc", MarkNotSent).unwrap();
     plan(&mut settlement, "d", 22, 51).unwrap();
-    keyed_with_receipt(&mut settlement, "d", 1, 50);
-    for command in [executed(50), Command::AckCleanup, Command::Retire] {
-        run(&mut settlement, "d", command).unwrap();
-    }
-    durable(&mut settlement, SettlementEvent::CloseSource { ordinal: 1 }).unwrap();
+    settle_to_retired(&mut settlement, "d", 1, 50);
+    durable(&mut settlement, close(1)).unwrap();
     assert!(settlement.attempt(&id("d")).is_none());
     assert!(!settlement.input_not_sent(22));
 
     plan(&mut settlement, "e", 23, 52).unwrap();
     assert_eq!(
-        run(&mut settlement, "e", Command::BindSource(handle(1))),
-        Err(Refusal::BelowFloor)
+        run(&mut settlement, "e", BindSource(handle(1))),
+        Err(BelowFloor)
     );
-    assert_eq!(
-        run(&mut settlement, "b", Command::RecordReceipt(receipt(1, 50))),
-        Err(Refusal::BelowFloor)
-    );
+    assert_eq!(run(&mut settlement, "b", claim(1, 50)), Err(BelowFloor));
 }
 
 #[test]
 fn provider_error_only_turn_settles_and_frees_the_channel() {
-    let mut settlement = ChannelSettlement::new(
-        CHANNEL,
-        EPOCH,
-        Budget {
-            passive: 0,
-            debt: 1,
-            ..Budget::default()
-        },
-    );
+    let mut settlement = limited(0, 1);
     plan(&mut settlement, "x", 1, 1).unwrap();
     keyed_with_receipt(&mut settlement, "x", 1, 20);
-    assert_eq!(
-        plan(&mut settlement, "y", 2, 2),
-        Err(Refusal::AdmissionHeld)
-    );
+    assert_eq!(plan(&mut settlement, "y", 2, 2), Err(AdmissionHeld));
 
-    for command in [executed(20), Command::AckCleanup, Command::Retire] {
-        run(&mut settlement, "x", command).unwrap();
-    }
-    durable(&mut settlement, SettlementEvent::CloseSource { ordinal: 1 }).unwrap();
+    finish(&mut settlement, "x", executed(20));
+    durable(&mut settlement, close(1)).unwrap();
 
     assert!(!settlement.input_not_sent(1));
     plan(&mut settlement, "y", 2, 2).unwrap();
@@ -416,33 +494,16 @@ fn provider_error_only_turn_settles_and_frees_the_channel() {
 
 #[test]
 fn operator_release_without_a_live_turn_settles_only_its_attempt() {
-    let mut settlement = ChannelSettlement::new(
-        CHANNEL,
-        EPOCH,
-        Budget {
-            passive: 0,
-            debt: 2,
-            ..Budget::default()
-        },
-    );
+    let mut settlement = limited(0, 2);
     for (key, ordinal) in [("x", 1), ("y", 2)] {
         plan(&mut settlement, key, ordinal, ordinal).unwrap();
-        run(&mut settlement, key, Command::BindSource(handle(ordinal))).unwrap();
-        run(&mut settlement, key, Command::MarkKeyed).unwrap();
+        run(&mut settlement, key, BindSource(handle(ordinal))).unwrap();
+        run(&mut settlement, key, MarkKeyed).unwrap();
     }
-    assert_eq!(
-        plan(&mut settlement, "z", 3, 3),
-        Err(Refusal::AdmissionHeld)
-    );
+    assert_eq!(plan(&mut settlement, "z", 3, 3), Err(AdmissionHeld));
 
-    for command in [
-        Command::CommitControl(Control::OperatorReleased),
-        Command::AckCleanup,
-        Command::Retire,
-    ] {
-        run(&mut settlement, "x", command).unwrap();
-    }
-    durable(&mut settlement, SettlementEvent::CloseSource { ordinal: 1 }).unwrap();
+    finish(&mut settlement, "x", release());
+    durable(&mut settlement, close(1)).unwrap();
 
     assert!(run(&mut settlement, "x", executed(20)).is_err());
     assert!(matches!(
@@ -457,68 +518,55 @@ fn operator_release_without_a_live_turn_settles_only_its_attempt() {
 
 fn settle_to_retired(settlement: &mut ChannelSettlement, key: &str, ordinal: u64, row: u64) {
     keyed_with_receipt(settlement, key, ordinal, row);
-    for command in [executed(row), Command::AckCleanup, Command::Retire] {
+    finish(settlement, key, executed(row));
+}
+
+fn finish(settlement: &mut ChannelSettlement, key: &str, outcome: Command) {
+    for command in [outcome, AckCleanup, Retire] {
         run(settlement, key, command).unwrap();
     }
 }
 
 #[test]
 fn delivered_input_never_settles_twice_after_its_last_attempt_is_compressed() {
-    let mut settlement = ChannelSettlement::new(
-        CHANNEL,
-        EPOCH,
-        Budget {
-            passive: 0,
-            debt: 4,
-            ..Budget::default()
-        },
-    );
+    let mut settlement = limited(0, 4);
     plan(&mut settlement, "a", 42, 1).unwrap();
     settle_to_retired(&mut settlement, "a", 1, 20);
-    durable(&mut settlement, SettlementEvent::CloseSource { ordinal: 1 }).unwrap();
+    durable(&mut settlement, close(1)).unwrap();
     assert!(settlement.attempt(&id("a")).is_none());
 
-    assert_eq!(plan(&mut settlement, "b", 42, 2), Err(Refusal::BelowFloor));
+    assert_eq!(plan(&mut settlement, "b", 42, 2), Err(BelowFloor));
 }
 
 #[test]
 fn delivered_input_refuses_a_second_attempts_first_key() {
-    let mut settlement = ChannelSettlement::new(CHANNEL, EPOCH, Budget::default());
+    let mut settlement = fresh();
     plan(&mut settlement, "a", 42, 1).unwrap();
     keyed_with_receipt(&mut settlement, "a", 1, 20);
     run(&mut settlement, "a", executed(20)).unwrap();
 
     plan(&mut settlement, "b", 42, 2).unwrap();
-    run(&mut settlement, "b", Command::BindSource(handle(2))).unwrap();
+    run(&mut settlement, "b", BindSource(handle(2))).unwrap();
     assert_eq!(
-        run(&mut settlement, "b", Command::MarkKeyed),
-        Err(Refusal::InputDelivered("a".into()))
+        run(&mut settlement, "b", MarkKeyed),
+        Err(InputDelivered("a".into()))
     );
 }
 
 #[test]
 fn a_closed_source_outside_the_prefix_refuses_late_binding() {
-    let mut settlement = ChannelSettlement::new(
-        CHANNEL,
-        EPOCH,
-        Budget {
-            passive: 0,
-            debt: 8,
-            ..Budget::default()
-        },
-    );
+    let mut settlement = limited(0, 8);
     for ordinal in 1..=3 {
         plan(&mut settlement, &format!("s{ordinal}"), ordinal, ordinal).unwrap();
         settle_to_retired(&mut settlement, &format!("s{ordinal}"), ordinal, 20);
     }
-    let close = |ordinal| SettlementEvent::CloseSource { ordinal };
     durable(&mut settlement, close(1)).unwrap();
     durable(&mut settlement, close(3)).unwrap();
 
     plan(&mut settlement, "d", 9, 9).unwrap();
     assert_eq!(
-        run(&mut settlement, "d", Command::BindSource(handle(3))),
-        Err(Refusal::BelowFloor)
+        run(&mut settlement, "d", BindSource(handle(3))),
+        Err(BelowFloor)
     );
     durable(&mut settlement, close(2)).unwrap();
     assert_eq!(
@@ -529,94 +577,92 @@ fn a_closed_source_outside_the_prefix_refuses_late_binding() {
 
 #[test]
 fn a_supersession_from_another_generation_is_refused() {
-    let mut settlement = ChannelSettlement::new(CHANNEL, EPOCH, Budget::default());
-    plan(&mut settlement, "a", 1, 1).unwrap();
-    plan(&mut settlement, "b", 2, 2).unwrap();
-    keyed_with_receipt(&mut settlement, "a", 1, 20);
-    keyed_with_receipt(&mut settlement, "b", 2, 30);
+    let mut state = fresh();
+    for (key, generation, row) in [("a", 1, 20), ("b", 2, 30)] {
+        let plan = targeted(plan_for(key, generation, generation), "run");
+        durable(&mut state, plan).unwrap();
+        let file = SourceHandle {
+            generation,
+            ..handle(1)
+        };
+        let row = Receipt {
+            generation,
+            ..receipt(1, row)
+        };
+        for cmd in [BindSource(file), MarkKeyed, RecordReceipt(row)] {
+            run(&mut state, key, cmd).unwrap();
+        }
+    }
     let stale = Supersession::NativeReceipt {
         by: id("b"),
         receipt: Receipt {
             generation: 2,
-            ..receipt(2, 30)
+            ..receipt(1, 30)
         },
     };
-
-    assert_eq!(
-        run(
-            &mut settlement,
-            "a",
-            Command::RecordBarrier(Barrier::Superseded(stale))
-        ),
-        Err(Refusal::UnprovenSupersession)
-    );
+    let barrier = RecordBarrier(Barrier::Superseded(stale));
+    assert_eq!(run(&mut state, "a", barrier), Err(UnprovenSupersession));
 }
 
 #[cfg(unix)]
 mod store {
-    use std::sync::Arc;
-
+    use super::evidence_contract::fixtures::*;
     use super::*;
-    use crate::domain::replay_evidence::recovery::root::OwnedRuntimeRoot;
     use crate::services::discord::runtime_store::durable_publish::flush_probe::{
-        Gate, Plan, Step, Watch,
+        Plan, Step, Watch,
     };
     use crate::services::discord::runtime_store::rename_fault::Armed;
     use adk_test_support::test_support::wait::{WAIT_CAP, join_within};
 
-    type Root = (OwnedRuntimeRoot, std::path::PathBuf);
-
-    fn owned_root() -> (tempfile::TempDir, Root, std::path::PathBuf) {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(dir.path().join("runtime")).unwrap();
-        let root =
-            adk_runtime::services::dcserver_singleton::acquire_for_tests(dir.path()).unwrap();
-        let file = (dir.path().canonicalize().unwrap())
-            .join(format!("runtime/native-settlement/codex/{CHANNEL}.json"));
-        let path = dir.path().to_path_buf();
-        (dir, (root, path), file)
+    pub(super) fn write_snapshot(
+        file: &std::path::Path,
+        namespace: &str,
+        channel: u64,
+        epoch: u64,
+        state: &State,
+    ) {
+        let digest = blake3::hash(&serde_json::to_vec(state).unwrap())
+            .to_hex()
+            .to_string();
+        let envelope = serde_json::json!({"format":4,"epoch":epoch,"channel":channel,
+            "namespace":namespace,"digest":digest,"state":state});
+        std::fs::write(file, serde_json::to_vec(&envelope).unwrap()).unwrap();
     }
 
-    fn open(root: &Root, budget: Budget) -> Result<ChannelStore, StoreError> {
-        ChannelStore::open(&root.0, &root.1, "codex", CHANNEL, budget)
-    }
-
-    fn planned(key: &str, input: u64) -> SettlementEvent {
-        SettlementEvent::Plan {
-            attempt: id(key),
-            ticket: Ticket {
-                input,
-                generation: 1,
-            },
-            frame: Frame {
-                hash: input,
-                offset: 10,
-            },
+    fn open_keyed(root: &Root, hash: u64) -> ChannelStore {
+        let mut store = open(root, Budget::default()).unwrap();
+        commit(&mut store, plan_for("a", 1, hash)).unwrap();
+        for cmd in [BindSource(handle(1)), MarkKeyed] {
+            commit(&mut store, on("a", cmd)).unwrap();
         }
+        store
     }
 
-    fn on(key: &str, command: Command) -> SettlementEvent {
-        SettlementEvent::Attempt {
-            attempt: id(key),
-            command,
+    pub(super) fn mixed_hash_rival() {
+        use sha2::{Digest, Sha256};
+        let (_dir, root, _) = owned_root();
+        let data = b"same frame";
+        let hash = u64::from_le_bytes(blake3::hash(data).as_bytes()[..8].try_into().unwrap());
+        drop(open_keyed(&root, hash));
+        let mut live = open(&root, Budget::default()).unwrap();
+        let mut plan = planned("b", 2);
+        if let SettlementEvent::Plan { frame, .. } = &mut plan {
+            frame.hash = FrameHash::Sha256(Sha256::digest(data).into());
         }
-    }
-
-    fn commit(store: &mut ChannelStore, event: SettlementEvent) -> Result<Option<u64>, StoreError> {
-        store.apply(store.settlement().epoch(), event)?;
-        store.wait_commit()
-    }
-
-    fn phase(store: &ChannelStore, key: &str) -> Option<&'static str> {
-        (store.settlement().attempt(&id(key))).map(|attempt| attempt.phase.name())
+        for event in [plan, on("b", BindSource(handle(1))), on("b", MarkKeyed)] {
+            commit(&mut live, event).unwrap();
+        }
+        let before = live.settlement().committed.clone();
+        let result = commit(&mut live, on("b", claim(1, 20)));
+        assert_eq!(result, Err(Refused(Contested("a".into()))));
+        assert_eq!(live.settlement().committed, before);
     }
 
     #[test]
     fn a_crash_before_rename_reopens_at_the_last_durable_revision() {
         let (_dir, root, file) = owned_root();
-        let mut store = open(&root, Budget::default()).unwrap();
-        commit(&mut store, planned("a", 1)).unwrap();
-        let durable = commit(&mut store, on("a", Command::MarkKeyed)).unwrap();
+        let mut store = open_planned(&root);
+        let durable = commit(&mut store, on("a", MarkKeyed)).unwrap();
         let first = store.settlement().epoch();
 
         let crash = Armed::new(&file);
@@ -634,16 +680,14 @@ mod store {
         assert!(store.settlement().epoch() > first);
         assert_eq!(
             store.apply(first, planned("c", 3)),
-            Err(StoreError::Refused(Refusal::StaleEpoch))
+            Err(Refused(StaleEpoch))
         );
     }
 
     #[test]
     fn a_corrupt_envelope_is_refused_and_left_in_place() {
         let (_dir, root, file) = owned_root();
-        let mut store = open(&root, Budget::default()).unwrap();
-        commit(&mut store, planned("a", 1)).unwrap();
-        drop(store);
+        drop(open_planned(&root));
 
         let raw = std::fs::read_to_string(&file).unwrap();
         let tampered = raw.replacen("\"revision\":1", "\"revision\":9", 1);
@@ -661,18 +705,10 @@ mod store {
     #[test]
     fn a_successor_opens_only_after_the_late_rename_of_its_predecessor_joined() {
         let (dir, root, _file) = owned_root();
-        let mut store = open(&root, Budget::default()).unwrap();
-        commit(&mut store, planned("a", 1)).unwrap();
-        let gate = Arc::new(Gate::default());
-        let watch = Watch::new(
-            &dir.path().canonicalize().unwrap(),
-            Plan {
-                block: Some(gate.clone()),
-                ..Plan::default()
-            },
-        );
+        let mut store = open_planned(&root);
+        let (gate, watch) = block_path(&dir.path().canonicalize().unwrap());
         let epoch = store.settlement().epoch();
-        let late = store.apply(epoch, on("a", Command::MarkKeyed)).unwrap();
+        let late = store.apply(epoch, on("a", MarkKeyed)).unwrap();
         assert!(gate.wait_entered(WAIT_CAP));
 
         let closing = std::thread::spawn(move || drop(store));
@@ -689,19 +725,10 @@ mod store {
         assert_eq!(phase(&successor, "a"), Some("Keyed"));
     }
 
-    fn drain(file: &std::path::Path) -> serde_json::Value {
-        let raw = std::fs::read(file).unwrap();
-        let mut snapshot: serde_json::Value = serde_json::from_slice(&raw).unwrap();
-        snapshot["state"]["migration_drain"].take()
-    }
-
     #[test]
     fn protected_records_over_the_cap_survive_reopen_and_hold_only_admission() {
         let (_dir, root, file) = owned_root();
-        let roomy = Budget {
-            debt: 300,
-            ..Budget::default()
-        };
+        let roomy = debt_budget(300);
         let mut store = open(&root, roomy).unwrap();
         for input in 0..257 {
             commit(&mut store, planned(&format!("k{input}"), input + 1)).unwrap();
@@ -710,34 +737,28 @@ mod store {
 
         let mut store = open(&root, Budget::default()).unwrap();
         assert!((0..257).all(|input| phase(&store, &format!("k{input}")).is_some()));
-        assert_eq!(
-            commit(&mut store, planned("new", 1_000)),
-            Err(StoreError::Refused(Refusal::AdmissionHeld))
-        );
+        assert_held(&mut store, planned("new", 1_000));
         let frozen = drain(&file);
         assert_eq!(frozen["attempts"].as_array().unwrap().len(), 257);
         assert_eq!(frozen["inputs"].as_array().unwrap().len(), 257);
         assert_eq!(commit(&mut store, planned("k0", 1)), Ok(None));
         for event in [
             planned("sibling", 1),
-            on("k0", Command::BindSource(handle(1))),
-            on("k0", Command::MarkKeyed),
-            SettlementEvent::CloseSource { ordinal: 2 },
+            on("k0", BindSource(handle(1))),
+            on("k0", MarkKeyed),
+            close(2),
         ] {
-            assert_eq!(
-                commit(&mut store, event),
-                Err(StoreError::Refused(Refusal::AdmissionHeld))
-            );
+            assert_held(&mut store, event);
         }
         let failed = Armed::new(&file);
         assert!(matches!(
-            commit(&mut store, on("k0", Command::MarkNotSent)),
+            commit(&mut store, on("k0", MarkNotSent)),
             Err(StoreError::PublishFailed(_))
         ));
         drop(failed);
         assert_eq!(drain(&file), frozen);
         assert_eq!(phase(&store, "k0"), Some("Planned"));
-        commit(&mut store, on("k0", Command::MarkNotSent)).unwrap();
+        commit(&mut store, on("k0", MarkNotSent)).unwrap();
         assert!(drain(&file).is_null());
         drop(store);
 
@@ -751,40 +772,32 @@ mod store {
     fn migration_drain_reserves_receipts_and_reopens_without_reminting_quota() {
         let (_dir, root, file) = owned_root();
         let mut old = open(&root, Budget::default()).unwrap();
-        let src = SourceId {
-            path: "s".repeat(13 << 18),
-            ino: 1,
-        };
-        let wide = SourceHandle {
-            source: src.clone(),
-            ..handle(1)
-        };
+        let mut wide = handle(1);
+        wide.source.path = "s".repeat(13 << 18);
+        let src = wide.source.clone();
         commit(&mut old, planned("a", 1)).unwrap();
         commit(&mut old, planned("b", 2)).unwrap();
         commit(&mut old, planned("small", 3)).unwrap();
-        commit(&mut old, on("a", Command::BindSource(wide))).unwrap();
-        commit(&mut old, on("a", Command::MarkKeyed)).unwrap();
+        commit(&mut old, on("a", BindSource(wide))).unwrap();
+        commit(&mut old, on("a", MarkKeyed)).unwrap();
         drop(old);
 
-        let budget = Budget {
-            debt: 2,
-            ..Budget::default()
-        };
+        let budget = debt_budget(2);
         let mut store = open(&root, budget).unwrap();
         let frozen = drain(&file);
         assert_eq!(frozen["sources"].as_array().unwrap().len(), 1);
         let bytes = || std::fs::metadata(&file).unwrap().len();
         assert!(bytes() < 12 << 20);
-        commit(&mut store, on("small", Command::MarkNotSent)).unwrap();
+        commit(&mut store, on("small", MarkNotSent)).unwrap();
         drop(store);
         let mut store = open(&root, budget).unwrap();
         let row = Receipt {
             source: src.clone(),
             ..receipt(1, 20)
         };
-        commit(&mut store, on("a", Command::RecordReceipt(row))).unwrap();
+        commit(&mut store, on("a", RecordReceipt(row))).unwrap();
         assert!(bytes() > 12 << 20);
-        assert_eq!(commit(&mut store, on("a", Command::MarkKeyed)), Ok(None));
+        assert_eq!(commit(&mut store, on("a", MarkKeyed)), Ok(None));
         assert!(bytes() <= frozen["quota"].as_u64().unwrap());
         assert_eq!(drain(&file), frozen);
         drop(store);
@@ -795,15 +808,12 @@ mod store {
             store.settlement().provenance(&src, ReceiptKind::User, 20),
             Provenance::Attempt(id("a"))
         );
-        assert_eq!(
-            commit(&mut store, planned("new", 4)),
-            Err(StoreError::Refused(Refusal::AdmissionHeld))
-        );
-        for command in [executed(20), Command::AckCleanup, Command::Retire] {
+        assert_held(&mut store, planned("new", 4));
+        for command in [executed(20), AckCleanup, Retire] {
             commit(&mut store, on("a", command)).unwrap();
         }
         assert_eq!(drain(&file), frozen);
-        commit(&mut store, SettlementEvent::CloseSource { ordinal: 1 }).unwrap();
+        commit(&mut store, close(1)).unwrap();
         assert!(drain(&file).is_null());
         drop(store);
 
@@ -824,16 +834,13 @@ mod store {
         let mut frozen = handle(1);
         frozen.source.path = "s".repeat(16 << 10);
         commit(&mut old, planned("seed", 1)).unwrap();
-        commit(&mut old, on("seed", Command::BindSource(frozen.clone()))).unwrap();
-        commit(&mut old, on("seed", Command::MarkNotSent)).unwrap();
+        commit(&mut old, on("seed", BindSource(frozen.clone()))).unwrap();
+        commit(&mut old, on("seed", MarkNotSent)).unwrap();
         commit(&mut old, planned("a", 2)).unwrap();
-        commit(&mut old, on("a", Command::MarkKeyed)).unwrap();
+        commit(&mut old, on("a", MarkKeyed)).unwrap();
         drop(old);
 
-        let budget = Budget {
-            debt: 0,
-            ..Budget::default()
-        };
+        let budget = debt_budget(0);
         let mut store = open(&root, budget).unwrap();
         let initial = drain(&file);
         assert!(initial.is_object());
@@ -844,20 +851,13 @@ mod store {
                 ..frozen.clone()
             },
         ] {
-            assert_eq!(
-                commit(&mut store, on("a", Command::BindSource(invalid))),
-                Err(StoreError::Refused(Refusal::AdmissionHeld))
-            );
+            assert_held(&mut store, on("a", BindSource(invalid)));
         }
         let row = Receipt {
             source: frozen.source.clone(),
             ..receipt(1, 20)
         };
-        for command in [
-            Command::BindSource(frozen),
-            Command::RecordReceipt(row.clone()),
-            executed(20),
-        ] {
+        for command in [BindSource(frozen), RecordReceipt(row.clone()), executed(20)] {
             commit(&mut store, on("a", command)).unwrap();
         }
         drop(store);
@@ -879,9 +879,8 @@ mod store {
     #[test]
     fn migration_drain_never_silently_discards_passive_history_on_import() {
         let (_dir, root, file) = owned_root();
-        let mut old = open(&root, Budget::default()).unwrap();
-        commit(&mut old, planned("a", 1)).unwrap();
-        commit(&mut old, on("a", Command::MarkNotSent)).unwrap();
+        let mut old = open_planned(&root);
+        commit(&mut old, on("a", MarkNotSent)).unwrap();
         drop(old);
         let budget = Budget {
             passive: 0,
@@ -895,38 +894,25 @@ mod store {
         assert_eq!(phase(&store, "a"), None);
         assert_eq!(
             commit(&mut store, planned("b", 1)),
-            Err(StoreError::Refused(Refusal::BelowFloor))
+            Err(Refused(BelowFloor))
         );
     }
 
     #[test]
     fn migration_drain_quota_is_a_hard_limit_even_below_the_normal_cap() {
         let (_dir, root, file) = owned_root();
-        let mut old = open(&root, Budget::default()).unwrap();
-        commit(&mut old, planned("a", 1)).unwrap();
-        commit(&mut old, on("a", Command::BindSource(handle(1)))).unwrap();
-        commit(&mut old, on("a", Command::MarkKeyed)).unwrap();
-        drop(old);
-        let budget = Budget {
-            debt: 0,
-            ..Budget::default()
-        };
+        drop(open_keyed(&root, 1));
+        let budget = debt_budget(0);
         let store = open(&root, budget).unwrap();
+        let epoch = store.settlement().epoch();
         let mut state = store.settlement().committed.clone();
         drop(store);
         let raw = std::fs::read(&file).unwrap();
-        let mut envelope: serde_json::Value = serde_json::from_slice(&raw).unwrap();
         state.migration_drain.as_mut().unwrap().quota = raw.len() as u64 + 20;
-        let hash = blake3::hash(&serde_json::to_vec(&state).unwrap());
-        envelope["digest"] = hash.to_hex().to_string().into();
-        envelope["state"] = serde_json::to_value(state).unwrap();
-        std::fs::write(&file, serde_json::to_vec(&envelope).unwrap()).unwrap();
+        write_snapshot(&file, "codex", CHANNEL, epoch, &state);
         let mut store = open(&root, budget).unwrap();
-        let event = on("a", Command::RecordReceipt(receipt(1, 20)));
-        assert_eq!(
-            commit(&mut store, event),
-            Err(StoreError::Refused(Refusal::OverBudget))
-        );
+        let event = on("a", claim(1, 20));
+        assert_eq!(commit(&mut store, event), Err(Refused(OverBudget)));
         assert_eq!(phase(&store, "a"), Some("Keyed"));
         assert!(store.settlement().pending.is_none());
     }
@@ -941,7 +927,7 @@ mod store {
         let mut store = open(&root, Budget::default()).unwrap();
         assert_eq!(
             store.apply(stale, planned("a", 1)),
-            Err(StoreError::Refused(Refusal::StaleEpoch))
+            Err(Refused(StaleEpoch))
         );
     }
 
@@ -964,8 +950,7 @@ mod store {
     #[test]
     fn an_unconfirmed_rename_is_not_committed_by_a_reopen() {
         let (dir, root, _file) = owned_root();
-        let mut store = open(&root, Budget::default()).unwrap();
-        commit(&mut store, planned("a", 1)).unwrap();
+        let mut store = open_planned(&root);
         let unsynced = Watch::new(
             &dir.path().canonicalize().unwrap(),
             Plan {
@@ -974,7 +959,7 @@ mod store {
             },
         );
         assert!(matches!(
-            commit(&mut store, on("a", Command::MarkKeyed)),
+            commit(&mut store, on("a", MarkKeyed)),
             Err(StoreError::Unconfirmed(_))
         ));
         drop(store);
@@ -991,14 +976,10 @@ mod store {
     #[test]
     fn an_admission_over_the_byte_budget_is_held_and_debt_still_settles() {
         let (_dir, root, file) = owned_root();
-        let mut store = open(&root, Budget::default()).unwrap();
-        commit(&mut store, planned("a", 1)).unwrap();
+        let mut store = open_planned(&root);
         let huge = "k".repeat(9 << 20);
-        assert_eq!(
-            commit(&mut store, planned(&huge, 2)),
-            Err(StoreError::Refused(Refusal::AdmissionHeld))
-        );
-        commit(&mut store, on("a", Command::MarkNotSent)).unwrap();
+        assert_held(&mut store, planned(&huge, 2));
+        commit(&mut store, on("a", MarkNotSent)).unwrap();
         drop(store);
 
         let store = open(&root, Budget::default()).unwrap();
@@ -1021,11 +1002,8 @@ mod store {
 
         let mut store = open(&root, Budget::default()).unwrap();
         assert_eq!(phase(&store, &big), Some("Planned"));
-        assert_eq!(
-            commit(&mut store, planned("small", 2)),
-            Err(StoreError::Refused(Refusal::AdmissionHeld))
-        );
-        commit(&mut store, on(&big, Command::MarkNotSent)).unwrap();
+        assert_held(&mut store, planned("small", 2));
+        commit(&mut store, on(&big, MarkNotSent)).unwrap();
         assert_eq!(phase(&store, &big), None);
         commit(&mut store, planned("small", 2)).unwrap();
     }
@@ -1036,7 +1014,7 @@ mod store {
         let mut store = open(&root, Budget::default()).unwrap();
         let passive = "p".repeat(3 << 20);
         commit(&mut store, planned(&passive, 1)).unwrap();
-        commit(&mut store, on(&passive, Command::MarkNotSent)).unwrap();
+        commit(&mut store, on(&passive, MarkNotSent)).unwrap();
         commit(&mut store, planned(&"d".repeat(6 << 20), 2)).unwrap();
 
         commit(&mut store, planned("small", 3)).unwrap();
@@ -1046,97 +1024,55 @@ mod store {
     #[test]
     fn a_growing_transition_over_the_candidate_cap_is_refused() {
         let (_dir, root, _file) = owned_root();
-        let mut store = open(&root, Budget::default()).unwrap();
-        commit(&mut store, planned("a", 1)).unwrap();
-        let wide = SourceHandle {
-            source: SourceId {
-                path: "s".repeat(7 << 20),
-                ino: 1,
-            },
-            ..handle(1)
-        };
+        let mut store = open_planned(&root);
+        let mut wide = handle(1);
+        wide.source.path = "s".repeat(7 << 20);
 
         assert!(matches!(
-            commit(&mut store, on("a", Command::BindSource(wide))),
-            Err(StoreError::Refused(_))
+            commit(&mut store, on("a", BindSource(wide))),
+            Err(Refused(_))
         ));
         assert_eq!(phase(&store, "a"), Some("Planned"));
     }
 
-    use crate::services::turn_orchestrator::{
-        ChannelMailboxHandle, ChannelMailboxRegistry, PendingQueueItem,
-        queued_head::v2_types::AttemptRef,
-    };
-    use poise::serenity_prelude::ChannelId;
     use std::sync::atomic::{AtomicUsize, Ordering};
-
-    const NS: &str = "claude/p4b";
-
-    fn native(root: &Root, channel: u64) -> ChannelStore {
-        ChannelStore::open(&root.0, &root.1, NS, channel, Budget::default()).unwrap()
-    }
-
-    async fn reserve(
-        root: &Root,
-        channel: u64,
-    ) -> (ChannelMailboxHandle, AttemptRef, PendingQueueItem) {
-        let mailbox = ChannelMailboxRegistry::default().handle(ChannelId::new(channel));
-        let path = root.1.join(format!("runtime/queue-{channel}.json"));
-        mailbox.v2_adopt(path, NS.into()).await.unwrap();
-        let (key, original) = mailbox.v2_request(move |slot| {
-            let owner = slot.as_mut().unwrap();
-            let item = serde_json::from_value(serde_json::json!({
-                "author_id":7,"message_id":42,"channel_id":channel,"text":"original",
-                "queued_generation":5,"source_message_ids":[42]
-            })).unwrap();
-            assert!(owner.enqueue(&item)?);
-            let attempt = serde_json::from_value(serde_json::json!({
-                "nonce":"first","provider":"claude","source":{"kind":"pre_source"},
-                "target":{"host":"herdr","owner":format!("p4b-{channel}"),"root":"/test","execution_nonce":"run"}
-            })).unwrap();
-            let key = owner.reserve_unit(attempt, |i| Some(("a".into(), i.text.clone())))?;
-            Ok((key, item))
-        }).await.unwrap();
-        (mailbox, key, original)
-    }
-
-    fn block(root: &Root, channel: u64) -> (Arc<Gate>, Watch) {
-        let base = root.1.canonicalize().unwrap();
-        let dir = base.join("runtime/native-settlement/claude~p4b");
-        let path = dir.join(format!("{channel}.json"));
-        let gate = Arc::new(Gate::default());
-        let plan = Plan {
-            block: Some(gate.clone()),
-            ..Plan::default()
-        };
-        (gate, Watch::new(&path, plan))
-    }
-
-    async fn entered(gate: Arc<Gate>) -> bool {
-        tokio::task::spawn_blocking(move || gate.wait_entered(WAIT_CAP))
-            .await
-            .unwrap()
-    }
 
     #[tokio::test]
     async fn first_key_waits_for_its_own_sync_and_never_replays() {
         let (_dir, root, _) = owned_root();
         let _env = crate::config::set_agentdesk_root_for_test(&root.1);
-        let (ma, ka, a) = reserve(&root, 905401).await;
-        let (mb, kb, b) = reserve(&root, 905402).await;
+        let (ma, ka, a) = reserve_sources(&root, 905401, "channel-first", &[42]).await;
+        let (mb, kb, b) = reserve_sources(&root, 905402, "channel-first", &[42]).await;
         let mut left = native(&root, 905401);
         let mut right = native(&root, 905402);
-        let (gate, watch) = block(&root, 905401);
+        let (gate, watch) = block_path(&path(&root, 905401));
         let keys = AtomicUsize::new(0);
-        let first = left.with_first_key(EPOCH, &ma, &ka, &a, |key, text, _| {
-            assert_eq!(key, &ka);
-            assert_eq!(text, "original");
+        let first = async {
+            let (id, permit) = left.prepare_first_key(&ma, &ka, &a, 10_000).await?;
+            assert!(matches!(
+                left.settlement().attempt(&id).unwrap().phase,
+                AttemptPhase::Planned { .. }
+            ));
+            let _writer = permit.consume(&ka).map_err(StoreError::Reservation)?;
+            let key = ka.clone();
+            ma.v2_request(move |slot| {
+                slot.as_mut()
+                    .unwrap()
+                    .approve_native_first_key(&key, &|| 10_000)
+            })
+            .await
+            .map_err(StoreError::Reservation)?;
+            left.authorize_first_key(&id).await?;
             assert_eq!(watch.flushed(Step::ParentSync).len(), 2);
-            keys.fetch_add(1, Ordering::SeqCst)
-        });
+            Ok::<_, StoreError>(keys.fetch_add(1, Ordering::SeqCst))
+        };
         let other = async {
             let blocked = entered(gate.clone()).await;
-            let sibling = right.with_first_key(EPOCH, &mb, &kb, &b, |_, _, _| 1);
+            let sibling = async {
+                let (id, _permit) = right.prepare_first_key(&mb, &kb, &b, 10_000).await?;
+                right.authorize_first_key(&id).await?;
+                Ok::<_, StoreError>(1)
+            };
             let result = tokio::time::timeout(WAIT_CAP, sibling).await;
             let before = keys.load(Ordering::SeqCst);
             gate.release();
@@ -1150,27 +1086,39 @@ mod store {
         let saved = ma.v2_request(|s| s.as_ref().unwrap().json()).await.unwrap();
         assert_eq!(saved["items"][0]["message_id"], 42);
         assert_eq!(saved["head_injection"]["phase"], "may_have_sent");
-        let mut attempt = id("first");
-        attempt.namespace = NS.into();
-        let event = SettlementEvent::Attempt {
-            attempt: attempt.clone(),
-            command: Command::MarkKeyed,
-        };
+        let attempt = evidence_contract::native_id("channel-first");
+        let event = evidence_contract::on("channel-first", MarkKeyed);
         assert_eq!(left.wait_commit(), Ok(None));
         assert!(left.commit_new(EPOCH, event.clone()).await.is_err());
         drop(left);
         let mut again = native(&root, 905401);
         let stored = again.settlement().attempt(&attempt).unwrap();
         assert!(stored.phase.may_have_sent());
+        assert_eq!(again.apply(EPOCH, event), Err(Refused(StaleEpoch)));
+        let duplicate = StoreError::Reservation("stale native reservation".into());
         assert_eq!(
-            again.apply(EPOCH, event),
-            Err(StoreError::Refused(Refusal::StaleEpoch))
+            again.prepare_first_key(&ma, &ka, &a, 10_001).await.err(),
+            Some(duplicate)
         );
-        let replay = again.with_first_key(EPOCH + 1, &ma, &ka, &a, |_, _, _| {
-            keys.fetch_add(1, Ordering::SeqCst)
-        });
-        let duplicate = StoreError::Refused(Refusal::KeyAlreadyIssued);
-        assert_eq!(replay.await, Err(duplicate));
+        assert_eq!(keys.load(Ordering::SeqCst), 1);
+
+        let (m, key, item) = reserve_sources(&root, 905407, "interrupted", &[43]).await;
+        let mut interrupted = native(&root, 905407);
+        let (id, _permit) = interrupted
+            .prepare_first_key(&m, &key, &item, 10_000)
+            .await
+            .unwrap();
+        drop(interrupted);
+        drop(_permit);
+        let mut resumed = native(&root, 905407);
+        resumed.recover_no_first_keys(&m).await.unwrap();
+        let saved = m.v2_request(|s| s.as_ref().unwrap().json()).await.unwrap();
+        assert_eq!(saved["items"][0]["message_id"], 43);
+        assert!(saved["head_injection"].is_null());
+        assert!(matches!(
+            resumed.settlement().attempt(&id).unwrap().phase,
+            AttemptPhase::Abandoned { .. }
+        ));
         assert_eq!(keys.load(Ordering::SeqCst), 1);
     }
 
@@ -1178,7 +1126,7 @@ mod store {
     async fn a_replaced_nonce_or_changed_original_gets_no_first_key() {
         let (_dir, root, _) = owned_root();
         let _env = crate::config::set_agentdesk_root_for_test(&root.1);
-        let (m, key, item) = reserve(&root, 905403).await;
+        let (m, key, item) = reserve_sources(&root, 905403, "first", &[42]).await;
         let mut store = native(&root, 905403);
         let mut changed = item.clone();
         changed.text.push('!');
@@ -1189,7 +1137,7 @@ mod store {
             assert!(invalid.await.is_err());
         }
         assert_eq!(store.settlement().revision(), 0);
-        let (gate, _watch) = block(&root, 905403);
+        let (gate, _watch) = block_path(&path(&root, 905403));
         let old = key.clone();
         let replace = async {
             let blocked = entered(gate.clone()).await;

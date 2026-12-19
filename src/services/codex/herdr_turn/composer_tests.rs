@@ -4,6 +4,11 @@ use crate::services::session_host::herdr_socket_rig_tests::{HerdrRig, KEY, NODE,
 
 #[test]
 fn codex_actual_composer_entry_preserves_draft_modal_busy_and_capture_failure() {
+    assert_eq!(
+        (COMPOSER_READY_WAIT, SOURCE_WAIT),
+        (Duration::from_secs(15), Duration::from_secs(60))
+    );
+    let short = Duration::from_millis(200);
     let root = tempfile::tempdir().unwrap();
     let _root = crate::config::set_agentdesk_root_for_test(root.path());
     let rig = HerdrRig::start();
@@ -58,7 +63,7 @@ fn codex_actual_composer_entry_preserves_draft_modal_busy_and_capture_failure() 
     ] {
         rig.answer("pane.read", screen.map_or_else(|| serde_json::json!({"type":"ok"}), |text| serde_json::json!({"type":"pane_read", "read":{"pane_id":PANE, "source":"recent_unwrapped", "text":text, "revision":1, "truncated":false}})));
         assert!(
-            empty_composer(&target, None).is_err(),
+            empty_composer(&target, None, short).is_err(),
             "codex_composer_preserves_input_contract: {name}"
         );
         assert!(
@@ -68,7 +73,7 @@ fn codex_actual_composer_entry_preserves_draft_modal_busy_and_capture_failure() 
     }
     rig.answer("pane.read", serde_json::json!({"type":"pane_read", "read":{"pane_id":PANE, "source":"recent_unwrapped", "text":"\n› \ngpt-5.4 xhigh · /tmp", "revision":2, "truncated":false}}));
     assert_eq!(
-        empty_composer(&target, None),
+        empty_composer(&target, None, short),
         Ok(()),
         "codex_human_finished_composer_progress_contract"
     );

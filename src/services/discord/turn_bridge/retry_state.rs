@@ -134,8 +134,6 @@ pub(super) use delivery_rewind::{
 pub(super) enum RetryReset {
     Cleared,
     KeptByHostGuard,
-    /// An isolated routine run reset its own session; its request is never rerun on the channel.
-    NoRerun,
 }
 
 /// What the auto-retry resets of one turn did. Only the scheduling point records it,
@@ -159,7 +157,6 @@ impl AutoRetry {
                 self.kept_by_host_guard = true;
                 None
             }
-            RetryReset::NoRerun => None,
             RetryReset::Cleared => {
                 self.queued |= user_msg_id.is_some();
                 user_msg_id
@@ -191,10 +188,10 @@ pub(super) async fn reset_session_for_auto_retry(
     inflight_state: &mut InflightTurnState,
     reason: &str,
 ) -> RetryReset {
+    let provider = shared.settings.read().await.provider.clone();
     #[cfg(unix)]
     let cleared = match cancel_token.tmux_session_name() {
         Some(name) => {
-            let provider = shared.settings.read().await.provider.clone();
             let session = crate::services::discord::inflight::clear_channel_session(
                 shared.pg_pool.as_ref(),
                 &provider,
@@ -211,26 +208,18 @@ pub(super) async fn reset_session_for_auto_retry(
         None => None,
     };
 
-    let shares_channel_session = !inflight_state.routine_presentation.isolated_run();
+    let fallback = inflight_state
+        .session_id
+        .as_deref()
+        .or(new_session_id.as_deref())
+        .or(new_raw_provider_session_id.as_deref());
+    let reset = previous_provider_session::reset_shared_for_retry;
+    let stale_sid = reset(shared, &provider, channel_id, adk_session_key, fallback).await;
     clear_local_session_state(new_session_id, new_raw_provider_session_id, inflight_state);
     let _ = crate::services::discord::inflight::save_inflight_state_if_identity_unchanged(
         inflight_state,
         "turn_bridge::retry_state::reset_session_for_auto_retry",
     );
-
-    let stale_sid = {
-        let mut data = shared.core.lock().await;
-        // An isolated routine run never held the channel's provider session.
-        let session = data
-            .sessions
-            .get_mut(&channel_id)
-            .filter(|_| shares_channel_session);
-        let old = session.as_ref().and_then(|s| s.session_id.clone());
-        if let Some(session) = session {
-            session.clear_provider_session();
-        }
-        old
-    };
 
     if let Some(key) = adk_session_key {
         super::super::adk_session::clear_provider_session_id(key, shared.api_port).await;
@@ -244,10 +233,7 @@ pub(super) async fn reset_session_for_auto_retry(
     if let Some(session) = cleared {
         kill_session_before_retry(&session, reason);
     }
-    match shares_channel_session {
-        true => RetryReset::Cleared,
-        false => RetryReset::NoRerun,
-    }
+    RetryReset::Cleared
 }
 
 /// Kills the turn's tmux session the host guard admitted, for a fresh retry.
@@ -327,22 +313,44 @@ mod tests {
     #[tokio::test]
     async fn auto_retry_reset_clears_the_channel_session_only_for_a_run_that_shares_it() {
         let _root = crate::config::TestRuntimeRootGuard::new();
-        let shared = crate::services::discord::make_shared_data_for_tests();
-        for (channel, isolated, expected) in [
-            (8_117_301, true, RetryReset::NoRerun),
-            (8_117_302, false, RetryReset::Cleared),
-        ] {
+        exercise_retry_reset(crate::services::discord::make_shared_data_for_tests()).await;
+    }
+
+    #[tokio::test]
+    async fn shared_retry_retains_the_failed_session_pg() {
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let shared =
+            crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        exercise_retry_reset(shared).await;
+        let rows = sqlx::query_as::<_, (String, serde_json::Value)>(
+            "SELECT channel_id, recent_context FROM channel_session_clear_boundaries
+             WHERE channel_id = '8117302'",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].0, "8117302");
+        assert_eq!(rows[0].1["kind"], "resume_failed");
+        assert_eq!(rows[0].1["previous_session"]["session_id"], "channel-sid");
+        pool.close().await;
+        db.drop().await;
+    }
+
+    async fn exercise_retry_reset(shared: Arc<SharedData>) {
+        let channel = 8_117_302;
+        {
             let channel_id = ChannelId::new(channel);
             let mut state = inflight("", 0);
             (state.channel_id, state.tmux_session_name) = (channel, None);
-            if isolated {
-                state.routine_presentation = state.routine_presentation.clone().isolate_run();
-            }
             shared.core.lock().await.sessions.insert(
                 channel_id,
                 DiscordSession {
                     session_id: Some("channel-sid".into()),
                     memento_context_loaded: true,
+                    selector_generation: 0,
                     memento_reflected: false,
                     current_path: None,
                     history: Vec::new(),
@@ -369,16 +377,14 @@ mod tests {
                 "test",
             )
             .await;
-            // Only the shared turn's request may be rerun with history as a channel turn.
             let rerun = AutoRetry::default().queue(reset, Some(MessageId::new(9)));
-            assert_eq!((reset, rerun.is_some()), (expected, !isolated));
-            assert_eq!(run_sid, None, "the run's own session is reset either way");
+            assert_eq!((reset, rerun.is_some()), (RetryReset::Cleared, true));
+            assert_eq!(run_sid, None);
             let core = shared.core.lock().await;
             let kept = &core.sessions[&channel_id];
             assert_eq!(
                 (kept.session_id.is_some(), kept.memento_context_loaded),
-                (isolated, isolated),
-                "isolated={isolated}"
+                (false, false)
             );
         }
     }
@@ -746,14 +752,10 @@ mod sentinel_overwrite_clamp_tests {
         ));
     }
 
-    #[test]
-    fn sync_clamps_offset_within_replaced_body() {
+    fn response_delivery_fixture() -> crate::services::discord::InflightTurnState {
         use crate::services::discord::InflightTurnState;
         use crate::services::provider::ProviderKind;
-
-        let replaced = "⚠ tool-only turn, no assistant text".to_string();
-        let mut offset = 900usize; // tracked the long pre-swap body
-        let mut state = InflightTurnState::new(
+        InflightTurnState::new(
             ProviderKind::Claude,
             1,
             Some("adk-cc".to_string()),
@@ -766,7 +768,14 @@ mod sentinel_overwrite_clamp_tests {
             Some("/tmp/out.jsonl".to_string()),
             None,
             10,
-        );
+        )
+    }
+
+    #[test]
+    fn sync_clamps_offset_within_replaced_body() {
+        let replaced = "⚠ tool-only turn, no assistant text".to_string();
+        let mut offset = 900usize;
+        let mut state = response_delivery_fixture();
         super::sync_response_delivery_state(&replaced, &mut offset, &mut state);
         // Clamped to len() (out-of-bounds prior offset) and char-boundary valid.
         assert_eq!(offset, replaced.len());
@@ -780,23 +789,7 @@ mod sentinel_overwrite_clamp_tests {
 
     #[test]
     fn sync_normalizes_prior_offset_inside_leading_multibyte_char() {
-        use crate::services::discord::InflightTurnState;
-        use crate::services::provider::ProviderKind;
-
-        let mut state = InflightTurnState::new(
-            ProviderKind::Claude,
-            1,
-            Some("adk-cc".to_string()),
-            42,
-            5001,
-            5002,
-            "prompt".to_string(),
-            Some("session".to_string()),
-            Some("AgentDesk-claude-adk-cc-1".to_string()),
-            Some("/tmp/out.jsonl".to_string()),
-            None,
-            10,
-        );
+        let mut state = response_delivery_fixture();
         let body = "가🙂z";
         for (replaced, prior, expected) in [
             ("⚠ tool-only turn, no assistant text", 1, 0),

@@ -1,7 +1,7 @@
 use axum::{
     Router,
     body::{Body, to_bytes},
-    http::{Request, header},
+    http::{Request, StatusCode, header},
 };
 use serde_json::{Value, json, to_value};
 use tower::ServiceExt;
@@ -142,11 +142,9 @@ async fn prompt_audit_docs_publish_both_response_contracts() {
 }
 
 fn app(pool: sqlx::PgPool, config: crate::config::Config) -> Router {
-    let engine = crate::ke_engine_test_host::policy_engine(&config).unwrap();
     let broadcast = crate::eventbus::new_broadcast();
     let state = AppState {
         pg_pool: Some(pool),
-        engine,
         config: std::sync::Arc::new(config),
         batch_buffer: crate::eventbus::spawn_batch_flusher(broadcast.clone()),
         broadcast_tx: broadcast,
@@ -187,9 +185,15 @@ async fn prompt_audit_http_reuses_system_prompt_redaction_and_checks_binding_pg(
     let _live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    sqlx::query("INSERT INTO agents (id, name, provider, discord_channel_id) VALUES ('audit-fixture','Fixture','claude','400642'), ('canon-fixture','Canon','claude','400643')")
+    sqlx::query("INSERT INTO agents (id, name, provider, discord_channel_id) VALUES ('audit-fixture','Fixture','claude','400642'), ('canon-fixture','Canon','claude','400643'), ('agy-fixture','ACP','antigravity','400645')")
         .execute(&pool).await.unwrap();
-    let saved = snapshot();
+    let mut saved = snapshot();
+    let guide =
+        "[AgentDesk Runtime Guide]\n안내 🧭: sendfile --key fixture-runtime-key\n[... truncated]";
+    saved.system_prompt = saved.system_prompt.replace(
+        "[Memento anchor context]",
+        &format!("{guide}\n\n[Memento anchor context]"),
+    );
     provider_session_prompts::save(&pool, &saved).await.unwrap();
     let mut wrong = saved.clone();
     wrong.channel_id = "400644".into();
@@ -210,7 +214,18 @@ async fn prompt_audit_http_reuses_system_prompt_redaction_and_checks_binding_pg(
             content,
         ));
     }
-    prompt_manifests::save_prompt_manifest(Some(&pool), &manifest.build().unwrap())
+    let mut guide_layer = PromptManifestLayer::from_content(
+        "agentdesk_runtime_guide",
+        true,
+        Some("prompts/agentdesk-runtime-guide.md"),
+        None::<String>,
+        PromptContentVisibility::UserDerived,
+        guide,
+    );
+    assert!(guide_layer.full_content.is_none());
+    guide_layer.is_truncated = true;
+    let manifest = manifest.layer(guide_layer).build().unwrap();
+    prompt_manifests::save_prompt_manifest(Some(&pool), &manifest)
         .await
         .unwrap();
 
@@ -225,7 +240,28 @@ async fn prompt_audit_http_reuses_system_prompt_redaction_and_checks_binding_pg(
     config.shared_prompt = Some(canon_file.path().display().to_string());
     let router = app(pool.clone(), config.clone());
     let uri = "/api/agents/audit-fixture/prompt-audit";
+    let agy_uri = "/api/agents/agy-fixture/prompt-audit?provider=antigravity";
+    let agy = SessionPrompt {
+        provider: "antigravity".into(),
+        channel_id: "400645".into(),
+        ..snapshot()
+    };
+    provider_session_prompts::save(&pool, &agy).await.unwrap();
+    let (status, bytes) = get(&router, agy_uri, true).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_same_redaction(&bytes, &agy);
+    assert!(
+        !std::str::from_utf8(&bytes)
+            .unwrap()
+            .contains("fixture-command-value")
+    );
     for (path, authenticated, expected) in [
+        (agy_uri, false, StatusCode::UNAUTHORIZED),
+        (
+            "/api/agents/audit-fixture/prompt-audit?provider=antigravity",
+            true,
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
         (uri, false, StatusCode::UNAUTHORIZED),
         (
             "/api/agents/missing/prompt-audit",
@@ -240,6 +276,7 @@ async fn prompt_audit_http_reuses_system_prompt_redaction_and_checks_binding_pg(
     assert_same_redaction(&bytes, &saved);
     let serialized = std::str::from_utf8(&bytes).unwrap();
     assert!(!serialized.contains("fixture-anchor-password"));
+    assert!(!serialized.contains("fixture-runtime-key"));
     assert!(!serialized.contains("different agent private text"));
     let response: Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(response["origin"], "latest_saved");
@@ -248,6 +285,7 @@ async fn prompt_audit_http_reuses_system_prompt_redaction_and_checks_binding_pg(
         ("role_prompt", "canon_file", json!("agents/role.prompt.md"), "Role guidance.", 0),
         ("review_rules", "conditional", Value::Null, "[Review Rules]\nTest the result.", 0),
         ("runtime", "runtime", Value::Null, "\n\nOrdinary instructions.\nAPI_TOKEN=*** --key ***\n\n", 2),
+        ("agentdesk_runtime_guide", "runtime", json!("prompts/agentdesk-runtime-guide.md"), "[AgentDesk Runtime Guide]\n안내 🧭: sendfile --key ***\n[... truncated]", 1),
         ("memento_anchors", "memento", Value::Null, memento, 1),
     ]
     .into_iter()
@@ -257,6 +295,28 @@ async fn prompt_audit_http_reuses_system_prompt_redaction_and_checks_binding_pg(
     })
     .collect();
     assert_eq!(response["sections"], json!(expected));
+
+    let mut ambiguous = saved.clone();
+    ambiguous
+        .system_prompt
+        .push_str("\n\n[AgentDesk Runtime Guide]\nUnrelated text.");
+    let ambiguous_response = to_value(projection::prompt_response(
+        "audit-fixture",
+        &ProviderKind::Claude,
+        None,
+        Some(&ambiguous),
+        Some(&manifest),
+        &[],
+    ))
+    .unwrap();
+    assert_same_redaction(ambiguous_response.to_string().as_bytes(), &ambiguous);
+    assert!(
+        ambiguous_response["sections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|section| section["name"] != "agentdesk_runtime_guide")
+    );
 
     let anchor_uri = "/api/agents/audit-fixture/anchors";
     let (status, bytes) = get(&router, anchor_uri, true).await;
@@ -289,12 +349,13 @@ async fn prompt_audit_http_reuses_system_prompt_redaction_and_checks_binding_pg(
         json!([{"source":"canon_file","path":"agents/_shared.prompt.md"}])
     );
 
-    let mut latest = snapshot();
+    let mut latest = saved.clone();
     latest.provider_session_id = "latest-fixture-session".into();
     latest.started_at += chrono::Duration::seconds(1);
     latest.system_prompt = latest
         .system_prompt
-        .replace("fixture-token-value", "fixture-latest-token");
+        .replace("fixture-token-value", "fixture-latest-token")
+        .replace("안내", "변경");
     latest.anchors.as_mut().unwrap().0[1]["content"] = json!("password=fixture-latest-password");
     provider_session_prompts::save(&pool, &latest)
         .await
@@ -303,6 +364,22 @@ async fn prompt_audit_http_reuses_system_prompt_redaction_and_checks_binding_pg(
         let (status, bytes) = get(&router, path, true).await;
         assert_eq!(status, StatusCode::OK, "{path}");
         assert_same_redaction(&bytes, &latest);
+        if path == uri {
+            let response: Value = serde_json::from_slice(&bytes).unwrap();
+            let sections = response["sections"].as_array().unwrap();
+            assert!(
+                sections
+                    .iter()
+                    .all(|section| section["name"] != "agentdesk_runtime_guide")
+            );
+            assert!(sections.iter().any(|section| {
+                section["name"] == "runtime"
+                    && section["text"]
+                        .as_str()
+                        .unwrap()
+                        .contains("변경 🧭: sendfile --key ***")
+            }));
+        }
     }
 
     sqlx::query("UPDATE provider_session_system_prompts SET anchors = $1 WHERE channel_id = $2")

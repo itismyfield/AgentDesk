@@ -2,6 +2,7 @@
 
 <!-- doc-path-refs: removed scripts/check_test_lane_coverage.py scripts/test_lane_coverage_baseline.txt -->
 <!-- doc-path-refs: removed scripts/audit_maintainability_giant_baseline.toml -->
+<!-- doc-path-refs: removed src/services/discord/tmux_watcher/tests.rs -->
 
 작성 2026-07-29. 설계 에이전트(Claude, read-only)의 산출물을 오케스트레이터가 파일로 옮긴 것.
 설계 에이전트는 Write 도구가 없어 직접 쓰지 못했고, **아래 사실관계는 오케스트레이터가 리포에서 직접 재확인함**(§0.1).
@@ -91,7 +92,7 @@ if false && pct >= ctx_cfg.compact_pct && !is_prompt_too_long && compact_cooldow
 | #4712 댓글 | *"이 이슈의 실행 대상은 registry의 `decompose_issue=#4712` 28건 중 **#4229가 전담하는 `tmux_watcher.rs`를 제외한 27건**"* |
 | #4712 댓글 표 | `src/services/discord/tmux_watcher.rs` → *"**#4229 W1–W8 전담; #4712에서 중복 분해 금지**"* |
 | #4712 댓글 | *"`tmux_watcher.rs` \| registry umbrella만; **분해 구현 없음** \| **#4229 W1→W8**가 root behavior-preserving extraction 전담"* |
-| `scripts/giant_file_registry.toml:636` | `decompose_issue = "#4712"` ← **모순** |
+| `scripts/giant_file_registry.toml:442` | `decompose_issue = "#4712"` ← **모순** |
 
 **정합성 액션(별건)**: registry의 `decompose_issue`와 `ratchet_admission_history.toml`의 태그를 `#4229`로 고치거나, #4712에 "이 필드는 umbrella 포인터"라고 기록해야 한다. 지금 두 산출물이 서로 다른 말을 하고 있고, **이번 디스패치가 잘못 스코프된 원인이 정확히 이것이다.**
 
@@ -104,7 +105,7 @@ if false && pct >= ctx_cfg.compact_pct && !is_prompt_too_long && compact_cooldow
 | `tmux_watcher/**` 네임스페이스 캡 = **700** (1000 아님) | ✅ `scripts/audit_maintainability_config.toml:35` |
 | hotfile cap 3571 / giant baseline 3571 / 실제 3569 → **여유 2** | ✅ `hotfile_ratchet.toml`, 당시 giant 기준선 비교, `wc -l` |
 | #4712가 tmux_watcher.rs를 #4229에 위임 | ✅ 댓글 본문 직접 확인 |
-| registry는 `#4712`로 태그 | ✅ `giant_file_registry.toml:636` |
+| registry는 `#4712`로 태그 | ✅ `giant_file_registry.toml:442` |
 | **PR #4972 OPEN + 같은 핫파일 + 3개 래칫 매니페스트 전부 수정** | ✅ files: `tmux_watcher.rs`, `hotfile_ratchet.toml`, `audit_maintainability_giant_baseline.toml`, `ratchet_admission_history.toml`, `test_lane_coverage_baseline.txt`, `outbound/delivery_record.rs`, `tmux_watcher/commit_decisions.rs`, `justfile`, `tests/test_fast_check_ci_wiring.py` |
 
 ### 0.2 내가(오케스트레이터) 디스패치에 넣은 틀린 전제 3개

@@ -1,7 +1,10 @@
 //! Create and edit routine definitions.
 #[cfg(any(test, feature = "test-support"))]
 use super::super::execution_mode::DEFAULT_HEADLESS_FAILURE_NOTICE_LIMIT;
-use super::super::{action::without_engine_state, execution_mode::RunnerSpec};
+use super::super::{
+    action::without_engine_state,
+    execution_mode::{RunnerSpec, map_definition_write_error},
+};
 use super::{
     ExecutionDefinition, NewRoutine, ProviderChoice, Result, RoutinePatch, RoutineRecord,
     RoutineStore, Uuid, anyhow, json, normalize_optional_text, validate_routine_schedule,
@@ -35,30 +38,10 @@ impl RoutineStore {
 
     pub async fn attach_routine_with_choice(
         &self,
-        new_routine: NewRoutine,
-        execution: Option<&ExecutionDefinition>,
-        headless_failure_notice_limit: i32,
-        choice: &ProviderChoice,
-        hook_token_sha256: Option<&str>,
-    ) -> Result<RoutineRecord> {
-        self.attach_routine_with_placement(
-            new_routine,
-            execution,
-            headless_failure_notice_limit,
-            choice,
-            None,
-            hook_token_sha256,
-        )
-        .await
-    }
-
-    pub async fn attach_routine_with_placement(
-        &self,
         mut new_routine: NewRoutine,
         execution: Option<&ExecutionDefinition>,
         headless_failure_notice_limit: i32,
         choice: &ProviderChoice,
-        execution_node: Option<String>,
         hook_token_sha256: Option<&str>,
     ) -> Result<RoutineRecord> {
         if execution.is_some() {
@@ -95,9 +78,9 @@ impl RoutineStore {
                 id, agent_id, script_ref, name, status, execution_strategy,
                 schedule, next_due_at, checkpoint, discord_thread_id, timeout_secs,
                 fallback_agent_id, max_retries, execution_mode, runner,
-                headless_failure_notice_limit, provider, model, execution_node
+                headless_failure_notice_limit, provider, model
             )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
             RETURNING id, agent_id, script_ref, name, status, execution_strategy,
                       schedule, next_due_at, last_run_at, last_result, checkpoint,
                       discord_thread_id, timeout_secs, fallback_agent_id, max_retries,
@@ -123,10 +106,9 @@ impl RoutineStore {
         .bind(headless_failure_notice_limit)
         .bind(&choice.provider)
         .bind(&choice.model)
-        .bind(normalize_optional_text(execution_node))
         .fetch_one(&*self.pool)
         .await
-        .map_err(|e| anyhow!("attach routine: {e}"))
+        .map_err(|e| map_definition_write_error("attach routine", e))
     }
 
     pub async fn patch_routine(
@@ -208,7 +190,6 @@ impl RoutineStore {
                               THEN $19 || jsonb_build_object('$adk', runner->'$adk')
                               ELSE COALESCE($19, runner) END,
                 headless_failure_notice_limit = COALESCE($20, headless_failure_notice_limit),
-                execution_node = CASE WHEN $25 THEN $26 ELSE execution_node END,
                 updated_at = NOW()
             WHERE id = $1
               AND status <> 'detached'
@@ -247,11 +228,9 @@ impl RoutineStore {
         .bind(choice.is_some())
         .bind(choice.as_ref().and_then(|choice| choice.provider.clone()))
         .bind(choice.and_then(|choice| choice.model))
-        .bind(patch.execution_node.is_some())
-        .bind(normalize_optional_text(patch.execution_node.flatten()))
         .fetch_optional(&*self.pool)
         .await
-        .map_err(|e| anyhow!("patch routine {routine_id}: {e}"))
+        .map_err(|e| map_definition_write_error(format!("patch routine {routine_id}"), e))
     }
 }
 

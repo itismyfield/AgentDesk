@@ -1,3 +1,5 @@
+<!-- doc-path-refs: removed kanban.rs policies/auto-queue.js policies/lib src/db/kanban_cards src/db/kanban_cards/mod.rs src/dispatch/dispatch_context.rs src/dispatch/dispatch_create.rs src/engine/mod.rs -->
+<!-- doc-path-refs: removed src/pipeline.rs src/server/routes/escalation.rs src/supervisor/mod.rs -->
 # AgentDesk 기술부채 종합 감사 — 2026-05-12
 
 <!-- doc-path-refs: removed src/server/routes/routes_tests.rs src/integration_tests.rs src/services/onboarding.rs src/server/auth.rs policies/merge-automation.js -->

@@ -31,6 +31,9 @@ fn preserve_cancel_can_skip_provider_interrupt_for_idle_tui(
     let Some(tmux_session) = legacy_name.filter(|session| !session.trim().is_empty()) else {
         return false;
     };
+    if crate::services::tui_o::cutover::owns_output(channel_id.get()) {
+        return false;
+    }
     let tmux_ready_for_input =
         discord::destructive_cancel_gate::idle_tmux_readiness::idle_tmux_repair_ready_for_input(
             provider,
@@ -80,7 +83,8 @@ pub(super) async fn stop_judged_channel_runtime(
     };
     let (shared, provider) = (shared.clone(), provider.clone());
     let cleanup_requested = cleanup_policy.should_cleanup_tmux();
-    let should_clear_persistent_inflight = cleanup_policy.should_clear_inflight();
+    let legacy = !crate::services::tui_o::cutover::owns_output(channel_id.get());
+    let should_clear_persistent_inflight = legacy && cleanup_policy.should_clear_inflight();
     let persistent_inflight_was_present = should_clear_persistent_inflight
         && discord::inflight::inflight_state_file_exists(&provider, channel_id.get());
     let mut skipped_idle_provider_interrupt = false;
@@ -173,7 +177,7 @@ pub(super) async fn stop_judged_channel_runtime(
             let snapshot = shared.mailbox(channel_id).snapshot().await;
             discord::receipt_settle::stopped(&shared, &provider, channel_id, cleanup_policy, None)
                 .await;
-            let idle_inflight_cleared = if skipped_idle_provider_interrupt {
+            let idle_inflight_cleared = if legacy && skipped_idle_provider_interrupt {
                 discord::clear_inflight_state(&provider, channel_id.get())
             } else {
                 false
@@ -253,7 +257,7 @@ pub(super) async fn stop_judged_channel_runtime(
     let queue_depth = shared.mailbox(channel_id).snapshot().await.queue_depth();
     discord::mailbox_clear_recovery_marker(&shared, channel_id).await;
     discord::receipt_settle::stopped(&shared, &provider, channel_id, cleanup_policy, None).await;
-    let idle_inflight_cleared = if skipped_idle_provider_interrupt {
+    let idle_inflight_cleared = if legacy && skipped_idle_provider_interrupt {
         discord::clear_inflight_state(&provider, channel_id.get())
     } else {
         false

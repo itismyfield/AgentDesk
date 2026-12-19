@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 
 import {
   buildDiscordChannelLinks,
-  buildDiscordThreadLinks,
   describeDiscordTarget,
   describeDispatchedSession,
   formatDiscordSummary,
@@ -30,10 +29,10 @@ describe("discord-routing", () => {
         id: "9000000000000084711",
         guild_id: "9000000000000084712",
         name: "리뷰 스레드",
-        parent_id: "1485506232256168000",
+        parent_id: "1482703373600000000",
       },
       {
-        id: "1485506232256168000",
+        id: "1482703373600000000",
         guild_id: "9000000000000084712",
         name: "adk-cdx",
       },
@@ -42,28 +41,6 @@ describe("discord-routing", () => {
     expect(summary.title).toBe("리뷰 스레드");
     expect(summary.subtitle).toBe("#adk-cdx");
     expect(summary.deepLink).toBe("discord://discord.com/channels/9000000000000084712/9000000000000084711");
-  });
-
-  it("builds Discord thread web and app links from auto-queue thread URLs", () => {
-    expect(
-      buildDiscordThreadLinks({
-        url: "https://discord.com/channels/9000000000000084712/9000000000000084711",
-      }),
-    ).toEqual({
-      webUrl: "https://discord.com/channels/9000000000000084712/9000000000000084711",
-      deepLink: "discord://discord.com/channels/9000000000000084712/9000000000000084711",
-    });
-  });
-
-  it("does not deeplink auto-queue thread URLs with placeholder guild ids", () => {
-    expect(
-      buildDiscordThreadLinks({
-        url: "https://discord.com/channels/123/9000000000000084711",
-      }),
-    ).toEqual({
-      webUrl: null,
-      deepLink: null,
-    });
   });
 
   it("uses parsed channel names as session fallback text", () => {
@@ -92,8 +69,8 @@ describe("discord-routing", () => {
       thread_deeplink_url: "discord://discord.com/channels/9000000000000084712/9000000000000084711",
       // Legacy fields intentionally point at a different (stale) URL pair so
       // we can prove the canonical fields win.
-      channel_web_url: "https://discord.com/channels/9000000000000084712/1485506232256168999",
-      channel_deeplink_url: "discord://discord.com/channels/9000000000000084712/1485506232256168999",
+      channel_web_url: "https://discord.com/channels/9000000000000084712/1484972949429000000",
+      channel_deeplink_url: "discord://discord.com/channels/9000000000000084712/1484972949429000000",
     } as any);
 
     expect(summary.webUrl).toBe("https://discord.com/channels/9000000000000084712/9000000000000084711");

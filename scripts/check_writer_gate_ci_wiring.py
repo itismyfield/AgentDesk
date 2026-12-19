@@ -85,6 +85,14 @@ REQUIRED_INVOCATIONS = (
         '"$PYTHON" -m unittest tests.test_config_snapshot_readers',
     ),
     RequiredInvocation(
+        "Windows GNU cross compile cargo shard registration",
+        'if run_check cargo "Windows GNU workspace compile"; then',
+    ),
+    RequiredInvocation(
+        "Windows GNU workspace compile entrypoint",
+        '"$PYTHON" scripts/ci/windows_cross_check.py',
+    ),
+    RequiredInvocation(
         "writer gate wiring unittest module",
         '"$PYTHON" -m unittest tests.test_writer_gate_ci_wiring',
     ),

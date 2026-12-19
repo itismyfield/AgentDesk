@@ -642,3 +642,90 @@ async fn a_save_pending_since_the_capture_answers_no_depth() {
         "the one input survives, once"
     );
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn agy_steering_member_cannot_get_a_waiting_drop_before_or_after_delivery_pg() {
+    use crate::db::turns::{TerminalOutcome, TurnReceipt, discord_turn_id};
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let a = 1_479_833_900_000_000_001;
+    let b = a + 1;
+    let c = b + 1;
+    let channel = 7904100;
+    let nonce = uuid::Uuid::new_v4();
+    let execution = uuid::Uuid::new_v4();
+    let channel_text = channel.to_string();
+    let a_turn = discord_turn_id(channel, a);
+    let b_turn = discord_turn_id(channel, b);
+    let c_turn = discord_turn_id(channel, c);
+    let origins = [b_turn.clone()];
+    let receipt = TurnReceipt {
+        turn_id: &b_turn,
+        channel_id: &channel_text,
+        agent_id: None,
+        provider: "antigravity",
+        session_key: None,
+        started_at: None,
+        consumed_origin_ids: &origins,
+        outcome: TerminalOutcome::Cancelled,
+        confirmed_at: chrono::Utc::now(),
+    };
+    sqlx::query(
+        "INSERT INTO agy_acp_steering (channel_id,message_id,turn_id,turn_nonce,execution_nonce,relay_log,original)
+         VALUES ($1,$2,$3,$4,$5,$6,'B')",
+    ).bind(&channel_text).bind(b.to_string()).bind(a.to_string()).bind(nonce).bind(execution)
+        .bind(uuid::Uuid::new_v4()).execute(&pool).await.unwrap();
+    commit_drop_for_test(&pool, &receipt).await.unwrap();
+    let terminal_rows = || async {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM turns WHERE turn_id=$1")
+            .bind(&b_turn)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+    };
+    assert_eq!(terminal_rows().await, 0);
+    #[cfg(unix)]
+    {
+        let key = crate::services::tui_o::store::agy_delivery::TurnKey {
+            destination: std::num::NonZeroU64::new(channel).unwrap(),
+            id: std::num::NonZeroU64::new(a).unwrap(),
+            nonce,
+        };
+        adk_runtime::services::agy_acp::steering::delivered(
+            &pool,
+            key,
+            execution,
+            &TurnReceipt {
+                turn_id: &a_turn,
+                started_at: Some("2026-12-01T00:00:00Z"),
+                consumed_origin_ids: &[],
+                outcome: TerminalOutcome::Completed,
+                ..receipt
+            },
+        )
+        .await
+        .unwrap();
+        commit_drop_for_test(&pool, &receipt).await.unwrap();
+        assert_eq!(terminal_rows().await, 0);
+    }
+    #[cfg(not(unix))]
+    let _ = a_turn;
+    commit_drop_for_test(
+        &pool,
+        &TurnReceipt {
+            turn_id: &c_turn,
+            consumed_origin_ids: std::slice::from_ref(&c_turn),
+            ..receipt
+        },
+    )
+    .await
+    .unwrap();
+    let outcome: String = sqlx::query_scalar("SELECT terminal_outcome FROM turns WHERE turn_id=$1")
+        .bind(c_turn)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(outcome, "cancelled");
+    pool.close().await;
+    db.drop().await;
+}

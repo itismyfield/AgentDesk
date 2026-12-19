@@ -6,7 +6,6 @@ import { getProviderMeta } from "../../app/providerTheme";
 import AgentPersona from "../AgentPersona";
 import * as api from "../../api";
 import { catalogLabel, useProviderCatalog } from "../../api/providers";
-import { useKanban } from "../../contexts/KanbanContext";
 import { isThreadSession } from "../../contexts/session-overlay";
 import { Button } from "../../kit/free/button-clean";
 import { AlertDialog } from "../../kit/free/dialog-clean";
@@ -15,7 +14,7 @@ import { computePromptCacheStatus } from "../../lib/agentObservability";
 import { useNow } from "../../lib/useNow";
 import { useIsMobile } from "../common/overlay/useBreakpoint";
 import { coerceTimestampMs } from "./kanban-utils";
-import { buildTodoItems, monitorView, type HomeAgentState, type HomeTurn } from "../home/homeModel";
+import { monitorView, type HomeAgentState, type HomeTurn } from "../home/homeModel";
 import { useAgentTurns } from "../home/useHomeData";
 import type { Translator } from "./types";
 
@@ -70,7 +69,6 @@ interface AgentInfoCardContentProps {
   shared?: AgentDetailShared;
   /** Live turns the caller already polls; without them a desktop detail polls this agent while it works. */
   turns?: Map<string, HomeTurn>;
-  /** What waits on the agent; without it the detail takes the agent's cards from the shared card list. */
   reasons?: AttentionReason[];
 }
 
@@ -202,10 +200,9 @@ export function AgentInfoCardContent({
   const auditRead = useReadWhenOpen(activityFold.open, agent.id, readAudit);
   const calls = useMemo(() => (shared.skillCalls ? agentSkillCalls(shared.skillCalls, agent.id) : shared.skillCalls), [shared.skillCalls, agent.id]);
 
-  const { kanbanCards } = useKanban();
   const ownReasons = useMemo(
-    () => (pageReasons ? [] : buildAttention({ agents: [agent], todo: buildTodoItems({ cards: kanbanCards, campaigns: null, tr, isKo }), failed: [], cardsRead: true, tr, isKo })[0]?.reasons ?? []),
-    [pageReasons, agent, kanbanCards, tr, isKo],
+    () => (pageReasons ? [] : buildAttention({ agents: [agent], tr })[0]?.reasons ?? []),
+    [pageReasons, agent, tr],
   );
 
   const [stoppingTurn, setStoppingTurn] = useState(false);

@@ -1,5 +1,5 @@
 use super::super::DiscordSession;
-use crate::services::discord::settings::{self, RoleBinding};
+use crate::services::discord::settings::RoleBinding;
 use crate::services::memory::{
     CaptureRequest, ReflectRequest, SessionEndReason, TokenUsage, build_resolved_memory_backend,
     resolve_memory_role_id,
@@ -180,7 +180,7 @@ mod background_memory_task_tests {
     use super::{
         BackgroundMemoryTask, BackgroundMemoryTaskKind, DiscordSession,
         note_memento_context_from_turn, observe_background_memory_tasks,
-        observe_background_memory_tasks_with_timeout, plan_turn_end_memory, settings,
+        observe_background_memory_tasks_with_timeout, plan_turn_end_memory,
         take_memento_reflect_request,
     };
     use crate::db::session_transcripts::{SessionTranscriptEvent, SessionTranscriptEventKind};
@@ -203,6 +203,7 @@ mod background_memory_task_tests {
         DiscordSession {
             session_id: Some("provider-session-1".to_string()),
             memento_context_loaded: false,
+            selector_generation: 0,
             memento_reflected: false,
             current_path: None,
             history: vec![

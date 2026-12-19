@@ -28,6 +28,7 @@ pub(super) struct AgentSetupBody {
     pub(super) dry_run: bool,
 }
 
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "AgentSetupRecord"))]
 #[derive(Clone, Debug, Serialize)]
 struct MutationRecord {
     step: String,
@@ -39,6 +40,7 @@ struct MutationRecord {
     validation: String,
 }
 
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "AgentSetupError"))]
 #[derive(Clone, Debug, Serialize)]
 struct SetupError {
     step: String,
@@ -86,13 +88,22 @@ struct Rollback {
     records: Vec<MutationRecord>,
 }
 
-#[derive(Default)]
-struct ExecutionReport {
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Default, Serialize)]
+pub(super) struct AgentSetupResponse {
+    ok: bool,
+    dry_run: bool,
     created: Vec<MutationRecord>,
     skipped: Vec<MutationRecord>,
     rolled_back: Vec<MutationRecord>,
     errors: Vec<SetupError>,
     planned: Vec<MutationRecord>,
+    transaction: SetupTransaction,
+}
+
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "AgentSetupTransaction"))]
+#[derive(Default, Serialize)]
+struct SetupTransaction {
     audit_log: Option<String>,
 }
 
@@ -204,13 +215,13 @@ const STEPS: &[StepSpec] = &[
 pub(super) async fn setup_agent(
     State(state): State<AppState>,
     Json(body): Json<AgentSetupBody>,
-) -> respond::Reply {
+) -> (StatusCode, Json<AgentSetupResponse>) {
     let ctx = match SetupContext::from_body(body) {
         Ok(ctx) => ctx,
         Err(errors) => {
-            let report = ExecutionReport {
+            let report = AgentSetupResponse {
                 errors,
-                ..ExecutionReport::default()
+                ..AgentSetupResponse::default()
             };
             return setup_json_response(StatusCode::BAD_REQUEST, false, false, report);
         }
@@ -224,10 +235,10 @@ pub(super) async fn setup_agent(
             StatusCode::CONFLICT
         };
         let ok = plan.errors.is_empty();
-        let report = ExecutionReport {
+        let report = AgentSetupResponse {
             errors: plan.errors,
             planned: plan.records,
-            ..ExecutionReport::default()
+            ..AgentSetupResponse::default()
         };
         return setup_json_response(status, ok, ctx.dry_run, report);
     }
@@ -469,10 +480,10 @@ async fn execute_setup(
     state: &AppState,
     ctx: SetupContext,
     planned: Vec<MutationRecord>,
-) -> ExecutionReport {
-    let mut report = ExecutionReport {
+) -> AgentSetupResponse {
+    let mut report = AgentSetupResponse {
         planned,
-        ..ExecutionReport::default()
+        ..AgentSetupResponse::default()
     };
     let mut rollback = Vec::new();
     let mut config = ctx.config.clone();
@@ -494,7 +505,7 @@ async fn execute_setup(
         }
     }
     match write_audit_log(&ctx, report.errors.is_empty(), &report) {
-        Ok(path) => report.audit_log = Some(path.display().to_string()),
+        Ok(path) => report.transaction.audit_log = Some(path.display().to_string()),
         Err(error) => report.errors.push(setup_error("audit_log", error, "audit")),
     }
     report
@@ -506,7 +517,7 @@ impl StepSpec {
         state: &AppState,
         ctx: &SetupContext,
         config: &mut Config,
-        report: &mut ExecutionReport,
+        report: &mut AgentSetupResponse,
     ) -> Result<Option<Rollback>, SetupError> {
         if matches!(self.operation, Operation::Skills) {
             return apply_skills(ctx, report, &self.record);
@@ -597,7 +608,7 @@ fn apply_config_step(ctx: &SetupContext, config: &Config) -> Result<RollbackActi
 
 fn apply_skills(
     ctx: &SetupContext,
-    report: &mut ExecutionReport,
+    report: &mut AgentSetupResponse,
     spec: &RecordSpec,
 ) -> Result<Option<Rollback>, SetupError> {
     if ctx.skills.is_empty() {
@@ -732,22 +743,15 @@ fn setup_json_response(
     status: StatusCode,
     ok: bool,
     dry_run: bool,
-    report: ExecutionReport,
-) -> respond::Reply {
+    report: AgentSetupResponse,
+) -> (StatusCode, Json<AgentSetupResponse>) {
     (
         status,
-        Json(json!({
-            "ok": ok,
-            "dry_run": dry_run,
-            "created": report.created,
-            "skipped": report.skipped,
-            "rolled_back": report.rolled_back,
-            "errors": report.errors,
-            "planned": report.planned,
-            "transaction": {
-                "audit_log": report.audit_log,
-            },
-        })),
+        Json(AgentSetupResponse {
+            ok,
+            dry_run,
+            ..report
+        }),
     )
 }
 
@@ -924,7 +928,7 @@ fn push_json_array_string(object: &mut serde_json::Map<String, Value>, key: &str
 fn write_audit_log(
     ctx: &SetupContext,
     ok: bool,
-    report: &ExecutionReport,
+    report: &AgentSetupResponse,
 ) -> Result<PathBuf, String> {
     let audit_dir = crate::runtime_layout::config_dir(&ctx.runtime_root).join(".audit");
     std::fs::create_dir_all(&audit_dir)

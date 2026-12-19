@@ -4,11 +4,12 @@
 use tokio::time::{Duration, Instant};
 
 use super::matcher::ObservedMessage;
+use crate::services::tui_o::payload::{echo_text, payload_sha256};
 use crate::services::tui_o::repost::o_piece_attempts::AttemptRow;
 use crate::services::tui_o::repost::o_piece_delivery::{DeliveryRow, PieceKey};
 
 /// Bumped when attribution rules change, so evidence judged by other rules is not reused.
-pub(crate) const MATCHER_VERSION: i32 = 1;
+pub(crate) const MATCHER_VERSION: i32 = 2;
 /// The first pass starts no sooner than this after the earlier send was seen settled.
 pub const FIRST_PASS_AFTER: Duration = Duration::from_secs(10);
 /// The second starts no sooner than this after the first completed, so read time adds to it.
@@ -31,6 +32,7 @@ pub struct EvidenceScope {
     #[cfg(not(any(test, feature = "test-support")))]
     pub(crate) key: PieceKey,
     pub(crate) payload_sha256: String,
+    pub(crate) echo_sha256: String,
     #[cfg(any(test, feature = "test-support"))]
     pub sender_id: u64,
     #[cfg(not(any(test, feature = "test-support")))]
@@ -62,6 +64,7 @@ impl EvidenceScope {
         Ok(Self {
             key: row.key.clone(),
             payload_sha256: row.payload_sha256.clone(),
+            echo_sha256: payload_sha256(echo_text(&row.payload)),
             sender_id: row.sender_id,
             identity_version: row.identity_version,
             split_version: row.split_version,

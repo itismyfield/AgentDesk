@@ -10,12 +10,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub const PROMPT: &str = "[User: test]\nprepared question";
-pub(crate) const FAST: Timing = Timing {
-    lock_retries: &[],
-    settle: Duration::from_millis(30),
-    confirm_window: Duration::from_secs(1),
-    confirm_poll: Duration::from_millis(10),
-};
 
 pub fn view(text: &str, stashed: bool) -> String {
     format!(
@@ -57,30 +51,6 @@ pub fn append_turn_answer(transcript: &Path, answer: &str, session: Option<&str>
         format!("{summary}\n")
     });
     writeln!(file, "{answer}\n{stop}{}", idle.trim_end()).unwrap();
-}
-
-/// In this fixture only the explicit terminal record supplies the Done event's session ID.
-pub fn assert_turn_completed(
-    (result, messages): (
-        Result<(), String>,
-        Vec<crate::services::agent_protocol::StreamMessage>,
-    ),
-    session: Option<&str>,
-    turn: &str,
-) {
-    use crate::services::agent_protocol::StreamMessage;
-
-    assert_eq!(result, Ok(()), "{turn}'s observer completes once");
-    if let Some(session) = session {
-        let done: Vec<_> = messages
-            .iter()
-            .filter_map(|message| match message {
-                StreamMessage::Done { session_id, .. } => Some(session_id.as_deref()),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(done, [Some(session)], "{turn}'s terminal record");
-    }
 }
 
 /// A scripted `tmux` first on PATH for the managed idle path. Every capture shows `screen`;
@@ -806,6 +776,7 @@ fn fresh_swallowed_enter_preserves_payload_and_never_retries() {
     }
 }
 
+#[cfg(test)]
 #[path = "first_key_gate_tests.rs"]
 mod first_key_gate;
 

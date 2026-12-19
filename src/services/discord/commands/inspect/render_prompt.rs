@@ -125,7 +125,7 @@ fn format_prompt_manifest_storage(manifest: &PromptManifest) -> String {
     let original_bytes: i64 = manifest
         .layers
         .iter()
-        .map(|layer| layer.original_bytes.unwrap_or(layer.chars as i64))
+        .map(|layer| layer.original_bytes)
         .sum();
     let truncated_count = manifest
         .layers

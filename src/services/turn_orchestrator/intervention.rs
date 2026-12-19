@@ -52,7 +52,7 @@ thread_local! {
 }
 
 impl Intervention {
-    pub fn retry_prompt_context_is_empty(&self) -> bool {
+    pub(super) fn retry_prompt_context_is_empty(&self) -> bool {
         self.reply_context.is_none()
             || RetryPromptContext::decode(self.reply_context.as_deref())
                 .is_some_and(|ctx| ctx.raw.is_none() && ctx.selected == Preludes::default())

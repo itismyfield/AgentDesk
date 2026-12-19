@@ -1,7 +1,6 @@
 //! Typed input effects retain the original transport evidence for existing callers.
 use std::path::Path;
 use std::process::Output;
-use std::time::Duration;
 
 use super::{HerdrTarget, HostError, HostKey, HostKind, HostMutation, HostRefusal};
 use crate::services::tui_input::bounded_tmux::BoundedTmuxError;
@@ -18,16 +17,17 @@ pub enum InputSource {
 pub(super) enum TmuxInputMode<'a> {
     Platform,
     Submission,
-    Actor { program: &'a Path, budget: Duration },
     Busy { program: &'a Path, target: &'a str },
 }
 
+#[derive(Clone, Copy)]
 pub(super) enum Target<'a> {
     Tmux {
         session: &'a str,
         mode: TmuxInputMode<'a>,
     },
-    Buffer(TmuxInputMode<'a>),
+    #[cfg(any(test, feature = "test-support"))]
+    Recording(fn(SubmitPayload<'_>) -> Result<Output, String>),
     Herdr(&'a HerdrTarget),
     #[cfg(unix)]
     Wrapper {
@@ -44,6 +44,62 @@ pub struct AuthorizedHostTarget<'a> {
 }
 
 impl<'a> AuthorizedHostTarget<'a> {
+    pub(crate) fn platform(session: &'a str) -> Self {
+        Self::tmux(session, TmuxInputMode::Platform, InputSource::Inherited)
+    }
+
+    pub(crate) fn submission(session: &'a str) -> Self {
+        Self::tmux(session, TmuxInputMode::Submission, InputSource::Inherited)
+    }
+
+    pub(super) fn tmux(session: &'a str, mode: TmuxInputMode<'a>, source: InputSource) -> Self {
+        Self {
+            target: Target::Tmux { session, mode },
+            source,
+        }
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn recording(send: fn(SubmitPayload<'_>) -> Result<Output, String>) -> Self {
+        Self {
+            target: Target::Recording(send),
+            source: InputSource::Inherited,
+        }
+    }
+
+    pub(crate) fn plan_paste<'b>(&self, buffer: &'b str, text: &'b str) -> SubmitPayload<'b> {
+        match self.target {
+            Target::Herdr(_) => SubmitPayload::BracketedText(text),
+            _ => SubmitPayload::Paste {
+                buffer,
+                delete: true,
+            },
+        }
+    }
+
+    pub(crate) fn submit_plan(&self, payload: SubmitPayload<'_>) -> Result<Output, String> {
+        let authority = Self {
+            target: self.target,
+            source: self.source,
+        };
+        match self.target {
+            #[cfg(any(test, feature = "test-support"))]
+            Target::Recording(send) => send(payload),
+            Target::Herdr(target) if matches!(payload, SubmitPayload::LoadText { .. }) => {
+                target.discard_pin();
+                SubmitOutcome::herdr_written(Ok(HostMutation::Confirmed))
+            }
+            Target::Herdr(_) => SubmitOutcome::herdr_written(
+                super::host_for(HostKind::Herdr)
+                    .submit(authority, payload)
+                    .into_herdr(),
+            ),
+            _ => super::host_for(HostKind::Tmux)
+                .submit(authority, payload)
+                .into_output(),
+        }
+    }
+
     pub(crate) fn herdr(target: &'a HerdrTarget) -> Self {
         Self {
             target: Target::Herdr(target),
@@ -51,6 +107,8 @@ impl<'a> AuthorizedHostTarget<'a> {
         }
     }
 }
+
+pub(crate) const HERDR_UNSENT: &str = "herdr input not sent";
 
 #[derive(Clone, Copy)]
 pub enum PinnedInput<'a> {
@@ -70,10 +128,6 @@ pub enum SubmitPayload<'a> {
     LoadText {
         buffer: &'a str,
         text: &'a str,
-    },
-    LoadFile {
-        buffer: &'a str,
-        path: &'a str,
     },
     Paste {
         buffer: &'a str,
@@ -120,34 +174,29 @@ pub struct SubmitOutcome {
     evidence: Evidence,
 }
 
-#[cfg(test)]
-thread_local! { static SUBMITS: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) }; }
-
-#[cfg(test)]
-pub(crate) struct SubmitSpy(Option<usize>);
-
-#[cfg(test)]
-impl SubmitSpy {
-    pub(crate) fn new() -> Self {
-        Self(SUBMITS.replace(Some(0)))
-    }
-    pub(crate) fn calls(&self) -> usize {
-        SUBMITS.get().unwrap()
-    }
-}
-
-#[cfg(test)]
-impl Drop for SubmitSpy {
-    fn drop(&mut self) {
-        SUBMITS.set(self.0);
-    }
-}
-
 fn uncertain(detail: impl Into<String>) -> HostMutation {
     HostMutation::Indeterminate(detail.into())
 }
 
 impl SubmitOutcome {
+    pub(crate) fn herdr_written(result: Result<HostMutation, HostError>) -> Result<Output, String> {
+        match result {
+            Ok(HostMutation::Confirmed) => Ok(Output {
+                status: Default::default(),
+                stdout: Vec::new(),
+                stderr: Vec::new(),
+            }),
+            Ok(HostMutation::Refused(refusal)) => {
+                Err(format!("{HERDR_UNSENT}: refused {refusal:?}"))
+            }
+            Ok(HostMutation::Indeterminate(detail)) => {
+                Err(format!("herdr input may have landed: {detail}"))
+            }
+            Err(HostError::Transport(error)) => Err(format!("{HERDR_UNSENT}: {error}")),
+            Err(error) => Err(format!("herdr input failed: {error:?}")),
+        }
+    }
+
     pub(super) fn refused(message: &str) -> Self {
         Self {
             mutation: HostMutation::Refused(HostRefusal::Precondition(message.into())),
@@ -223,15 +272,6 @@ impl SubmitOutcome {
         }
     }
 
-    pub(crate) fn into_bounded(self) -> Result<Output, BoundedTmuxError> {
-        match self.evidence {
-            Evidence::Bounded(output) => output,
-            _ => Err(BoundedTmuxError::Spawn(std::io::Error::other(
-                "host submit evidence is not bounded",
-            ))),
-        }
-    }
-
     pub(crate) fn into_herdr(self) -> Result<HostMutation, HostError> {
         match self.evidence {
             Evidence::Herdr(result) => result,
@@ -239,11 +279,6 @@ impl SubmitOutcome {
                 "host submit evidence is not Herdr".into(),
             )),
         }
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn into_key_for_test(self) -> KeyOutcome {
-        self.into_key()
     }
 
     pub(crate) fn into_key(self) -> KeyOutcome {
@@ -267,8 +302,6 @@ pub(super) fn submit(
     target: AuthorizedHostTarget<'_>,
     payload: SubmitPayload<'_>,
 ) -> SubmitOutcome {
-    #[cfg(test)]
-    SUBMITS.set(SUBMITS.get().map(|calls| calls + 1));
     let source = target.source;
     let owner = crate::services::claude_tui::owner_input::original_identity();
     let result = match target.target {
@@ -299,11 +332,11 @@ mod tests {
         }));
         assert!(matches!(outcome.mutation, HostMutation::Indeterminate(_)));
         assert!(matches!(
-            outcome.into_bounded(),
-            Err(BoundedTmuxError::Timeout {
+            outcome.evidence,
+            Evidence::Bounded(Err(BoundedTmuxError::Timeout {
                 killed: true,
                 reaped: false
-            })
+            }))
         ));
     }
 }

@@ -4,8 +4,7 @@ Contributor guide to the repository. Generate the inventories under `docs/genera
 
 ## Repository Map
 
-- `src/` — runtime code: CLI, HTTP server, Discord bot, orchestration, policy engine, persistence.
-- `policies/` — JavaScript lifecycle hooks loaded by `src/engine`.
+- `src/` — runtime code: CLI, HTTP server, Discord bot, orchestration, persistence.
 - `dashboard/` — React/Vite UI for the web dashboard.
 - `docs/generated/module-inventory.md` — generated Rust module inventory (untracked; build it with the generator above).
 - `docs/generated/route-inventory.md` — generated HTTP/WebSocket route inventory.
@@ -37,7 +36,7 @@ Run `python3 scripts/generate_inventory_docs.py --top-level-map` for the current
 | `src/services/discord/router/` | Message intake, thread binding, dispatch guard, control intent parsing. |
 | `src/services/discord/turn_bridge/` | Turn execution lifecycle, completion guard, retry handling, memory capture. |
 | `src/services/discord/session_runtime.rs` | Session bootstrap, path/worktree resolution, per-channel session state. |
-| `src/services/discord/tmux.rs` / `tmux_reaper.rs` | tmux watcher lifecycle, stale session cleanup, reaping. |
+| `src/services/discord/tmux.rs` | Watcher lifecycle and restore. |
 | `src/services/discord/recovery_engine.rs` | Restart-time inflight turn recovery. |
 | `src/services/discord/placeholder_controller/queued_card_gate.rs` | #5035: sole enforcement point for destroying a channel's queued `📬` card. Evaluates contract G (G1 ∧ G2) under the channel persist lock over the whole mailbox queue and hands out a `QueuedCardTeardown` token no other module can construct. |
 | `src/services/discord/gateway.rs` / `discord_io.rs` / `queue_io.rs` | Discord gateway bridge and outbound/inbound message plumbing. |
@@ -62,8 +61,6 @@ Run `python3 scripts/generate_inventory_docs.py --top-level-map` for the current
 | --- | --- |
 | `src/server/mod.rs` | Axum boot, router assembly, background/tick startup. |
 | `src/server/routes/mod.rs` | API route registration under `/api`. |
-| `src/server/routes/dispatches/` | Dispatch CRUD, Discord delivery, outbox, thread reuse. |
-| `src/server/routes/review_verdict/` | Review verdict and decision routes plus review-state storage helpers. |
 | `src/server/ws.rs` | Top-level WebSocket endpoint and broadcast plumbing. |
 | `src/server/worker_registry.rs` | Supervised worker specs; mirrored to `docs/generated/worker-inventory.md`. |
 
@@ -91,16 +88,7 @@ Run `python3 scripts/generate_inventory_docs.py --top-level-map` for the current
 
 ### Worktree or cwd is wrong
 
-1. `src/services/discord/session_runtime.rs` — session path/worktree creation.
-2. `src/dispatch/mod.rs` — card-scoped worktree resolution and dispatch context injection.
-3. `src/cli/client.rs` — completion payload fallback for `completed_worktree_path`.
-
-### Kanban or review state is wrong
-
-1. `src/kanban/` — high-level card orchestration (`transition_core.rs`, `transition_cleanup.rs`, `hooks.rs`).
-2. `src/engine/transition.rs` — canonical state transitions.
-3. `src/engine/ops/kanban_ops.rs` — review-state sync bridge and SQL-side helpers.
-4. `src/server/routes/review_verdict/` — review verdict/decision HTTP surface.
+See `src/services/discord/session_runtime.rs` for session path and worktree creation.
 
 ### API endpoint is missing or behaving unexpectedly
 
@@ -116,12 +104,8 @@ Run `python3 scripts/generate_inventory_docs.py --top-level-map` for the current
 3. `src/db/mod.rs` and `src/db/postgres.rs` (`POSTGRES_MIGRATOR`, which embeds `migrations/postgres/`) — DB open/migrations.
 4. `src/launch.rs`, `src/server/mod.rs` (`run`) — runtime and HTTP boot.
 
-## Policy and Runtime Flow
+## Runtime Maintenance
 
-- Policy definitions live in `policies/*.js`.
-- Hook contracts live in `src/engine/hooks.rs`.
-- Policy loading and execution live in `src/engine/loader.rs` and `src/engine/mod.rs`.
-- Rust bridge functions live in `src/engine/ops.rs` plus `src/engine/ops/*.rs`.
 - Tick orchestration lives in `src/server/policy_tick.rs` (`policy_tick_loop`) and the supervised workers in `src/server/worker_registry.rs`.
 
 ## Session Execution Paths
@@ -161,9 +145,7 @@ restart does not render a still-alive tmux pane "unusable":
   still hold open fds on `/tmp/agentdesk-*` files. Readers go through
   `session_host::resolve_session_temp_path` which prefers the new path
   and falls back to the legacy `/tmp` location so `session_usable`
-  checks (`claude::execute_streaming_local_tmux`,
-  `codex::execute_streaming_local_tmux`,
-  `qwen::execute_streaming_local_tmux`) keep re-attaching to live panes.
+  checks keep re-attaching to live panes.
   Legacy files are **never** swept at startup — pre-migration wrappers
   may still be writing into them.
 - **Size cap policy:** 20 MB rolling head-truncate, **only on the relay jsonl
@@ -187,20 +169,20 @@ restart does not render a still-alive tmux pane "unusable":
   - `turn_lifecycle::stop_turn_with_policy` calls
     `cleanup_session_temp_files` after a successful forced kill
     (force_kill_turn, `/clear`, etc).
-  - `discord::tmux_reaper::reap_orphan_tmux_files` uses the same helper.
   - Startup orphan sweep: `discord::tmux::sweep_orphan_session_files`
     removes files in the persistent sessions dir whose stem has no
     matching live tmux session and whose oldest mtime is older than
     10 minutes. Deliberately skips `/tmp/` to avoid stomping on
     pre-migration wrappers.
-- **Key helpers:** `src/services/tmux_common.rs`
-  (`session_temp_path`, `legacy_tmp_session_path`,
-  `resolve_session_temp_path`, `cleanup_session_temp_files`,
-  `truncate_jsonl_head_safe`, `ensure_sessions_dir_on_startup`,
-  `persistent_sessions_dir`).
+- **Key helpers:**
+  - `src/services/session_host/source_fence.rs` (`persistent_sessions_dir`,
+    `ensure_sessions_dir_on_startup`, `session_temp_path`,
+    `legacy_tmp_session_path`, `resolve_session_temp_path`).
+  - `src/services/tmux_common.rs` (`cleanup_session_temp_files`,
+    `truncate_jsonl_head_safe`).
 
 ## Data Model Anchors
 
 - `migrations/postgres/` is the authoritative schema; `src/db/postgres.rs` (`POSTGRES_MIGRATOR`) applies it.
-- Most operational state hangs off `agents`, `kanban_cards`, `task_dispatches`, `sessions`, `auto_queue_runs`, `auto_queue_entries`, `github_repos`, and `kv_meta`.
+- Most operational state hangs off `agents`, `sessions`, `github_repos`, and `kv_meta`.
 - If a doc or handler disagrees with the schema, trust `migrations/postgres/` and update the doc.

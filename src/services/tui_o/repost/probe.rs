@@ -11,7 +11,7 @@ use std::future::Future;
 
 use tokio::time::Instant;
 
-use crate::services::tui_o::repost::identity::payload_sha256;
+use crate::services::tui_o::payload::{echo_text, payload_sha256};
 use crate::services::tui_o::writer::confirm::{bounded, first_proof};
 use evidence::{
     CompletedPass, EvidenceScope, FIRST_PASS_AFTER, NotFoundEvidence, PermissionProof, RunScope,
@@ -130,8 +130,9 @@ impl ProbeSession {
                 .filter(|f| !old.footers.contains(f))
                 .cloned(),
         );
-        let exact =
-            |read: &ObservedMessage| payload_sha256(&read.content) == self.scope.payload_sha256;
+        let exact = |read: &ObservedMessage| {
+            payload_sha256(echo_text(&read.content)) == self.scope.echo_sha256
+        };
         let content = if exact(old) && !exact(message) {
             old.content.clone()
         } else {

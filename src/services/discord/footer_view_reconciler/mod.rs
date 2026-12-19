@@ -11,10 +11,7 @@ use poise::serenity_prelude as serenity;
 use serenity::{ChannelId, MessageId};
 
 use super::{ProviderKind, SharedData, single_message_panel as smp};
-use crate::services::agent_protocol::StatusEvent;
-use crate::services::discord::outbound::body_census::{BodyOffer, BodySource, forward};
-use crate::services::legacy_body_census::request_context::current_census;
-use crate::services::tui_o::channel_policy::ClaimReason;
+use crate::services::agent_protocol::{RuntimeHandoffKind, StatusEvent};
 use crate::services::tui_o::cutover::{BodyClaim, BodySend, BodySite, claim_then_send_at};
 
 mod registry;
@@ -89,18 +86,11 @@ impl<'a> FooterViewWriter<'a> {
             Self::Watcher { body, .. } => body.filter(|_| carries_body),
             _ => None,
         };
-        BodySource::inherited()
-            .observe(
-                BodySite::FooterInitial,
-                BodyOffer::body(carries_body),
-                async {
-                    let edit = || self.edit_channel_message(channel_id, msg_id, text, true);
-                    BodySend::flatten(
-                        claim_then_send_at(BodySite::FooterInitial, claim, edit).await,
-                    )
-                },
-            )
-            .await
+        Box::pin(async {
+            let edit = || self.edit_channel_message(channel_id, msg_id, text, true);
+            BodySend::flatten(claim_then_send_at(BodySite::FooterInitial, claim, edit).await)
+        })
+        .await
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -138,19 +128,17 @@ impl<'a> FooterViewWriter<'a> {
                 let Some(http) = shared.serenity_http_or_token_fallback() else {
                     return Err("no Discord HTTP available for completion footer edit".to_string());
                 };
-                forward(super::http::edit_channel_message(
-                    &http, channel_id, msg_id, text,
-                ))
-                .await
-                .map(|_| ())
-                .map_err(|error| error.to_string())
+                super::http::edit_channel_message(&http, channel_id, msg_id, text)
+                    .await
+                    .map(|_| ())
+                    .map_err(|error| error.to_string())
             }
-            Self::Watcher { http, .. } => forward(super::http::edit_channel_message(
-                http, channel_id, msg_id, text,
-            ))
-            .await
-            .map(|_| ())
-            .map_err(|error| error.to_string()),
+            Self::Watcher { http, .. } => {
+                super::http::edit_channel_message(http, channel_id, msg_id, text)
+                    .await
+                    .map(|_| ())
+                    .map_err(|error| error.to_string())
+            }
             #[cfg(any(test, feature = "test-support"))]
             Self::Test { sink, .. } => {
                 sink.push(channel_id, msg_id, text);
@@ -224,6 +212,7 @@ async fn prepare_turn_completed_footer(
     background: bool,
     background_agent_pending: bool,
     wip_warning: Option<&super::turn_end_wip_warning::TurnEndWipWarningReservation>,
+    tui_execution: bool,
 ) -> CompletedFooterPlan {
     shared.ui.placeholder_live_events.push_status_event(
         channel_id,
@@ -272,14 +261,13 @@ async fn prepare_turn_completed_footer(
             terminal_edit: None,
         };
     };
-    let supersede_edit = registry::register_completion_footer_target_for_owner(
+    let supersede_edit = registry::register_target(
         channel_id,
         msg_id,
-        owner,
+        (owner, tui_execution),
         provider,
         chrono::Utc::now().timestamp(),
-        terminal_text,
-        completion_block.as_deref(),
+        (terminal_text, completion_block.as_deref()),
         rendered.has_unfinished_entries,
     );
     let mut surviving_prefix = 0;
@@ -324,39 +312,32 @@ pub(in crate::services::discord) async fn note_turn_completed_footer(
         channel_id,
         Some(owner.user_msg_id),
     );
-    let source_metadata = if current_census().is_some() {
-        BodySource::captured(current_census())
-    } else {
-        inflight
-            .as_ref()
-            .map(BodySource::from_state)
-            .unwrap_or_else(|| BodySource::captured(None))
-    };
-    let wip_warning = super::turn_end_wip_warning::reserve_turn_end_wip_warning(inflight.as_ref());
-    let plan = source_metadata
-        .clone()
-        .scope(prepare_turn_completed_footer(
-            writer.shared(),
-            channel_id,
-            terminal_msg_id,
-            owner,
-            provider,
-            terminal_text,
-            indicator,
-            background,
-            background_agent_pending,
-            wip_warning.as_ref(),
-        ))
-        .await;
-    if let Some(edit) = plan.supersede_edit
-        && let Err(error) = BodySource::captured(edit.census.clone())
-            .reason(ClaimReason::NoClaim)
-            .observe(
-                BodySite::FooterRefresh,
-                BodyOffer::refresh(edit.carries_body, edit.legacy_body_confirmed),
-                writer.edit_channel_message(channel_id, edit.message_id, &edit.text, true),
+    let tui_execution = inflight.as_ref().is_some_and(|state| {
+        !state.runtime_kind_unknown_on_disk
+            && matches!(
+                state.runtime_kind,
+                Some(RuntimeHandoffKind::ClaudeTui | RuntimeHandoffKind::CodexTui)
             )
-            .await
+    });
+    let wip_warning = super::turn_end_wip_warning::reserve_turn_end_wip_warning(inflight.as_ref());
+    let plan = Box::pin(prepare_turn_completed_footer(
+        writer.shared(),
+        channel_id,
+        terminal_msg_id,
+        owner,
+        provider,
+        terminal_text,
+        indicator,
+        background,
+        background_agent_pending,
+        wip_warning.as_ref(),
+        tui_execution,
+    ))
+    .await;
+    if let Some(edit) = plan.supersede_edit
+        && let Err(error) =
+            Box::pin(writer.edit_channel_message(channel_id, edit.message_id, &edit.text, true))
+                .await
     {
         tracing::warn!(
             "[footer_view_reconciler] failed to supersede completion footer message {} in channel {} from {}: {}",
@@ -369,14 +350,13 @@ pub(in crate::services::discord) async fn note_turn_completed_footer(
     let Some(terminal_edit) = plan.terminal_edit else {
         return true;
     };
-    let edited = match source_metadata
-        .scope(writer.edit_body_message(
-            channel_id,
-            terminal_edit.message_id,
-            &terminal_edit.text,
-            terminal_edit.carries_body,
-        ))
-        .await
+    let edited = match Box::pin(writer.edit_body_message(
+        channel_id,
+        terminal_edit.message_id,
+        &terminal_edit.text,
+        terminal_edit.carries_body,
+    ))
+    .await
     {
         Ok(()) => true,
         Err(error) => {
@@ -426,14 +406,7 @@ pub(in crate::services::discord) async fn note_footer_superseded(
     else {
         return false;
     };
-    match BodySource::captured(edit.census.clone())
-        .reason(ClaimReason::NoClaim)
-        .observe(
-            BodySite::FooterRefresh,
-            BodyOffer::refresh(edit.carries_body, edit.legacy_body_confirmed),
-            writer.edit_channel_message(channel_id, edit.message_id, &edit.text, true),
-        )
-        .await
+    match Box::pin(writer.edit_channel_message(channel_id, edit.message_id, &edit.text, true)).await
     {
         Ok(()) => true,
         Err(error) => {
@@ -470,14 +443,13 @@ pub(in crate::services::discord) async fn note_background_refresh_due(
     if !registry::completion_footer_edit_still_registered(channel_id, &edit) {
         return false;
     }
-    let edited = match BodySource::captured(edit.census.clone())
-        .reason(ClaimReason::NoClaim)
-        .observe(
-            BodySite::FooterRefresh,
-            BodyOffer::refresh(edit.carries_body, edit.legacy_body_confirmed),
-            writer.edit_channel_message(channel_id, edit.message_id, &edit.text, false),
-        )
-        .await
+    let edited = match Box::pin(writer.edit_channel_message(
+        channel_id,
+        edit.message_id,
+        &edit.text,
+        false,
+    ))
+    .await
     {
         Ok(()) => true,
         Err(error) => {
@@ -517,13 +489,13 @@ pub(in crate::services::discord) async fn note_footer_suppressed_for_tui_mirror(
     else {
         return true;
     };
-    match BodySource::captured(current_census())
-        .observe(
-            BodySite::FooterStrip,
-            BodyOffer::body(!finalized.trim().is_empty()),
-            writer.edit_body_message(channel_id, msg_id, &finalized, !finalized.trim().is_empty()),
-        )
-        .await
+    match Box::pin(writer.edit_body_message(
+        channel_id,
+        msg_id,
+        &finalized,
+        !finalized.trim().is_empty(),
+    ))
+    .await
     {
         Ok(()) => true,
         Err(error) => {
@@ -778,211 +750,104 @@ mod tests {
         ) {
             return;
         }
-        use crate::services::agent_protocol::RuntimeHandoffKind;
         let provider = ProviderKind::Claude;
-        let log = recording::journal().await;
         let mock =
-            recording::Mock::start((0..48).map(|_| recording::message(4_049_999)).collect()).await;
+            recording::Mock::start((0..24).map(|_| recording::message(4_049_999)).collect()).await;
         let http = Arc::new(recording::client(&mock));
-        for (case, body, known, registered_only, original_o, legacy_created) in [
-            (4_049_451, "Final answer", true, false, false, true),
-            (4_049_452, "", true, false, false, true),
-            (4_049_453, "Final answer", false, false, false, false),
-            (4_049_454, "Old answer", false, true, false, false),
-            (4_049_455, "O answer", false, false, true, false),
-            (4_049_456, "Unproven author", true, false, false, false),
-            (4_049_457, "Nonce echo", true, false, false, false),
+        for (case, body, runtime, same_owner, refresh) in [
+            (
+                4_049_451,
+                "Final answer",
+                Some(
+                    RuntimeHandoffKind::from_label("process_backend")
+                        .expect("stored non-TUI runtime label must be recognized"),
+                ),
+                true,
+                true,
+            ),
+            (
+                4_049_452,
+                "",
+                Some(RuntimeHandoffKind::ClaudeTui),
+                true,
+                true,
+            ),
+            (4_049_453, "Final answer", None, true, true),
+            (
+                4_049_454,
+                "TUI answer",
+                Some(RuntimeHandoffKind::ClaudeTui),
+                true,
+                false,
+            ),
+            (
+                4_049_455,
+                "Successor TUI",
+                Some(RuntimeHandoffKind::ClaudeTui),
+                false,
+                true,
+            ),
         ] {
             let channel = ChannelId::new(case);
             let shared = push_unfinished_subagent(channel);
             let owner = CompletionFooterOwner::new(case + 100, chrono::Utc::now().timestamp());
             let message = MessageId::new(case + 200);
-            let mut state = super::super::inflight::InflightTurnState::new(
-                provider.clone(),
-                case,
-                None,
-                1,
-                owner.user_msg_id,
-                message.get(),
-                "input".into(),
-                None,
-                None,
-                None,
-                None,
-                0,
-            );
-            let process = case == 4_049_451;
-            state.runtime_kind = Some(if process {
-                RuntimeHandoffKind::ProcessBackend
-            } else {
-                RuntimeHandoffKind::ClaudeTui
-            });
-            let source = if original_o {
-                BodySource::captured(Some(
-                    serde_json::json!({"binding_mode":"TUI","body_owner":"O","output_class":"OBody"}),
-                ))
-            } else if known {
-                BodySource::from_state(&state)
-            } else {
-                BodySource::captured(None)
-            };
-            let message = if registered_only {
-                message
-            } else if case == 4_049_457 {
-                source
-                    .clone()
-                    .observe(
-                        BodySite::WatcherStreaming,
-                        BodyOffer::NonBody,
-                        super::super::http::send_channel_message_with_nonce(
-                            &http,
-                            channel,
-                            "placeholder",
-                            "existing-nonce",
-                        ),
-                    )
-                    .await
-                    .unwrap()
-                    .id
-            } else {
-                let create =
-                    super::super::http::send_channel_message(&http, channel, "placeholder");
-                let created = if legacy_created {
-                    source
-                        .clone()
-                        .observe(BodySite::WatcherStreaming, BodyOffer::NonBody, create)
-                        .await
-                } else {
-                    crate::services::legacy_body_census::request_context::census_scope(None, create)
-                        .await
-                };
-                created.unwrap().id
-            };
+            if let Some(runtime) = runtime {
+                let mut state = super::super::inflight::InflightTurnState::new(
+                    provider.clone(),
+                    case,
+                    None,
+                    1,
+                    owner.user_msg_id + u64::from(!same_owner),
+                    message.get(),
+                    "input".into(),
+                    None,
+                    None,
+                    None,
+                    None,
+                    0,
+                );
+                state.runtime_kind = Some(runtime);
+                super::super::inflight::save_inflight_state(&state).unwrap();
+            }
             let writer = FooterViewWriter::watcher(&shared, &http);
-            if registered_only {
-                register_completion_footer_target_for_owner(
+            let before = mock.requests().len();
+            assert!(
+                note_turn_completed_footer(
+                    writer,
                     channel,
-                    message,
+                    Some(message),
                     owner,
                     &provider,
-                    owner.started_at_unix,
                     body,
-                    None,
+                    "⠋",
+                    false,
                     true,
-                );
-            } else {
-                let lock = std::fs::OpenOptions::new()
-                    .read(true)
-                    .write(true)
-                    .open(log.parent().unwrap().join("writer.lock"))
-                    .unwrap();
-                lock.lock().unwrap();
-                let before = mock.requests().len();
-                let outcome = tokio::time::timeout(
-                    std::time::Duration::from_secs(3),
-                    source.clone().scope(note_turn_completed_footer(
+                    "refresh_test",
+                )
+                .await
+            );
+            assert_eq!(mock.requests().len() - before, 1);
+
+            let before = mock.requests().len();
+            for indicator in ["⠼", "⠇"] {
+                assert_eq!(
+                    note_background_refresh_due(
                         writer,
                         channel,
-                        Some(message),
-                        owner,
-                        &provider,
-                        body,
-                        "⠋",
-                        false,
-                        true,
-                        "recording",
-                    )),
-                )
-                .await;
-                let wire = mock.requests().len() - before;
-                drop(lock);
-                assert!(
-                    matches!(outcome, Ok(true)) && wire == 1,
-                    "initial footer must send while journal is blocked: {case}"
+                        Some(owner),
+                        indicator,
+                        "refresh_test"
+                    )
+                    .await,
+                    refresh,
                 );
-            }
-            // A later trigger belongs to a different source; refresh retains the registered origin.
-            let reedit = body.is_empty() || (process || !known) && !original_o;
-            for indicator in ["⠼", "⠇"] {
-                assert_eq!(crate::services::legacy_body_census::request_context::census_scope(Some(serde_json::json!({"site":"unrelated-trigger", "binding_mode":"NON_TUI", "body_owner":"O"})),
-                    note_background_refresh_due(writer, channel, Some(owner), indicator, "recording")).await, reedit);
             }
             assert_eq!(
-                note_footer_superseded(writer, channel, owner, "recording").await,
-                reedit
+                note_footer_superseded(writer, channel, owner, "refresh_test").await,
+                refresh
             );
-            if !body.is_empty() {
-                let dirty = format!(
-                    "{body}\n\n{}",
-                    smp::compose_footer_status_block("⠸", "🟢 진행 중 — Claude (<t:1700000000:R>)")
-                );
-                assert!(
-                    source
-                        .scope(note_footer_suppressed_for_tui_mirror(
-                            writer,
-                            channel,
-                            Some(message),
-                            &provider,
-                            &dirty,
-                            "recording"
-                        ))
-                        .await
-                );
-            }
-            recording::flushed().await;
-            let rows: Vec<serde_json::Value> = std::fs::read_to_string(&log)
-                .unwrap()
-                .lines()
-                .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
-                .filter(|row| row["kind"] == "target" && row["channel"] == case)
-                .collect();
-            if body.is_empty() {
-                assert!(rows.is_empty(), "pure footer panels are N");
-                continue;
-            }
-            let refresh_rows = if reedit { 6 } else { 0 };
-            let expected = refresh_rows + if registered_only { 2 } else { 4 };
-            assert_eq!(
-                rows.len(),
-                expected,
-                "initial/refresh/supersede/strip each own one begin/result: {case}"
-            );
-            let refresh: Vec<_> = rows
-                .iter()
-                .filter(|row| row["census"]["site"] == "FOOTER-REFRESH")
-                .collect();
-            assert_eq!(refresh.len(), refresh_rows);
-            assert!(refresh.iter().all(|row| row["census"]["output_class"]
-                == if known && legacy_created {
-                    "LegacyBodyRefresh"
-                } else {
-                    "UnknownBody"
-                }));
-            if known {
-                assert!(
-                    rows.iter().all(|row| row["census"]["binding_mode"]
-                        == if process { "NON_TUI" } else { "TUI" })
-                );
-                assert_eq!(
-                    rows.iter()
-                        .filter(|row| row["census"]["site"] == "FOOTER-INITIAL"
-                            && row["census"]["output_class"] == "LegacyBody")
-                        .count(),
-                    2
-                );
-                assert_eq!(
-                    rows.iter()
-                        .filter(|row| row["census"]["site"] == "FOOTER-STRIP"
-                            && row["census"]["output_class"] == "LegacyBody")
-                        .count(),
-                    2
-                );
-            } else {
-                assert!(
-                    rows.iter()
-                        .all(|row| row["census"]["output_class"] == "UnknownBody")
-                );
-            }
+            assert_eq!(mock.requests().len() - before, 3 * usize::from(refresh));
         }
     }
 

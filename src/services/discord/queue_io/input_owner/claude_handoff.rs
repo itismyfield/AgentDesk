@@ -1,6 +1,7 @@
 //! A mapped Claude Legacy front closes its old pane before the ordinary idle launch claims it.
 #![cfg(unix)]
 use super::drive::Front;
+use super::refusal::{Cause, Failure, NoKey};
 use crate::db::dispatched_sessions::hosted_execution::{HostedRecord, HostedState};
 use crate::services::claude::session_handoff::{
     EarlierExecution, LegacyTmux, Liveness, pinned_tmux,
@@ -24,7 +25,6 @@ impl Drop for Waiting {
     }
 }
 pub const HELD: &str = "NotSent(\"claude_handoff_held\")";
-const RETAINED: &str = "NotSent(\"owner_start_failed\")";
 
 /// What a front's turn runs under, as the context kept with it tells.
 pub enum Start<'a> {
@@ -48,7 +48,7 @@ pub async fn prepare(
     channel: u64,
     front: &Front,
     start: Start<'_>,
-) -> Result<bool, String> {
+) -> Result<bool, Failure> {
     let Some(shared) = shared.filter(|_| *provider == ProviderKind::Claude) else {
         return Ok(false);
     };
@@ -128,6 +128,12 @@ pub async fn prepare(
             return Ok(false);
         }
         return spend(shared, mailbox, channel, front, &journal.id, Held::Refused).await;
+    }
+    if plan.child_fresh(channel.get()) {
+        return match refused {
+            Some(id) => spend(shared, mailbox, channel, front, &id, Held::Refused).await,
+            None => Ok(false),
+        };
     }
     if journal.is_none()
         && !matches!(
@@ -229,9 +235,6 @@ pub async fn prepare(
         Target::Other if finish(mailbox, &journal.id).await? => return Ok(false),
         _ => return spend(shared, mailbox, channel, front, &journal.id, Held::Refused).await,
     }
-    if mailbox.has_active_turn().await.unwrap_or(true) {
-        return hold(shared, mailbox, channel, front, &journal.id, waited).await;
-    }
     Ok(true)
 }
 
@@ -303,7 +306,7 @@ async fn close_legacy<F, Fut>(
     channel: u64,
     logical: &str,
     pin: Option<&pinned_tmux::Pin>,
-    authorize: F,
+    mut authorize: F,
 ) -> Result<(), String>
 where
     F: FnMut(pinned_tmux::Pin) -> Fut,
@@ -315,7 +318,7 @@ where
     }
     match LegacyTmux(logical).liveness() {
         Liveness::Ended if pin.is_none() => Ok(()),
-        _ => pinned_tmux::end(logical, channel, pin, authorize).await,
+        _ => pinned_tmux::end("claude", logical, channel, pin, |pin, _| authorize(pin)).await,
     }
 }
 
@@ -360,13 +363,13 @@ async fn hold(
     front: &Front,
     id: &str,
     failures: u32,
-) -> Result<bool, String> {
+) -> Result<bool, Failure> {
     let original = front.clone();
     mailbox
         .v2_request(move |slot| slot.as_mut().ok_or("owner missing")?.hold_front(&original))
         .await?;
     schedule(shared.clone(), channel, id.to_string(), failures);
-    Err(HELD.into())
+    Err(held_refusal())
 }
 /// Counts one hold of `front` under the journal and returns its id, count and notice state; the
 /// hold that spends the budget retains the front as a visible start failure and ends this look.
@@ -376,7 +379,7 @@ async fn count(
     front: &Front,
     id: &str,
     how: Held,
-) -> Result<(String, u32, bool), String> {
+) -> Result<(String, u32, bool), Failure> {
     let (original, journal) = (front.clone(), id.to_string());
     let held = mailbox.v2_request(move |slot| {
         let owner = slot.as_mut().ok_or("owner missing")?;
@@ -385,13 +388,13 @@ async fn count(
     });
     held.await?.ok_or_else(|| retained(channel, front))
 }
-fn retained(channel: Channel, front: &Front) -> String {
+fn retained(channel: Channel, front: &Front) -> Failure {
     tracing::warn!(
         channel_id = channel.get(),
         front_id = front.1.message_id,
         "handoff hold budget spent; front retained"
     );
-    RETAINED.into()
+    Failure::start_failed()
 }
 /// A hold no later look of this journal clears by itself: counted and backed off.
 async fn spend(
@@ -401,10 +404,10 @@ async fn spend(
     front: &Front,
     id: &str,
     how: Held,
-) -> Result<bool, String> {
+) -> Result<bool, Failure> {
     let (id, failures, _) = count(mailbox, channel, front, id, how).await?;
     schedule(shared.clone(), channel, id, failures);
-    Err(HELD.into())
+    Err(held_refusal())
 }
 /// A front whose host cannot be judged: under a journal it spends that budget, and with none
 /// the ordinary start budget of one retry.
@@ -414,7 +417,7 @@ async fn refuse(
     channel: Channel,
     front: &Front,
     journal: Option<String>,
-) -> Result<bool, String> {
+) -> Result<bool, Failure> {
     if let Some(id) = journal {
         return spend(shared, mailbox, channel, front, &id, Held::Refused).await;
     }
@@ -427,8 +430,12 @@ async fn refuse(
         return Err(retained(channel, front));
     }
     schedule(shared.clone(), channel, front_tag(front), 1);
-    Err(HELD.into())
+    Err(held_refusal())
 }
+fn held_refusal() -> Failure {
+    Failure::veto(NoKey::new(Cause::ClaudeHandoffHeld, "claude_handoff_held"))
+}
+
 pub fn schedule(shared: Shared, channel: Channel, id: String, failures: u32) {
     arm(shared, channel, id, failures, 0, || None);
 }

@@ -8,14 +8,20 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 #[cfg(unix)]
-use super::input_owner::drive::{Front, Handoff};
+use super::input_owner::drive::Front;
+#[cfg(unix)]
+use super::input_owner::refusal::{Attempt, Cause, Failure, NoKey};
+#[cfg(not(unix))]
+type Attempt = Result<(), String>;
 use super::input_owner::origin::InputOrigin;
 use crate::db::decisions::{self, AttemptState, SOURCE, Unsettled};
 use crate::services::turn_orchestrator::{
     ChannelMailboxHandle, ChannelMailboxRegistry, DecisionHeld as Held,
 };
 
+mod approved;
 pub mod queued;
+pub use approved::{approved_origin, carrying, is_approved, preserved_frame, turn_input};
 
 /// Whether a request body claims the Decision source, in its source or its input metadata.
 pub fn self_declared(source: Option<&str>, metadata: Option<&serde_json::Value>) -> bool {
@@ -70,10 +76,6 @@ pub fn note_open() {
 }
 
 pub const INTERRUPTED: &str = "interrupted_before_delivery";
-#[cfg(unix)]
-pub const CLOSED: &str = "NotSent(\"decision_closed\")";
-#[cfg(unix)]
-const UNAPPROVED: &str = "NotSent(\"decision_not_approved\")";
 
 /// How a queued original's kept context relates to the Decision source.
 #[cfg(unix)]
@@ -105,7 +107,7 @@ fn claim_of(context: Option<&serde_json::Value>) -> Claim<'_> {
 /// Removes a front that claims the Decision source without its event's approval: nothing of it
 /// is written and no event moves. The id alone names it, since its origin proves nothing.
 #[cfg(unix)]
-async fn refuse_unapproved(mailbox: &ChannelMailboxHandle, front: &Front) -> Result<(), String> {
+async fn refuse_unapproved(mailbox: &ChannelMailboxHandle, front: &Front) -> Attempt {
     let message = front.1.message_id;
     let removed = mailbox.v2_request(move |slot| match slot.as_mut() {
         Some(owner) => owner.discard_decision(message, "decision:"),
@@ -114,7 +116,10 @@ async fn refuse_unapproved(mailbox: &ChannelMailboxHandle, front: &Front) -> Res
     if let Err(error) = removed.await {
         tracing::warn!(message_id = message, %error, "unapproved decision front left queued");
     }
-    Err(UNAPPROVED.into())
+    Err(Failure::veto(NoKey::new(
+        Cause::DecisionNotApproved,
+        "decision_not_approved",
+    )))
 }
 
 /// The message id the event's original is admitted under on its channel.
@@ -225,7 +230,7 @@ pub(in crate::services::discord) async fn settle(
     pool: &PgPool,
     mailbox: Option<&ChannelMailboxHandle>,
     row: &Unsettled,
-    written: Option<&Result<(), String>>,
+    written: Option<&Attempt>,
 ) -> Result<(), String> {
     settle_as(pool, mailbox, row, written, None).await
 }
@@ -236,7 +241,7 @@ async fn settle_as(
     pool: &PgPool,
     mailbox: Option<&ChannelMailboxHandle>,
     row: &Unsettled,
-    written: Option<&Result<(), String>>,
+    written: Option<&Attempt>,
     run: Option<&decisions::Run>,
 ) -> Result<(), String> {
     use AttemptState::{
@@ -250,9 +255,9 @@ async fn settle_as(
     };
     let sent =
         matches!(written, Some(Ok(()))) || held == Some(Held::Delivered) || receipt == Some(true);
-    let proven_unsent = match written {
+    let proven_unsent: Option<&str> = match written {
         #[cfg(unix)]
-        Some(Err(error)) if super::input_owner::effect::surely_unsent(error) => Some(error),
+        Some(Err(error)) if error.proof().surely_unsent() => Some(error.as_str()),
         _ => None,
     };
     match (row.state, held) {
@@ -280,7 +285,7 @@ async fn settle_as(
                 .map(drop)
         }
         (MayHaveSent, Some(Held::Gone)) if proven_unsent.is_some() => {
-            fail(pool, mailbox, row, proven_unsent.map_or("", String::as_str)).await
+            fail(pool, mailbox, row, proven_unsent.unwrap_or("")).await
         }
         // No proof either way: a write the owner never confirmed, a turn that ended incomplete
         // or a journal whose holder's run is over closes without another write.
@@ -301,24 +306,27 @@ async fn settle_as(
     }
 }
 
-/// Runs the owner's idle handoff of `front`. A Decision front is first checked against its PG
-/// event and journaled: an unapproved or closed one leaves unrun, and the result settles it.
 #[cfg(unix)]
-pub async fn hand_idle(
+pub async fn hand_front<F: std::future::Future<Output = Attempt>>(
     pool: Option<&PgPool>,
     mailbox: &ChannelMailboxHandle,
     context: Option<&serde_json::Value>,
     front: Front,
-    idle: &Handoff,
-) -> Result<(), String> {
+    hand: impl FnOnce(Front) -> F,
+) -> Attempt {
     use AttemptState::{Closing, Delivered, Failed, MayHaveSent, UnknownClosed};
     let (event_id, origin) = match claim_of(context) {
-        Claim::Other => return idle(front).await,
+        Claim::Other => return hand(front).await,
         Claim::Unfounded => return refuse_unapproved(mailbox, &front).await,
         Claim::Event(event_id, origin) => (event_id, origin),
     };
     note_open();
-    let unavailable = || "NotSent(\"decision_store_unavailable\")".to_string();
+    let unavailable = || {
+        Failure::veto(NoKey::new(
+            Cause::DecisionStoreUnavailable,
+            "decision_store_unavailable",
+        ))
+    };
     let Some(pool) = pool else {
         return Err(unavailable());
     };
@@ -370,11 +378,14 @@ pub async fn hand_idle(
                 }
                 _ => {}
             }
-            return Err(CLOSED.into());
+            return Err(Failure::veto(NoKey::new(
+                Cause::DecisionClosed,
+                "decision_closed",
+            )));
         }
         Err(_) => return Err(unavailable()),
     }
-    let result = idle(front).await;
+    let result = carrying(Some(approved), hand(front)).await;
     if let Err(error) = settle(pool, Some(mailbox), &row, Some(&result)).await {
         tracing::warn!(%event_id, %error, "decision input left for its next settlement");
     }
@@ -482,7 +493,7 @@ pub async fn settle_for_test(
     pool: &PgPool,
     mailbox: Option<&ChannelMailboxHandle>,
     row: &Unsettled,
-    written: Option<&Result<(), String>>,
+    written: Option<&Attempt>,
 ) -> Result<(), String> {
     settle(pool, mailbox, row, written).await
 }

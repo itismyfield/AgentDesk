@@ -5,7 +5,7 @@ use clap::Args;
 
 use super::{
     AgentHandoffChannelKindArg, DoctorProfileArg, FastModeStateArg, FeatureStateArg, InputModeArg,
-    QueryAction, ReportProvider,
+    ReportProvider,
 };
 
 #[derive(Args)]
@@ -44,19 +44,6 @@ pub(crate) struct DiscordSendmessageArgs {
     /// Discord channel ID
     #[arg(long)]
     pub(crate) channel: u64,
-    /// Message text
-    #[arg(long)]
-    pub(crate) message: String,
-    /// Authentication key hash (optional; without it, configured bot tokens are tried sequentially until one succeeds)
-    #[arg(long)]
-    pub(crate) key: Option<String>,
-}
-
-#[derive(Args)]
-pub(crate) struct DiscordSenddmArgs {
-    /// Discord user ID
-    #[arg(long)]
-    pub(crate) user: u64,
     /// Message text
     #[arg(long)]
     pub(crate) message: String,
@@ -111,6 +98,12 @@ pub(crate) struct SendToAgentArgs {
     /// announce-post behavior.
     #[arg(long = "start-turn")]
     pub(crate) start_turn: bool,
+    #[arg(
+        long,
+        conflicts_with = "start_turn",
+        help = "Operation ID to reuse only when retrying the same announce message (not with --start-turn)"
+    )]
+    pub(crate) delivery_id: Option<String>,
 }
 
 #[derive(Args)]
@@ -123,13 +116,16 @@ pub(crate) struct DocsArgs {
 }
 
 #[derive(Args)]
+pub(crate) struct GuideArgs {
+    #[arg(help = "Guide topic (omit to list topics)")]
+    pub(crate) topic: Option<String>,
+}
+
+#[derive(Args)]
 pub(crate) struct ForceKillArgs {
     /// Session key
     #[arg(long = "session-key")]
     pub(crate) session_key: String,
-    /// Requeue card after force-kill
-    #[arg(long)]
-    pub(crate) retry: bool,
 }
 
 #[derive(Args)]
@@ -253,28 +249,6 @@ pub(crate) struct AddmcptoolArgs {
     /// Tool names to add
     #[arg(required = true)]
     pub(crate) tools: Vec<String>,
-}
-
-#[derive(Args)]
-pub(crate) struct AdvanceArgs {
-    /// GitHub issue number
-    pub(crate) issue_number: String,
-}
-
-#[derive(Args)]
-pub(crate) struct QueryArgs {
-    #[command(subcommand)]
-    pub(crate) action: Option<QueryAction>,
-    /// Filter result rows. Repeatable. Format: `key:value`
-    /// (e.g. `--filter status:pending`, `--filter dispatch_type:review`).
-    #[arg(long = "filter", global = true)]
-    pub(crate) filters: Vec<String>,
-    /// Restrict to a specific agent_id when applicable.
-    #[arg(long, global = true)]
-    pub(crate) agent: Option<String>,
-    /// Maximum rows to render per section (0 = unlimited).
-    #[arg(long, global = true, default_value_t = 0)]
-    pub(crate) limit: usize,
 }
 
 #[derive(Args)]

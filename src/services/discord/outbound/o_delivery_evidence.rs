@@ -250,7 +250,10 @@ async fn exact<P: DiscordPort>(
         .await
         .ok()?
         .ok()??;
-    if message.id != id || message.author_id != port.bot_id() || message.content != payload {
+    if message.id != id
+        || message.author_id != port.bot_id()
+        || confirm::echo_text(&message.content) != confirm::echo_text(payload)
+    {
         return None;
     }
     u64::try_from(MessageId::new(id).created_at().timestamp_millis()).ok()
@@ -370,6 +373,118 @@ async fn terminal_manifest(root: &Path, frame: &Frame<'_>, deadline: Instant) ->
     .ok()?
     .ok()
     .flatten()
+}
+
+impl SharedData {
+    pub(in crate::services::discord) async fn o_range_receipts_delivered(
+        &self,
+        channel: ChannelId,
+        path: &Path,
+        file: (u64, u64),
+        range: (u64, u64),
+        deadline: Instant,
+    ) -> Option<bool> {
+        let bot = self
+            .http
+            .cached_serenity_ctx
+            .get()?
+            .cache
+            .current_user()
+            .id
+            .get();
+        if bot == 0 {
+            return None;
+        }
+        let root = crate::config::runtime_root()?;
+        let dir = root.clone();
+        let path = path.to_path_buf();
+        let channel = channel.get();
+        let plan = tokio::time::timeout_at(
+            deadline,
+            tokio::task::spawn_blocking(move || {
+                manifest::build_closed_episode(
+                    &dir,
+                    manifest::Query {
+                        provider: &ProviderKind::Claude,
+                        channel,
+                        path: &path,
+                        file,
+                        range,
+                    },
+                    deadline,
+                )
+            }),
+        )
+        .await
+        .ok()?
+        .ok()??;
+        range_receipts(&root, channel, self.pg_pool.as_ref(), bot, &plan, deadline).await
+    }
+}
+
+async fn range_receipts(
+    root: &Path,
+    channel: u64,
+    pool: Option<&sqlx::PgPool>,
+    bot: u64,
+    plan: &Manifest,
+    deadline: Instant,
+) -> Option<bool> {
+    if !plan.completed || Instant::now() >= deadline {
+        return None;
+    }
+    if plan.pieces.is_empty() {
+        return Some(true);
+    }
+    let (_, local) = tokio::time::timeout_at(
+        deadline,
+        local_snapshot(
+            root.to_path_buf(),
+            channel,
+            local_keys(plan),
+            deadline,
+            None,
+        ),
+    )
+    .await
+    .ok()??;
+    let local = local.as_deref();
+    let reads = futures::stream::iter((0..plan.pieces.len()).map(move |index| async move {
+        let piece = &plan.pieces[index];
+        if piece.key.channel_id != channel {
+            return None;
+        }
+        if local.is_some_and(|local| {
+            local
+                .latest_piece(&piece.key, piece.index)
+                .is_some_and(|(_, record)| record.payload == piece.payload)
+                && local
+                    .confirmed_post(&piece.key, piece.index, bot)
+                    .is_some_and(|id| id > 0)
+        }) {
+            return Some(true);
+        }
+        let Some(pool) = pool.filter(|_| plan.version == IDENTITY_VERSION) else {
+            return Some(false);
+        };
+        let key = PieceKey::new(piece.key.clone(), piece.index)?;
+        let ids = tokio::time::timeout_at(
+            deadline,
+            delivery_candidates(pool, &key, bot, &piece.payload),
+        )
+        .await
+        .ok()?
+        .ok()?;
+        Some(ids.into_iter().any(|id| id > 0))
+    }))
+    .buffer_unordered(8);
+    futures::pin_mut!(reads);
+    while let Some(receipt) = reads.next().await {
+        if !receipt? {
+            return Some(false);
+        }
+    }
+    (Instant::now() < deadline).then_some(true)
 }
 
 fn unavailable(

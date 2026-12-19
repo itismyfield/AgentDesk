@@ -10,6 +10,7 @@ pub struct CoreState {
 }
 
 pub struct EngineSession {
+    pub selector_generation: u64,
     pub session_id: Option<String>,
     pub memento_context_loaded: bool,
     pub memento_reflected: bool,
@@ -27,6 +28,7 @@ pub struct EngineSession {
 
 impl EngineSession {
     pub fn clear_provider_session(&mut self) {
+        self.selector_generation = self.selector_generation.wrapping_add(1);
         self.session_id = None;
         self.memento_context_loaded = false;
         self.memento_reflected = false;
@@ -59,6 +61,7 @@ impl EngineSession {
 impl Clone for EngineSession {
     fn clone(&self) -> Self {
         Self {
+            selector_generation: self.selector_generation,
             session_id: self.session_id.clone(),
             memento_context_loaded: self.memento_context_loaded,
             memento_reflected: self.memento_reflected,

@@ -2,6 +2,7 @@ use chrono::{DateTime, NaiveDate, Utc};
 use serde::Serialize;
 use serde_json::Value;
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Serialize, sqlx::FromRow)]
 pub struct RoutineRecord {
     pub id: String,
@@ -23,13 +24,13 @@ pub struct RoutineRecord {
     /// Cause of the most recent pause. Set when status transitions to 'paused'.
     /// - `Some("failure")` → set by `fail_run_and_pause_routine` (run failed/timed-out).
     /// - `Some("manual")` → set by `pause_routine` (operator-initiated).
-    /// - `Some("migration_invalid")` → set when a migrated-launchd run fails validation.
     /// - `None` → pre-existing row (unknown cause; treated conservatively as manual).
     pub pause_reason: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Serialize, sqlx::FromRow)]
 pub struct RoutineRunRecord {
     pub id: String,
@@ -58,6 +59,7 @@ pub struct RoutineRunRecord {
     pub failure_incident: Option<String>,
 }
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Serialize, sqlx::FromRow)]
 pub struct RoutineRunSearchRecord {
     pub id: String,
@@ -75,6 +77,7 @@ pub struct RoutineRunSearchRecord {
     pub updated_at: DateTime<Utc>,
 }
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Debug, Clone, Default, PartialEq, Serialize, sqlx::FromRow)]
 pub struct RoutineRunDayCounts {
     pub date: NaiveDate,
@@ -85,6 +88,7 @@ pub struct RoutineRunDayCounts {
     pub paused: i64,
 }
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct RoutineMetrics {
     pub routines_total: i64,

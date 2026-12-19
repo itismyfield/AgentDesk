@@ -1,7 +1,10 @@
 //! #3038 S1 tmux watcher liveness and stream decision helpers.
 
 use super::*;
-use crate::services::discord::mailbox_blocks_session_idle_commit;
+use crate::services::discord::{
+    DELIVERY_LEASE_DEADLINE_MS, DeliveryLeaseCell, DeliveryLeaseHeartbeat, DeliveryLeaseKey,
+    LeaseHolder, LeaseToken, lease_now_ms, mailbox_blocks_session_idle_commit,
+};
 
 #[path = "liveness/claude_reacquire.rs"]
 mod claude_reacquire;
@@ -116,37 +119,16 @@ pub(super) fn next_watcher_instance_id() -> u64 {
     WATCHER_INSTANCE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
-/// #3041 P1-1 (B3, codex R2 Issue-1): delivery-lease acquire deadline for the
-/// watcher terminal send. The deadline is a HOLDER-LIVENESS signal, NOT a hard
-/// cap on delivery duration — while the send future is in flight the watcher
-/// keeps the lease alive with a background HEARTBEAT that `renew()`s the
-/// deadline every heartbeat interval. Because a LIVE holder always re-extends
-/// within one interval, a long multi-chunk send (which can exceed any FIXED
-/// deadline — an unbounded response splits into 2000-char chunks paced ~500ms
-/// apart plus a 1s rate limiter, so 60+ chunks can run past 90s) is NEVER
-/// reclaimed mid-flight. Conversely, a genuinely DEAD holder (its watcher
-/// task/process gone) stops renewing, so the lease expires and a replacement
-/// reclaims it within ~one deadline.
-///
-/// #3041 P1-2: this is now an ALIAS for the shared
-/// [`crate::services::discord::DELIVERY_LEASE_DEADLINE_MS`] so the watcher and
-/// the bridge use the SAME deadline against the SAME per-channel cell. Kept as a
-/// named alias to minimize churn at the watcher call/test sites.
-pub(super) const WATCHER_DELIVERY_LEASE_DEADLINE_MS: u64 =
-    crate::services::discord::DELIVERY_LEASE_DEADLINE_MS;
-
-/// #3041 P1-1 (§3, codex R2 Issue-1): how often the in-flight watcher send
-/// renews its delivery lease. Alias for the shared
-/// [`crate::services::discord::DELIVERY_LEASE_HEARTBEAT_MS`] (P1-2).
-#[allow(dead_code)] // #3034: test-only alias; live path reads the shared const.
-pub(super) const WATCHER_DELIVERY_LEASE_HEARTBEAT_MS: u64 =
-    crate::services::discord::DELIVERY_LEASE_HEARTBEAT_MS;
-
-/// #3041 P1-2: the heartbeat RAII handle now lives in the shared `discord` module
-/// (`super::DeliveryLeaseHeartbeat`) so the watcher and the bridge reuse one
-/// implementation. Re-exported here under the watcher-local name to keep the
-/// existing watcher call sites and tests unchanged.
-pub(super) use crate::services::discord::DeliveryLeaseHeartbeat;
+pub(super) fn try_acquire_watcher_delivery_lease(
+    cell: &std::sync::Arc<DeliveryLeaseCell>,
+    key: &DeliveryLeaseKey,
+    holder: LeaseHolder,
+    (start, end): (u64, u64),
+) -> Option<(LeaseToken, DeliveryLeaseHeartbeat)> {
+    let deadline = lease_now_ms().saturating_add(DELIVERY_LEASE_DEADLINE_MS);
+    let epoch = cell.acquire(key.clone(), holder, start, end, deadline)?;
+    Some((epoch, DeliveryLeaseHeartbeat::spawn(cell.clone(), epoch)))
+}
 
 /// #2441 (H1) — race a fixed sleep against a `notify`-backed wake-up
 /// from `JsonlWatcher`. Returns as soon as EITHER the sleep elapses or
@@ -387,13 +369,11 @@ pub(super) fn watcher_handle_no_dispatch_post_work_idle_body(
     full_response: &mut String,
     _terminal_kind: &mut Option<WatcherTerminalKind>,
     stall_inflight_snapshot: Option<&InflightTurnState>,
-    dispatch_id_present: bool,
     tmux_session_name: &str,
     fresh_assistant_text_seen: bool,
     current_offset: u64,
 ) -> bool {
-    if !dispatch_id_present
-        && fresh_assistant_text_seen
+    if fresh_assistant_text_seen
         && !full_response.trim().is_empty()
         && crate::services::discord::watcher_lifecycle_decision::tui_direct_watcher_synthetic_inflight_matches(
             stall_inflight_snapshot,

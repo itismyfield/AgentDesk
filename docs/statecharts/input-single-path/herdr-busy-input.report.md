@@ -42,6 +42,16 @@ There is no explicit `herdr && busy => hold` rule in the existing models. This i
 - People, allowed bots and person-origin synthetic inputs enter through the same admitted owner. Machine start/dispatch inputs do not obtain a new right to interrupt a native busy turn. Admission/source classification is tested by the implementation slice, not duplicated as a new owner in this model.
 - Cancel/Terminate/clear/stop retain their existing revocation/fence policies; this design adds no control operation. Their before-first-key cancellation and native stop proofs remain in `InputPath`/`InputNativeStop`. The implementation must run those adjacent contracts after sharing the busy writer.
 
+## K11 implementation mapping (#8997)
+
+| Model transition | Rust coordinate |
+|---|---|
+| `Effect` writes once and reaches sent, not settled | `src/services/claude_tui/host_input/busy/tmux.rs:19-35` and `herdr.rs:110-155` preserve the gated paste and one Enter. |
+| `NativeProof` needs this submission's provider row | `src/services/claude_tui/busy_inject.rs:186-235` checks the registered attempt, current transcript file and complete exact row after its pre-send offset; `:604 await_receipt` returns on the first proof within the existing window. Live and queued legacy Claude share `src/services/discord/health/turn_deliver/inject.rs:779 run_claude`. |
+| `Settle` follows proof; uncertainty cannot resend | `src/services/discord/queue_io/input_owner/effect.rs:174-180` delivers only Submitted. Missing or mixed evidence leaves the owner Unknown; the existing deadline retains its original without replay. The model abstracts the polling window and custody deadline. |
+
+Fixtures: `busy_inject/stash_confirm_tests.rs:50` asserts one paste/Enter and just the pre-key capture; `queue_io/input_owner/effect/herdr_tests.rs:345` keeps the unobserved original through restart and retention without acquiring a second writer. `:409` tests the exact receipt path with a protected person draft and no post-key pane reads. `queue_io/queued_head_inject_tests.rs:904` covers mixed, changed and assistant-only records without consuming the legacy head. These are source mappings, not a new Rust or TLC run; the TLA+ source and configs are unchanged.
+
 ## TLC results — initial design snapshot
 
 At the initial design snapshot, all 22 configs were run against that snapshot's exact model source. The current P2 extension and its fresh results are recorded below; the old table is historical evidence. Eight baseline/proposal scenario pairs plus six one-rule mutants finished; no property is listed as unchecked. Every cfg selects only applicable temporal properties, avoiding a vacuous constant formula that TLC optimizes away.
@@ -173,8 +183,8 @@ Slice1은 기존 owner Busy route/IO를 같은 operation으로 옮기는 동작 
 | HTTP entry `Drive` | `health/turn_deliver.rs:510` → `turn_deliver/inject.rs:408` (transcript busy), `:425` (Bound pane) | held | `may` |
 | Queued-head entry `Drive` | `queue_io/queued_head_inject.rs:82` → `inject/queued_provider.rs:51,71` → `inject.rs:841` | held | `may` |
 | Current execution (`target = generation`) | `inject/queued_support.rs:61` | unchanged | unchanged |
-| Modal / draft (`blocked`) | `inject/herdr.rs:160,163-166` | unchanged | unchanged |
-| Live turn under the composer lock | `inject/herdr.rs:171` (transcript only) | screen and transcript | transcript |
+| Modal / draft (`blocked`) | `inject/herdr.rs` (`judge`: modal and composer checks) | unchanged | unchanged |
+| Live turn under the composer lock | `inject/herdr.rs` (`judge`: transcript only) | screen and transcript | transcript |
 | `Effect` / `NativeProof` / unknown result | `inject/herdr.rs:98,118,138` | unchanged | unchanged |
 
 TLC 1.7.4, model before → after this change:

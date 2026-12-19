@@ -13,6 +13,8 @@ use serde_json::{Value, json};
 use super::AppState;
 use crate::error::{AppError, AppResult, ErrorCode};
 
+pub(super) mod assets;
+
 /// The whole PUT body, A2UI messages included, must fit in this many bytes.
 pub const BODY_LIMIT_BYTES: usize = 1024 * 1024;
 
@@ -28,25 +30,31 @@ pub struct PutReleaseNote {
     pub data_model: Value,
 }
 
-type Summary = (
-    i64,
-    NaiveDate,
-    NaiveDate,
-    String,
-    DateTime<Utc>,
-    DateTime<Utc>,
-);
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(serde::Serialize, sqlx::FromRow)]
+struct ReleaseNoteSummary {
+    id: i64,
+    period_start: NaiveDate,
+    period_end: NaiveDate,
+    title: String,
+    created_at: DateTime<Utc>,
+    updated_at: DateTime<Utc>,
+}
 
-fn summary_json(row: &Summary) -> Value {
-    let (id, start, end, title, created_at, updated_at) = row;
-    json!({
-        "id": id,
-        "period_start": start.format("%Y-%m-%d").to_string(),
-        "period_end": end.format("%Y-%m-%d").to_string(),
-        "title": title,
-        "created_at": created_at,
-        "updated_at": updated_at,
-    })
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(serde::Serialize)]
+pub struct ReleaseNoteList {
+    notes: Vec<ReleaseNoteSummary>,
+}
+
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(serde::Serialize, sqlx::FromRow)]
+pub struct ReleaseNote {
+    #[serde(flatten)]
+    #[sqlx(flatten)]
+    summary: ReleaseNoteSummary,
+    messages: Value,
+    data_model: Value,
 }
 
 fn database(error: sqlx::Error) -> AppError {
@@ -105,6 +113,11 @@ pub async fn put(
 ) -> AppResult<Json<Value>> {
     let (body, start, end) = validate(body)?;
     let mut tx = state.require_pg_pool()?.begin().await.map_err(database)?;
+    sqlx::query("DELETE FROM release_note_assets WHERE period_end < CURRENT_DATE - $1::int")
+        .bind(RETENTION_DAYS)
+        .execute(&mut *tx)
+        .await
+        .map_err(database)?;
     let expired =
         sqlx::query("DELETE FROM release_notes WHERE period_end < CURRENT_DATE - $1::int")
             .bind(RETENTION_DAYS)
@@ -137,15 +150,22 @@ pub async fn put(
     .await
     .map_err(database)?;
     tx.commit().await.map_err(database)?;
-    let mut response = summary_json(&(id, start, end, title, created_at, updated_at));
+    let mut response = json!(ReleaseNoteSummary {
+        id,
+        period_start: start,
+        period_end: end,
+        title,
+        created_at,
+        updated_at
+    });
     response["replaced"] = (!inserted).into();
     response["expired_deleted"] = expired.into();
     Ok(Json(response))
 }
 
 /// `GET /api/release-notes` — summaries of the retained issues, newest period first.
-pub async fn list(State(state): State<AppState>) -> AppResult<Json<Value>> {
-    let rows: Vec<Summary> = sqlx::query_as(
+pub async fn list(State(state): State<AppState>) -> AppResult<Json<ReleaseNoteList>> {
+    let notes: Vec<ReleaseNoteSummary> = sqlx::query_as(
         "SELECT id, period_start, period_end, title, created_at, updated_at
          FROM release_notes WHERE period_end >= CURRENT_DATE - $1::int
          ORDER BY period_end DESC, period_start DESC, id DESC",
@@ -154,24 +174,17 @@ pub async fn list(State(state): State<AppState>) -> AppResult<Json<Value>> {
     .fetch_all(state.require_pg_pool()?)
     .await
     .map_err(database)?;
-    let notes: Vec<Value> = rows.iter().map(summary_json).collect();
-    Ok(Json(json!({ "notes": notes })))
+    Ok(Json(ReleaseNoteList { notes }))
 }
 
 /// `GET /api/release-notes/{id}` — one retained issue in full; unknown or expired ids are 404.
-pub async fn get(State(state): State<AppState>, Path(id): Path<String>) -> AppResult<Json<Value>> {
+pub async fn get(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> AppResult<Json<ReleaseNote>> {
     let not_found = || AppError::not_found("release note not found");
     let id: i64 = id.trim().parse().map_err(|_| not_found())?;
-    let row: Option<(
-        i64,
-        NaiveDate,
-        NaiveDate,
-        String,
-        DateTime<Utc>,
-        DateTime<Utc>,
-        Value,
-        Value,
-    )> = sqlx::query_as(
+    let row: Option<ReleaseNote> = sqlx::query_as(
         "SELECT id, period_start, period_end, title, created_at, updated_at, messages, data_model
              FROM release_notes
              WHERE id = $1 AND period_end >= CURRENT_DATE - $2::int",
@@ -181,12 +194,7 @@ pub async fn get(State(state): State<AppState>, Path(id): Path<String>) -> AppRe
     .fetch_optional(state.require_pg_pool()?)
     .await
     .map_err(database)?;
-    let (id, start, end, title, created_at, updated_at, messages, data_model) =
-        row.ok_or_else(not_found)?;
-    let mut note = summary_json(&(id, start, end, title, created_at, updated_at));
-    note["messages"] = messages;
-    note["data_model"] = data_model;
-    Ok(Json(note))
+    Ok(Json(row.ok_or_else(not_found)?))
 }
 
 #[cfg(test)]
@@ -208,11 +216,9 @@ mod tests {
     fn app(pool: Option<sqlx::PgPool>) -> Router {
         let mut config = crate::config::Config::default();
         config.server.auth_token = Some(TOKEN.into());
-        let engine = crate::ke_engine_test_host::policy_engine(&config).expect("test engine");
         let broadcast_tx = crate::eventbus::new_broadcast();
         let state = AppState {
             pg_pool: pool,
-            engine,
             config: Arc::new(config),
             batch_buffer: crate::eventbus::spawn_batch_flusher(broadcast_tx.clone()),
             broadcast_tx,
@@ -281,7 +287,7 @@ mod tests {
             "code": "database",
             "context": {},
         });
-        for path in ["/campaigns", "/server-campaigns", "/release-notes"] {
+        for path in ["/campaigns", "/release-notes"] {
             let (status, body) = send(&app, Method::GET, path, None).await;
             assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{path}");
             assert_eq!(body, expected, "{path}");
@@ -353,6 +359,126 @@ mod tests {
                 .unwrap();
         assert_eq!(left, 0);
         assert_eq!(listed_titles(&app).await, ["today", "newest", "second"]);
+        drop(pool);
+        fixture.drop().await;
+    }
+
+    async fn asset(
+        app: &Router,
+        name: &str,
+        upload: Option<(&str, &[u8])>,
+    ) -> axum::response::Response {
+        let request = Request::builder()
+            .uri(format!("/release-notes/assets/{name}"))
+            .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"));
+        let request = match upload {
+            Some((mime, bytes)) => request
+                .method(Method::PUT)
+                .header(header::CONTENT_TYPE, mime)
+                .body(Body::from(bytes.to_vec())),
+            None => request.method(Method::GET).body(Body::empty()),
+        };
+        app.clone().oneshot(request.unwrap()).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn release_note_assets_put_get_replace_and_reject_invalid_uploads() {
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
+
+        let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = fixture.connect_and_migrate().await;
+        let app = app(Some(pool.clone()));
+        let today: NaiveDate = sqlx::query_scalar("SELECT CURRENT_DATE")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let png = STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABAQAAAAA3bvkkAAAACklEQVQI12NoAAAAggCB3UNq9AAAAABJRU5ErkJggg==").unwrap();
+        let black = STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABAQAAAAA3bvkkAAAACklEQVQI12NgAAAAAgAB4iG8MwAAAABJRU5ErkJggg==").unwrap();
+        let jpeg = STANDARD.decode("/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAMCAgICAgMCAgIDAwMDBAYEBAQEBAgGBgUGCQgKCgkICQkKDA8MCgsOCwkJDRENDg8QEBEQCgwSExIQEw8QEBD/wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AVN//2Q==").unwrap();
+        let webp = STANDARD
+            .decode("UklGRiQAAABXRUJQVlA4IBgAAAAwAQCdASoBAAEAAgA0JaQAA3AA/vuUAAA=")
+            .unwrap();
+        let name = format!("{today}-8679-%ED%99%94%EB%A9%B4%201.png");
+        let limit = 2 * 1024 * 1024;
+        let upload = async |file: &str, mime: &str, data: &[u8], expected: StatusCode| {
+            let response = asset(&app, file, Some((mime, data))).await;
+            assert_eq!(response.status(), expected, "{file} {mime}");
+        };
+        let verify = async |file: &str, mime: &str, data: &[u8]| {
+            let get = asset(&app, file, None).await;
+            assert_eq!(get.status(), StatusCode::OK);
+            assert_eq!(get.headers()[header::CONTENT_TYPE], mime);
+            assert_eq!(get.headers()[header::CACHE_CONTROL], "no-store");
+            assert_eq!(get.headers()[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+            let body = to_bytes(get.into_body(), limit).await.unwrap();
+            assert_eq!(body.as_ref(), data);
+        };
+        let jpeg_name = format!("{today}-8679-desktop.JPEG");
+        let webp_name = format!("{}-8679-mobile.webp", today - Days::new(7));
+        for (file, mime, bytes) in [
+            (&name, "image/png", &png),
+            (&jpeg_name, "image/jpeg", &jpeg),
+            (&webp_name, "image/webp", &webp),
+            (&name, "image/png", &black),
+        ] {
+            upload(file, mime, bytes, StatusCode::NO_CONTENT).await;
+            verify(file, mime, bytes).await;
+        }
+        for method in [Method::PUT, Method::GET] {
+            let request = Request::builder()
+                .method(method)
+                .uri(format!("/release-notes/assets/{name}"))
+                .body(Body::empty())
+                .unwrap();
+            let denied = app.clone().oneshot(request).await.unwrap();
+            assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
+        }
+        let wrong_type = StatusCode::UNSUPPORTED_MEDIA_TYPE;
+        upload(&name, "image/jpeg", &jpeg, wrong_type).await;
+        upload(&name, "image/png", &jpeg, wrong_type).await;
+        upload(&name, "image/jpeg", &png, wrong_type).await;
+        let gif = format!("{today}-8679-animated.gif");
+        upload(&gif, "image/gif", b"GIF89a", wrong_type).await;
+        for invalid in [
+            "2026-02-30-8679-example.png",
+            "2026-12-03-0-example.png",
+            "2026-12-03-8679-.png",
+            "2026-12-03-8679-example%2F..%2Fother.png",
+            "2026-12-03-8679-example%5Cother.png",
+        ] {
+            upload(invalid, "image/png", &png, StatusCode::BAD_REQUEST).await;
+        }
+        let mut big = png.clone();
+        big.resize(limit, 0);
+        let other = format!("{today}-8679-large.png");
+        let missing = asset(&app, &other, None).await;
+        assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+        upload(&other, "image/png", &big, StatusCode::NO_CONTENT).await;
+        big.push(0);
+        upload(&name, "image/png", &big, StatusCode::PAYLOAD_TOO_LARGE).await;
+
+        let expired = format!("{}-8679-old.png", today - Days::new(8));
+        upload(&expired, "image/png", &png, StatusCode::NO_CONTENT).await;
+        let hidden = asset(&app, &expired, None).await;
+        assert_eq!(hidden.status(), StatusCode::NOT_FOUND);
+        assert_eq!(hidden.headers()[header::CACHE_CONTROL], "no-store");
+        let expired_exists = async || {
+            sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT 1 FROM release_note_assets WHERE name = $1)",
+            )
+            .bind(&expired)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        };
+        assert!(expired_exists().await);
+        let date = today.to_string();
+        let (status, body) = put_note(&app, note(&date, &date, "published")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["expired_deleted"], 0);
+        assert!(!expired_exists().await);
+        verify(&name, "image/png", &black).await;
+        drop(app);
         drop(pool);
         fixture.drop().await;
     }

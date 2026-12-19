@@ -1,23 +1,60 @@
-//! A non-scoped writer's change: the format is chosen under the ledger lock, a V1 store keeps its
-//! V1 writer, and in a V2 history only keyless entries (no registration) change.
 use super::*;
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use std::time::SystemTime;
 
 const AMBIGUOUS: &str = "ambiguous ledger identity";
 const KEYED: &str = "a non-scoped writer changes no keyed entry";
 
-/// Runs `apply` on the ledger at `path` in one transaction: a V1 file through the V1 writer, a V2
-/// or missing one on its owned view.
 pub(in super::super) fn update<T>(
     path: &Path,
     apply: impl FnOnce(&mut Store) -> Result<T, String>,
 ) -> Result<T, String> {
+    Registry::shared(path.to_path_buf()).locked(true, |_| Ok(()), |state| reconcile(state, apply))
+}
+
+pub(in super::super) fn register(path: &Path, next: Entry) -> Result<(), String> {
     Registry::shared(path.to_path_buf()).locked(
         true,
         |_| Ok(()),
-        |ledger| match ledger {
-            Ledger::V1 => super::super::update_v1(path, apply),
-            Ledger::V2(state) => reconcile(state, apply),
+        |state| {
+            let mut identities = HashSet::new();
+            let (mut duplicate, mut unconfirmed) = (false, false);
+            for (candidate, _) in candidates(state) {
+                let identity = match candidate {
+                    OwnedEntry::Bound(entry) => {
+                        if entry.path == next.path {
+                            duplicate |= entry.id == next.id;
+                            unconfirmed |= entry.provider == next.provider
+                                && entry.session == next.session
+                                && entry.hash == next.hash
+                                && entry.file == next.file
+                                && append::unbound(entry);
+                        }
+                        (entry.id.as_str(), entry.path.as_path())
+                    }
+                    OwnedEntry::Unbound(registration) => (
+                        registration.key["attempt"]["nonce"]
+                            .as_str()
+                            .unwrap_or_default(),
+                        Path::new(""),
+                    ),
+                };
+                if !identities.insert(identity) {
+                    return Err(AMBIGUOUS.into());
+                }
+            }
+            if duplicate {
+                return Err("frame attempt already registered".into());
+            }
+            if identities.len() >= CAPACITY {
+                return Err("frame ledger full".into());
+            }
+            if unconfirmed {
+                return Err("identical frame still unconfirmed".into());
+            }
+            state.passive.push(keyless(next, None));
+            Ok(())
         },
     )
 }
@@ -28,21 +65,20 @@ fn reconcile<T>(
     state: &mut Snapshot,
     apply: impl FnOnce(&mut Store) -> Result<T, String>,
 ) -> Result<T, String> {
-    let owned: Vec<_> = owned(state, |_| true, || {}).collect();
     let mut before = HashMap::new();
-    for (entry, slot) in &owned {
-        let bytes = encoded_digest(entry)?;
+    let mut store = Store::default();
+    for (candidate, slot) in candidates(state) {
+        let entry = match candidate {
+            OwnedEntry::Bound(entry) => Cow::Borrowed(entry),
+            OwnedEntry::Unbound(_) => Cow::Owned(materialize(candidate, || {})),
+        };
         let identity = (entry.id.clone(), entry.path.clone());
-        if before
-            .insert(identity, (bytes, *slot, entry.events.len()))
-            .is_some()
-        {
+        let events = entry.events.len();
+        store.entries.push(entry.as_ref().clone());
+        if before.insert(identity, (entry, slot, events)).is_some() {
             return Err(AMBIGUOUS.into());
         }
     }
-    let mut store = Store {
-        entries: owned.into_iter().map(|(entry, _)| entry).collect(),
-    };
     let result = apply(&mut store)?;
     let (mut changed, mut added, mut seen) = (Vec::new(), Vec::new(), HashSet::new());
     for entry in store.entries {
@@ -50,11 +86,11 @@ fn reconcile<T>(
         if !seen.insert(identity.clone()) {
             return Err(AMBIGUOUS.into());
         }
-        let Some((bytes, slot, events)) = before.remove(&identity) else {
+        let Some((old, slot, events)) = before.remove(&identity) else {
             added.push(entry);
             continue;
         };
-        if encoded_digest(&entry)? != bytes {
+        if entry.ne(old.as_ref()) {
             changed.push((slot.ok_or(KEYED)?, events, entry));
         }
     }
@@ -74,7 +110,8 @@ fn reconcile<T>(
         }
     }
     for (at, _, entry) in changed {
-        *state.passive.item_mut(at) = keyless(entry).into();
+        let mut slot = state.passive.item_mut(at);
+        *slot = keyless(entry, slot.registered_at);
     }
     removed.sort_unstable_by(|a, b| b.cmp(a));
     for at in removed {
@@ -82,22 +119,30 @@ fn reconcile<T>(
     }
     state
         .passive
-        .extend(added.into_iter().map(keyless).map(Digested::from));
+        .extend(added.into_iter().map(|entry| keyless(entry, None)));
     Ok(result)
 }
 
 /// The passive shape migration gives the same V1 entry.
-fn keyless(entry: Entry) -> Passive {
-    Passive {
-        registration: None,
-        state: if entry.events.is_empty() {
-            "retained"
-        } else {
-            "settled"
-        }
-        .into(),
-        entry: Some(entry),
-        retired_at: None,
+fn keyless(entry: Entry, registered_at: Option<NonZeroU64>) -> Digested<Passive> {
+    let retained = entry.events.is_empty();
+    let registered_at = if retained {
+        SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .ok()
+            .and_then(|age| NonZeroU64::new(age.as_secs()))
+            .or(registered_at)
+    } else {
+        registered_at
+    };
+    Digested {
+        value: Passive {
+            registration: None,
+            state: if retained { "retained" } else { "settled" }.into(),
+            entry: Some(entry),
+            retired_at: None,
+        },
+        registered_at,
     }
 }
 

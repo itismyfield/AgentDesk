@@ -126,3 +126,5 @@ record and does not advance its 24-hour cleanup clock.
 
 The repository TLC checker passed `RefusedDispositionReadiness` and `RefusedDispositionFixed`
 with two runs per configuration and no violations.
+
+<!-- doc-path-refs: removed src/services/routines/agent_executor/owner_input.rs -->

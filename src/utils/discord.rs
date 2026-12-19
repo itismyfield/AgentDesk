@@ -96,12 +96,12 @@ mod tests {
         assert_eq!(
             normalize_discord_recipient_ids(&[
                 " 900000000000084765 ".to_string(),
-                "1469509284508340277".to_string(),
+                "1460000000000000001".to_string(),
             ])
             .unwrap(),
             vec![
                 "900000000000084765".to_string(),
-                "1469509284508340277".to_string(),
+                "1460000000000000001".to_string(),
             ]
         );
         assert_eq!(

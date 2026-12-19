@@ -1,6 +1,6 @@
 //! Mailbox and idle-queue operations the Discord runtime runs against a channel's actor.
 
-use std::time::{Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use super::shared_state::catch_up_retry::{
     should_trigger_catch_up_retry, take_catch_up_retry_checkpoint_after_queue_drain,
@@ -14,12 +14,13 @@ use super::{
     PENDING_USER_DISPATCH_LEASE_ORPHAN_AFTER, ProviderKind, SharedData, UserId,
     VALVE_CLEARED_DISPATCH_MARKER_GRACE, apply_queue_exit_feedback, automatic_queue_progression,
     inflight, load_channel_pending_dispatch_marker, mailbox_finish,
-    mailbox_has_blocking_active_turn, mailbox_take_next_automatic_intervention, queue_io,
-    queue_persistence_context, schedule_deferred_idle_queue_kickoff,
-    schedule_deferred_idle_queue_kickoff_immediate, task_supervisor, tui_direct_pending_start,
-    turn_stop,
+    mailbox_has_blocking_active_turn, queue_io, queue_persistence_context,
+    schedule_deferred_idle_queue_kickoff, schedule_deferred_idle_queue_kickoff_immediate,
+    task_supervisor, tui_direct_pending_start, turn_stop,
 };
-use crate::services::turn_orchestrator::pending_queue_item_to_intervention;
+use crate::services::turn_orchestrator::{MailboxUnreachable, pending_queue_item_to_intervention};
+
+pub const MAILBOX_READ_DEADLINE: Duration = Duration::from_secs(10);
 
 pub async fn mailbox_snapshot(
     shared: &SharedData,
@@ -29,6 +30,19 @@ pub async fn mailbox_snapshot(
         Some(handle) => handle.snapshot().await,
         None => ChannelMailboxSnapshot::no_actor(channel_id),
     }
+}
+
+pub async fn mailbox_active_user_msg_within_deadline(
+    shared: &SharedData,
+    channel_id: ChannelId,
+) -> Result<Option<u64>, MailboxUnreachable> {
+    let Some(handle) = shared.mailbox_peek(channel_id) else {
+        return Ok(None);
+    };
+    let snapshot = tokio::time::timeout(MAILBOX_READ_DEADLINE, handle.try_snapshot())
+        .await
+        .unwrap_or(Err(MailboxUnreachable))?;
+    Ok(snapshot.active_user_message_id.map(MessageId::get))
 }
 
 pub fn infer_inflight_tmux_session_for_channel(channel_id: ChannelId) -> Option<String> {
@@ -225,19 +239,8 @@ pub async fn mailbox_enqueue_intervention(
     channel_id: ChannelId,
     intervention: Intervention,
 ) -> MailboxEnqueueOutcome {
-    let message_id = intervention.message_id.get();
-    let outcome = queue_io::mailbox_enqueue_observed_intervention(
-        shared,
-        provider,
-        channel_id,
-        intervention,
-        None,
-    )
-    .await;
-    if outcome.enqueued && outcome.persistence_error.is_none() {
-        crate::logging::intake_stage::mark(message_id, "queued", None);
-    }
-    outcome
+    queue_io::mailbox_enqueue_live_intervention(shared, provider, channel_id, intervention, None)
+        .await
 }
 
 pub async fn mailbox_has_pending_soft_queue(
@@ -374,7 +377,13 @@ pub async fn idle_queue_take_next_soft_if_ready(
         return MailboxTakeNextSoftOutcome::default();
     }
 
-    mailbox_take_next_automatic_intervention(shared, provider, channel_id).await
+    super::queue_dispatch::mailbox_take_next_automatic_under_transition(
+        shared,
+        provider,
+        channel_id,
+        _transition_guard,
+    )
+    .await
 }
 
 pub async fn mailbox_abandon_pending_dispatch(
@@ -454,12 +463,9 @@ pub async fn mailbox_hydrate_pending_queue_from_disk(
     crate::services::turn_orchestrator::registry_purge::MailboxRefusal,
 > {
     let persistence = queue_persistence_context(shared, provider, channel_id);
-    mailbox_finish::try_restitution(shared, channel_id, |handle| async move {
-        handle
-            .hydrate_pending_queue_from_disk_or_refused(persistence)
-            .await
-    })
-    .await
+    shared
+        .hydrate_pending_queue_from_disk(channel_id, persistence)
+        .await
 }
 
 pub async fn mailbox_restart_drain_all(

@@ -66,5 +66,5 @@ where
     D: Deserializer<'de>,
 {
     let value = Option::<String>::deserialize(deserializer)?;
-    Ok(value.as_deref().and_then(TaskNotificationKind::from_str))
+    Ok(value.as_deref().and_then(TaskNotificationKind::from_label))
 }

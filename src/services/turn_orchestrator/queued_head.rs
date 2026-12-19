@@ -50,6 +50,42 @@ impl QueueIdentity {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct ClearMarker {
+    identity: QueueIdentity,
+    digest: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct NativeQueueClear {
+    originals: Vec<QueueIdentity>,
+    reservation: Option<v2_types::AttemptRef>,
+    retained: Vec<(v2_types::AttemptRef, Vec<QueueIdentity>)>,
+    marker: Option<ClearMarker>,
+}
+
+impl NativeQueueClear {
+    pub fn originals(&self) -> std::collections::BTreeSet<u64> {
+        self.originals
+            .iter()
+            .chain(self.retained.iter().flat_map(|(_, items)| items))
+            .chain(self.marker.iter().map(|marker| &marker.identity))
+            .flat_map(|item| item.sources.iter().map(|source| source.message_id))
+            .collect()
+    }
+
+    pub fn reservation(&self) -> Option<&v2_types::AttemptRef> {
+        self.reservation.as_ref()
+    }
+
+    pub fn markers(&self) -> std::collections::BTreeSet<u64> {
+        self.marker
+            .iter()
+            .map(|marker| marker.identity.primary)
+            .collect()
+    }
+}
+
 /// Reserved: no paste has started. MayHaveSent: a paste may have reached the pane. Unknown: it may
 /// have, and nothing resolves that on its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -116,7 +152,6 @@ pub mod v2_types;
 pub use super::pending_queue_persistence::queued_recovery::read_catalog;
 pub(super) use snapshot::parse_snapshot;
 pub use snapshot::snapshot_json;
-pub use v2_types::effort_restart as effort_intent;
 
 /// The head and submitted sources a queue file holds; `None` for a missing file or a legacy array,
 /// an error for a file that cannot be read or parsed, legacy or not.
@@ -175,6 +210,66 @@ pub(super) struct HeadLedger {
     pub(super) meta: SnapshotMeta,
     lease: Option<Arc<HeadLease>>,
     pub(super) persisted_meta: Option<serde_json::Value>,
+}
+
+#[cfg(unix)]
+impl HeadLedger {
+    pub(super) fn holds_native_primary(
+        &self,
+        message: MessageId,
+        nonce: &str,
+        identity: Option<(&str, &str)>,
+    ) -> bool {
+        let Some(owner) = self.v2.as_ref() else {
+            return false;
+        };
+        let owns = |input: &v2_types::InputAttempt| {
+            input.identity.primary == message.get()
+                && identity.is_none_or(|(namespace, key)| {
+                    owner.snapshot.namespace.as_deref() == Some(namespace)
+                        && input
+                            .attempt
+                            .as_ref()
+                            .is_some_and(|attempt| attempt.nonce == key)
+                })
+                && input.payload.as_ref().is_some_and(|payload| {
+                    let primary = &payload.attribution["native_intent"]["Primary"];
+                    primary["user_message_id"].as_u64() == Some(message.get())
+                        && primary["turn_nonce"].as_str() == Some(nonce)
+                })
+        };
+        owner.snapshot.head_injection.iter().any(owns)
+            || owner
+                .snapshot
+                .retained_inputs
+                .iter()
+                .any(|entry| entry.native_held() && owns(&entry.input))
+    }
+    pub(super) fn settle_native_release(
+        &mut self,
+        message: MessageId,
+        nonce: &str,
+        (namespace, attempt): (&str, &str),
+        key: &v2_types::AttemptRef,
+        originals: &[QueueIdentity],
+    ) -> Result<(), String> {
+        if key.attempt.nonce != attempt || key.identity.primary != message.get() {
+            return Err("native lease release claim changed".into());
+        }
+        let held = self.holds_native_primary(message, nonce, Some((namespace, attempt)));
+        let owner = self.v2.as_mut().ok_or("native queue not adopted")?;
+        if held {
+            owner.settle_native(
+                key,
+                originals,
+                chrono::Utc::now().timestamp_millis().max(0) as u64,
+            )
+        } else if owner.confirms_native_release(namespace, key, originals)? {
+            Ok(())
+        } else {
+            Err("native lease release claim changed".into())
+        }
+    }
 }
 
 /// Reads this namespace's head and terminal record before the first write; a snapshot the
@@ -323,9 +418,8 @@ fn set_phase(ledger: &mut HeadLedger, phase: HeadPhase) {
     }
 }
 
-fn is_head(head: &PersistedHeadInjection, item: &Intervention, channel_id: ChannelId) -> bool {
-    let payload = |item: &PendingQueueItem| {
-        let mut item = item.clone();
+fn same_queue_payload(a: PendingQueueItem, b: PendingQueueItem) -> bool {
+    let payload = |mut item: PendingQueueItem| {
         item.queue_notice_claimed = None;
         // Restoring queue age may fill absent source clocks; clocks are not frozen payload.
         for source in &mut item.source_message_queued_generations {
@@ -333,9 +427,12 @@ fn is_head(head: &PersistedHeadInjection, item: &Intervention, channel_id: Chann
         }
         serde_json::to_value(item).ok()
     };
-    let same = |a: &PendingQueueItem, b: &PendingQueueItem| payload(a) == payload(b);
+    payload(a).is_some_and(|value| Some(value) == payload(b))
+}
+
+fn is_head(head: &PersistedHeadInjection, item: &Intervention, channel_id: ChannelId) -> bool {
     QueueIdentity::of(item) == head.identity
-        && same(&canonical_item(item, channel_id), &head.original)
+        && same_queue_payload(canonical_item(item, channel_id), head.original.clone())
 }
 
 /// Runs before every queue write: submitted sources leave every item and a reserved head must

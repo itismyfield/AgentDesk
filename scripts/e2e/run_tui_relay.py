@@ -55,9 +55,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from tui_relay import assertions, discord, durable_delivery, feature_accounting, fixtures, herdr, known_gap, lease, normal_intake_evidence, run_marker_evidence, source_compare, tmux  # noqa: E402
 from tui_relay import channel_reset, health_readiness, herdr_restart, http_auth, midturn_kill, restart_guard, surface_assertions, wait_timeout  # noqa: E402
-from tui_relay import clear_fresh_session  # noqa: E402
-# Share the assertion schema without importing the live driver in static tools.
-from tui_relay.assertion_registry import ASSERTION_OPTIONS  # noqa: E402
+from tui_relay import clear_fresh_session, cli_cell_smoke  # noqa: E402
+from tui_relay.scenario_schema import validate_scenario_schema  # noqa: E402
 
 
 SUPPORTED_CELLS: tuple[str, ...] = (
@@ -184,6 +183,8 @@ REPORT_RECORD_KEYS: tuple[str, ...] = (
     "restart_incarnations",
     "prompt_sends",
     "midturn_kill",
+    "interrupted_tool_result",
+    "provider_interruption",
     "reaction_watch",
 )
 
@@ -301,6 +302,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--transcript-root", type=Path, help="Local provider transcript root for native evidence.")
     parser.add_argument("--output", default=None)
     parser.add_argument("--dry-run", action="store_true")
+    cli_cell_smoke.add_arguments(parser)
     parser.add_argument(
         "--allow-destructive",
         action="store_true",
@@ -1065,92 +1067,6 @@ def validate_scenario_filter(raw: str | None, scenarios_dir: Path) -> set[str]:
     if unknown:
         raise ValueError("unknown scenario id(s): " + ", ".join(unknown))
     return wanted
-
-
-STEP_OPTIONS = {
-    "send_prompt": None, "send_discord_prompt": None, "send_keys": None, "send_keys_no_enter": None,
-    "wait_for_discord_text": None, "wait_for_raw_discord_text": None, "wait_idle_s": None,
-    "deliver_prompt": {"text", "source"}, "restart_dcserver": {"target", "require_status", "allowed_degraded_reasons", "allowed_target_queue_depth"},
-    "kill_pane": {"reverify_session_name_substring"}, "poison_claude_tui_relay_offset": set(),
-    "capture_session_identity": {"label"}, "assert_session_preserved": {"label"},
-    "capture_provider_session": {"label"},
-    "send_prompts_concurrent": {"prompts"}, "fixture_followup_probe": {"prompt"}, "replay_fixture": {"kind", "provider", "frames"},
-    "local_control_then_prompt": {"control", "notice", "prompt", "notice_timeout_s", "admission_timeout_s", "quiet_s", "poll_interval_s"},
-    "send_timed_response_prompt": {"before_marker", "after_marker", "hold_seconds"}, "send_provider_hold_prompt": {"ok_marker", "marker", "late_marker", "hold_seconds"},
-    "wait_for_provider_hold_state": {"ok_marker", "marker", "late_marker", "timeout_s", "poll_interval_s"},
-    "cancel_turn": {"force", "timeout_s"}, "delete_status_panel": {"panel_regex"},
-    "inject_discord_failure": {"operation", "count"}, "clear_discord_failure": {"operation"},
-    "send_keys_sequence": {"keys", "key_interval_s", "interval_s", "mark_prompt_sent", "diagnostic_prompt", "sleep_s"},
-    "assert_health": {"timeout_s", "poll_interval_s", "global_active_max", "global_finalizing_max", "forbid_degraded_reasons", "require_status", "allowed_degraded_reasons"},
-    "assert_turn_active": {"prompt_sends", "marker_absent"},
-}
-
-
-
-def validate_scenario_schema(scenario):
-    """Reject unexecuted actions/options before the driver can contact a server."""
-    for kind, schema in (("steps", STEP_OPTIONS), ("assertions", ASSERTION_OPTIONS)):
-        entries = scenario.get(kind, [])
-        if not isinstance(entries, list):
-            raise ValueError(f"{kind} must be a list")
-        for entry in entries:
-            if not isinstance(entry, dict):
-                raise ValueError(f"{kind} entry must be a mapping: {entry!r}")
-            actions = set(entry) & schema.keys()
-            if len(actions) != 1:
-                raise ValueError(f"{kind} needs exactly one supported action: {entry!r}")
-            action = next(iter(actions))
-            metadata = {"requires_feature"} if kind == "assertions" else set()
-            if action in {"wait_for_discord_text", "wait_for_raw_discord_text"}:
-                metadata.add("timeout_s")
-            if action == "wait_for_raw_discord_text":
-                metadata.add("required")
-                if type(entry.get("required", True)) is not bool:
-                    raise ValueError("wait_for_raw_discord_text required must be a boolean")
-            if action == "wait_for_discord_text":
-                metadata.add("relay_author")
-            if action in {"send_prompt", "send_discord_prompt", "deliver_prompt", "send_provider_hold_prompt", "send_timed_response_prompt"}:
-                metadata.add("post_send_sleep_s")
-            if action == "send_discord_prompt" and scenario.get("e36_normal_intake"):
-                metadata.update({"request_key", "body_marker", "hold_marker", "relay_author"})
-            if "relay_author" in metadata and entry.get("relay_author", "provider") != "provider":
-                raise ValueError("relay_author supports only provider")
-            if set(entry) - {action} - metadata:
-                raise ValueError(f"unsupported {kind} sibling options: {entry!r}")
-            value, allowed = entry[action], schema[action]
-            if isinstance(value, dict) and (allowed is None or set(value) - allowed):
-                raise ValueError(f"unsupported {action} options: {value!r}")
-            if kind == "assertions":
-                surface_assertions.validate(entry)
-            scalar_or_mapping = {"deliver_prompt", "assert_session_preserved", "provider_hold_marker_seen", "raw_text_absent", "marker_absent", "relay_latency_within", "completion_chrome_after_body", "single_status_panel"}
-            if allowed is not None and action not in scalar_or_mapping and not isinstance(value, dict):
-                raise ValueError(f"{action} requires mapping options")
-            if action in {"send_prompt", "send_discord_prompt", "send_keys", "send_keys_no_enter", "wait_for_discord_text", "wait_for_raw_discord_text", "provider_text_present"} and not isinstance(value, str):
-                raise ValueError(f"{action} requires text")
-            if action in {"no_placeholder_left", "no_duplicate_content", "no_control_chars", "no_resume_prompt_chrome", "no_suppressed_label_chrome", "no_status_chrome"} and value is not True:
-                raise ValueError(f"{action} must be true")
-            if action == "assert_turn_active":
-                sends, marker = value.get("prompt_sends"), value.get("marker_absent")
-                if (not isinstance(sends, list) or not sends
-                        or any(type(n) is not int or n < 1 for n in sends)
-                        or not isinstance(marker, str) or not marker.strip()):
-                    raise ValueError("assert_turn_active needs prompt_sends (1-based send numbers) and marker_absent")
-            if "post_send_sleep_s" in entry:
-                delay = entry["post_send_sleep_s"]
-                if type(delay) not in (int, float) or not math.isfinite(delay) or delay < 0:
-                    raise ValueError("post_send_sleep_s must be a finite nonnegative number")
-            if action == "deliver_prompt":
-                text = value.get("text") if isinstance(value, dict) else value
-                if not isinstance(text, str) or not text.strip():
-                    raise ValueError("deliver_prompt requires nonempty text")
-            if action == "deliver_result":
-                if "requires_feature" in entry:
-                    raise ValueError("deliver_result cannot be feature-gated")
-                if not isinstance(value, dict) or not value.get("delivery") or any(not isinstance(v, list) or not v for v in value.values()):
-                    raise ValueError("deliver_result requires nonempty delivery allowed values")
-    if any("deliver_prompt" in step for step in scenario.get("steps", [])) and not any("deliver_result" in spec for spec in scenario.get("assertions", [])):
-        raise ValueError("deliver_prompt requires deliver_result before any POST")
-    known_gap.validate_known_failing(scenario)
 
 
 def load_scenarios(scenarios_dir: Path, *, cell: str) -> list[dict[str, Any]]:
@@ -3211,6 +3127,10 @@ def run_scenario(
     client: discord.DiscordClient,
     partial_result_sink: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
+    if scenario.get("id") == "E-8322":
+        validate_scenario_schema(scenario)
+        if args.cell != "claude-herdr":
+            raise ValueError("E-8322 is restricted to the isolated Claude Herdr cell")
     scenario = clear_fresh_session.plan(scenario, cell=args.cell)
     scenario = wait_timeout.expand_markers(scenario, run_id)
     scenario_id = str(scenario.get("id"))
@@ -3688,7 +3608,14 @@ def post_send_sleep(step):
     time.sleep(delay)
 
 
-def deliver_step(client, step, *, cell, run_id, channel_id, record):
+def deliver_step(client, step, *, cell, run_id, channel_id, record, args=None, scenario=None, interrupt=None):
+    if "kill_tui_process" in step:
+        if (set(step) != {"kill_tui_process"} or interrupt is None or cell != "claude-herdr"
+                or interrupt.client is not client or interrupt.args is not args
+                or interrupt.scenario is not scenario or interrupt.run_id != run_id
+                or interrupt.record is not record or str(channel_id) != interrupt.ctx.channel_id):
+            raise assertions.AssertionError("E-8322 kill requires its admitted run")
+        return interrupt.kill(step["kill_tui_process"])
     author = os.environ.get("AGENTDESK_E2E_DELIVER_AUTHOR_ID", "").strip()
     if not author:
         raise assertions.AssertionError("deliver_prompt requires AGENTDESK_E2E_DELIVER_AUTHOR_ID")
@@ -3964,7 +3891,7 @@ def run_one_cell(
             _ack_send(sent, response)
             if reaction_watch is not None:
                 reaction_watch.on_send(record, read_after=after_id)
-            if scenario_id == "E-50" and last_sent_prompt.startswith("!clear "):
+            if scenario_id == "E-50" and last_sent_prompt.strip() == "!clear":
                 clear_after = str(response.get("message_id") or response.get("id") or "")
             if scenario.get("durable_delivery_probe"):
                 record["durable_record_probe"]["inbound_prompt_id"] = str(
@@ -5037,6 +4964,14 @@ def run_assertion(
             high=int(params.get("max", 999)),
             include_our_send=bool(params.get("include_our_send", False)),
         )
+    elif spec == {"interrupted_tool_result": {}}:
+        report = (record or {}).get("interrupted_tool_result")
+        if not report:
+            raise HarnessEvidenceError("missing interruption evidence")
+        if report["verdict"] == "UNEVALUABLE":
+            raise HarnessEvidenceError(", ".join(report.get("unevaluable") or [report.get("stage", "missing interruption evidence")]))
+        if report["verdict"] != "PASS":
+            raise assertions.AssertionError(", ".join(report["failures"]))
     elif "deliver_result" in spec:
         params = spec["deliver_result"]
         rows = (record or {}).get("deliver_results")
@@ -5388,9 +5323,10 @@ def coverage_class_violations(results: list[dict[str, Any]]) -> list[dict[str, A
 def main() -> int:
     if sys.argv[1:2] == ["cell-release"]:
         from tui_relay import cell_release
-
         return cell_release.main(sys.argv[2:])
     args = parse_args()
+    if getattr(args, "cli_cell_smoke", False):
+        return cli_cell_smoke.main(args, sys.modules[__name__])
     if getattr(args, "herdr_restart_observe_only", None):
         return herdr_restart.run(sys.modules[__name__], args)
     cell = args.cell
@@ -5408,13 +5344,12 @@ def main() -> int:
     run_id = getattr(args, "run_id", output_dir.name)
     print(f"[e2e] cell={cell} run_id={run_id} output={output_dir}")
 
-    # The SIGKILL scenario never comes from YAML, so no default or filtered sweep can select it.
     scenarios = [midturn_kill.scenario(run_id, cell)] if getattr(args, "midturn_kill", False) else load_scenarios(scenarios_dir, cell=cell)
     if not wanted:
         # E36 claims the whole phase (3540s, exclusive single scenario, a 20s provider hold)
         # and needs --e36-intake-log, so a default sweep cannot carry it. Run it as its own
         # lane: --cell claude-tui --filter E-36 --phase-deadline-s 3540 --e36-intake-log <log>.
-        scenarios = [s for s in scenarios if not s.get("e36_normal_intake")]
+        scenarios = [s for s in scenarios if not s.get("e36_normal_intake") and not s.get("explicit_only")]
     if wanted:
         scenarios = [s for s in scenarios if str(s.get("id")) in wanted]
         # An explicit id this cell does not run would otherwise pass as an empty green sweep.

@@ -33,6 +33,20 @@ pub(super) async fn clear(
         .try_lock_owned()
         .ok()?;
     let row = inflight::load_inflight_state_read_only(provider, channel.get())?;
+    #[cfg(unix)]
+    if shared
+        .holds_native_projection(
+            &row.provider,
+            row.channel_id,
+            row.effective_finalizer_turn_id(),
+            row.born_generation,
+            row.turn_nonce.as_deref(),
+        )
+        .await
+    {
+        return Some(false);
+    }
+
     let path = std::path::Path::new(row.output_path.as_deref()?);
     let generation = delivery_record::current_generation_mtime_ns(session);
     if row.provider_kind().as_ref() != Some(provider)
@@ -109,7 +123,7 @@ pub(super) async fn clear(
         }
         let source_guard = shared.acquire_relay_frontier_mutation(channel, current)?;
         let outcome = if row.hosted_execution_nonce.is_some() {
-            GuardedClearOutcome::for_native_snapshot_with_detail(provider, &row, true).0
+            shared.retire_native_row(provider, &row, true).0
         } else {
             inflight::clear_inflight_state_for_snapshot(provider, &row)
         };

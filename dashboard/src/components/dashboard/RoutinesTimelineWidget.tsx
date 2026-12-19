@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { CalendarDays, MessageSquare, Play, RefreshCw, Repeat2 } from "lucide-react";
 import { getDiscordChannelInfo, getRoutineRuns, getRoutines, pauseRoutine, resumeRoutine, type RoutineRecord, type RoutineRunRecord } from "../../api";
 import { request } from "../../api/httpClient";
+import { runNowResponse } from "../../api/routines";
 import { useWorkspaceAgents } from "../../contexts/WorkspaceContext";
 import { localeName } from "../../i18n";
 import { Button } from "../../kit/free/button-clean";
@@ -23,7 +24,7 @@ import { useIsMobile } from "../common/overlay/useBreakpoint";
 import type { TFunction } from "./model";
 import { RoutineArchiveCalendar } from "./RoutineArchiveCalendar";
 import { RoutineDetailBody, RoutineDetailPane, routineDetailTitle } from "./RoutineDetail";
-import { describeRoutinePurpose, describeRoutineSchedule, filterLabel, formatRelative, formatScheduleAbsolute, isRoutineRunning, parseTime, ROUTINE_FILTERS, runStatusLabel, runStatusTone, sortRoutinesChronologically, statusLabel, statusTone, type RoutineFilter, type RoutineTone } from "./routineModel";
+import { describeRoutinePurpose, describeRoutineSchedule, filterLabel, formatRelative, formatScheduleAbsolute, isRoutineRunning, parseTime, ROUTINE_FILTERS, runInputQueued, runSummaryLabel, runStatusTone, sortRoutinesChronologically, statusLabel, statusTone, type RoutineFilter, type RoutineTone } from "./routineModel";
 
 export { describeRoutinePurpose, describeRoutineSchedule, sortRoutinesChronologically, summarizeRoutineRunResult } from "./routineModel";
 export type { RoutineRunResultSummary } from "./routineModel";
@@ -133,12 +134,8 @@ export function buildRoutineRunWindowModel(
         : parseCronStartMinutes(routine.schedule);
     if (rawStartMin == null) return null;
 
-    const durationMin =
-      typeof routine.timeout_secs === "number" && Number.isFinite(routine.timeout_secs) && routine.timeout_secs > 0
-        ? Math.max(15, Math.min(240, Math.round(routine.timeout_secs / 60)))
-        : 30;
     const startMin = Math.max(0, Math.min(DAY_MINUTES - 10, rawStartMin));
-    const endMin = Math.min(DAY_MINUTES, Math.max(startMin + 10, rawStartMin + durationMin));
+    const endMin = Math.min(DAY_MINUTES, Math.max(startMin + 10, rawStartMin + 30));
     const dueTomorrowOrLater = dueMs != null && dueMs > now && toKstDateKey(dueMs) > todayKey;
     return { routine, startMin, endMin, dueMs, liveRunning, dueTomorrowOrLater };
   };
@@ -353,6 +350,7 @@ export function RoutinesTimelineWidget({ t, localeTag, language, archive = false
   const [runsError, setRunsError] = useState(false);
   const [pendingIds, setPendingIds] = useState<ReadonlySet<string>>(() => new Set());
   const [runningIds, setRunningIds] = useState<ReadonlySet<string>>(() => new Set());
+  const listGeneration = useRef(0);
   const now = useNow(30_000);
   const optimistic = useRef(new Map<string, string>());
   const listRef = useRef<HTMLUListElement>(null);
@@ -365,11 +363,10 @@ export function RoutinesTimelineWidget({ t, localeTag, language, archive = false
 
   useEffect(() => {
     let mounted = true;
-    let generation = 0;
     const replace = filterRef.current !== filter;
     filterRef.current = filter;
     const load = async (quiet: boolean) => {
-      const requestId = ++generation;
+      const requestId = ++listGeneration.current;
       if (!quiet) {
         setError(false);
         setRefreshFailed(false);
@@ -382,17 +379,17 @@ export function RoutinesTimelineWidget({ t, localeTag, language, archive = false
       const keepRows = routinesRef.current.length > 0;
       try {
         const next = await getRoutines(filter === "all" ? undefined : { status: filter });
-        if (!mounted || requestId !== generation) return;
+        if (!mounted || requestId !== listGeneration.current) return;
         const p = optimistic.current;
         setRoutines(p.size ? next.map((item) => (p.has(item.id) ? { ...item, status: p.get(item.id)! } : item)) : next);
         setError(false);
         setRefreshFailed(false);
       } catch {
-        if (!mounted || requestId !== generation) return;
+        if (!mounted || requestId !== listGeneration.current) return;
         if (keepRows) setRefreshFailed(true);
         else setError(true);
       } finally {
-        if (mounted && requestId === generation) setLoading(false);
+        if (mounted && requestId === listGeneration.current) setLoading(false);
       }
     };
     void load(false);
@@ -485,8 +482,18 @@ export function RoutinesTimelineWidget({ t, localeTag, language, archive = false
     selectSession: m("세션을 고르세요", "Select a session", "セッションを選択", "请选择时段"),
     moveHere: m("여기로 옮기기", "Move here", "ここへ移動", "移至此处"),
   }), [t]);
-  const guildId = useDiscordGuildId(routines.find((r) => isDiscordSnowflake(r.discord_thread_id))?.discord_thread_id ?? null);
-  const threadUrlFor = (r: RoutineRecord | null) => guildId && r && isDiscordSnowflake(r.discord_thread_id) ? formatDiscordWebUrl(guildId, r.discord_thread_id) : null;
+  const threadOf = (r: RoutineRecord | null) => {
+    const result = r?.last_run?.result_json;
+    const inputThread = runInputQueued(r?.last_run) && typeof result === "object" && result != null &&
+      "input_thread_id" in result && typeof result.input_thread_id === "string" ? result.input_thread_id : null;
+    const thread = isDiscordSnowflake(inputThread) ? inputThread : r?.discord_thread_id;
+    return isDiscordSnowflake(thread) ? thread : null;
+  };
+  const guildId = useDiscordGuildId(routines.map(threadOf).find((thread) => thread != null) ?? null);
+  const threadUrlFor = (r: RoutineRecord | null) => {
+    const thread = threadOf(r);
+    return guildId && thread ? formatDiscordWebUrl(guildId, thread) : null;
+  };
 
   useEffect(() => {
     if (!selectedRoutineId) { setSelectedRuns([]); setRunsError(false); setRunsLoading(false); return; }
@@ -555,10 +562,12 @@ export function RoutinesTimelineWidget({ t, localeTag, language, archive = false
     if (runningIds.has(routine.id) || routine.status !== "enabled" || Boolean(routine.in_flight_run_id)) return;
     setRunningIds((cur) => new Set(cur).add(routine.id));
     try {
-      const res = await request<{ outcome?: { status?: string; error?: string | null } }>(`/api/routines/${encodeURIComponent(routine.id)}/run-now`, { method: "POST", body: "{}", timeoutMs: 60_000, maxRetries: 0, suppressErrorToast: true });
+      const res = await request(`/api/routines/${encodeURIComponent(routine.id)}/run-now`, { method: "POST", body: "{}", timeoutMs: 60_000, maxRetries: 0, suppressErrorToast: true }, runNowResponse);
       if (res?.outcome?.status === "failed") {
         const detail = res.outcome.error ? `: ${res.outcome.error}` : "";
         toast.show({ variant: "warning", message: m(`${routine.name} 실행이 실패로 끝났어요${detail}`, `${routine.name} finished with failure${detail}`) });
+      } else if (runInputQueued(res?.outcome)) {
+        toast.show({ variant: "success", message: m(`${routine.name} 입력을 적재했어요.`, `Queued input for ${routine.name}.`) });
       } else {
         toast.show({ variant: "success", message: m(`${routine.name} 루틴을 바로 실행했어요.`, `Triggered ${routine.name} now.`) });
       }
@@ -569,7 +578,9 @@ export function RoutinesTimelineWidget({ t, localeTag, language, archive = false
   };
 
   const routineBody = selectedRoutine ? (
-    <RoutineDetailBody routine={selectedRoutine} threadUrl={threadUrlFor(selectedRoutine)} runs={selectedRuns} runsLoading={runsLoading} runsError={runsError} t={t} localeTag={localeTag} language={language} now={now} />
+    <RoutineDetailBody routine={selectedRoutine} threadUrl={threadUrlFor(selectedRoutine)}
+      runs={selectedRuns.filter((run) => run.routine_id === selectedRoutine.id)} runsLoading={runsLoading} runsError={runsError}
+      t={t} localeTag={localeTag} language={language} now={now} />
   ) : null;
 
   if (archive) {
@@ -712,7 +723,7 @@ export function RoutinesTimelineWidget({ t, localeTag, language, archive = false
                   const enabled = routine.status === "enabled", selected = split && selectedRoutineId === routine.id, due = parseTime(routine.next_due_at);
                   const title = describeRoutinePurpose(routine, t), schedule = describeRoutineSchedule(routine.schedule, language);
                   const nextText = !enabled ? statusLabel(routine, t) : due != null ? formatScheduleAbsolute(due, now, localeTag, t) : m("예정 없음", "Not scheduled");
-                  const relative = enabled && due != null ? formatRelative(due, localeTag, now) : null, latest = runStatusLabel(routine.last_run?.status, t), threadUrl = threadUrlFor(routine);
+                  const relative = enabled && due != null ? formatRelative(due, localeTag, now) : null, latest = runSummaryLabel(routine.last_run, t), threadUrl = threadUrlFor(routine);
                   const nextPhrase = enabled && due != null ? `${m("다음", "next", "次回", "下次")} ${nextText}` : nextText;
                   const rowLabel = `${title} (${routine.name}), ${schedule}, ${nextPhrase}${latest ? `, ${latest}` : ""}`;
                   const runningNow = runningIds.has(routine.id) || Boolean(routine.in_flight_run_id), switchLocked = routine.status !== "enabled" && routine.status !== "paused", switchPending = pendingIds.has(routine.id);

@@ -1,6 +1,17 @@
 use crate::services::agent_protocol::StreamMessage;
 use std::sync::{Arc, mpsc};
 
+pub(super) fn codex_error_result(mut message: String, stderr: &str) -> serde_json::Value {
+    if !stderr.trim().is_empty() {
+        message.push('\n');
+        message.push_str(stderr.trim());
+    }
+    serde_json::json!({
+        "type": "result", "subtype": "error", "is_error": true,
+        "result": message, "errors": [message],
+    })
+}
+
 pub struct StreamMessageReceiverAdapter {
     rx: tokio::sync::mpsc::UnboundedReceiver<StreamMessage>,
     stop: Arc<std::sync::atomic::AtomicBool>,
@@ -92,11 +103,13 @@ mod ready_drain_unit_tests {
     async fn stream_receiver_adapter_wakes_on_ready_frame() {
         let (tx, rx) = std::sync::mpsc::channel();
         let mut async_rx = spawn_stream_message_receiver_adapter(rx);
-        tx.send(StreamMessage::TmuxReady {
-            output_path: "/tmp/out.jsonl".to_string(),
-            input_fifo_path: "/tmp/in.fifo".to_string(),
-            tmux_session_name: "adk-test".to_string(),
-            last_offset: 12,
+        tx.send(StreamMessage::RuntimeReady {
+            handoff: crate::services::agent_protocol::RuntimeHandoff::ClaudeTui {
+                transcript_path: "/tmp/out.jsonl".to_string(),
+                turn_read: None,
+                tmux_session_name: "adk-test".to_string(),
+                last_offset: 12,
+            },
         })
         .expect("send ready frame");
 
@@ -105,6 +118,6 @@ mod ready_drain_unit_tests {
             .expect("ready frame should wake without a poll tick")
             .expect("adapter should forward ready frame");
 
-        assert!(matches!(received, StreamMessage::TmuxReady { .. }));
+        assert!(matches!(received, StreamMessage::RuntimeReady { .. }));
     }
 }

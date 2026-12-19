@@ -52,6 +52,7 @@ async fn claim_entry_reclaims_a_finished_readopted_owner_and_starts_the_new_turn
     let shared = crate::services::discord::make_shared_data_for_tests();
     let channel_id = ChannelId::new(5_997_301);
     let tmux = "AgentDesk-claude-5997-claim-entry";
+    super::super::tests::install_covering_watcher(&shared, channel_id, tmux, "");
     let finished_id = MessageId::new(5_997_401);
     let next_id = MessageId::new(5_997_501);
 

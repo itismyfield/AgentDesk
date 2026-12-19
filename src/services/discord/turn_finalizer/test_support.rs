@@ -23,7 +23,6 @@ pub fn manual_inbox() -> (
     let finalizer = super::TurnFinalizer {
         tx,
         guarded_finish_residues: Default::default(),
-        native_boot_held: Default::default(),
     };
     (finalizer, inbox)
 }

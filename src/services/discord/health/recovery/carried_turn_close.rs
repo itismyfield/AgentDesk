@@ -3,8 +3,6 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{LazyLock, Mutex};
-#[cfg(test)]
-use std::time::Duration;
 
 use super::*;
 use crate::services::discord::inflight::{self, GuardedClearOutcome, InflightTurnState};
@@ -17,6 +15,14 @@ use crate::services::discord::turn_finalizer::{
 use crate::services::discord::turn_presence::activity::{ClosedBoundary, NoBoundary};
 
 const ARCHIVE_REASON: &str = "turn-mode-carried-turn";
+
+fn finalize_withheld(_channel: u64) -> bool {
+    #[cfg(test)]
+    if let Some(withheld) = tests::withhold_finalize(_channel) {
+        return withheld;
+    }
+    false
+}
 
 /// The episode an archived row left open, retried until it no longer holds the mailbox.
 #[derive(Clone)]
@@ -308,11 +314,7 @@ async fn try_close(
         }
         Carried::Archived(target) => *target,
     };
-    #[cfg(test)]
-    let withheld = tests::withhold_finalize(channel.get());
-    #[cfg(not(test))]
-    let withheld = false;
-    if target_episode && !withheld {
+    if target_episode && !finalize_withheld(channel.get()) {
         #[cfg(test)]
         tests::note_event(
             channel.get(),
@@ -507,8 +509,3 @@ async fn tell_unverified_close(
 #[cfg(test)]
 #[path = "carried_turn_close_tests.rs"]
 mod tests;
-
-#[cfg(all(test, unix))]
-pub(crate) fn before_carried_archive_for_tests(channel: u64, hook: impl FnOnce() + 'static) {
-    tests::on_archive(channel, hook);
-}

@@ -115,7 +115,7 @@ export default function AgentPromptEditor({
           <div className="min-w-0 flex-1 text-(--fg-dim)">
             <strong className="font-semibold text-(--fg)">{tr("정본(source-of-truth) 보호 주의", "Source-of-truth protection notice")}</strong>
             {" — "}
-            {tr("공용 지침·기억 정책 정본(~/ObsidianVault/... 및 agents/_shared.prompt.md)은 정본 파일에서만 고쳐요. 저장 전 변경점 검증 탭에서 수정 범위를 확인해 주세요.", "Shared rules and memory policies (~/ObsidianVault/... and agents/_shared.prompt.md) belong in their canonical files. Review changes in the Diff tab before saving.")}
+            {tr("공용 지침·기억 정책은 shared_prompt로 설정된 정본에서만 고쳐요. 저장 전 변경점 검증 탭에서 수정 범위를 확인해 주세요.", "Edit shared rules and memory policies in the file configured by shared_prompt. Review changes in the Diff tab before saving.")}
             {promptPath ? <span className="mt-0.5 block font-mono text-[11px] text-(--fg-muted)">{promptPath}</span> : null}
           </div>
         </div>

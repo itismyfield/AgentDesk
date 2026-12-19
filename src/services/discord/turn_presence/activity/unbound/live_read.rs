@@ -30,8 +30,11 @@ pub async fn read(
         #[cfg(any(test, feature = "test-support"))]
         root: crate::services::tui_prompt_dedupe::binding_events::test_root(),
     });
-    let result = collect(shared, provider, channel, ports)
-        .instrument(crate::logging::pg_census::path("turn_presence.unbound"))
+    let span = crate::logging::pg_census::PRESENCE_READER
+        .try_with(|_| tracing::Span::none())
+        .unwrap_or_else(|_| crate::logging::pg_census::path("turn_presence.unbound"));
+    let result = Box::pin(collect(shared, provider, channel, ports))
+        .instrument(span)
         .await;
     let (mut answer, snapshot, namespace, hold) = match result {
         Ok((answer, snapshot, namespace, hold)) => (answer, Some(snapshot), Some(namespace), hold),
@@ -88,9 +91,9 @@ async fn collect(
     provider: &ProviderKind,
     channel: ChannelId,
     ports: Arc<LivePorts>,
-) -> Result<(Observed, Snapshot, Observation, Option<HoldLeaf>), String> {
+) -> Result<(Observed, Box<Snapshot>, Observation, Option<HoldLeaf>), String> {
     let (snapshot, namespace, next) =
-        Snapshot::pair(shared, provider, channel, ports, true).await?;
+        Box::pin(Snapshot::pair(shared, provider, channel, ports, true)).await?;
     if !snapshot.same_inputs(&next) {
         return Ok((
             observed(Activity::Unknown, "superseded"),

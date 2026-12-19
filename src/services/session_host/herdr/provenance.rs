@@ -49,16 +49,6 @@ impl ServerProvenance for OsProvenance {
     fn read_config(&self, path: &Path) -> Result<ConfigRead, RestoreUnverified> {
         read_config(path)
     }
-
-    fn config_publication(&self, path: &Path) -> Result<Option<SystemTime>, RestoreUnverified> {
-        #[cfg(unix)]
-        return super::managed_config::publication::read(path);
-        #[cfg(not(unix))]
-        {
-            let _ = path;
-            Err(RestoreUnverified::PlatformUnsupported)
-        }
-    }
 }
 
 fn read_config(path: &Path) -> Result<ConfigRead, RestoreUnverified> {
@@ -118,15 +108,10 @@ fn macos_start(seconds: u64, micros: u64) -> SystemTime {
     UNIX_EPOCH + Duration::from_secs(seconds) + Duration::from_micros(micros)
 }
 
-/// Linux reports a process start in clock ticks after boot; `/proc/stat` btime is boot
-/// in whole epoch seconds, so the result can be up to a second early, never late.
-fn linux_start(ticks: u64, ticks_per_second: u64, boot_seconds: u64) -> Option<SystemTime> {
-    if ticks_per_second == 0 {
-        return None;
-    }
-    let after_boot = Duration::from_secs(ticks / ticks_per_second)
-        + Duration::from_nanos((ticks % ticks_per_second) * 1_000_000_000 / ticks_per_second);
-    Some(UNIX_EPOCH + Duration::from_secs(boot_seconds) + after_boot)
+#[cfg(target_os = "linux")]
+fn linux_start(now: SystemTime, uptime: Duration, ticks: u64, hz: u32) -> Option<SystemTime> {
+    let after_boot = Duration::from_secs(ticks).checked_div(hz)?;
+    now.checked_sub(uptime)?.checked_add(after_boot)
 }
 
 /// The environment strings in a macOS `KERN_PROCARGS2` buffer: argc, the exec path and
@@ -280,18 +265,20 @@ pub(crate) fn process_start(pid: u32) -> Result<ProcessStart, RestoreUnverified>
         .and_then(|field| field.parse::<u64>().ok())
         .filter(|ticks| *ticks > 0)
         .ok_or(unreadable)?;
-    let boot = std::fs::read_to_string("/proc/stat").map_err(|_| unreadable)?;
-    let boot_seconds = boot
-        .lines()
-        .find_map(|line| line.strip_prefix("btime "))
-        .and_then(|value| value.trim().parse::<u64>().ok())
-        .ok_or(unreadable)?;
+    let now = SystemTime::now();
+    // SAFETY: zero is valid for both integer fields of timespec.
+    let mut uptime: libc::timespec = unsafe { std::mem::zeroed() };
+    // SAFETY: uptime is writable for one timespec.
+    if unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut uptime) } != 0 {
+        return Err(unreadable);
+    }
+    let uptime = Duration::new(uptime.tv_sec as u64, uptime.tv_nsec as u32);
     // SAFETY: sysconf only reads a configuration value.
     let hz = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
-    let hz = u64::try_from(hz).map_err(|_| unreadable)?;
+    let hz = u32::try_from(hz).map_err(|_| unreadable)?;
     Ok(ProcessStart {
         identity: StartIdentity::LinuxTicks(ticks),
-        wall_clock: linux_start(ticks, hz, boot_seconds).ok_or(unreadable)?,
+        wall_clock: linux_start(now, uptime, ticks, hz).ok_or(unreadable)?,
     })
 }
 

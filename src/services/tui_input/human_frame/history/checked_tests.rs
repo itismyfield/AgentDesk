@@ -1,6 +1,57 @@
 use super::*;
 
 #[test]
+fn frame_ledger_path_keeps_runtime_failures_and_isolates_test_fallbacks() {
+    use crate::test_support::wait::{WAIT_CAP, join_within};
+    use ledger_path::Inputs;
+    let temp = std::env::temp_dir();
+    let root = temp.join("ledger-root");
+    let outside = PathBuf::from("not-a-temporary-root");
+    let explicit = temp.join("replay.json");
+    for (inputs, root, expected) in [
+        (
+            Inputs::default(),
+            None,
+            Err("frame ledger root unavailable".to_owned()),
+        ),
+        (
+            Inputs::default(),
+            Some(outside.clone()),
+            Ok(outside.join("runtime/injected_frames.json")),
+        ),
+        (
+            Inputs::default().isolated(Some(explicit.clone())),
+            Some(root.clone()),
+            Ok(explicit),
+        ),
+        (
+            Inputs::default().isolated(Some(outside.clone())),
+            Some(root.clone()),
+            Err("frame ledger test path outside temporary directory".to_owned()),
+        ),
+        (
+            Inputs::default().isolated(None),
+            Some(root.clone()),
+            Ok(root.join("runtime/injected_frames.json")),
+        ),
+    ] {
+        assert_eq!(inputs.resolve(|| root), expected);
+    }
+    let fallback = || Inputs::default().isolated(None).resolve(|| None).unwrap();
+    let here = fallback();
+    assert!(here.starts_with(&temp));
+    assert_eq!(here.file_name().unwrap(), "injected_frames.json");
+    assert_eq!(
+        Inputs::default()
+            .isolated(None)
+            .resolve(|| Some(outside))
+            .unwrap(),
+        here
+    );
+    assert_ne!(join_within(std::thread::spawn(fallback), WAIT_CAP), here);
+}
+
+#[test]
 fn checked_observation_preserves_receipts_and_logical_session() {
     let _runtime = crate::config::TestRuntimeRootGuard::new();
     let native = tempfile::NamedTempFile::new().unwrap();
@@ -203,9 +254,12 @@ fn checked_observation_materializes_only_matching_history_before_judging_rows() 
         )
         .is_err()
     );
-    let v1 = json!({"entries":[entry("legacy","owner","same","shared")]});
+    let v1 = json!({"entries":[
+        entry("unrelated","other","same","shared"),
+        entry("legacy","owner","same","shared")
+    ]});
     std::fs::write(&file, v1.to_string()).unwrap();
-    check("claude", "same", "shared", "legacy", 0);
+    check("claude", "same", "shared", "legacy", 1);
 }
 
 #[test]

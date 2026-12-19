@@ -62,23 +62,6 @@ pub fn spawn_bounded(handle: &Handle, command: &mut Command) -> Result<Pending, 
     spawn_with_budget(handle, command, Duration::from_secs(5))
 }
 
-pub(crate) async fn run_with_budget(
-    command: &mut Command,
-    budget: Duration,
-) -> Result<Output, BoundedTmuxError> {
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    {
-        spawn_with_budget(&Handle::current(), command, budget)?
-            .wait()
-            .await
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    {
-        let _ = (command, budget);
-        Err(BoundedTmuxError::UnsupportedPlatform)
-    }
-}
-
 pub(super) fn spawn_with_budget(
     handle: &Handle,
     command: &mut Command,
