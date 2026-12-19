@@ -61,6 +61,13 @@ pub fn execute_planned(
             _ => {
                 let child = match child {
                     Some(plan) => Some((plan, turn.child_original()?)),
+                    None if crate::services::session_host::thread_host::herdr_parent(
+                        turn.channel_id,
+                    )?
+                    .is_some() =>
+                    {
+                        return Err("child launch requires parent authority".into());
+                    }
                     None => None,
                 };
                 (

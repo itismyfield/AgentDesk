@@ -3,15 +3,16 @@
 use std::future::Future;
 use std::pin::Pin;
 
-use super::HerdrCreateOutcome;
-/// A configured Herdr endpoint; no field falls back to a default socket, session or pane.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-pub struct HerdrLaunchEndpoint {
-    pub execution_node: String,
-    pub config_key: String,
-    pub socket_addr: String,
-    pub herdr_session: String,
+mod endpoint {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+    pub struct HerdrLaunchEndpoint {
+        pub execution_node: String,
+        pub config_key: String,
+        pub socket_addr: String,
+        pub herdr_session: String,
+    }
 }
+pub use endpoint::HerdrLaunchEndpoint;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParentExecutionIdentity {
@@ -71,7 +72,3 @@ impl LaunchGrantStore for UnintroducedGrantStore {
     }
 }
 pub static UNINTRODUCED: UnintroducedGrantStore = UnintroducedGrantStore;
-
-pub(crate) fn unsupported_create() -> HerdrCreateOutcome {
-    HerdrCreateOutcome::NotSent("user-default create adapter unavailable".into())
-}

@@ -225,7 +225,7 @@ pub trait HerdrLaunchHost: Send + Sync {
         Err("child tab observation unsupported".into())
     }
     fn create_user_default(&self, _: &UserDefaultCreateRequest) -> HerdrCreateOutcome {
-        policy::unsupported_create()
+        HerdrCreateOutcome::NotSent("user-default create adapter unavailable".into())
     }
 
     /// A fresh read of the endpoint server's effective resume-on-restore; never cached.
@@ -1127,7 +1127,10 @@ pub async fn parent_execution(
     expected.channel_id = parent.to_string();
     let row = load_row(pool, &expected, CHANNEL_OWNER)
         .await
-        .map_err(|e| format!("{e:?}"))?;
+        .map_err(|error| match error {
+            HerdrLaunchError::Row(reason) => reason,
+            _ => "parent observation failed".into(),
+        })?;
     let key = row
         .session_key()
         .and_then(crate::domain::session_identity::SessionIdentity::parse)

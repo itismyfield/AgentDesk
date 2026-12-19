@@ -45,6 +45,14 @@ pub fn parent_policy(channel: u64) -> PolicyHost {
     }
 }
 
+pub(crate) fn herdr_parent(channel: u64) -> Result<Option<u64>, &'static str> {
+    match parent_policy(channel) {
+        PolicyHost::Herdr { via_parent, .. } => Ok(via_parent),
+        PolicyHost::Tmux => Ok(None),
+        PolicyHost::Unknown(reason) => Err(reason),
+    }
+}
+
 /// Whether boot policy routes neither `channel` nor its parent to Herdr. An unresolved child has
 /// not left: its policy is unknown, so what it holds for a Herdr host is kept.
 pub fn left_herdr(channel: u64) -> bool {

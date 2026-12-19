@@ -96,7 +96,6 @@ fn cache_store() -> &'static Cache {
 #[cfg(any(test, feature = "test-support"))]
 thread_local! {
     pub static BEFORE_CAS: terminate_hook_tests::ProbeSlot = const { std::cell::RefCell::new(None) };
-    pub static CURRENT_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub static TRANSITIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub static AFTER_CAS: terminate_hook_tests::ProbeSlot = const { std::cell::RefCell::new(None) };
     pub static CLEANUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -230,138 +229,10 @@ pub fn result_for_test(row: &HostedObservation) -> Option<Recovery> {
             .map(|entry| entry.result.clone())
     })
 }
-pub fn local(
-    shared: &SharedData,
-    record: &HostedExecution,
-) -> Result<(ProviderKind, ChannelId), String> {
-    let owner = &record.owner;
-    let provider = ProviderKind::from_str(&owner.provider).ok_or("provider unavailable")?;
-    if provider != ProviderKind::Claude && provider != ProviderKind::Codex {
-        return Err("provider has no supported Herdr recovery".into());
-    }
-    let channel = owner
-        .channel_id
-        .parse::<u64>()
-        .ok()
-        .filter(|id| *id != 0)
-        .ok_or("channel unavailable")?;
-    let node = crate::config::session_hosts::local_node().ok_or("local node unavailable")?;
-    let root = crate::config::runtime_root().ok_or("runtime root unavailable")?;
-    // A thread's execution is compared with its parent's endpoint, where it runs.
-    use adk_runtime::services::session_host::thread_host::{PolicyHost, parent_policy};
-    let PolicyHost::Herdr { endpoint, .. } = parent_policy(channel) else {
-        return Err("endpoint unavailable".into());
-    };
-    if owner.discord_token_hash != shared.token_hash
-        || owner.owner_node != node
-        || owner.runtime_root != root.display().to_string()
-        || record.location.as_ref().is_none_or(|at| {
-            at.host != "herdr"
-                || at.execution_node != node
-                || endpoint.execution_node != node
-                || at.endpoint_config_key != endpoint.key
-                || std::path::Path::new(&at.socket_addr) != endpoint.socket_path
-                || at.named_session != endpoint.herdr_session
-                || at.pane_id.is_empty()
-        })
-    {
-        return Err("local owner or endpoint differs".into());
-    }
-    Ok((provider, ChannelId::new(channel)))
-}
-pub async fn check_child_clear(
-    shared: &SharedData,
-    pool: &PgPool,
-    row: &HostedObservation,
-    parent: u64,
-) -> Result<(), String> {
-    use crate::services::herdr_launch::{HerdrLaunchEndpoint, parent_execution};
-    let HostedRecord::Known(record) = &row.record else {
-        return Err("child execution unknown".into());
-    };
-    local(shared, record)?;
-    let identity = row
-        .session_key()
-        .and_then(crate::domain::session_identity::SessionIdentity::parse)
-        .ok_or("missing child key")?;
-    if record.expected.is_none()
-        || record.state == HostedState::Pending
-        || identity.token_hash.as_ref() != Some(&record.owner.discord_token_hash)
-        || identity.provider_from_key.as_ref() != Some(&record.owner.provider)
-        || identity.tmux_name != record.owner.logical_key
-    {
-        return Err("child execution lacks exact bound evidence".into());
-    }
-    current(pool, row).await?;
-    if record.state == HostedState::Retired {
-        return Ok(());
-    }
-    let at = record.location.as_ref().ok_or("missing child pane")?;
-    let endpoint = HerdrLaunchEndpoint {
-        execution_node: at.execution_node.clone(),
-        config_key: at.endpoint_config_key.clone(),
-        socket_addr: at.socket_addr.clone(),
-        herdr_session: at.named_session.clone(),
-    };
-    let owner = parent_execution(pool, &record.owner, &endpoint, parent).await?;
-    if owner.execution_nonce == record.execution_nonce
-        || owner.owner.logical_key == record.owner.logical_key
-    {
-        return Err("child execution aliases parent".into());
-    }
-    let pane = owner.location.ok_or("missing parent pane")?.pane_id;
-    let target = herdr_endpoints()
-        .target(record)
-        .ok_or("missing child target")?;
-    tokio::task::spawn_blocking(move || target.check_child_close(&pane))
-        .await
-        .map_err(|error| error.to_string())??;
-    current(pool, row).await
-}
+#[cfg(any(test, feature = "test-support"))]
+pub use super::authority::CURRENT_READS;
+pub use super::authority::{check_child_clear, current, local};
 
-pub async fn current(pool: &PgPool, row: &HostedObservation) -> Result<(), String> {
-    #[cfg(any(test, feature = "test-support"))]
-    CURRENT_READS.with(|count| count.set(count.get() + 1));
-    let HostedRecord::Known(record) = &row.record else {
-        return Err("unknown record".into());
-    };
-    let owner = &record.owner;
-    let canonical = HostedLookupKey::Canonical {
-        provider: &owner.provider,
-        identity: CanonicalSessionIdentity {
-            kind: SessionIdentityKind::DiscordChannel,
-            discord_token_hash: &owner.discord_token_hash,
-            channel_id: &owner.channel_id,
-        },
-    };
-    if hosted_execution::load_hosted_execution_pg(pool, canonical).await
-        != HostedLookup::Found(row.clone())
-    {
-        return Err("canonical execution changed or unreadable".into());
-    }
-    let (id, key) = crate::db::dispatched_session_canonical_identity::resolve_session_row_pg(
-        pool,
-        None,
-        Some(&owner.provider),
-        Some(CanonicalSessionIdentity {
-            kind: SessionIdentityKind::DiscordChannel,
-            discord_token_hash: &owner.discord_token_hash,
-            channel_id: &owner.channel_id,
-        }),
-    )
-    .await
-    .map_err(|e| format!("exact session key: {e:?}"))?
-    .ok_or("exact session key unavailable")?;
-    if id != row.session_id() {
-        return Err("exact session id differs".into());
-    }
-    if hosted_execution::load_hosted_execution_pg(pool, HostedLookupKey::SessionKey(&key)).await
-        != HostedLookup::Found(row.clone())
-    {
-        return Err("exact execution changed or unreadable".into());
-    }
-    Ok(())
-}
 async fn quiet(
     shared: &SharedData,
     provider: &ProviderKind,

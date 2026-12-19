@@ -18,6 +18,7 @@ use std::sync::Arc;
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
+use crate::services::session_host::thread_host::herdr_parent;
 use sqlx::PgPool;
 use tokio::runtime::Handle;
 
@@ -275,7 +276,7 @@ fn fresh_launch(
     previous: Option<replacement::Replacement<'_>>,
     child: Option<crate::services::herdr_launch::ChildLaunchPlan>,
 ) -> Result<String, String> {
-    if follows_parent(turn.channel_id) && child.is_none() {
+    if herdr_parent(turn.channel_id)?.is_some() && child.is_none() {
         return Err("child launch requires parent authority".into());
     }
     let launchable = codex_herdr_launch_admissible()
@@ -411,23 +412,13 @@ fn pane_command(
     Ok(command)
 }
 
-fn follows_parent(channel: u64) -> bool {
-    matches!(
-        crate::services::session_host::thread_host::parent_policy(channel),
-        crate::services::session_host::thread_host::PolicyHost::Herdr {
-            via_parent: Some(_),
-            ..
-        }
-    )
-}
-
 #[cfg(unix)]
 fn retired_child(
     turn: &CodexHerdrTurn<'_>,
     runtime: &Handle,
     nonce: &str,
 ) -> Result<Option<crate::services::herdr_launch::ChildLaunchPlan>, String> {
-    if !follows_parent(turn.channel_id) {
+    if herdr_parent(turn.channel_id)?.is_none() {
         return Ok(None);
     }
     let HostedLookup::Found(row) = runtime.block_on(load(turn.pool, &turn.owner)) else {

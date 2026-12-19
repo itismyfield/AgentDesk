@@ -22,8 +22,8 @@ pub(super) fn pending_source(
             || context.tmux_session != turn.owner.logical_key
             || context.owner_runtime_root
                 != crate::services::session_host::current_tmux_owner_marker()
-            || !matches!(crate::services::session_host::surface_policy::relation(turn.channel_id),
-                crate::services::session_host::surface_policy::Relation::Child { parent: current } if current == parent)
+            || crate::services::session_host::thread_host::herdr_parent(turn.channel_id)?
+                != Some(parent)
         {
             return Err("pending child owner changed".into());
         }
