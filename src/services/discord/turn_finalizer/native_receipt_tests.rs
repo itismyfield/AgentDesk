@@ -1311,6 +1311,10 @@ fn codex_rollout(f: &Fixture) -> (u64, u64) {
         json!({"type":"session_meta","payload":{"id":source.session_id}}),
         json!({"timestamp":"2026-12-12T00:01:00Z","type":"event_msg",
             "payload":{"type":"task_started","turn_id":"one"}}),
+        json!({"type":"response_item","payload":{"type":"function_call",
+            "name":"shell","call_id":"before-input","arguments":"{}"}}),
+        json!({"type":"response_item","payload":{"type":"function_call_output",
+            "call_id":"before-input","output":"earlier"}}),
     ] {
         writeln!(file, "{row}").unwrap();
     }

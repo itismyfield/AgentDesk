@@ -216,19 +216,16 @@ fn read_run(
         return Err("native completion range is not in the source".into());
     }
     let mut file = BufReader::new(file);
-    let mut tools = match (source.provider.as_str(), &evidence.run) {
-        ("codex", _) => {
-            let mut tools = WatcherToolState::new();
-            tools.set_provider(&ProviderKind::Codex);
-            tools
-        }
-        ("claude", Some(run)) => {
-            // The membership can follow the opener. Use its timestamp without widening replay.
-            WatcherToolState::for_native_claude_run(
-                read_opener_timestamp(&mut file, run.start, end),
-                &source.session_id,
-            )
-        }
+    let mut tools = match (source.provider.as_str(), evidence.run.as_ref()) {
+        ("codex", run) => WatcherToolState::for_native_codex_run(
+            run.and_then(|run| read_opener(&mut file, run.start, start)),
+        ),
+        ("claude", Some(run)) => WatcherToolState::for_native_claude_run(
+            read_opener(&mut file, run.start, end)
+                .as_ref()
+                .and_then(claude_transcript_line_timestamp),
+            &source.session_id,
+        ),
         ("claude", None) => WatcherToolState::new(),
         _ => return Err("unsupported native transcript provider".into()),
     };
@@ -252,15 +249,15 @@ fn read_run(
     Ok((body, tools.transcript_events))
 }
 
-fn read_opener_timestamp(
+fn read_opener(
     file: &mut BufReader<&std::fs::File>,
     start: u64,
     end: u64,
-) -> Option<chrono::DateTime<chrono::Utc>> {
+) -> Option<serde_json::Value> {
     file.seek(SeekFrom::Start(start)).ok()?;
     let mut line = Vec::new();
     file.take(end - start).read_until(b'\n', &mut line).ok()?;
-    claude_transcript_line_timestamp(&serde_json::from_slice(&line).ok()?)
+    serde_json::from_slice(&line).ok()
 }
 
 /// The run's own session becomes the channel's stored and cached provider selector, as a bridge

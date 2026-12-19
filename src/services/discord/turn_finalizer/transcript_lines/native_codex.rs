@@ -6,7 +6,11 @@ use chrono::{DateTime, Utc};
 use serde_json::Value;
 use std::collections::HashMap;
 
-type CodexSource = ((u64, u64), (i64, u64));
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CodexSource {
+    Captured,
+    Stream((u64, u64), (i64, u64)),
+}
 
 #[derive(Clone, Default)]
 pub(super) struct CodexTimings {
@@ -30,15 +34,36 @@ enum ExecutionTiming {
 }
 
 impl WatcherToolState {
+    pub(in crate::services::discord::turn_finalizer) fn for_native_codex_run(
+        opener: Option<Value>,
+    ) -> Self {
+        let mut tools = Self::new();
+        tools.set_provider(&ProviderKind::Codex);
+        if let Some(record) = opener
+            && record["type"] == "event_msg"
+            && record["payload"]["type"] == "task_started"
+            && tools.codex_rollout.decode(&record).is_some()
+        {
+            tools.bind_codex_source(Some(CodexSource::Captured));
+            tools.observe_codex_opener(&record);
+        }
+        tools
+    }
+
     pub(in crate::services::discord) fn set_native_codex_read_source(
         &mut self,
         file: Option<(u64, u64)>,
         epoch: (i64, u64),
     ) {
-        if !self.native_codex_enabled {
-            return;
+        if self.native_codex_enabled {
+            self.bind_codex_source(
+                file.filter(|_| epoch.0 != 0)
+                    .map(|file| CodexSource::Stream(file, epoch)),
+            );
         }
-        let source = file.filter(|_| epoch.0 != 0).map(|file| (file, epoch));
+    }
+
+    fn bind_codex_source(&mut self, source: Option<CodexSource>) {
         let timings = self.codex_timings.get_or_insert_with(|| {
             Box::new(CodexTimings {
                 source,
@@ -50,27 +75,33 @@ impl WatcherToolState {
         }
     }
 
-    fn observe_codex_execution(&mut self, record: &Value, started: bool, index: usize) {
+    fn observe_codex_opener(&mut self, record: &Value) {
+        if self.native_run.is_none() && self.codex_rollout.reading_started_turn() {
+            self.native_run = Some(NativeRun::codex(claude_transcript_line_timestamp(record)));
+            if record["type"] == "event_msg" && !synthetic(record) {
+                return;
+            }
+        }
+        if let Some(timings) = self.codex_timings.as_deref_mut() {
+            *timings = CodexTimings::default();
+        }
+    }
+
+    fn observe_codex_execution(&mut self, record: &Value, index: usize) {
         let Some(timings) = self.codex_timings.as_deref_mut() else {
             return;
         };
-        if timings.source.is_none() {
+        if timings.source.is_none()
+            || self.native_run.is_none()
+            || synthetic(record)
+            || !self.codex_rollout.reading_started_turn()
+        {
             return;
         }
         let payload = &record["payload"];
         let kind = payload["type"].as_str();
-        let synthetic = payload["synthetic"] == true || record["synthetic"] == true;
         let own = codex_payload_turn_id(payload)
             .map(|id| self.codex_rollout.reading_started_turn_named(id));
-        if kind == Some("task_started") {
-            if started || record["type"] != "event_msg" || synthetic || own != Some(true) {
-                *timings = CodexTimings::default();
-            }
-            return;
-        }
-        if !started || synthetic || !self.codex_rollout.reading_started_turn() {
-            return;
-        }
         let Some(id) = payload["call_id"]
             .as_str()
             .filter(|id| !id.trim().is_empty())
@@ -113,6 +144,10 @@ impl WatcherToolState {
     }
 }
 
+fn synthetic(record: &Value) -> bool {
+    record["synthetic"] == true || record["payload"]["synthetic"] == true
+}
+
 pub(super) fn process_native_codex_messages(
     record: &serde_json::Value,
     messages: Vec<StreamMessage>,
@@ -121,9 +156,10 @@ pub(super) fn process_native_codex_messages(
     tools: &mut WatcherToolState,
 ) -> WatcherLineOutcome {
     let mut result = WatcherLineOutcome::default();
-    let started = tools.native_run.is_some();
     let index = tools.transcript_events.len();
-    tools.observe_native_codex_run(record);
+    if record["payload"]["type"] == "task_started" {
+        tools.observe_codex_opener(record);
+    }
     for message in messages {
         tools.summary_outcome.native(&message);
         let mut canonical_terminal_response = None;
@@ -211,7 +247,7 @@ pub(super) fn process_native_codex_messages(
             result.terminal_kind = outcome.terminal_kind;
         }
     }
-    tools.observe_codex_execution(record, started, index);
+    tools.observe_codex_execution(record, index);
     if result.found_result
         && let Some(timings) = tools.codex_timings.take()
     {

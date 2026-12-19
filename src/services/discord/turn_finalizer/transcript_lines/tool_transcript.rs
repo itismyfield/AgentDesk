@@ -24,7 +24,7 @@ pub(super) struct NativeRun {
 }
 
 impl NativeRun {
-    fn codex(started_at: Option<DateTime<Utc>>) -> Self {
+    pub(super) fn codex(started_at: Option<DateTime<Utc>>) -> Self {
         Self {
             started_at,
             claude: None,
@@ -489,15 +489,6 @@ impl WatcherToolState {
         *response = decoder.response().to_string();
         self.native_run = decoder.has_started_turn().then_some(NativeRun::codex(None));
         self.codex_rollout = decoder;
-    }
-
-    pub(super) fn observe_native_codex_run(&mut self, record: &Value) {
-        if self.native_run.is_none()
-            && record["payload"]["type"] == "task_started"
-            && self.codex_rollout.reading_started_turn()
-        {
-            self.native_run = Some(NativeRun::codex(claude_transcript_line_timestamp(record)));
-        }
     }
 
     pub(super) fn native_codex_call_timestamp(&self, record: &Value) -> Value {
