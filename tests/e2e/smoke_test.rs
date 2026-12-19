@@ -1107,7 +1107,26 @@ mod fake_discord {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn fake_discord_thread_reply_and_completion_pg() {
-        await_within(Scenario::thread_smoke(), WAIT_CAP).await;
+        await_within(Scenario::thread_smoke("claude", "thread"), WAIT_CAP).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_herdr_parent_new_thread_claude_pg() {
+        await_within(Scenario::thread_smoke("claude", "new-thread"), WAIT_CAP).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_herdr_parent_new_thread_codex_pg() {
+        await_within(Scenario::thread_smoke("codex", "new-thread"), WAIT_CAP).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_herdr_parent_new_thread_agy_pg() {
+        await_within(
+            Scenario::thread_smoke("antigravity", "new-thread"),
+            WAIT_CAP,
+        )
+        .await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

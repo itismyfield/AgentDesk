@@ -60,6 +60,35 @@ def wait_dialog_release(path):
 def stamp():
     return datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z")
 
+if PROVIDER == "antigravity":
+    if sys.argv[1:] == ["--version"]:
+        print("agy 1.2.0")
+        raise SystemExit(0)
+    assert sys.argv[1] == "acp"
+    executable = pathlib.Path(sys.argv[0]).resolve()
+    assert executable == ROOT / "bin/agy"
+    append(CASE / "provider-starts.jsonl", {"pid": os.getpid(), "script": str(executable), "at": stamp()})
+    steps = json.loads((CASE / "script.json").read_text())["steps"]
+    session = str(uuid.uuid4())
+    for line in sys.stdin:
+        frame = json.loads(line)
+        method = frame["method"]
+        if method == "initialize":
+            result = {"protocolVersion": 1, "agentCapabilities": {}}
+        elif method == "session/new":
+            result = {"sessionId": session}
+        else:
+            assert method == "session/prompt" and frame["params"]["sessionId"] == session
+            prompt = frame["params"]["prompt"][0]["text"]
+            append(CASE / "provider-inputs.jsonl", {"pid": os.getpid(), "at": stamp(), "prompt": prompt})
+            answer = next(step["answer"] for marker, step in steps.items() if marker in prompt)
+            update = {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": answer}}
+            print(json.dumps({"jsonrpc": "2.0", "method": "session/update",
+                              "params": {"sessionId": session, "update": update}}), flush=True)
+            result = {"stopReason": "end_turn"}
+        print(json.dumps({"jsonrpc": "2.0", "id": frame["id"], "result": result}), flush=True)
+    raise SystemExit(0)
+
 if sys.argv[1:] == ["--version"]:
     print("codex-cli 0.160.0" if SCRIPT_PROVIDER == "codex" else "2.1.81 (Claude Code)")
     raise SystemExit(0)

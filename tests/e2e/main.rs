@@ -56,6 +56,13 @@ mod scenario {
 
     const THREAD_ID: u64 = CHANNEL_ID + 20;
 
+    fn binary_name(provider: &str) -> &str {
+        match provider {
+            "antigravity" => "agy",
+            name => name,
+        }
+    }
+
     struct Process(Child);
     impl Drop for Process {
         fn drop(&mut self) {
@@ -229,7 +236,7 @@ mod scenario {
                     .canonicalize()
                     .unwrap();
             std::os::unix::fs::symlink(herdr, r.join("bin/herdr")).unwrap();
-            let provider = r.join("bin").join(kind);
+            let provider = r.join("bin").join(binary_name(kind));
             let script = include_str!("../fixtures/herdr_t14_fake_provider.py")
                 .replace("__ROOT__", &json!(r).to_string())
                 .replace("__CASE__", &json!(evidence).to_string())
@@ -256,7 +263,14 @@ mod scenario {
                 "github":{"repos":[],"sync_interval_minutes":0},
                 "data":{"dir":r.join("data"),"db_name":"test.sqlite"},"database":{"enabled":true}
             });
-            if name == "thread" {
+            if kind == "antigravity" {
+                config["discord"]["bots"]["provider"]["provider"] = json!(kind);
+                config["agy_acp"] = json!({"enabled":true});
+            }
+            if name == "new-thread" {
+                config["session_hosts"]["herdr"]["channels"] =
+                    json!({(CHANNEL_ID.to_string()):"local"});
+            } else if name == "thread" {
                 let mut thread = config["agents"][0].clone();
                 thread["id"] = json!("thread");
                 thread["name"] = json!("Thread");
@@ -343,6 +357,7 @@ mod scenario {
             let r = self.root.path();
             let mut cmd = self.command(executable(), "dcserver");
             cmd.arg("dcserver")
+                .env("AGENTDESK_AGY_PATH", r.join("bin/agy"))
                 .env("AGENTDESK_CODEX_PATH", r.join("bin/codex"))
                 .env("AGENTDESK_CLAUDE_PATH", r.join("bin/claude"))
                 .env("AGENTDESK_INSTANCE_ID", "single-node")
@@ -571,20 +586,29 @@ mod scenario {
             }
         }
 
-        pub(crate) async fn thread_smoke() {
-            let mut t =
-                Self::start("thread", json!({"thread9379":{"answer":"thread-ok9379"}})).await;
+        pub(crate) async fn thread_smoke(provider: &'static str, name: &str) {
+            let mut t = Self::start_for(
+                provider,
+                name,
+                json!({"thread9379":{"answer":"thread-ok9379"}}),
+            )
+            .await;
             t.channel = THREAD_ID;
             let event = t.send("thread9379");
-            t.visible("thread-ok9379").await;
-            t.completed(&event).await;
+            t.until("thread reply", || {
+                t.count("thread-ok9379") > 0 || t.count("herdr turn refused") > 0
+            })
+            .await;
+            assert_eq!(
+                t.count("thread-ok9379"),
+                1,
+                "{:?}",
+                t.mock.visible_texts(THREAD_ID)
+            );
+            if provider != "antigravity" {
+                t.completed(&event).await;
+            }
             t.assert_inputs(&["thread9379"]);
-            assert!(t.mock.history.lock().unwrap().iter().any(|m| {
-                m["channel_id"] == t.channel.to_string()
-                    && m["content"]
-                        .as_str()
-                        .is_some_and(|v| v.contains("thread-ok9379"))
-            }));
         }
 
         pub(crate) async fn replay_excerpt() -> Self {
@@ -705,7 +729,12 @@ mod scenario {
             for start in &starts {
                 assert_eq!(
                     start["script"],
-                    json!(self.root.path().join("bin").join(self.provider))
+                    json!(
+                        self.root
+                            .path()
+                            .join("bin")
+                            .join(binary_name(self.provider))
+                    )
                 );
             }
             for input in &inputs {
