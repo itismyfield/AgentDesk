@@ -2,7 +2,9 @@ use std::{collections::HashSet, future::Future, sync::Arc};
 
 use poise::serenity_prelude::{ChannelId, MessageId};
 
-use crate::services::discord::turn_view_reconciler::{TurnViewState, TurnViewTarget};
+use crate::services::discord::turn_view_reconciler::{
+    TurnViewIdentity, TurnViewOwner, TurnViewState, TurnViewTarget,
+};
 use crate::services::discord::{Intervention, SharedData};
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, PendingQueueItem};
 
@@ -10,8 +12,27 @@ pub(super) fn eligible(input: &Intervention) -> bool {
     crate::services::discord::reaction_lifecycle::is_real_discord_message_id(input.message_id)
 }
 
-pub(super) async fn note(shared: &SharedData, channel: ChannelId, message: MessageId) {
+pub(super) async fn note(
+    shared: &SharedData,
+    channel: ChannelId,
+    message: MessageId,
+    generation: u64,
+    idle_head: bool,
+) {
     let target = TurnViewTarget::intake_user_message(channel, message);
+    if !idle_head {
+        let owner = TurnViewOwner::for_message(channel, message, generation);
+        Box::pin(shared.turn_view_reconciler.note_queue_marker_added(
+            shared,
+            target,
+            owner,
+            TurnViewIdentity::IntakeShared,
+            '📬',
+            "owner_queued",
+        ))
+        .await;
+        return;
+    }
     let noted = Box::pin(shared.turn_view_reconciler.note_accept_pending(
         shared,
         target,

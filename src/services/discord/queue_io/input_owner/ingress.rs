@@ -391,7 +391,7 @@ impl Original {
         handle: &ChannelMailboxHandle,
         history: bool,
         custody: Option<EnqueueCustody>,
-    ) -> (Intake, bool, bool) {
+    ) -> (Intake, Option<u64>, bool) {
         use super::admission::AdmissionState;
         use crate::services::turn_orchestrator::queued_head::v2::source_admission::Admitted;
         let ticket = self.ticket.as_str().to_string();
@@ -413,19 +413,19 @@ impl Original {
         let Ok(result) = result else {
             return (
                 Intake::Pending(OwnerPending(self.ticket.clone())),
-                false,
+                None,
                 false,
             );
         };
         match result {
-            Ok((admission, _, idle_head)) => (
+            Ok((admission, item, idle_head)) => (
                 Intake::Accepted,
-                admission != Admitted::Duplicate,
+                (admission == Admitted::Queued).then_some(item.queued_generation),
                 idle_head,
             ),
             Err(error) if error.is_pending() => (
                 Intake::Pending(OwnerPending(self.ticket.clone())),
-                false,
+                None,
                 false,
             ),
             Err(error) => {
@@ -433,9 +433,9 @@ impl Original {
                     .await
                     .is_ok_and(|state| state == AdmissionState::Committed);
                 if committed {
-                    (Intake::Accepted, false, false)
+                    (Intake::Accepted, None, false)
                 } else {
-                    (Intake::Rejected(error.into()), false, false)
+                    (Intake::Rejected(error.into()), None, false)
                 }
             }
         }
@@ -589,7 +589,7 @@ async fn admit_raw(
             ))
         })
         .await;
-    let (intake, first, idle_head) = match admission {
+    let (intake, queued, idle_head) = match admission {
         Ok(Some(row)) => row,
         Ok(None) => {
             commit.finish("not_owned");
@@ -601,23 +601,22 @@ async fn admit_raw(
         }
     };
     commit.finish(match &intake {
-        Intake::Accepted if first && idle_head => "committed_idle_head",
-        Intake::Accepted if first => "committed_queued",
+        Intake::Accepted if idle_head => "committed_idle_head",
+        Intake::Accepted if queued.is_some() => "committed_queued",
         Intake::Accepted => "already_committed",
         Intake::Pending(_) => "pending",
         Intake::Rejected(_) => "rejected",
     });
     #[cfg(not(unix))]
-    let _ = (live, idle_head);
+    let _ = live;
     #[cfg(unix)]
     if intake == Intake::Accepted {
         crate::logging::intake_timing::mark(crate::logging::intake_timing::Stage::Owner);
-        if live
-            && idle_head
-            && !restart_held(shared, channel)
-            && super::early_pending::eligible(raw)
-        {
-            super::early_pending::note(shared, channel, raw.message_id).await;
+        if let Some(generation) = queued.filter(|_| {
+            live && !restart_held(shared, channel) && super::early_pending::eligible(raw)
+        }) {
+            super::early_pending::note(shared, channel, raw.message_id, generation, idle_head)
+                .await;
         }
         (shared.router_ports.owner_wake)(shared, channel);
     }

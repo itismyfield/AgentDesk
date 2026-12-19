@@ -22,6 +22,46 @@ pub(in crate::services::discord) fn clear_inflight_state_if_matches_identity_ret
     channel_id: u64,
     expected: &InflightTurnIdentity,
 ) -> (GuardedClearOutcome, Option<InflightTurnState>) {
+    clear_matching_row(root, provider, channel_id, |_| Some(expected.clone()))
+}
+
+#[cfg(unix)]
+pub fn unwind_untouched_start(
+    provider: &ProviderKind,
+    channel_id: u64,
+    anchor: u64,
+    token: &crate::services::provider::CancelToken,
+) {
+    let Some(nonce) = token.turn_nonce().filter(|n| !n.is_empty()) else {
+        return;
+    };
+    if !crate::services::provider::herdr_before_start::seal_untouched_exit(token) {
+        return;
+    }
+    let Some(root) = inflight_runtime_root() else {
+        return;
+    };
+    let generation = crate::services::discord::runtime_store::process_generation();
+    let (outcome, _) = clear_matching_row(&root, provider, channel_id, |row| {
+        (row.turn_nonce.as_deref() == Some(nonce)
+            && row.user_msg_id == anchor
+            && row.born_generation == generation)
+            .then(|| InflightTurnIdentity::from_state(row))
+    });
+    tracing::info!(
+        channel_id,
+        turn_nonce = nonce,
+        ?outcome,
+        "herdr start held before its first key: own row rewind"
+    );
+}
+
+fn clear_matching_row(
+    root: &std::path::Path,
+    provider: &ProviderKind,
+    channel_id: u64,
+    select: impl FnOnce(&InflightTurnState) -> Option<InflightTurnIdentity>,
+) -> (GuardedClearOutcome, Option<InflightTurnState>) {
     let path = inflight_state_path(root, provider, channel_id);
     let Ok(_lock) = lock_inflight_state_path(&path) else {
         return (GuardedClearOutcome::IoError, None);
@@ -35,7 +75,10 @@ pub(in crate::services::discord) fn clear_inflight_state_if_matches_identity_ret
     let Ok(state) = serde_json::from_str::<InflightTurnState>(&data) else {
         return (GuardedClearOutcome::Missing, None);
     };
-    let outcome = guarded_identity_clear_outcome(&state, expected, None);
+    let Some(expected) = select(&state) else {
+        return (GuardedClearOutcome::UserMsgMismatch, None);
+    };
+    let outcome = guarded_identity_clear_outcome(&state, &expected, None);
     if outcome != GuardedClearOutcome::Cleared {
         return (outcome, None);
     }
@@ -43,7 +86,7 @@ pub(in crate::services::discord) fn clear_inflight_state_if_matches_identity_ret
         &path,
         provider,
         channel_id,
-        expected,
+        &expected,
         state,
         "clear_inflight_state_if_matches_identity",
     )
