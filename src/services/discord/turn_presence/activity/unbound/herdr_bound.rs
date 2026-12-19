@@ -16,7 +16,7 @@ pub async fn admitted(
     channel: ChannelId,
 ) -> Option<String> {
     let endpoint =
-        crate::services::session_host::thread_host::current_execution_cached(channel.get())
+        crate::services::session_host::thread_host::execution_for(channel.get(), provider)
             .endpoint()?;
     let token_hash = &shared.token_hash;
     let channel_text = channel.to_string();

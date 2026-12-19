@@ -9,6 +9,13 @@ pub(super) struct Replacement<'a> {
     reason: LaunchOptionsMismatch,
 }
 
+#[cfg(unix)]
+impl<'a> Replacement<'a> {
+    pub(super) fn nonce(&self) -> &'a str {
+        &self.record.execution_nonce
+    }
+}
+
 pub(super) struct TurnSettings<'a> {
     pub(super) logical: &'a str,
     pub(super) options: CodexLaunchOptions,

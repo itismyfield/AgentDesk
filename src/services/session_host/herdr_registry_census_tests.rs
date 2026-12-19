@@ -36,6 +36,7 @@ impl HerdrTransport for CensusTransport {
                     },
                     version: "0.9.3".into(),
                     workspaces: None,
+                    tabs: None,
                     panes: self
                         .panes
                         .iter()

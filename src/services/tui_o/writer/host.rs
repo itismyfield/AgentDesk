@@ -30,6 +30,8 @@ pub(super) mod first_init;
 mod fresh_input;
 mod managed_start;
 mod missing;
+#[cfg(unix)]
+pub use missing::MissingEligibility;
 mod recover;
 mod restart;
 mod transition;
@@ -67,7 +69,8 @@ pub trait HostIo: Send + Sync + 'static {
     {
         None
     }
-    fn hosted_scope(&self) -> Option<(&sqlx::PgPool, &str)> {
+    #[cfg(unix)]
+    fn hosted_scope(&self) -> Option<(&sqlx::PgPool, &str, MissingEligibility)> {
         None
     }
 

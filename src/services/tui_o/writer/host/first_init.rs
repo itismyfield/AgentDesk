@@ -362,8 +362,9 @@ pub(in crate::services::tui_o::writer) async fn prelaunch_once<I: HostIo>(
     candidate: &Candidate,
     (gate, prelaunch): (&OwnershipGate, bool),
 ) -> Result<bool, String> {
-    let fresh_thread =
-        !prelaunch && provider == ShadowProvider::Claude && candidate.child_surface().is_some();
+    let fresh_thread = !prelaunch
+        && matches!(provider, ShadowProvider::Claude | ShadowProvider::Codex)
+        && candidate.child_surface().is_some();
     let history = || {
         if prelaunch {
             return log.binding_events_since(channel, 0);
@@ -372,7 +373,9 @@ pub(in crate::services::tui_o::writer) async fn prelaunch_once<I: HostIo>(
         if fresh_thread {
             return if io.execution_permit(channel).is_none()
                 && events.is_empty()
-                && claude_fold::read_thread_resumes(channel).is_ok_and(|resumes| resumes.is_empty())
+                && (provider == ShadowProvider::Codex
+                    || claude_fold::read_thread_resumes(channel)
+                        .is_ok_and(|resumes| resumes.is_empty()))
             {
                 Ok(events)
             } else {
@@ -425,7 +428,14 @@ pub(in crate::services::tui_o::writer) async fn prelaunch_once<I: HostIo>(
     let saved_session = if fresh_thread {
         fenced
             .hold
-            .has_saved_claude_session(&channel.to_string())
+            .has_saved_provider_session(
+                if provider == ShadowProvider::Codex {
+                    "codex"
+                } else {
+                    "claude"
+                },
+                &channel.to_string(),
+            )
             .await
     } else {
         Ok(false)
@@ -436,8 +446,8 @@ pub(in crate::services::tui_o::writer) async fn prelaunch_once<I: HostIo>(
     let blocker = fenced.facts.final_blocker().filter(|_| current);
     let facts = (fenced.facts, fenced.queued_bodies);
     let local = || {
-        if saved_session.map_err(|error| format!("saved Claude session: {error}"))? {
-            return Err("the thread already has a saved Claude session".into());
+        if saved_session.map_err(|error| format!("saved provider session: {error}"))? {
+            return Err("the thread already has a saved provider session".into());
         }
         let current = history()?;
         if settled_prefix(&current, channel)? != judged {

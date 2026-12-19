@@ -1166,13 +1166,21 @@ impl PaneGate {
                 },
             }
         })?;
-        if now.root != expected.root {
-            return Err(HerdrGateRefusal::RootReplaced);
-        }
-        if now.provider_process != expected.provider_process {
-            return Err(HerdrGateRefusal::ProviderReplaced);
-        }
-        Ok(())
+        pane_probe::verify_expected(
+            &now,
+            (expected.root.pid, &expected.root.start),
+            (
+                expected.provider_process.pid,
+                &expected.provider_process.start,
+            ),
+        )
+        .map_err(|_| {
+            if now.root != expected.root {
+                HerdrGateRefusal::RootReplaced
+            } else {
+                HerdrGateRefusal::ProviderReplaced
+            }
+        })
     }
 
     /// Writes `request` only on a connection to the judged server.
@@ -1239,6 +1247,7 @@ pub(crate) mod residue {
     /// The shell a create left, with its workspace identity and root process.
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub(crate) struct CreateResidue {
+        pub parent_pane_id: Option<String>,
         pub pane_id: String,
         pub label: String,
         pub token: Option<String>,
@@ -1329,6 +1338,9 @@ pub(crate) mod residue {
 
     /// The launch identity must name exactly one workspace, with only the residue pane.
     fn untouched(snapshot: &HerdrSnapshot, residue: &CreateResidue) -> bool {
+        if let Some(parent) = &residue.parent_pane_id {
+            return snapshot.child_close_safe(&residue.pane_id, &residue.label, parent);
+        }
         single_pane(snapshot, &residue.pane_id, |workspace| {
             workspace.label == residue.label
                 && residue

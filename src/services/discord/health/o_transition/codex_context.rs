@@ -101,7 +101,7 @@ async fn prepare_current(shared: Arc<SharedData>, channel: u64) -> Result<Prepar
     let host = context::stable_host_identity().ok_or_else(|| {
         Unavailable::new(Component::HostIdentity, "local host identity unavailable")
     })?;
-    let (host_path, physical) = if launch.source_policy.is_none() {
+    let (host_path, physical) = if launch.codex_herdr_source() {
         hosted(&shared, channel, &tmux, &nonce)
             .await
             .map_err(|reason| Unavailable::new(Component::HostedExecution, reason))?

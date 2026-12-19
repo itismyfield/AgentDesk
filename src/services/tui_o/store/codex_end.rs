@@ -198,11 +198,16 @@ fn valid_seal(record: &CodexEnd, seal: &SuccessorSeal) -> bool {
             .is_some_and(|root| root.is_absolute())
         && context.launch_mode == "fresh"
         && context.expected_native_session_id.is_none()
-        && context.source_policy.as_deref()
-            == match record.basis {
-                EndBasis::HerdrClear => None,
-                _ => Some("shadow"),
+        && match record.basis {
+            EndBasis::HerdrClear => {
+                context.source_policy == record.context.source_policy
+                    && context.source_policy.as_deref().is_none_or(|policy| {
+                        BindingContext::codex_thread_parent(context.channel_id, Some(policy))
+                            .is_some()
+                    })
             }
+            _ => context.source_policy.as_deref() == Some("shadow"),
+        }
 }
 
 /// Missing is empty; malformed, foreign or oversized files are unavailable and remain untouched.

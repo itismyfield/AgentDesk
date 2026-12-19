@@ -238,7 +238,7 @@ async fn a_verified_parent_recovers_only_the_thread_own_admitted_execution_pg() 
     crate::services::tui_prompt_dedupe::install_herdr_execution(&name, "other-execution");
     admit_herdr_execution(&name, "other-execution");
     assert_eq!(admitted().await, None);
-    thread_host::record_judged(id, None);
+    thread_host::record_judged(id, &crate::services::provider::ProviderKind::Claude, None);
     drop(relation);
     drop(hosts);
 }
