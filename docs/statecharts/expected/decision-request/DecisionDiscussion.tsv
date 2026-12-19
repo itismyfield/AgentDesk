@@ -9,8 +9,13 @@ decision-request/DiscussionFixed.cfg	DecisionDiscussion	-	-
 decision-request/DiscussionForeign.cfg	DecisionDiscussion	-	-
 decision-request/DiscussionMixed.cfg	DecisionDiscussion	-	-
 decision-request/DiscussionNoArchive.cfg	DecisionDiscussion	-	ClosedEventuallyArchived
+decision-request/DiscussionNotSentNonOwnerQueued.cfg	DecisionDiscussion	NoRunnableAfterClose	-
+decision-request/DiscussionNotSentNonOwnerStart.cfg	DecisionDiscussion	NoRunnableAfterClose	-
+decision-request/DiscussionNotSentOwner.cfg	DecisionDiscussion	NoRunnableAfterClose	-
+decision-request/DiscussionNoticeDoublePost.cfg	DecisionDiscussion	OpinionNoticeAtMostOnce	-
 decision-request/DiscussionOpinionClose.cfg	DecisionDiscussion	OpinionKeepsOpen	-
 decision-request/DiscussionRaw.cfg	DecisionDiscussion	OpinionRawPreserved	-
 decision-request/DiscussionReplyState.cfg	DecisionDiscussion	ReplyNoLifecycleChange	-
+decision-request/DiscussionRestartClickReach.cfg	DecisionDiscussion	RestartClickNeverDelivered	-
 decision-request/DiscussionScope.cfg	DecisionDiscussion	RequesterOnly	-
 decision-request/DiscussionUnknownRaw.cfg	DecisionDiscussion	FailedRawDiscarded	-

@@ -47,7 +47,37 @@ fn closed_herdr_turn_registers_first_idle_input_without_transcript_pg() {
 
 #[test]
 fn approved_decision_joins_the_active_herdr_turn_once_pg() {
-    use crate::db::decisions::{self, AttemptState, EventKind};
+    use crate::db::decisions::{AttemptState, EventKind};
+    let (result, sends, state) = decision_on_the_active_herdr_turn(EventKind::Selection, INPUT);
+    assert_eq!((result, state), (Ok(()), AttemptState::Delivered));
+    assert_eq!(sends.len(), 2);
+    assert!(sends[0]["text"].as_str().unwrap().contains(INPUT));
+    assert_eq!(sends[1]["keys"], json!(["enter"]));
+}
+
+#[test]
+fn opinion_the_busy_frame_would_rewrite_waits_unsent_pg() {
+    use crate::db::decisions::{AttemptState, EventKind};
+    for raw in ["첫 줄\r\n둘째 ", "첫 줄\u{2028}둘째 "] {
+        let (result, sends, state) = decision_on_the_active_herdr_turn(EventKind::Opinion, raw);
+        assert!(result.is_err(), "{raw:?}");
+        assert_eq!(
+            (sends.len(), state),
+            (0, AttemptState::NormalWait),
+            "{raw:?}"
+        );
+    }
+}
+
+fn decision_on_the_active_herdr_turn(
+    kind: crate::db::decisions::EventKind,
+    input: &str,
+) -> (
+    Result<(), String>,
+    Vec<Value>,
+    crate::db::decisions::AttemptState,
+) {
+    use crate::db::decisions::{self, AttemptState};
     use discord::queue_io::input_owner::{admission::admit_with_context, start};
 
     let fx = Fixture::new("busy-decision", None);
@@ -68,19 +98,20 @@ fn approved_decision_joins_the_active_herdr_turn_once_pg() {
         let holder = mailbox.cancel_token().await.unwrap().unwrap();
         let event = decisions::test_support::insert_event(
             &fx.pool,
-            (EventKind::Selection, CHANNEL, 7),
-            INPUT,
+            (kind, CHANNEL, 7),
+            input,
             "not_started",
         )
         .await;
+        let approved = decisions::load_event(&fx.pool, event).await.unwrap();
         let mut context = json!({
             "origin":"headless", "source":decisions::SOURCE, "request_owner":7,
             "metadata":{"human_input":{
-                "source":decisions::SOURCE, "origin_id":format!("decision:{event}"),
+                "source":decisions::SOURCE, "origin_id":approved.unwrap().origin(),
                 "author_discord_user_id":"7"
             }}
         });
-        let (item, ticket) = start::original(mailbox, ("", CHANNEL, INPUT), &mut context)
+        let (item, ticket) = start::original(mailbox, ("", CHANNEL, input), &mut context)
             .await
             .unwrap();
         assert!(
@@ -114,19 +145,14 @@ fn approved_decision_joins_the_active_herdr_turn_once_pg() {
             .unwrap();
         let drive = source_retry_drive(&intake);
         let result = await_within((drive.handoff)(front), LIMIT).await;
-        let state = decisions::state_of(&fx.pool, event).await.unwrap();
-        let sends = fx.rig.sends();
-        assert_eq!(
-            (result, sends.len() - before, state),
-            (Ok(()), 2, Some(AttemptState::Delivered))
-        );
+        let state = decisions::state_of(&fx.pool, event).await.unwrap().unwrap();
         assert!(Arc::ptr_eq(
             &holder,
             &mailbox.cancel_token().await.unwrap().unwrap()
         ));
-        assert!(sends[before]["text"].as_str().unwrap().contains(INPUT));
-        assert_eq!(sends[before + 1]["keys"], json!(["enter"]));
-    });
+        let sends = fx.rig.sends()[before..].to_vec();
+        (result.map_err(String::from), sends, state)
+    })
 }
 
 #[test]

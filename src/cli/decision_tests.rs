@@ -9,7 +9,7 @@ struct Probe {
 }
 
 #[test]
-fn decision_cli_takes_ask_with_a_json_file_and_get_with_an_id() {
+fn decision_cli_names_a_request_by_ref_or_id() {
     use clap::Parser;
     let parsed =
         |args: &[&str]| Probe::try_parse_from(args.iter().copied()).map(|probe| probe.args.command);
@@ -20,6 +20,14 @@ fn decision_cli_takes_ask_with_a_json_file_and_get_with_an_id() {
     assert!(matches!(
         parsed(&["decision", "get", "7b0c8a52-3f0e-4c57-9a4e-0d0a5b6c7d8e"]),
         Ok(DecisionCommand::Get { .. })
+    ));
+    assert!(matches!(
+        parsed(&["decision", "reply", "r1", "추가 정보"]),
+        Ok(DecisionCommand::Reply { .. })
+    ));
+    assert!(matches!(
+        parsed(&["decision", "close", "r1", "진행"]),
+        Ok(DecisionCommand::Close { .. })
     ));
     assert!(parsed(&["decision", "ask"]).is_err());
 }
@@ -89,25 +97,35 @@ fn decision_ask_caches_its_capability_before_it_sends() {
 /// A read presents the capability its request was asked under, taken from the private cache; a
 /// request this host never asked is not sent at all.
 #[test]
-fn decision_get_presents_the_capability_its_request_was_asked_under() {
+fn decision_call_presents_the_capability_its_request_was_asked_under() {
     let root = tempfile::tempdir().unwrap();
     let body = json!({"agent_id": "asker", "target": {"channel_id": "7"}, "ref": "r1"});
     let asked = ask(root.path(), &body, |capability| Ok(capability.to_string())).unwrap();
     let id = uuid::Uuid::new_v4();
-    remember(root.path(), &json!({"request_id": id}), Some(&asked)).unwrap();
-    let sent = get(root.path(), id, |path, capability| {
-        Ok((path.to_string(), capability.to_string()))
-    });
-    assert_eq!(
-        sent.unwrap(),
-        (format!("/api/decisions/{id}"), asked.clone())
+    let answer = |id: uuid::Uuid| json!({"request_id": id});
+    remember(root.path(), &body, &answer(id), Some(&asked)).unwrap();
+    for name in [id.to_string(), "r1".to_string()] {
+        let sent = owned(root.path(), &name, |path, capability| {
+            Ok((path.to_string(), capability.to_string()))
+        });
+        assert_eq!(
+            sent.unwrap(),
+            (format!("/api/decisions/{id}"), asked.clone())
+        );
+    }
+    let second = answer(uuid::Uuid::new_v4());
+    remember(root.path(), &body, &second, Some(&asked)).unwrap();
+    assert!(owned(root.path(), "r1", |_, _| Ok(())).is_err());
+    let stranger = owned(
+        root.path(),
+        &uuid::Uuid::new_v4().to_string(),
+        |_, _| Ok(()),
     );
-    let stranger = get(root.path(), uuid::Uuid::new_v4(), |_, _| Ok(()));
     assert!(
         stranger.is_err(),
         "a request this host did not ask is not read"
     );
-    assert!(remember(root.path(), &json!({"ok": false}), Some(&asked)).is_err());
+    assert!(remember(root.path(), &body, &json!({"ok": false}), Some(&asked)).is_err());
 }
 
 /// One channel is one scope however its id is spelled, and a name that is no id is refused

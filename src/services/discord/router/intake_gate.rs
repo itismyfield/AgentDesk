@@ -209,6 +209,7 @@ pub(in crate::services::discord) async fn handle_event(
             decision.finish(if consumed { "consumed" } else { "ordinary" });
             if consumed {
                 dedup.finish("decision_forum");
+                super::super::decisions::discussion::reply(new_message, data).await?;
                 return Ok(());
             }
             if remote_agent::consumes(ctx, data, new_message, forum).await? {

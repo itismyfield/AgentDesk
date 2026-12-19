@@ -5,7 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
 use super::evidence::{EvidenceScope, MATCHER_VERSION};
-use crate::services::tui_o::repost::identity::{marker, payload_sha256};
+use crate::services::tui_o::payload::{echo_text, payload_sha256};
+use crate::services::tui_o::repost::identity::marker;
 use crate::services::tui_o::repost::o_piece_delivery::{PieceKey, Receipt, ReceiptMethod};
 use crate::services::tui_o::repost::send::{RepostEnvelope, RepostIds};
 
@@ -241,8 +242,8 @@ pub fn match_observations_with_fallback<'m>(
         if is_attributed_fallback(message) {
             continue;
         }
-        let content_sha256 = payload_sha256(&message.content);
-        let exact = !message.content.is_empty() && content_sha256 == scope.payload_sha256;
+        let content = echo_text(&message.content);
+        let exact = !content.is_empty() && payload_sha256(content) == scope.echo_sha256;
         let own_nonce = message.nonce.is_some() && message.nonce == nonce;
         let found = |method, recovery, slot| ValidatedReceipt {
             receipt: Receipt {
@@ -256,7 +257,7 @@ pub fn match_observations_with_fallback<'m>(
             recovery,
             observed_nonce: message.nonce.clone(),
             observed_marker: (method == ReceiptMethod::Marker).then(|| own.clone()),
-            content_sha256: content_sha256.clone(),
+            content_sha256: payload_sha256(&message.content),
             matcher_version: MATCHER_VERSION,
         };
         // Both re-post slots share the marker and nonce, so neither names the slot that posted.
