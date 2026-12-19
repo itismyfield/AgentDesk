@@ -154,7 +154,7 @@ S1a·S1b는 소비자만 바꿨다. **Herdr 부모 아래 스레드의 새 실�
 | E57 | terminate | `discord/herdr_terminate.rs:193,535,595,679`; `herdr_terminate/restart_recovery.rs:71,121` | probe/terminate | 행 위치 | 행 기준 | B | — |
 | E58 | /effort | `discord/commands/config/effort.rs:135-142` | `herdr_now` | `host_decision_of.is_herdr` | E11 | B | — |
 | E59 | /effort | `discord/commands/config/effort.rs:147–187,211–221` | `herdr_now` / `read_entry_capability` | `host_decision_of`의 현재 호스트 사용 | Codex Herdr 자식은 명시 거절 | C 판정 사용: 자기 매핑 부재는 현재 Herdr인 Codex의 자식 거절에만 사용 | 모델 밖 |
-| E60 | /effort | `discord/commands/config/effort.rs:278–285`, `discord/commands/tui_passthrough.rs:91–106` | `update_channel_effort` / `effort_save_notice` | 저장·재시작 전에 E59 재판정 | 도중에 Herdr가 된 Codex 자식도 거절 | C 판정 사용: 재개할 수 없는 자식 pane을 종료하지 않는다 | 모델 밖 |
+| E60 | /effort | `discord/commands/config/effort.rs`, `discord/commands/tui_passthrough.rs:91–106` | `update_channel_effort` / `effort_save_notice` | 저장·재시작 전에 E59 재판정 | 도중에 Herdr가 된 Codex 자식도 거절 | C 판정 사용: 재개할 수 없는 자식 pane을 종료하지 않는다 | 모델 밖 |
 | E61 | /effort·/fast pane | `discord/commands/tui_passthrough/herdr_settings.rs:20-80` | `target` | 행 Bound + 행 위치 | 행 기준 | B | — |
 | E62 | /model | `provider_settings.rs:194,237-238,263` | `update_channel_model_override` | `host_decision_of` → Tmux일 때 relaunch | E11 | B | S1 `CmdRelaunch` |
 | E63 | 설정 owner | `provider_settings.rs:119-131` | `check_settings_owner` | `host_decision_of`(Herdr → 실행 노드, Hold 거절) | E11 | B | — |
