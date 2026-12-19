@@ -248,8 +248,12 @@ class ScriptCheckRegistry(unittest.TestCase):
             self.assertEqual((root / RUNNER).read_bytes(), (ROOT / RUNNER).read_bytes())
             self.assertEqual(listed(root), [("guards", "fixture first"), ("guards", "fixture added"),
                                             ("census", "fixture other")])
-            done = run_runner(root, "--shard", "guards")
+            summary = root / "summary"
+            summary.write_text("existing\n")
+            done = run_runner(root, "--shard", "guards", GITHUB_STEP_SUMMARY=str(summary))
             self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertEqual(summary.read_text(), "existing\n")
+            self.assertNotIn("FAILED_CHECKS:", done.stdout)
             self.assertEqual([line for line in done.stdout.splitlines() if line.startswith("ran ")],
                              ["ran fixture first", "ran fixture added"])
             timed = [line.split("\t")[4] for line in done.stdout.splitlines()
@@ -268,6 +272,45 @@ class ScriptCheckRegistry(unittest.TestCase):
                     self.assertNotEqual(stray.returncode, 0)
                     self.assertIn("invalid script check registration", stray.stderr)
                     self.assertNotIn("stray fixture", stray.stdout)
+                    self.assertNotIn("ran fixture first", stray.stdout)
+
+    def test_shard_runs_all_checks_after_failure_and_reports_every_failure(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="script-check-failures-") as tmp:
+            root = Path(tmp)
+            checks = runner_root(root)
+            summary = root / "summary"
+            for name, shard, title, body in (
+                ("0010", "guards", "first", "(exit 3)\necho unreachable"),
+                ("0020", "guards", "middle", "echo ran-middle"),
+                ("0030", "guards", "last", "exit 7"),
+                ("0040", "census", "other", "echo wrong-shard"),
+            ):
+                stderr = f"printf '%s\\n' '{'=' * 70}' 'FAIL: test_{title} (fixture.Tests.test_{title})' >&2"
+                (checks / f"{name}.sh").write_text(f'if run_check {shard} "{title}"; then\n{stderr}\n{body}\nfi\n')
+            done = run_runner(root, "--shard", "guards", GITHUB_STEP_SUMMARY=str(summary))
+            self.assertEqual(done.returncode, 3, done.stdout + done.stderr)
+            lines = done.stdout.splitlines()
+            self.assertEqual([line for line in lines if line.startswith("::error")],
+                             ["::error title=first::FAIL: first", "::error title=last::FAIL: last"])
+            self.assertIn("ran-middle", lines)
+            self.assertNotIn("unreachable", lines)
+            self.assertNotIn("wrong-shard", lines)
+            timings = [line.split("\t") for line in lines if line.startswith("SCRIPT_CHECK_TIME\t")]
+            self.assertEqual([(row[1], row[2], row[4]) for row in timings],
+                             [("guards", "fail rc=3", "first"), ("guards", "ok", "middle"),
+                              ("guards", "fail rc=7", "last")])
+            tests = [f"FAILED_TESTS: fixture.Tests.test_{name}" for name in ("first", "last")]
+            self.assertEqual([line for line in lines if line.startswith("FAILED_TESTS:")], tests)
+            self.assertEqual(lines[-1], "FAILED_CHECKS: first | last")
+            self.assertEqual(summary.read_text().splitlines(),
+                             ["FAIL: first", tests[0], "FAIL: last", tests[1], lines[-1]])
+            middle = checks / "0020.sh"
+            middle.write_text(middle.read_text() + "echo stray-outside\n")
+            bad = run_runner(root, "--shard", "guards")
+            self.assertNotEqual(bad.returncode, 0)
+            self.assertIn("runs outside a run_check block", bad.stderr)
+            self.assertNotIn("stray-outside", bad.stdout.splitlines())
+            self.assertNotIn("=== last ===", bad.stdout.splitlines())
 
     def test_duplicate_titles_fail_before_listing_or_executing_any_check(self) -> None:
         with tempfile.TemporaryDirectory(prefix="script-check-duplicate-") as tmp:
