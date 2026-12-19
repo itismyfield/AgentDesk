@@ -1,7 +1,11 @@
 """Parse and match base-diff test removal justifications."""
 
+from io import BytesIO
 from pathlib import Path
 import re
+import subprocess
+import tarfile
+from tempfile import TemporaryDirectory
 
 PLATFORMS = ("linux", "macos", "windows")
 REMOVAL_KINDS = ("removed", "runnable->ignored")
@@ -106,6 +110,32 @@ def judge_justifications(rows, losses, removed, present_sources, linux_base, lin
         known_targets = _presence_targets(known_tests, prefixes)
         landed = {row for row in stale if row[2] is None and row[0] not in known_targets}
     return missing, stale, landed, carried
+
+
+def landed_rows(rows, repo, base_ref, result_root, result_ref=None):
+    from rust_test_sources import platform_tests
+
+    sources = ("*Cargo.toml", "*.rs")
+
+    def git(*args):
+        return subprocess.check_output(["git", "-C", str(repo), *args], stderr=subprocess.PIPE)
+
+    def inventory(ref, *, base=False):
+        with TemporaryDirectory() as directory:
+            with tarfile.open(fileobj=BytesIO(git("archive", ref, "--", *sources))) as archive:
+                archive.extractall(directory, filter="data")
+            return platform_tests(Path(directory), allow_missing_files=base)[0]
+
+    try:
+        new = inventory(result_ref) if result_ref else platform_tests(result_root)[0]
+        refs = (base_ref, result_ref) if result_ref else (base_ref,)
+        same = (result_ref or repo == result_root) and not git("diff", "--name-only", *refs, "--", *sources)
+        old = new if same else inventory(base_ref, base=True)
+    except (OSError, subprocess.CalledProcessError, tarfile.TarError, ValueError):
+        return set()
+    present = {p: old[p][0] | new[p][0] for p in PLATFORMS}
+    removed = {p: old[p][0] - new[p][0] for p in PLATFORMS}
+    return judge_justifications(rows, {}, removed, present, old["linux"][0], new["linux"][0])[2]
 
 
 def row_text(row):

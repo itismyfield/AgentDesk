@@ -20,8 +20,9 @@ import re
 import subprocess
 import sys
 
-from list_merge import LISTS, GuardError, comments, key_order, merge_rows, merge_text, parse, render
+from list_merge import LISTS, REASONS, GuardError, comments, key_order, merge_rows, merge_text, parse, render
 from merge_candidate import pr_comparison_base
+from nextest_removal import landed_rows
 from rust_test_relocations import RELOCATIONS, RELOCATION_DIR, parse_relocation_records, read_relocation_files
 from statecharts_tlc import CheckError, EXPECTED_REPO_PATH, is_expected_file, parse_expected_files, read_expected
 
@@ -171,6 +172,9 @@ def main(argv=None) -> int:
                 result = blobs[result_ref] if result_ref else (result_root / path).read_text(encoding="utf-8")
                 rows = parse(path, result, f"result:{path}")
                 wanted = parse(path, merge_text(path, *(blobs[ref] for ref in refs)), f"expected:{path}")
+                if path == REASONS and (missing := wanted.keys() - rows.keys()):
+                    for key in missing & landed_rows(wanted, repo, refs[0], result_root, result_ref):
+                        del wanted[key]
                 check_result(wanted, rows, path)
                 canonical = render(comments(result), rows)
                 if result != canonical and not args.normalize:
