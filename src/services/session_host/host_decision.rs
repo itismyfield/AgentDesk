@@ -221,14 +221,13 @@ async fn decide(
     let Some(provider) = provider else {
         return HostDecision::Hold(HoldReason::ProviderUnknown);
     };
-    match observe_thread(pool, source, provider, channel).await {
-        Ok((None, Ok(None))) if query == ThreadLaunchQuery::Bootstrap => HostDecision::Tmux,
-        Ok((key, row)) => facts
-            .with_observation(key.as_deref(), &row)
-            .judge(provider)
-            .into(),
-        Err(detail) => HostDecision::Hold(HoldReason::Execution(detail)),
-    }
+    let (key, row) = observe_thread(pool, source, provider, channel)
+        .await
+        .unwrap_or_else(|detail| (None, Err(detail)));
+    facts
+        .with_observation(key.as_deref(), &row)
+        .judge(provider)
+        .into()
 }
 
 /// The key of `channel`'s canonical row under `token_hash`, if it has one.

@@ -103,17 +103,16 @@ pub async fn check_child_clear(
         herdr_session: at.named_session.clone(),
     };
     let owner = parent_execution(pool, &record.owner, &endpoint, parent).await?;
-    if owner.as_ref().is_some_and(|owner| {
-        owner.execution_nonce == record.execution_nonce
-            || owner.owner.logical_key == record.owner.logical_key
-    }) {
+    if owner.execution_nonce == record.execution_nonce
+        || owner.owner.logical_key == record.owner.logical_key
+    {
         return Err("child execution aliases parent".into());
     }
-    let pane = owner.and_then(|owner| owner.location).map(|at| at.pane_id);
+    let pane = owner.location.ok_or("missing parent pane")?.pane_id;
     let target = herdr_endpoints()
         .target(record)
         .ok_or("missing child target")?;
-    tokio::task::spawn_blocking(move || target.check_child_close(pane.as_deref()))
+    tokio::task::spawn_blocking(move || target.check_child_close(&pane))
         .await
         .map_err(|error| error.to_string())??;
     current(pool, row).await

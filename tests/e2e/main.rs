@@ -39,7 +39,7 @@ mod scenario {
     use adk_test_support::test_support::wait::poll_within;
     use serde_json::{Value, json};
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
     use std::os::unix::net::UnixStream;
     use std::{
         path::PathBuf,
@@ -111,6 +111,10 @@ mod scenario {
                 let _ = fs::write(self.evidence.join("herdr-pane-screen.txt"), screen);
             }
             self.server.take();
+            let tmp = self.root.path().join("tmp");
+            if let Some(socket) = tmp.metadata().ok().map(|meta| tmp.join(format!("tmux-{}/default", meta.uid()))).filter(|socket| socket.exists()) {
+                let _ = Command::new("tmux").env_clear().arg("-S").arg(socket).arg("kill-server").status();
+            }
             self.herdr.take();
             self.transport.abort();
             self.database.drop_database();
@@ -476,7 +480,6 @@ mod scenario {
             use adk_runtime::services::session_host::policy::consent::{
                 ConsentKey, ConsentStore, IntentRef, Question, preview::test_support,
             };
-            use std::os::unix::fs::MetadataExt;
             let mut t = Self::start_for(
                 provider,
                 "consent",
@@ -717,7 +720,8 @@ mod scenario {
 
         pub(crate) async fn start_for(kind: &'static str, name: &str, script: Value) -> Self {
             let mut test = Self::configured(name, kind).await;
-            let control = json!({"steps":script,"endpoint":test.health_url.strip_suffix("/api/health").unwrap(),
+            let pane_env = if matches!(name, "new-thread" | "missing-workspace") { "TMUX_PANE" } else { "HERDR_PANE_ID" };
+            let control = json!({"pane_env":pane_env,"steps":script,"endpoint":test.health_url.strip_suffix("/api/health").unwrap(),
                 "agentdesk":executable().canonicalize().unwrap()});
             fs::write(test.evidence.join("script.json"), control.to_string()).unwrap();
             test.restart().await;

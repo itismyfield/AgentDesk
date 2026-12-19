@@ -105,12 +105,13 @@ if SCRIPT_PROVIDER != PROVIDER:
 script_path = CASE / "script.json"
 scripted = script_path.is_file()
 if scripted:
-    assert os.environ["HERDR_PANE_ID"]
+    script = json.loads(script_path.read_text())
+    pane = os.environ[script["pane_env"]]
+    assert pane
     executable = pathlib.Path(sys.argv[0]).resolve()
     assert executable == ROOT / "bin" / PROVIDER
     append(CASE / "provider-starts.jsonl", {"pid": os.getpid(), "script": str(executable),
-        "at": stamp(), "pane": os.environ["HERDR_PANE_ID"]})
-    script = json.loads(script_path.read_text())
+        "at": stamp(), "pane": pane})
     args = sys.argv[1:]
     if PROVIDER == "codex":
         import tomllib
