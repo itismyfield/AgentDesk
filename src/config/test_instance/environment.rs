@@ -1089,58 +1089,6 @@ pub(crate) fn claude_pre_exec_admission() -> Result<String, String> {
     Ok(format!("{line} || exit 1\n"))
 }
 
-pub(crate) fn admit_claude_wrapper(command: &mut Command) -> Result<(), String> {
-    let snapshot = scope()?.ok_or_else(|| rejected("admit_claude_wrapper.scope"))?;
-    let login = snapshot
-        .claude_login
-        .as_ref()
-        .ok_or_else(|| rejected("admit_claude_wrapper.login"))?;
-    let args = command.get_args().collect::<Vec<_>>();
-    let option = |key: &str, expected: &str| {
-        args.iter().filter(|arg| **arg == key).count() == 1
-            && args
-                .windows(2)
-                .any(|pair| pair[0] == key && pair[1] == expected)
-    };
-    let settings = args
-        .windows(2)
-        .find(|pair| pair[0] == "--settings")
-        .map(|pair| PathBuf::from(pair[1]))
-        .ok_or_else(|| rejected("admit_claude_wrapper.settings"))?;
-    let instance = current()?.ok_or_else(|| rejected("admit_claude_wrapper.instance"))?;
-    if args
-        .iter()
-        .filter(|arg| **arg == "--strict-mcp-config")
-        .count()
-        != 1
-        || !option("--setting-sources", "")
-        || !option("--mcp-config", r#"{"mcpServers":{}}"#)
-        || args.iter().filter(|arg| **arg == "--settings").count() != 1
-    {
-        return Err(rejected("admit_claude_wrapper.args"));
-    }
-    if !settings.starts_with(&instance.root) {
-        return Err(rejected("admit_claude_wrapper.settings"));
-    }
-    let program = std::fs::canonicalize(command.get_program())
-        .map_err(|_| rejected("admit_claude_wrapper.program"))?;
-    let declared =
-        std::fs::canonicalize(&login.cli).map_err(|_| rejected("admit_claude_wrapper.cli"))?;
-    if program != declared {
-        return Err(rejected("admit_claude_wrapper.program"));
-    }
-    checked_path(&settings)?;
-    claude_launch_admission()?;
-    for key in crate::services::provider_auth_profile::provider_credential_env_keys(
-        &crate::services::provider::ProviderKind::Claude,
-    ) {
-        command.env_remove(key);
-    }
-    command.envs(login.provider_env());
-    command.env("PATH", &snapshot.required["PATH"]);
-    configure_child_command(command)
-}
-
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub fn login_fixture_for_tests() -> (tempfile::TempDir, PathBuf, PathBuf) {
     super::login_test_support::review_fixture()

@@ -135,7 +135,6 @@ jobs:
               - 'migrations/**'
               - 'scripts/ci/postgres-service.sh'
               - 'src/db/**'
-              - 'src/services/codex_tmux_wrapper.rs'
               - 'src/services/gemini.rs'
               # Provider launch trees and session-host boundaries used by recovery.
               - 'src/services/claude.rs'

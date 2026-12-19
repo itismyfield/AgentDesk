@@ -11,8 +11,6 @@ use super::submit::{InputSource, SubmitPayload};
 use super::traits::InteractiveSessionHost;
 use crate::services::platform::tmux;
 
-#[cfg(unix)]
-mod fifo;
 pub(super) mod input;
 
 /// Adapter over platform probes and input executors, retaining their transport behaviour.
