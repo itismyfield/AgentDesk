@@ -605,28 +605,47 @@ impl HealthRegistry {
             .ok()
     }
 
-    pub(crate) fn agy_recorded_input_readiness(&self, channel: u64) -> Result<(), &'static str> {
-        if channel == 0 {
-            return Err("ACP channel is invalid");
+    #[cfg(unix)]
+    pub(crate) async fn agy_recorded_input_readiness_by(
+        &self,
+        channels: &[u64],
+        deadline: tokio::time::Instant,
+    ) -> std::collections::HashMap<u64, Result<(), &'static str>> {
+        use tokio::time::{Instant, timeout_at};
+        let expired = Err("ACP readiness deadline exceeded");
+        let timed_out = || channels.iter().map(|&channel| (channel, expired)).collect();
+        if channels.is_empty() || Instant::now() >= deadline {
+            return timed_out();
         }
-        #[cfg(unix)]
-        {
-            let channel = ChannelId::new(channel);
-            let shared = runtime_resolve::try_resolve_declared_channel_shared(
-                self,
-                channel,
-                &ProviderKind::Antigravity,
-            )
-            .ok_or("ACP channel owner is unconfirmed")?;
-            if agy_gateway_restarting(&shared) {
-                return Err("ACP gateway is restarting");
-            }
-            super::router::agy_recorded_input_readiness(&shared, channel)
-        }
-        #[cfg(not(unix))]
-        {
-            Err("ACP recorded input is unavailable on this platform")
-        }
+        let Ok(entries) = timeout_at(deadline, self.provider_entries_snapshot()).await else {
+            return timed_out();
+        };
+        let entries = &entries;
+        let checks = channels.iter().copied().map(|id| async move {
+            let check = async {
+                if id == 0 {
+                    return Err("ACP channel is invalid");
+                }
+                let channel = ChannelId::new(id);
+                let shared = runtime_resolve::resolve_confirmed_gateway_channel_shared(
+                    entries,
+                    channel,
+                    &ProviderKind::Antigravity,
+                )
+                .await
+                .ok_or("ACP channel owner is unconfirmed")?;
+                Self::live_delivery_runtime(&shared)?;
+                if agy_gateway_restarting(&shared) {
+                    return Err("ACP gateway is restarting");
+                }
+                super::router::agy_recorded_input_readiness(&shared, channel)
+            };
+            (id, timeout_at(deadline, check).await.unwrap_or(expired))
+        });
+        futures::future::join_all(checks)
+            .await
+            .into_iter()
+            .collect()
     }
 
     /// Every runtime registered under `provider`'s name.

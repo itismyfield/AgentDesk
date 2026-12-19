@@ -22,12 +22,12 @@ fn row(provider: &str, channel: u64, hold_reason: Option<&str>) -> Value {
 pub(super) fn attach(
     body: &mut Value,
     detailed: bool,
-    agy_readiness: Option<&dyn Fn(u64) -> Result<(), &'static str>>,
+    _agy_readiness: Option<&dyn Fn(u64) -> Result<(), &'static str>>,
 ) {
     if !detailed {
         return;
     }
-    let mut rows = cutover::boot_ownership()
+    let rows = cutover::boot_ownership()
         .into_iter()
         .filter_map(|(channel, kind, candidate)| {
             let provider = match kind? {
@@ -51,10 +51,13 @@ pub(super) fn attach(
             Some(row)
         })
         .collect::<Vec<_>>();
+    #[cfg(unix)]
+    let mut rows = rows;
+    #[cfg(unix)]
     cutover::with_boot_channels(|boot| {
         if let Some(boot) = boot {
             rows.extend(boot.agy_channels().iter().map(|&channel| {
-                let ready = agy_readiness
+                let ready = _agy_readiness
                     .ok_or("Discord registry is unavailable")
                     .and_then(|readiness| readiness(channel));
                 row("antigravity", channel, ready.err())
