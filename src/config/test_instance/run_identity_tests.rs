@@ -109,6 +109,31 @@ fn child_mode() -> Option<String> {
 }
 
 #[test]
+fn instance_token_read_leaves_no_legacy_link_for_down() {
+    let name = concat!(
+        module_path!(),
+        "::instance_token_read_leaves_no_legacy_link_for_down"
+    );
+    if child_mode().is_some() {
+        let _env = initialized_scope();
+        assert!(crate::credential::read_bot_token("claude").is_some());
+        let root = &instance::current().unwrap().unwrap().root;
+        assert_eq!(
+            std::fs::symlink_metadata(root.join("config/credential"))
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::NotFound
+        );
+        return;
+    }
+    let fixture = RunFixture::new(false);
+    fixture::assert_single_test_passed(
+        &fixture.execute(name, "token", &fixture.run),
+        selector(name),
+    );
+}
+
+#[test]
 fn run_health_uses_actual_listener_pid_and_verified_four_identities() {
     let name = concat!(
         module_path!(),
@@ -166,14 +191,6 @@ fn run_health_uses_actual_listener_pid_and_verified_four_identities() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         bound_listener(address).unwrap();
-        assert!(crate::credential::read_bot_token("claude").is_some());
-        let root = &instance::current().unwrap().unwrap().root;
-        assert_eq!(
-            std::fs::symlink_metadata(root.join("config/credential"))
-                .unwrap_err()
-                .kind(),
-            std::io::ErrorKind::NotFound
-        );
         let observed = health_witness().unwrap().unwrap();
         assert_eq!(observed["pid"], std::process::id());
         assert_eq!(observed["port"], address.port());
