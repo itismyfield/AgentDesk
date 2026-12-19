@@ -45,7 +45,7 @@ enum_labels!(
     pub(in crate::services::discord) fn as_str(self) -> &'static str
 );
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct WatcherToolState {
     pub current_tool_line: Option<String>,
     pub prev_tool_status: Option<String>,
@@ -65,22 +65,7 @@ pub struct WatcherToolState {
 
 impl WatcherToolState {
     pub fn new() -> Self {
-        Self {
-            current_tool_line: None,
-            prev_tool_status: None,
-            in_thinking: false,
-            any_tool_used: false,
-            has_post_tool_text: false,
-            transcript_events: Vec::new(),
-            prose_diagnostics_recorded: [false; ProviderProseDiagnostic::COUNT],
-            placeholder_events: Vec::new(),
-            status_events: Vec::new(),
-            codex_rollout: Default::default(),
-            native_codex_enabled: false,
-            codex_timings: None,
-            native_run: None,
-            summary_outcome: Default::default(),
-        }
+        Self::default()
     }
 
     pub fn set_provider(&mut self, provider: &ProviderKind) {
