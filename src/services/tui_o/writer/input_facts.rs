@@ -15,7 +15,6 @@ use crate::services::tui_o::shadow::{
     CaptureOutcome, CaptureSource, CapturedRecord, ShadowProvider, SourceBinding,
 };
 use crate::services::tui_o::store::restart_end::{self, Appended, RestartEnd};
-use crate::services::tui_turn_state::TuiTurnState;
 
 pub mod native;
 mod queued;
@@ -664,45 +663,21 @@ impl InputFacts {
                     }
                 }
                 let local = local_row(self.binding.provider, &fact);
-                let event = self.tracker.observe(&fact, row.as_ref());
-                let (next, closed) = match event {
-                    TurnEvent::Opened(id) => (
-                        Some(TurnState::Open {
-                            native_turn_id: Some(id),
-                        }),
-                        None,
-                    ),
-                    TurnEvent::Closed(id) => (Some(TurnState::Idle), Some(id)),
-                    TurnEvent::StrayIdle | TurnEvent::EdgeTurn => (Some(TurnState::Idle), None),
-                    TurnEvent::None => {
-                        if let RecordFact::Blocked(reason) = &fact {
-                            // Before a boundary the carried turn is still the one to protect.
-                            let carried = match self.awaiting_boundary {
-                                true => self.carried.clone(),
-                                false => self.state.clone(),
-                            };
-                            let after = record.end;
-                            self.resume = Some(Resume {
-                                after,
-                                carried,
-                                open_after: self.open_after,
-                            });
-                            return Err(reason.clone());
-                        }
-                        let anonymous_open = matches!(fact, RecordFact::TurnStart(_))
-                            || (self.state == TurnState::Idle
-                                && matches!(fact, RecordFact::Assistant))
-                            || (row.is_none() && matches!(fact, RecordFact::Prompt(true, _)));
-                        let next = if anonymous_open {
-                            Some(TurnState::Open {
-                                native_turn_id: None,
-                            })
-                        } else {
-                            matches!(fact, RecordFact::Idle(_)).then_some(TurnState::Idle)
-                        };
-                        (next, None)
-                    }
-                };
+                if let RecordFact::Blocked(reason) = &fact {
+                    let carried = if self.awaiting_boundary {
+                        &self.carried
+                    } else {
+                        &self.state
+                    };
+                    self.resume = Some(Resume {
+                        after: record.end,
+                        carried: carried.clone(),
+                        open_after: self.open_after,
+                    });
+                    return Err(reason.clone());
+                }
+                let (next, closed) =
+                    transition(&mut self.tracker, &self.state, &fact, row.as_ref());
                 let opens = matches!(next, Some(TurnState::Open { .. }));
                 if let Some(next) = next {
                     self.mark(next, range, closed, &value);
@@ -817,29 +792,59 @@ fn local_row(provider: ShadowProvider, fact: &RecordFact) -> Option<bool> {
     }
 }
 
+fn transition(
+    tracker: &mut TurnTracker,
+    state: &TurnState,
+    fact: &RecordFact,
+    row: Option<&String>,
+) -> (Option<TurnState>, Option<String>) {
+    use TurnState::*;
+    let next = match tracker.observe(fact, row) {
+        TurnEvent::Opened(id) => Open {
+            native_turn_id: Some(id),
+        },
+        TurnEvent::Closed(id) => return (Some(Idle), Some(id)),
+        TurnEvent::None => match fact {
+            RecordFact::TurnStart(_) => Open {
+                native_turn_id: None,
+            },
+            RecordFact::Assistant if *state == Idle => Open {
+                native_turn_id: None,
+            },
+            RecordFact::Prompt(true, _) if row.is_none() => Open {
+                native_turn_id: None,
+            },
+            RecordFact::Idle(_) => Idle,
+            _ => return (None, None),
+        },
+        _ => Idle,
+    };
+    (Some(next), None)
+}
+
 fn scoped_facts(
     binding: &SourceBinding,
     state: &TurnState,
     start: u64,
     value: &Value,
 ) -> Vec<RecordFact> {
+    let row = ClaudeRecord::new(value);
+    let session = &binding.source.session_id;
     if binding.provider == ShadowProvider::Claude {
-        if let TurnState::Open {
-            native_turn_id: Some(open),
-        } = state
-            && classifier_closer(binding, value) == Some(open.as_str())
-        {
-            return vec![RecordFact::Idle(Some(open.clone()))];
-        }
-        if (matches!(state, TurnState::Idle) || start == 0)
-            && value["sessionId"]
-                .as_str()
-                .is_none_or(|seen| seen == binding.source.session_id)
-            && ClaudeRecord::new(value).classifier_task_notice()
-        {
-            let task =
-                ClaudeRecord::new(value).classifier_task_opener(Some(&binding.source.session_id));
-            return vec![RecordFact::TurnStart(task.map(str::to_owned))];
+        match state {
+            TurnState::Open {
+                native_turn_id: Some(id),
+            } if classifier_closer(binding, value) == Some(id.as_str()) => {
+                return vec![RecordFact::Idle(Some(id.clone()))];
+            }
+            _ if (start == 0 || *state == TurnState::Idle)
+                && row.classifier_task_notice()
+                && value["sessionId"].as_str().is_none_or(|s| s == session) =>
+            {
+                let id = row.classifier_task_opener(Some(session));
+                return vec![RecordFact::TurnStart(id.map(str::to_owned))];
+            }
+            _ => {}
         }
     }
     classify(binding.provider, value)
@@ -848,14 +853,14 @@ fn scoped_facts(
 fn classifier_closer<'a>(binding: &SourceBinding, value: &'a Value) -> Option<&'a str> {
     let session = binding.source.session_id.as_str();
     (binding.provider == ShadowProvider::Claude && value["sessionId"].as_str() == Some(session))
-        .then(|| TuiTurnState::claude_classifier_target(value, Some(session)))
+        .then(|| ClaudeRecord::new(value).classifier_target(Some(session)))
         .flatten()
 }
 
 fn aborted(provider: ShadowProvider, value: &Value) -> bool {
     match provider {
         ShadowProvider::Claude => {
-            value["type"] == "user" || TuiTurnState::claude_classifier_target(value, None).is_some()
+            value["type"] == "user" || ClaudeRecord::new(value).classifier_target(None).is_some()
         }
         ShadowProvider::Codex => {
             value["type"] == "event_msg" && value["payload"]["type"] == "turn_aborted"

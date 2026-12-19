@@ -13,6 +13,7 @@ use super::tool_images::{self, ImageBody};
 pub use super::turn_summary::SummaryInputs;
 use super::turn_summary::TurnSummaryRun;
 use crate::services::agent_protocol::claude_record::ClaudeClassifierTurn;
+use crate::services::agent_protocol::claude_record::ClaudeRecord;
 use crate::services::tui_o::shadow::identity::{
     RecordFact, UnitContent, classify_with_version, codex_announced_body,
 };
@@ -23,7 +24,6 @@ use crate::services::tui_o::shadow::{
     UnitKind,
 };
 use crate::services::tui_o::store::ledger::SettledCoord;
-use crate::services::tui_turn_state::TuiTurnState;
 use crate::utils::format::is_no_reply_only;
 
 pub use crate::services::tui_o::store::ledger::exclusion_reason::{
@@ -356,22 +356,13 @@ impl UnitDeriver {
                 Err("input notice candidate absent".into())
             }
         });
-        let logical_session = || {
-            notice_origin(false)
-                .ok()
-                .map(|origin| origin.logical_session)
-        };
-        let binding_origin = || notice_origin(false).ok();
-        let classifier_execution = || {
-            notice_origin(true)
-                .ok()
-                .map(|origin| (origin.logical_session, origin.execution_nonce))
-        };
+        let bound = || notice_origin(false).ok();
+        let logical = || bound().map(|o| o.logical_session);
         let derived = self.derive_parsed(
             record,
             version,
-            (logical_session, binding_origin),
-            classifier_execution,
+            (logical, bound),
+            || notice_origin(true).ok(),
             parsed,
         );
         let derived = match origin {
@@ -494,7 +485,7 @@ impl UnitDeriver {
             impl Fn() -> Option<String>,
             impl Fn() -> Option<NoticeOrigin>,
         ),
-        execution: impl Fn() -> Option<(String, String)>,
+        execution: impl Fn() -> Option<NoticeOrigin>,
         parsed: serde_json::Result<(serde_json::Value, Vec<RecordFact>)>,
     ) -> Vec<Derived> {
         let (value, facts) = match parsed {
@@ -647,7 +638,7 @@ impl UnitDeriver {
             }
             RecordFact::Prompt(claude, text) => {
                 let user_input = if *claude {
-                    TuiTurnState::claude_prompt_id(row).is_some()
+                    ClaudeRecord::new(row).prompt_id().is_some()
                 } else {
                     crate::services::tui_prompt_dedupe::extract_codex_rollout_user_prompt(row)
                         .is_some()
@@ -666,7 +657,7 @@ impl UnitDeriver {
         record: &CapturedRecord,
         row: &serde_json::Value,
         version: u32,
-        execution: impl Fn() -> Option<(String, String)>,
+        execution: impl Fn() -> Option<NoticeOrigin>,
     ) -> Vec<Derived> {
         if self.provider != ShadowProvider::Claude {
             return Vec::new();
@@ -687,20 +678,17 @@ impl UnitDeriver {
         }
         scope.through = Some(record.end);
         let session = source.as_ref().map(|source| source.session_id.as_str());
+        let owner = || execution().map(|o| (o.logical_session, o.execution_nonce));
         let was_task = scope.turn.task().is_some();
         if let Some(id) = scope.turn.task()
-            && TuiTurnState::claude_classifier_target(row, session) == Some(id)
-            && (scope.execution.is_none() || execution() != scope.execution)
+            && ClaudeRecord::new(row).classifier_target(session) == Some(id)
+            && (scope.execution.is_none() || owner() != scope.execution)
         {
             return Vec::new();
         }
         let target = scope.turn.observe(row, session);
-        let task = scope.turn.task().is_some();
-        if !was_task && task {
-            scope.execution =
-                execution().filter(|(pane, nonce)| !pane.is_empty() && !nonce.is_empty());
-        } else if !task {
-            scope.execution = None;
+        if !was_task && scope.turn.task().is_some() {
+            scope.execution = owner();
         }
         let Some(target) = target else {
             return Vec::new();

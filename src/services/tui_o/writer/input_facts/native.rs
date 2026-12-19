@@ -197,13 +197,14 @@ pub use projection::closed_episode;
 mod projection {
     mod fold;
     mod membership;
+    use super::super::TurnState;
     use super::*;
     use crate::services::agent_protocol::claude_record::ClaudeRecord;
     use crate::services::tui_o::shadow::capture::{
         MAX_PARTIAL_BYTES, PrefixConsumer, SourceCapture,
     };
     use crate::services::tui_o::shadow::identity::{RecordFact, row_key};
-    use crate::services::tui_o::shadow::seal::{TurnEvent, TurnTracker};
+    use crate::services::tui_o::shadow::seal::TurnTracker;
     use std::io;
 
     use fold::{BodyIndex, reduce, same_body};
@@ -256,7 +257,7 @@ mod projection {
         task_classifier_idle: bool,
         tracker: TurnTracker,
         awaiting_first_reply: Option<usize>,
-        state: super::super::TurnState,
+        state: TurnState,
         through: u64,
     }
     struct Decoder {
@@ -292,22 +293,12 @@ mod projection {
             return None;
         }
         let mut capture = ObservationCapture::open(source.clone(), offset).ok()?;
-        let mut projection = Projection {
-            binding: SourceBinding {
-                channel_id: 0,
-                provider: ShadowProvider::Claude,
-                source,
-            },
-            rollout: Default::default(),
-            facts: Vec::new(),
-            classifier_task: false,
-            task_open: false,
-            task_classifier_idle: false,
-            tracker: TurnTracker::starting_at(0),
-            awaiting_first_reply: None,
-            state: super::super::TurnState::Idle,
-            through: offset,
+        let binding = SourceBinding {
+            channel_id: 0,
+            provider: ShadowProvider::Claude,
+            source,
         };
+        let mut projection = Projection::new(binding, TurnState::Idle, offset);
         let mut queued = super::super::new_queue_tracker();
         let (mut opened, mut ended, mut closed) = (None, false, false);
         let (mut summary_seen, mut alternate_end) = (false, false);
@@ -442,6 +433,20 @@ mod projection {
         Some((opened?, closed))
     }
     impl Projection {
+        fn new(binding: SourceBinding, state: TurnState, through: u64) -> Self {
+            Self {
+                binding,
+                rollout: Default::default(),
+                facts: Vec::new(),
+                classifier_task: false,
+                task_open: false,
+                task_classifier_idle: false,
+                tracker: TurnTracker::starting_at(0),
+                awaiting_first_reply: None,
+                state,
+                through,
+            }
+        }
         /// Kept facts and an estimate of their bytes, rows and boundaries included.
         pub fn size(&self) -> (usize, usize) {
             let heap = self.facts.iter().map(|fact| {
@@ -459,18 +464,7 @@ mod projection {
             hash: &str,
         ) -> io::Result<(SourceCapture, Result<Self, String>)> {
             let decoder = Decoder {
-                projection: Self {
-                    binding: binding.clone(),
-                    rollout: Default::default(),
-                    facts: Vec::new(),
-                    classifier_task: false,
-                    task_open: false,
-                    task_classifier_idle: false,
-                    tracker: TurnTracker::starting_at(0),
-                    awaiting_first_reply: None,
-                    state: super::super::TurnState::Unknown,
-                    through: 0,
-                },
+                projection: Self::new(binding.clone(), TurnState::Unknown, 0),
                 partial: Vec::new(),
                 error: None,
             };
@@ -576,13 +570,6 @@ mod projection {
             Ok(analysis)
         }
         pub(crate) fn receipts(&self, registrations: &[Registration]) -> Vec<MembershipReceipt> {
-            self.confirmed_receipts(registrations, None)
-        }
-        fn confirmed_receipts(
-            &self,
-            registrations: &[Registration],
-            classifier_owner: Option<&(String, String)>,
-        ) -> Vec<MembershipReceipt> {
             if self.binding.provider == ShadowProvider::Codex {
                 return self.rollout.receipts(&self.binding, registrations);
             }
@@ -591,11 +578,9 @@ mod projection {
                 &self
                     .facts
                     .iter()
-                    .filter(|fact| classifier_owner.is_some() || !fact.classifier_task)
                     .filter_map(|f| f.receipt.as_ref())
                     .collect::<Vec<_>>(),
                 registrations,
-                classifier_owner,
             )
             .into_iter()
             .filter(|receipt| {
@@ -669,7 +654,6 @@ mod projection {
         }
         pub(crate) fn observe_tasks(
             &self,
-            registrations: &[Registration],
             owner: impl FnOnce() -> Option<(String, String)>,
             observed: &mut Observation,
         ) {
@@ -677,20 +661,20 @@ mod projection {
                 return;
             }
             let owner = owner();
-            observed.evidence.retain(|e| {
-                e.task_refusal().is_none()
-                    || owner
-                        .as_ref()
-                        .is_some_and(|target| e.ticket.matches_execution(target))
+            let owns = |t: &Ticket| owner.as_ref().is_some_and(|o| t.matches_execution(o));
+            observed
+                .evidence
+                .retain(|e| e.task_refusal().is_none() || owns(&e.ticket));
+            observed.receipts.retain(|r| {
+                !self
+                    .facts
+                    .iter()
+                    .any(|f| f.classifier_task && f.range == r.record().2)
+                    || owns(r.identity().1)
             });
-            if let Some(origin) = &owner {
-                observed
-                    .receipts
-                    .extend(self.confirmed_receipts(registrations, Some(origin)));
-            }
         }
         pub fn idle(&self) -> bool {
-            self.state == super::super::TurnState::Idle
+            self.state == TurnState::Idle
         }
         pub(crate) fn idle_for_settlement(&self) -> bool {
             self.idle() && !self.task_classifier_idle
@@ -742,12 +726,12 @@ mod projection {
             let row = row_key(value);
             let mut boundaries = Vec::new();
             let strict = terminal::strict(&facts);
-            let task = matches!(facts.as_slice(), [RecordFact::TurnStart(Some(_))])
-                && ClaudeRecord::new(value).classifier_task_notice();
+            let classifier_task = matches!(facts.as_slice(), [RecordFact::TurnStart(Some(_))])
+                && ClaudeRecord::new(value).native_notification();
             for fact in facts {
                 if let (
                     RecordFact::Idle(Some(close)),
-                    super::super::TurnState::Open {
+                    TurnState::Open {
                         native_turn_id: Some(open),
                     },
                 ) = (&fact, &self.state)
@@ -755,42 +739,22 @@ mod projection {
                 {
                     continue;
                 }
-                let next = match self.tracker.observe(&fact, row.as_ref()) {
-                    TurnEvent::Opened(id) => Some(super::super::TurnState::Open {
-                        native_turn_id: Some(id),
-                    }),
-                    TurnEvent::Closed(_) | TurnEvent::StrayIdle | TurnEvent::EdgeTurn => {
-                        Some(super::super::TurnState::Idle)
-                    }
-                    TurnEvent::None => {
-                        if let RecordFact::Blocked(reason) = &fact {
-                            return Err(reason.clone());
-                        }
-                        if matches!(fact, RecordFact::TurnStart(_))
-                            || (self.state == super::super::TurnState::Idle
-                                && matches!(fact, RecordFact::Assistant))
-                            || (row.is_none() && matches!(fact, RecordFact::Prompt(true, _)))
-                        {
-                            Some(super::super::TurnState::Open {
-                                native_turn_id: None,
-                            })
-                        } else {
-                            matches!(fact, RecordFact::Idle(_))
-                                .then_some(super::super::TurnState::Idle)
-                        }
-                    }
-                };
+                if let RecordFact::Blocked(reason) = &fact {
+                    return Err(reason.clone());
+                }
+                let (next, _) =
+                    super::super::transition(&mut self.tracker, &self.state, &fact, row.as_ref());
                 if let Some(next) = next {
                     match &next {
-                        super::super::TurnState::Open { native_turn_id } => {
-                            self.task_open = task && native_turn_id.is_some();
+                        TurnState::Open { native_turn_id } => {
+                            self.task_open = classifier_task;
                             self.task_classifier_idle = false;
                             boundaries.push(Edge::Opened {
                                 range,
                                 native_turn_id: native_turn_id.clone(),
                             })
                         }
-                        _ if self.state != super::super::TurnState::Idle => {
+                        _ if self.state != TurnState::Idle => {
                             let classifier = super::super::classifier_closer(&self.binding, value)
                                 .map(str::to_owned);
                             self.task_classifier_idle = self.task_open && classifier.is_some();
@@ -807,19 +771,7 @@ mod projection {
                     self.state = next;
                 }
             }
-            let classifier_task = task
-                && boundaries.iter().any(|edge| {
-                    matches!(
-                        edge,
-                        Edge::Opened {
-                            native_turn_id: Some(_),
-                            ..
-                        }
-                    )
-                });
-            let queued = (!strict && !classifier_task)
-                .then(|| super::classify(value))
-                .flatten();
+            let queued = (!strict).then(|| super::classify(value)).flatten();
             let event = queued.map(|event| match event {
                 QueueRecord::Enqueue(b) => {
                     Event::Enqueue(b.as_deref().map(frame_hashes).unwrap_or_default())
@@ -867,8 +819,8 @@ mod projection {
                 self.facts.push(Fact {
                     range,
                     row: value["uuid"].as_str().map(str::to_string),
-                    receipt: (!strict)
-                        .then(|| receipt::read(value, line, range, classifier_task))
+                    receipt: (!strict && (value["isMeta"] != true || classifier_task))
+                        .then(|| receipt::read(value, line, range))
                         .flatten(),
                     classifier_task,
                     notice_absorption: notice_absorption::removal(value, line),

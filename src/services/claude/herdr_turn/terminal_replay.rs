@@ -1,15 +1,12 @@
 //! A Herdr Claude turn read back from its transcript: its own terminal, or why none can be named.
 
+use crate::services::agent_protocol::claude_record::ClaudeClassifierTurn;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::sync::mpsc;
 
 use super::{HerdrTurnLines, SourceFileIdentity, is_turn_output, is_turn_prompt, start_offset};
-use crate::services::agent_protocol::claude_record::{
-    ClaudeClassifierTurn, ClaudeRecord, FirstRecord, claude_sidechain_record,
-};
-use crate::services::agent_protocol::{JSONL_TURN_WINDOW_BYTES, NativeTerminalKind, StreamMessage};
-use serde_json::Value;
+use crate::services::agent_protocol::{NativeTerminalKind, StreamMessage};
 
 /// A turn's provider terminal as `HerdrTurnLines` accepts it, and the record range it read.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,48 +30,58 @@ pub enum TurnOutput {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Unobserved;
 
-/// Admission's re-read of a Claude turn from its descriptor: from the first record stamped at or
-/// after the input, as the reader starts, to the first terminal `HerdrTurnLines` accepts.
 #[cfg(any(test, feature = "test-support"))]
 pub fn replay_herdr_turn(
-    file: &mut File,
+    file: &mut std::fs::File,
     submitted_at: chrono::DateTime<chrono::Utc>,
     len: u64,
 ) -> Option<(u64, NativeTerminalKind, u64)> {
-    replay_terminal(file, submitted_at, len, None)
+    replay_bound_herdr_turn(file, submitted_at, len, ("", 0))
 }
 
 pub fn replay_bound_herdr_turn(
     file: &mut File,
-    submitted_at: chrono::DateTime<chrono::Utc>,
+    at: chrono::DateTime<chrono::Utc>,
     len: u64,
     (session, floor): (&str, u64),
 ) -> Option<(u64, NativeTerminalKind, u64)> {
-    replay_terminal(file, submitted_at, len, Some((session, floor)))
-}
-
-fn replay_terminal(
-    file: &mut File,
-    submitted_at: chrono::DateTime<chrono::Utc>,
-    len: u64,
-    scope: Option<(&str, u64)>,
-) -> Option<(u64, NativeTerminalKind, u64)> {
-    let mut replay = Replay::new(submitted_at);
-    read_records(
+    let TurnRead::Terminal(t) = read_turn(
         file,
         len,
-        true,
-        scope.map(|(session, _)| session),
-        |start, end, line, scope, complete| {
-            replay.observe(start, end, line, scope, complete, false);
-        },
+        Some(at),
+        Some((session, floor)),
+        false,
+        |_, _| {},
     )
-    .ok()?;
-    let terminal = replay.terminal?;
-    if replay.lines.classifier_task_seen && scope.is_none_or(|(_, floor)| terminal.start < floor) {
+    .ok()?
+    .0
+    else {
         return None;
-    }
-    Some((terminal.start, terminal.kind, terminal.end))
+    };
+    Some((t.start, t.kind, t.end))
+}
+
+fn prefix_record(turn: &mut ClaudeClassifierTurn, session: &str, start: u64, line: &str) -> bool {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
+        *turn = Default::default();
+        return start != 0;
+    };
+    turn.observe(&v, Some(session));
+    start != 0 || (v["sessionId"] == session && v["isSidechain"] != true)
+}
+
+fn valid_session(session: &str) -> bool {
+    uuid::Uuid::parse_str(session).is_ok_and(|u| !u.is_nil())
+}
+
+pub(super) fn classifier_prefix_idle(file: &File, start: u64, session: &str) -> Option<bool> {
+    let mut turn = ClaudeClassifierTurn::new(true);
+    let mut valid = valid_session(session);
+    let whole = read_records(file, start, false, |offset, _, line, _| {
+        valid &= prefix_record(&mut turn, session, offset, line);
+    })
+    .ok()?;
+    (whole && valid).then_some(turn.idle)
 }
 
 /// What a transcript shows of the input's own turn.
@@ -118,39 +125,26 @@ fn closed_read(
     submitted_at: Option<chrono::DateTime<chrono::Utc>>,
     len: u64,
 ) -> Option<(Option<TurnRead>, u64)> {
-    let mut replay = submitted_at.map(Replay::new);
     let (mut last, mut closed) = (None::<HerdrTurnLines>, None);
     let (tx, rx) = mpsc::channel();
-    let clean_tail = read_records(
-        file,
-        len,
-        false,
-        None,
-        |start, end, line, scope, complete| {
-            if let Some(replay) = &mut replay {
-                replay.observe(start, end, line, scope, complete, true);
+    let (turn, clean_tail) = read_turn(file, len, submitted_at, None, true, |end, line| {
+        if is_turn_prompt(line) {
+            last = Some(HerdrTurnLines::default());
+            closed = None;
+        }
+        if let Some(turn) = &mut last {
+            turn.process(line, &tx);
+            rx.try_iter().for_each(drop);
+            if turn.terminal().is_some() {
+                closed = Some(end);
+                last = None;
             }
-            if is_turn_prompt(line) {
-                last = Some(HerdrTurnLines::default());
-                closed = None;
-            }
-            if let Some(turn) = &mut last {
-                turn.process(line, &tx);
-                rx.try_iter().for_each(drop);
-                if turn.terminal().is_some() {
-                    closed = Some(end);
-                    last = None;
-                }
-            } else if closed.is_some() && is_turn_output(line) {
-                closed = None;
-            }
-        },
-    )
+        } else if closed.is_some() && is_turn_output(line) {
+            closed = None;
+        }
+    })
     .ok()?;
-    clean_tail
-        .then_some(closed)
-        .flatten()
-        .map(|end| (replay.map(Replay::finish), end))
+    clean_tail.then_some((submitted_at.map(|_| turn), closed?))
 }
 
 /// The row end's E read once the writer is gone, as `ended_turn` reads the transcript.
@@ -159,7 +153,7 @@ pub fn ended_turn_read(
     submitted_at: chrono::DateTime<chrono::Utc>,
     len: u64,
 ) -> Result<TurnRead, Unobserved> {
-    read_ended(file, submitted_at, len, true)
+    Ok(read_turn(file, len, Some(submitted_at), None, true, |_, _| {})?.0)
 }
 
 /// What the row pass reads of a Herdr turn from its own start once its provider is gone.
@@ -178,210 +172,101 @@ pub fn ended_turn(
     submitted_at: chrono::DateTime<chrono::Utc>,
     len: u64,
 ) -> Result<EndedTurn, Unobserved> {
-    Ok(match read_ended(file, submitted_at, len, false)? {
-        TurnRead::Terminal(_) => EndedTurn::Terminal,
-        TurnRead::NoTerminal => EndedTurn::NoTerminal,
-        TurnRead::Mixed { .. } => EndedTurn::Mixed,
-    })
-}
-
-fn read_ended(
-    file: &mut std::fs::File,
-    submitted_at: chrono::DateTime<chrono::Utc>,
-    len: u64,
-    keep_output: bool,
-) -> Result<TurnRead, Unobserved> {
-    let mut replay = Replay::new(submitted_at);
-    read_records(
-        file,
-        len,
-        true,
-        None,
-        |start, end, line, scope, complete| {
-            replay.observe(start, end, line, scope, complete, keep_output);
+    Ok(
+        match read_turn(file, len, Some(submitted_at), None, false, |_, _| {})?.0 {
+            TurnRead::Terminal(_) => EndedTurn::Terminal,
+            TurnRead::NoTerminal => EndedTurn::NoTerminal,
+            TurnRead::Mixed { .. } => EndedTurn::Mixed,
         },
-    )?;
-    Ok(replay.finish())
+    )
 }
 
-struct Replay {
-    submitted_at: chrono::DateTime<chrono::Utc>,
-    start: Option<u64>,
-    terminal: Option<Terminal>,
-    lines: HerdrTurnLines,
-    after_prompt: bool,
-    output: Vec<TurnOutput>,
-    tx: mpsc::Sender<StreamMessage>,
-    rx: mpsc::Receiver<StreamMessage>,
-}
-
-impl Replay {
-    fn new(submitted_at: chrono::DateTime<chrono::Utc>) -> Self {
-        let (tx, rx) = mpsc::channel();
-        Self {
-            submitted_at,
-            start: None,
-            terminal: None,
-            lines: HerdrTurnLines::default(),
-            after_prompt: false,
-            output: Vec::new(),
-            tx,
-            rx,
+fn read_turn(
+    file: &File,
+    len: u64,
+    at: Option<chrono::DateTime<chrono::Utc>>,
+    mut bound: Option<(&str, u64)>,
+    keep_output: bool,
+    mut complete_row: impl FnMut(u64, &str),
+) -> Result<(TurnRead, bool), Unobserved> {
+    let (tx, rx) = mpsc::channel();
+    let mut lines = HerdrTurnLines::default();
+    let mut prefix = ClaudeClassifierTurn::new(true);
+    let (mut start, mut terminal, mut after_prompt) = (None, None, false);
+    let mut output = Vec::new();
+    let clean = read_records(file, len, true, |offset, end, line, complete| {
+        if complete {
+            complete_row(end, line);
         }
-    }
-
-    fn observe(
-        &mut self,
-        offset: u64,
-        end: u64,
-        line: &str,
-        scope: Option<ClassifierRecord<'_>>,
-        complete: bool,
-        keep_output: bool,
-    ) {
-        if self.terminal.is_some() {
+        if terminal.is_some() {
             return;
         }
-        if self.start.is_none() && start_offset::eligible(line, &self.submitted_at) {
-            self.start = Some(offset);
-            if let Some(scope) = scope {
-                self.lines = HerdrTurnLines::in_classifier_source(scope.session, scope.idle_before);
+        if start.is_none() {
+            if !at.is_some_and(|t| start_offset::eligible(line, &t)) {
+                if let Some((session, _)) = bound
+                    && !prefix_record(&mut prefix, session, offset, line)
+                {
+                    bound = None;
+                }
+                return;
             }
-        }
-        let Some(start) = self.start else { return };
-        let (seen, mixed) = (self.lines.prompt_seen, self.lines.mixed);
-        if complete {
-            self.lines.process(line, &self.tx);
-        } else {
-            self.lines.process_unterminated(line, &self.tx);
-        }
-        self.after_prompt |= !mixed && self.lines.mixed && seen;
-        for message in self.rx.try_iter() {
-            if keep_output {
-                match message {
-                    StreamMessage::Text { content } => self.output.push(TurnOutput::Text(content)),
-                    StreamMessage::ToolUse { .. } => self.output.push(TurnOutput::Tool),
-                    _ => {}
+            start = Some(offset);
+            if let Some((session, floor)) = bound
+                && complete
+                && offset >= floor
+                && valid_session(session)
+            {
+                let idle = prefix.idle;
+                if offset != 0 || prefix_record(&mut prefix, session, offset, line) {
+                    lines = HerdrTurnLines::in_classifier_source(session, idle);
                 }
             }
         }
-        if let Some(kind) = self.lines.terminal() {
-            self.terminal = Some(Terminal {
-                kind,
-                start,
-                end,
-                result: if keep_output {
-                    self.lines.result().0
-                } else {
-                    String::new()
-                },
-                output: std::mem::take(&mut self.output),
-            });
+        if !complete && lines.classifier_task_seen {
+            return;
         }
-    }
-
-    fn finish(self) -> TurnRead {
-        match self.terminal {
-            Some(terminal) => TurnRead::Terminal(terminal),
-            None if self.lines.mixed => TurnRead::Mixed {
-                after_prompt: self.after_prompt,
+        let Some(start) = start else { return };
+        let (seen, mixed) = (lines.prompt_seen, lines.mixed);
+        lines.process(line, &tx);
+        after_prompt |= !mixed && lines.mixed && seen;
+        for message in rx.try_iter() {
+            match message {
+                StreamMessage::Text { content } if keep_output => {
+                    output.push(TurnOutput::Text(content))
+                }
+                StreamMessage::ToolUse { .. } if keep_output => output.push(TurnOutput::Tool),
+                _ => {}
+            }
+        }
+        terminal = lines.terminal().map(|kind| Terminal {
+            kind,
+            start,
+            end,
+            result: if keep_output {
+                lines.result().0
+            } else {
+                String::new()
             },
-            None => TurnRead::NoTerminal,
-        }
-    }
-}
-
-impl HerdrTurnLines {
-    pub(super) fn process_unterminated(
-        &mut self,
-        line: &str,
-        sender: &mpsc::Sender<StreamMessage>,
-    ) -> bool {
-        if self.classifier_task_seen
-            && serde_json::from_str(line)
-                .is_ok_and(|row| ClaudeRecord::new(&row).classifier_target(None).is_some())
-        {
-            return true;
-        }
-        self.process(line, sender)
-    }
-}
-
-#[derive(Clone, Copy)]
-struct ClassifierRecord<'a> {
-    session: &'a str,
-    idle_before: bool,
-}
-
-struct ClassifierTrail {
-    session: String,
-    turn: ClaudeClassifierTurn,
-}
-
-impl ClassifierTrail {
-    fn new(session: &str, idle: bool) -> Option<Self> {
-        uuid::Uuid::parse_str(session)
-            .ok()
-            .filter(|id| !id.is_nil())?;
-        Some(Self {
-            session: session.into(),
-            turn: ClaudeClassifierTurn::new(idle),
-        })
-    }
-
-    fn observe(&mut self, row: Option<&Value>) -> ClassifierRecord<'_> {
-        let idle_before = self.turn.idle;
-        if let Some(row) = row {
-            self.turn.observe(row, Some(&self.session));
-        } else {
-            self.turn = ClaudeClassifierTurn::default();
-        }
-        ClassifierRecord {
-            session: &self.session,
-            idle_before,
-        }
-    }
-}
-
-pub(super) fn classifier_prefix_idle(file: &File, start: u64, session: &str) -> Option<bool> {
-    let mut source = file;
-    source.seek(SeekFrom::Start(0)).ok()?;
-    let FirstRecord::Session(actual) = FirstRecord::read(&mut source).ok()? else {
-        return None;
+            output: std::mem::take(&mut output),
+        });
+    })?;
+    let turn = match terminal {
+        Some(t) => TurnRead::Terminal(t),
+        None if lines.mixed => TurnRead::Mixed { after_prompt },
+        None => TurnRead::NoTerminal,
     };
-    if actual != session {
-        return None;
-    }
-    let begin = start.saturating_sub(JSONL_TURN_WINDOW_BYTES);
-    let mut trail = ClassifierTrail::new(session, begin == 0)?;
-    source.seek(SeekFrom::Start(begin)).ok()?;
-    let mut prefix = Vec::new();
-    source.take(start - begin).read_to_end(&mut prefix).ok()?;
-    if prefix.len() as u64 != start - begin || (!prefix.is_empty() && !prefix.ends_with(b"\n")) {
-        return None;
-    }
-    let rows = prefix
-        .split(|byte| *byte == b'\n')
-        .skip((begin != 0) as usize);
-    for row in rows.filter(|row| !row.trim_ascii().is_empty()) {
-        trail.observe(serde_json::from_slice::<Value>(row).ok().as_ref());
-    }
-    Some(trail.turn.idle)
+    Ok((turn, clean))
 }
 
 /// Visits records within the sampled length and reports whether its tail is empty or whitespace.
 fn read_records(
-    file: &mut std::fs::File,
+    mut file: &File,
     len: u64,
     accept_final_json: bool,
-    session: Option<&str>,
-    mut visit: impl FnMut(u64, u64, &str, Option<ClassifierRecord<'_>>, bool),
+    mut visit: impl FnMut(u64, u64, &str, bool),
 ) -> Result<bool, Unobserved> {
     file.seek(SeekFrom::Start(0)).map_err(|_| Unobserved)?;
-    let identified = session
-        .filter(|_| SourceFileIdentity::from_open_file(file) != SourceFileIdentity::Unavailable);
     let mut reader = BufReader::new(file.take(len));
-    let mut trail = None;
     let mut line = Vec::new();
     let mut start = 0;
     while start < len {
@@ -395,30 +280,9 @@ fn read_records(
         let end = start + read as u64;
         if line.last() == Some(&b'\n') {
             line.pop();
-            let text = std::str::from_utf8(&line);
-            let text = match text {
-                Ok(text) => text,
-                Err(_) if trail.is_some() => "\u{fffd}",
-                Err(_) => "",
-            };
+            let text = std::str::from_utf8(&line).unwrap_or("\u{fffd}");
             if !text.trim().is_empty() {
-                let row = (identified.is_some() && (start == 0 || trail.is_some()))
-                    .then(|| serde_json::from_str::<Value>(text).ok())
-                    .flatten();
-                if start == 0
-                    && let Some(session) = identified
-                {
-                    let native = row.as_ref().and_then(|row| row["sessionId"].as_str());
-                    if native.is_some_and(|seen| seen != session) {
-                        return Err(Unobserved);
-                    }
-                    trail = row
-                        .as_ref()
-                        .filter(|row| native == Some(session) && !claude_sidechain_record(row))
-                        .and_then(|_| ClassifierTrail::new(session, true));
-                }
-                let scope = trail.as_mut().map(|trail| trail.observe(row.as_ref()));
-                visit(start, end, text, scope, true);
+                visit(start, end, text, true);
             }
         } else {
             if end != len {
@@ -428,7 +292,7 @@ fn read_records(
                 && let Ok(text) = std::str::from_utf8(&line)
                 && serde_json::from_str::<serde_json::Value>(text).is_ok()
             {
-                visit(start, end, text, None, false);
+                visit(start, end, text, false);
             }
             return Ok(line.trim_ascii().is_empty());
         }

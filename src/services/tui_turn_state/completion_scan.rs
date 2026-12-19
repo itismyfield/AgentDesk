@@ -2,7 +2,7 @@ use super::*;
 
 /// Widened re-scan ceiling for when the default 64KB tail lacks a terminator
 /// (#3030); bounds the one-time widen so hot call sites never read a multi-MB file.
-const TURN_STATE_MAX_TAIL_BYTES: u64 = crate::services::agent_protocol::JSONL_TURN_WINDOW_BYTES;
+const TURN_STATE_MAX_TAIL_BYTES: u64 = 1024 * 1024;
 
 /// Strict, relay-offset-independent "is the last turn fully over?" probe used
 /// by `jsonl_ready_for_input`'s `offset_behind` path — without it, a written
@@ -44,31 +44,19 @@ fn scan_strict_terminator_idle_with_strictness(
     strictness: TerminatorStrictness,
     herdr_abort: bool,
 ) -> bool {
-    let Ok(window) = read_recent_jsonl_window(path, TURN_STATE_TAIL_BYTES) else {
-        // A read error cannot prove the turn has ended → conservative Busy.
-        return false;
-    };
-    match scan_strict_terminator(provider, &window, strictness, herdr_abort) {
-        StrictTerminatorScan::Idle | StrictTerminatorScan::ClassifierStopped => return true,
-        StrictTerminatorScan::Busy => return false,
-        // Inconclusive over the whole file stays Busy; otherwise widen once (#3030).
-        StrictTerminatorScan::Inconclusive | StrictTerminatorScan::ClassifierNeedsPrompt => {
-            if window.window_covers_file {
-                return false;
-            }
+    use StrictTerminatorScan::*;
+    for size in [TURN_STATE_TAIL_BYTES, TURN_STATE_MAX_TAIL_BYTES] {
+        let Ok(window) = read_recent_jsonl_window(path, size) else {
+            return false;
+        };
+        match scan_strict_terminator(provider, &window, strictness, herdr_abort) {
+            Idle | ClassifierStopped => return true,
+            Busy => return false,
+            Inconclusive | ClassifierNeedsPrompt if window.window_covers_file => return false,
+            _ => {}
         }
     }
-
-    let Ok(wide) = read_recent_jsonl_window(path, TURN_STATE_MAX_TAIL_BYTES) else {
-        return false;
-    };
-    match scan_strict_terminator(provider, &wide, strictness, herdr_abort) {
-        StrictTerminatorScan::Idle | StrictTerminatorScan::ClassifierStopped => true,
-        // Still no terminator at the 1MB ceiling: stay Busy, not idle-by-default.
-        StrictTerminatorScan::Busy
-        | StrictTerminatorScan::Inconclusive
-        | StrictTerminatorScan::ClassifierNeedsPrompt => false,
-    }
+    false
 }
 
 /// How permissive the reverse scan is about what counts as an Idle verdict.
@@ -188,19 +176,6 @@ pub(super) fn claude_classifier_stopped(window: &JsonlTailWindow) -> Option<bool
         StrictTerminatorScan::ClassifierStopped => Some(true),
         StrictTerminatorScan::ClassifierNeedsPrompt if !window.window_covers_file => None,
         _ => Some(false),
-    }
-}
-
-impl TuiTurnState {
-    pub(crate) fn claude_classifier_target<'a>(
-        row: &'a Value,
-        session: Option<&str>,
-    ) -> Option<&'a str> {
-        ClaudeRecord::new(row).classifier_target(session)
-    }
-
-    pub(crate) fn claude_prompt_id(row: &Value) -> Option<&str> {
-        ClaudeRecord::new(row).prompt_id()
     }
 }
 

@@ -30,11 +30,7 @@ pub(super) fn read_to_provider_terminal(
         if let Some(scoped) = classifier.take() {
             *lines = scoped;
         }
-        let processed = if complete {
-            lines.process(line, &local)
-        } else {
-            lines.process_unterminated(line, &local)
-        };
+        let processed = (!complete && lines.classifier_task_seen) || lines.process(line, &local);
         // The turn's Done is the typed frame sent after the read, never the stream's own.
         for message in local_rx.try_iter() {
             if !matches!(message, StreamMessage::Done { .. }) {

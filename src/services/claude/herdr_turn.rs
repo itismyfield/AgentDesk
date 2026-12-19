@@ -846,10 +846,10 @@ pub struct HerdrTurnLines {
 
 impl HerdrTurnLines {
     pub(crate) fn in_classifier_source(session: &str, idle_boundary: bool) -> Self {
-        Self {
-            stream: StreamLineState::for_claude_source(session, idle_boundary),
-            ..Self::default()
-        }
+        let mut lines = Self::default();
+        lines.stream.classifier_session = Some(session.into());
+        lines.stream.classifier_turn.idle = idle_boundary;
+        lines
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -863,7 +863,7 @@ impl HerdrTurnLines {
         if row.is_some_and(|row| row.sidechain) {
             return false;
         }
-        let task_open = self.stream.classifier_task_open();
+        let task_open = self.stream.classifier_turn.task().is_some();
         if row.is_some_and(ClaudeRecord::root_prompt) {
             if self.prompt_seen || self.classifier_task_seen {
                 self.mixed |= self.terminal().is_none();
@@ -875,9 +875,10 @@ impl HerdrTurnLines {
             self.mixed |= row.is_some_and(ClaudeRecord::root_output);
         }
         let read = process_claude_transcript_line(line, sender, &mut self.stream);
-        if !task_open && self.stream.classifier_task_open() {
+        if !task_open && self.stream.classifier_turn.task().is_some() {
             self.mixed |= self.prompt_seen || self.classifier_task_seen;
             self.classifier_task_seen = true;
+            self.stream.begin_claude_turn();
         }
         read
     }
@@ -889,8 +890,7 @@ impl HerdrTurnLines {
             return None;
         }
         if self.classifier_task_seen {
-            return stream
-                .owns_classifier_stop()
+            return (stream.classifier_refused && stream.last_session_id.is_some())
                 .then_some(NativeTerminalKind::Aborted);
         }
         if !self.prompt_seen || (stream.final_result.is_none() && !stream.turn_ended) {

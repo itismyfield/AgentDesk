@@ -1,5 +1,4 @@
 use serde_json::Value;
-use std::io::{self, BufRead, BufReader, Read};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ClaudeKind {
@@ -295,6 +294,7 @@ impl ClaudeClassifierTurn {
 }
 
 fn whole_task_notification(text: &str) -> Option<()> {
+    const STATUSES: &str = "completed done finished success failed error killed aborted stopped cancelled canceled timed_out";
     let mut body = text
         .trim()
         .strip_prefix("<task-notification>")?
@@ -318,21 +318,9 @@ fn whole_task_notification(text: &str) -> Option<()> {
             }
             "status"
                 if !status
-                    && matches!(
-                        value,
-                        "completed"
-                            | "done"
-                            | "finished"
-                            | "success"
-                            | "failed"
-                            | "error"
-                            | "killed"
-                            | "aborted"
-                            | "stopped"
-                            | "cancelled"
-                            | "canceled"
-                            | "timed_out"
-                    ) =>
+                    && STATUSES
+                        .split_ascii_whitespace()
+                        .any(|known| known == value) =>
             {
                 status = true
             }
@@ -343,33 +331,4 @@ fn whole_task_notification(text: &str) -> Option<()> {
         body = next.trim_start();
     }
     (id && status).then_some(())
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum FirstRecord {
-    NotWritten,
-    Session(String),
-    Unnamed,
-}
-
-impl FirstRecord {
-    const LIMIT: u64 = 1 << 20;
-
-    pub(crate) fn read(source: impl Read) -> io::Result<Self> {
-        let mut line = Vec::new();
-        BufReader::new(source.take(Self::LIMIT)).read_until(b'\n', &mut line)?;
-        Ok(line
-            .strip_suffix(b"\n")
-            .map_or(Self::NotWritten, Self::complete))
-    }
-
-    pub(crate) fn complete(line: &[u8]) -> Self {
-        if line.len() as u64 >= Self::LIMIT {
-            return Self::NotWritten;
-        }
-        serde_json::from_slice::<Value>(line)
-            .ok()
-            .and_then(|record| record.get("sessionId")?.as_str().map(str::to_string))
-            .map_or(Self::Unnamed, Self::Session)
-    }
 }

@@ -191,7 +191,7 @@ impl Rollout {
                 fact
             })
             .collect::<Vec<_>>();
-        let mut receipts = receipt::candidates(binding, &facts, registrations, None);
+        let mut receipts = receipt::candidates(binding, &facts, registrations);
         for receipt in &mut receipts {
             receipt.joined = joined.contains(&receipt.record().2);
         }

@@ -5,12 +5,12 @@
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs::File;
-use std::io;
+use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Component, Path, PathBuf};
 
 use chrono::{DateTime, Utc};
+use serde_json::Value;
 
-pub use crate::services::agent_protocol::claude_record::FirstRecord;
 use crate::services::claude_tui::hook_server::HookEventKind;
 use crate::services::cluster::stream_relay::SourceFileIdentity;
 use crate::services::tui_prompt_dedupe::binding_events::{HookSignal, SourceId};
@@ -20,6 +20,9 @@ mod renumber;
 pub(crate) use renumber::boot_time_for_tests;
 use renumber::renumbered;
 pub(crate) use renumber::{before_boot, renumbered_file};
+
+/// Longest first line read to learn whose transcript a file is.
+const FIRST_RECORD_LIMIT: u64 = 1 << 20;
 
 /// Parent-session facts of one Claude hook payload.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -126,6 +129,28 @@ impl ClaudeSource {
     }
 }
 
+/// First line of an opened transcript.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FirstRecord {
+    /// Empty file, or its first line is still being written.
+    NotWritten,
+    Session(String),
+    /// A complete first line that names no session.
+    Unnamed,
+}
+
+impl FirstRecord {
+    pub(crate) fn complete(line: &[u8]) -> Self {
+        if line.len() as u64 >= FIRST_RECORD_LIMIT {
+            return Self::NotWritten;
+        }
+        serde_json::from_slice::<Value>(line)
+            .ok()
+            .and_then(|record| record.get("sessionId")?.as_str().map(str::to_string))
+            .map_or(Self::Unnamed, Self::Session)
+    }
+}
+
 /// What opening the payload's `transcript_path` found.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OpenedTranscript {
@@ -152,9 +177,14 @@ pub fn observe_transcript(path: &Path) -> io::Result<OpenedTranscript> {
 /// This advances the descriptor's offset.
 pub fn observe_open_transcript(file: &File) -> io::Result<OpenedTranscript> {
     let identity = SourceFileIdentity::from_open_file(file);
+    let mut line = Vec::new();
+    BufReader::new(file.take(FIRST_RECORD_LIMIT)).read_until(b'\n', &mut line)?;
+    let first = line
+        .strip_suffix(b"\n")
+        .map_or(FirstRecord::NotWritten, FirstRecord::complete);
     Ok(OpenedTranscript::Opened {
         file: identity,
-        first: FirstRecord::read(file)?,
+        first,
     })
 }
 
@@ -446,7 +476,7 @@ mod tests {
     use std::collections::HashSet;
     use std::time::{Duration, SystemTime};
 
-    use serde_json::{Value, json};
+    use serde_json::json;
 
     use super::*;
 

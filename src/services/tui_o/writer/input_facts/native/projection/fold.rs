@@ -297,41 +297,6 @@ pub(super) fn reduce(
             }
         }
         let eligible = |i: usize| windows[i].contains(record.range.0);
-        if record.classifier_task {
-            let (Some(current), Some(row), Some(fact)) = (&run, &record.row, &record.receipt)
-            else {
-                continue;
-            };
-            if current.start != record.range.0 || current.native_id.as_ref() != Some(row) {
-                continue;
-            }
-            let confirming = membership.is_some();
-            let mut proofs = registered.iter().enumerate().filter(|(i, r)| {
-                eligible(*i)
-                    && fact.classifier_member(r)
-                    && (r.receipts.contains(row) || (confirming && r.receipts.is_empty()))
-            });
-            let (Some((owner, registration)), None) = (proofs.next(), proofs.next()) else {
-                continue;
-            };
-            if let Some(record_member) = membership.as_mut() {
-                record_member(registration, record.range, Some(row));
-            }
-            if registration.receipts.contains(row) {
-                if member[owner].is_some() {
-                    ambiguous[owner] = true;
-                    results[owner] = None;
-                } else {
-                    member[owner] = Some(Member {
-                        absorbed_range: None,
-                        run: current.clone(),
-                        range: record.range,
-                        row: Some(row.clone()),
-                    });
-                }
-            }
-            continue;
-        }
         let candidate = |body: &[String], receipt: bool| {
             let candidates: Vec<_> = frames
                 .candidates(body)
@@ -453,7 +418,34 @@ pub(super) fn reduce(
             | Event::Prompt { hashes: body, .. } => {
                 let absorption = matches!(event, Event::Absorbed(_));
                 let command = matches!(event, Event::Human(_) | Event::Command(_));
-                let receipt = candidate(body, true);
+                let receipt = if record.classifier_task {
+                    let Some(i) = candidate(body, false) else {
+                        continue;
+                    };
+                    let r = registered[i];
+                    let Some(episode) = &r.ticket.owning_episode else {
+                        continue;
+                    };
+                    if !r.candidate
+                        || r.not_sent
+                        || r.barrier.is_some()
+                        || episode.turn_nonce.is_empty()
+                        || r.ticket.key["identity"]["primary"].as_u64()
+                            != Some(episode.user_message_id)
+                        || record.receipt.as_ref().and_then(|f| f.hashes.first())
+                            != Some(&r.exact_frame_hash)
+                        || !(membership.is_some() && r.receipts.is_empty()
+                            || record
+                                .row
+                                .as_ref()
+                                .is_some_and(|row| r.receipts.contains(row)))
+                    {
+                        continue;
+                    }
+                    Some(i)
+                } else {
+                    candidate(body, true)
+                };
                 if receipt.is_none()
                     && (record.meta
                         || (matches!(event, Event::Command(_)) && consumed_command != Some(index)))
@@ -465,7 +457,8 @@ pub(super) fn reduce(
                     .into_iter()
                     .filter(|&at| {
                         let i = &inputs[at];
-                        i.stage != Stage::Removed
+                        !record.classifier_task
+                            && i.stage != Stage::Removed
                             && if absorption {
                                 !i.absorbed
                             } else if command {
