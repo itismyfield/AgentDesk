@@ -358,7 +358,7 @@ fn boot_entries_select_approved_hosts_pg() {
             let _thread = force_relation_for_test(43, Relation::Child { parent: 41 });
             assert!(matches!(
                 for_observation(Some(&pool), &Claude, 43, vacant).await,
-                TurnHost::Herdr(_)
+                TurnHost::Tmux
             ));
             if entry != "cli" {
                 let Loaded::Known(approved, None) = store.load() else {
