@@ -61,7 +61,7 @@ class SmokeReplayTests(unittest.TestCase):
                 files.append(dict(copy=source.name, bytes=source.stat().st_size, sha256=replay.digest(source)))
             passing = root / 'deploy-PASS.log'
             passing.write_text('evidence: post-deploy-smoke-20261105T150002Z-10.log\n'
-                               f'relay E-50 cell=demo result=PASS path=/mnt/c/Users/fixture-admission/discord_{bot_dir}\n'
+                               f'relay E-50 cell=demo result=PASS path=/mnt/c/Users/{root.name}/discord_{bot_dir}\n'
                                'turn scenarios: E-50=PASS E-51=PASS\n')
             passed = dict(copy=passing.name, bytes=passing.stat().st_size, sha256=replay.digest(passing))
             for alias, items in ((host, files[::-1]), ('PASS', [passed])):
