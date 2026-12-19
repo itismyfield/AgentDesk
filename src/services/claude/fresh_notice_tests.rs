@@ -195,6 +195,7 @@ fn missing_resume_places_the_previous_id_in_the_first_launch_instructions_only_w
             vec![],
         );
         session_prompt::arm_fallback(&token, |previous| {
+            let previous = previous.unwrap();
             format!("[직전 세션 session_id={}]", previous.session_id)
         });
         let _scope = session_prompt::Scope::enter(&token);

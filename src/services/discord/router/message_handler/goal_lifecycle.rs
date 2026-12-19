@@ -198,6 +198,7 @@ mod fresh_session_boundary_pg_tests {
             DispatchProfile::Full,
             None,
             Option::<&()>::None,
+            false,
         )
         .await
         .unwrap();
@@ -236,6 +237,7 @@ mod fresh_session_boundary_pg_tests {
             DispatchProfile::Full,
             None,
             Option::<&()>::None,
+            false,
         )
         .await
         .unwrap();

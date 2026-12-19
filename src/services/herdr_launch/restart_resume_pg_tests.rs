@@ -915,6 +915,7 @@ async fn resume_plan_handoff(pool: &PgPool, drift: ResumeDrift) -> SourceId {
         let claude = ProviderKind::Claude;
         session_prompt::arm(&token, None, &claude, channel, "retry", vec![]);
         session_prompt::arm_fallback(&token, |old| {
+            let old = old.unwrap();
             let path = old.path.as_deref().and_then(Path::to_str).unwrap_or("none");
             format!("prior={} path={path}", old.session_id)
         });
