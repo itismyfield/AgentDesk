@@ -151,7 +151,7 @@ fn claude_stop_streaming_outlives_the_tool_lease_but_not_veto_or_turn_end() {
     use super::super::claude_stop_foreground::ForegroundEvidence;
     use crate::services::claude_tui::activity::{self, Foreground};
     use crate::services::claude_tui::hook_server::HookEventKind::PreToolUse;
-    use crate::services::tui_turn_state::observe_claude_jsonl_turn_state;
+    use crate::services::tui_turn_state::{TuiTurnState, observe_claude_jsonl_turn_state};
     use ClaudeTuiInterruptPhase::{ActiveGeneration, Ambiguous, PromptReady};
     use std::io::Write;
 
