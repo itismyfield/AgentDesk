@@ -1319,6 +1319,10 @@ mod tests {
         use crate::services::discord::host_defer_gate::tests::{Case, ScriptedTmux, postgres};
         use crate::services::discord::host_teardown_fixture_test_host::with_second_bot;
         use crate::services::discord::host_teardown_gate::test_support::Stored;
+        use crate::services::discord::turn_presence::activity::tests::BindingRoot;
+        use crate::services::tmux_common::spawn_markers::{
+            stamp_session_generation_marker, write_spawn_nonce,
+        };
         use crate::services::tui_prompt_dedupe as dedupe;
 
         fn binding(kind: RuntimeHandoffKind) -> dedupe::TuiRuntimeBinding {
@@ -1333,10 +1337,78 @@ mod tests {
             }
         }
 
-        // Probe only tmux sessions, and evict only dead orphans or confirmed Herdr mirrors.
+        #[test]
+        fn retired_mirror_is_rechecked_after_the_last_delivery_lease_releases() {
+            use crate::services::discord::outbound::delivery_record::{
+                ExactJsonlSourceIdentity, record_current_pinned_delivery,
+            };
+            use crate::services::discord::{DeliveryLeaseKey, LeaseHolder, LeaseOutcome};
+            let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+            let _dedupe = dedupe::TEST_LOCK
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let _bindings = BindingRoot::enter(root.path());
+            let _tmux = ScriptedTmux::install();
+            let runtime = tokio::runtime::Runtime::new().unwrap();
+            let _entered = runtime.enter();
+            dedupe::reset_state_for_tests();
+            let shared = crate::services::discord::make_shared_data_for_tests();
+            let name = "retired-delivery-lease";
+            let channel = ChannelId::new(8_959_442_001);
+            let path = root.path().join("retired.jsonl");
+            let body = b"{\"type\":\"result\",\"session_id\":\"retired\"}\n";
+            std::fs::write(&path, body).unwrap();
+            let generation = stamp_session_generation_marker(name).unwrap();
+            write_spawn_nonce(name).unwrap();
+            let end = body.len() as u64;
+            let mut tui = binding(RuntimeHandoffKind::ClaudeTui);
+            tui.output_path = path.display().to_string();
+            tui.session_id = Some("retired".into());
+            tui.last_offset = end;
+            dedupe::register_tmux_channel(name, channel.get());
+            dedupe::register_tmux_runtime_binding(name, tui);
+            assert!(
+                shared
+                    .tmux_watchers
+                    .restore_owner_channel_for_tmux_session(name, channel)
+            );
+            let lease = shared.delivery_lease(channel);
+            let token = lease
+                .acquire(
+                    DeliveryLeaseKey::new(channel, 1, 12, None, Some(0)),
+                    LeaseHolder::Sink,
+                    0,
+                    end,
+                    u64::MAX,
+                )
+                .unwrap();
+            record_current_pinned_delivery(
+                &ExactJsonlSourceIdentity {
+                    provider: ProviderKind::Claude.as_str().into(),
+                    tmux_session_name: name.into(),
+                    turn_nonce: "last-turn".into(),
+                    range: (0, end),
+                    generation_mtime_ns: generation,
+                    offset_authority_channel_id: channel.get(),
+                    delivery_channel_id: channel.get(),
+                },
+                24,
+            )
+            .unwrap();
+            let owner = || shared.tmux_watchers.owner_channel_for_tmux_session(name);
+            evict_dead_orphaned_claude_tui_mirrors(&shared);
+            assert_eq!(owner(), Some(channel));
+            assert!(lease.commit(token, LeaseOutcome::Delivered));
+            assert!(lease.release(token));
+            evict_dead_orphaned_claude_tui_mirrors(&shared);
+            assert_eq!(owner(), None);
+            assert!(dedupe::runtime_binding_for_tmux_session(name).is_none());
+        }
+
         #[test]
         fn a_dead_pane_mirror_is_evicted_only_for_what_the_host_guard_admits_pg() {
-            let _root = crate::config::TestRuntimeRootGuard::new();
+            let root = crate::config::TestRuntimeRootGuard::new();
+            let _bindings = BindingRoot::enter(root.path());
             let _dedupe = dedupe::TEST_LOCK
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner());
@@ -1397,8 +1469,20 @@ mod tests {
                                 crate::services::tmux_common::write_tmux_runtime_kind_marker(&name, *kind)
                                     .unwrap();
                             }
-                            dedupe::register_tmux_runtime_binding(&name, binding(*kind));
-                            dedupe::register_tmux_channel(&name, channel);
+                            let mut tui = binding(*kind);
+                            if case.admitted() {
+                                let path = root.path().join(format!("{name}.jsonl"));
+                                std::fs::write(&path, b"").unwrap();
+                                stamp_session_generation_marker(&name).unwrap();
+                                write_spawn_nonce(&name).unwrap();
+                                tui.output_path = path.display().to_string();
+                                tui.session_id = Some(name.clone());
+                                dedupe::register_tmux_channel(&name, channel);
+                                dedupe::register_tmux_runtime_binding(&name, tui);
+                            } else {
+                                dedupe::register_tmux_runtime_binding(&name, tui);
+                                dedupe::register_tmux_channel(&name, channel);
+                            }
                             let owner = ChannelId::new(channel);
                             shared
                                 .tmux_watchers
@@ -1464,7 +1548,9 @@ mod tests {
                 tmux.live(live);
                 tmux.list(&listed);
                 let pass = shared.clone();
+                let binding_root = root.path().to_owned();
                 tokio::task::spawn_blocking(move || {
+                    let _bindings = BindingRoot::enter(&binding_root);
                     rehydrate_existing_claude_tui_bindings(&pass);
                     rehydrate_existing_codex_tui_bindings(&pass);
                 })

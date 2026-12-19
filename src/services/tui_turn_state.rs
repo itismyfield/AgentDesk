@@ -21,6 +21,8 @@ mod completion_scan;
 #[cfg(any(test, feature = "test-support"))]
 #[path = "tui_turn_state/idle_compaction_tests.rs"]
 pub mod idle_compaction_tests;
+#[cfg(unix)]
+pub use self::completion_scan::jsonl_relay_inactive;
 pub use self::completion_scan::{
     envelope_is_turn_end_terminator, jsonl_completion_scan_idle, jsonl_strict_terminator_idle,
     jsonl_turn_end_terminator_idle,

@@ -389,6 +389,40 @@ pub fn records_strict(channel_id: u64) -> io::Result<Result<Vec<BindingEvent>, C
     records_strict_at(&path)
 }
 
+pub fn single_execution_source(
+    log: &Path,
+    channel: u64,
+    provider: &str,
+    name: &str,
+    nonce: &str,
+) -> Option<SourceId> {
+    let events = records_strict_at(log).ok()?.ok()?;
+    let mut pane = events.iter().filter(|event| event.tmux_session == name);
+    let current = pane.next_back()?;
+    let source = match &current.new {
+        BindingTarget::Source(source) | BindingTarget::Resolved { source, .. } => source,
+        _ => return None,
+    };
+    let exact = |event: &BindingEvent| {
+        event.provider == provider
+            && event.channel_id == channel
+            && event.execution_nonce.as_deref() == Some(nonce)
+            && event.old.as_ref().is_none_or(|old| old == source)
+            && event.parent_hint.is_none()
+            && match &event.new {
+                BindingTarget::Source(bound) | BindingTarget::Resolved { source: bound, .. } => {
+                    bound == source
+                }
+                BindingTarget::Pending { .. } => matches!(
+                    &current.new, BindingTarget::Resolved { pending_seq, .. } if *pending_seq == event.seq
+                ),
+                BindingTarget::Rejected { .. } => false,
+            }
+    };
+    (!source.session_id.trim().is_empty() && exact(current) && pane.all(exact))
+        .then(|| source.clone())
+}
+
 pub(super) fn strict_reader(channel: u64) -> Option<impl FnOnce() -> Option<Vec<BindingEvent>>> {
     let path = log_path(channel).ok()??;
     Some(move || records_strict_at(&path).ok()?.ok())
