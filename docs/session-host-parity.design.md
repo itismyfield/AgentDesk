@@ -1028,3 +1028,5 @@ git grep -nE 'new-session|has-session|kill-pane|send-keys|capture-pane|display-m
 ```
 
 이 SHA에서 `crates/`의 추적 Rust 파일은 build.rs 두 개와 adk-failure-policy의 lib.rs다. 실제 crate로 컴파일되는 공용 소스는 `src/`에 있어 양쪽을 대조했다. 런타임에 준비된 것만 찾을 수 있는 endpoint, 실제 Windows 실행 결과, 외부 실행 파일과 구성으로 선택된 분기는 이 표로 확인하지 못한다. 자동 69, 구체 수신자, Herdr wire, 저장 식별자, 시험 전용·운영 도구는 서로 다른 단위이므로 합산하지 않는다. 저수준 타입이 나타났다는 이유로 호스트 구현을 추가하거나, 미확인 경로를 0이라고 처리하지 않는다.
+
+<!-- doc-path-refs: removed src/services/discord/queue_io/input_owner/hold_bound/witness.rs -->
