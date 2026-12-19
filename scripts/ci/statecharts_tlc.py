@@ -644,6 +644,8 @@ def main(argv: list[str] | None = None) -> int:
         JVM_THREAD_FLAGS = jvm_thread_flags(dict(os.environ))
     except CheckError as error:
         parser.error(str(error))
+    if args.jobs >= 8:
+        JVM_THREAD_FLAGS.append("-XX:-BackgroundCompilation")
     root = args.root.resolve()
     wall_started = time.time()
     started = time.monotonic()
