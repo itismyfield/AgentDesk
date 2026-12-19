@@ -98,6 +98,8 @@ use tokio::sync::Notify;
 // about a visible, still-stranded composer draft without ever double-submitting.
 const DEFAULT_LITERAL_CHUNK_CHARS: usize = 1800;
 
+#[cfg(unix)]
+pub mod compact;
 pub(crate) mod composer_content;
 mod composer_lock;
 pub mod submission;
