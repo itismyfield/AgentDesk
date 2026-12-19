@@ -1573,26 +1573,22 @@ assert_eq "restart skill passes sole canonical release root" \
 
 LIVE_FIX="$S3A_TMP/restart-skill-live"
 mkdir -p "$LIVE_FIX/home/Library/LaunchAgents" "$LIVE_FIX/bin"
-: >"$LIVE_FIX/calls"
 cat >"$LIVE_FIX/bin/curl" <<'EOF'
 #!/usr/bin/env bash
 for arg in "$@"; do
   case "$arg" in
     *'/api/sessions?restart_gate=1')
-      echo sessions >>"$LIVE_FIX/calls"
       echo '{"sessions":[{"session_key":"codex/h/n:AgentDesk-codex-live","channel_id":"42","status":"turn_active","owner":{"is_local":true},"restart_gate_local_tmux":false}]}'
       exit 0 ;;
     */api/health/detail)
-      echo detail >>"$LIVE_FIX/calls"
       echo '{"global_active":1,"global_finalizing":0,"queue_depth":0,"providers":[{"name":"codex","restart_pending":true}]}'
       exit 0 ;;
     */api/health)
-      echo health >>"$LIVE_FIX/calls"
+      [ -e "$LIVE_FIX/restarted" ] || exit 1
       echo '{"status":"healthy","db":true,"server_up":true}'
       exit 0 ;;
   esac
 done
-echo unexpected-curl >>"$LIVE_FIX/calls"
 exit 1
 EOF
 cat >"$LIVE_FIX/bin/ln" <<'EOF'
@@ -1603,21 +1599,23 @@ if [ "$#" -eq 2 ] && [ "$2" = "$root/restart_pending" ]; then
   nonce=$(sed -n 's/^nonce=//p' "$2")
   [ -n "$nonce" ] || exit 1
   printf 'nonce=%s\n' "$nonce" >"$root/restart_persisted.$nonce"
-  echo persisted >>"$LIVE_FIX/calls"
 fi
 EOF
 cat >"$LIVE_FIX/bin/launchctl" <<'EOF'
 #!/usr/bin/env bash
 case "$1" in
-  bootout) echo bootout >>"$LIVE_FIX/calls"; touch "$LIVE_FIX/unloaded" ;;
-  bootstrap) echo bootstrap >>"$LIVE_FIX/calls"; rm -f "$LIVE_FIX/unloaded" ;;
+  bootout)
+    root="$HOME/.adk/release"
+    nonce=$(sed -n 's/^nonce=//p' "$root/restart_pending")
+    [ -n "$nonce" ] && [ -f "$root/restart_persisted.$nonce" ] || exit 1
+    touch "$LIVE_FIX/unloaded" ;;
+  bootstrap) mv "$LIVE_FIX/unloaded" "$LIVE_FIX/restarted" || exit 1 ;;
   print) [ ! -e "$LIVE_FIX/unloaded" ] || exit 113; echo 'state = running' ;;
-  *) echo unexpected-launchctl >>"$LIVE_FIX/calls"; exit 1 ;;
+  *) exit 1 ;;
 esac
 EOF
 cat >"$LIVE_FIX/bin/sleep" <<'EOF'
 #!/usr/bin/env bash
-echo sleep >>"$LIVE_FIX/calls"
 exit 1
 EOF
 chmod +x "$LIVE_FIX/bin/"*
@@ -1626,12 +1624,12 @@ run_rc env -i HOME="$LIVE_FIX/home" PATH="$LIVE_FIX/bin:$PATH" LIVE_FIX="$LIVE_F
   bash "$REPO_ROOT/skills/agentdesk-restart/scripts/restart_agentdesk.sh" release \
   >"$LIVE_FIX/out" 2>&1
 if [ "$RUN_RC" -eq 0 ] \
-  && [ "$(cat "$LIVE_FIX/calls")" = "$(printf 'persisted\nbootout\nbootstrap\nhealth')" ] \
+  && [ ! -e "$LIVE_FIX/home/.adk/release/restart_pending" ] \
   && grep -Fq 'AGENTDESK_RESTART_OK env=release' "$LIVE_FIX/out"; then
   pass "restart skill proceeds without waiting or refusing when live foreign turn is active"
 else
   fail "restart skill proceeds without waiting or refusing when live foreign turn is active (rc=$RUN_RC)"
-  cat "$LIVE_FIX/calls" "$LIVE_FIX/out" >&2
+  cat "$LIVE_FIX/out" >&2
 fi
 
 # #8351: launchd still holds the job for a moment after bootout returns, and a

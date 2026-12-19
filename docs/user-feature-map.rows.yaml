@@ -1083,11 +1083,11 @@ host_parity:
     evidence: '`src/server/routes/provider_auth_profiles.rs:511,516`, `src/services/provider_cli/session_guard.rs:51,184`'
   - feature_id: null
     scope: '`GET /api/sessions?restart_gate=1`'
-    tmux: API가 로컬 legacy tmux 활성 row를 표시. 재시작 preflight가 실제 tmux 목록으로 stale 증거를 판정
-    herdr: active hosted row를 보호. 로컬 tmux probe 권한이 없으므로 stale hosted row의 실제 pane 증거 소비는 후속
+    tmux: 로컬 legacy tmux 활성 턴에만 restart_gate_local_tmux=true 표시
+    herdr: Herdr 세션은 restart_gate_local_tmux=false로 표시
     verdict: 다름
-    owner: '#8275 raw tmux projection, #7583 actual locator. API 실패·상대 host·불확실 상태에서는 기존 보수적 처리'
-    evidence: '`src/server/routes/domains/runtime.rs:145`, `src/server/routes/agents_crud.rs:1025,1037,1049,1107`, `scripts/_defaults.sh:1800,1812,1835,1847`.
+    owner: '#8275 raw tmux projection, #7583 actual locator. 배포·수동 재시작은 이 표시로 진행 여부를 결정하지 않음'
+    evidence: '`src/server/routes/domains/runtime.rs:145`, `src/server/routes/agents_crud.rs:957–985,1056`.
       Agent PATCH는 별도 handler(`src/server/routes/agents_crud.rs:503,545`)'
   - feature_id: null
     scope: 일반 사용자 명령
