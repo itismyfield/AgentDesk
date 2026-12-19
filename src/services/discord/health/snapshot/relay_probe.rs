@@ -129,13 +129,17 @@ impl ChannelRelayVerdict {
             process_started_at_epoch_ms: operands.process_started_at_epoch_ms,
         });
         let legacy = observes_legacy_relay(channel, provider_kind, owner_unrecorded, || {
+            use crate::services::discord::inflight::PersistedHostLocator;
             use crate::services::session_host::{HostKind, HostKindMarker, read_host_kind_marker};
 
             session.watcher_attached
-                || session
-                    .inflight
-                    .as_ref()
-                    .is_some_and(|row| row.has_unfinished_tmux_output())
+                || session.inflight.as_ref().is_some_and(|row| {
+                    !row.terminal_delivery_completed()
+                        && matches!(
+                            &row.host_locator,
+                            Some(PersistedHostLocator::Known(locator)) if locator.host_kind == HostKind::Tmux
+                        )
+                })
                 || (!owner_unrecorded
                     && entry
                         .shared
