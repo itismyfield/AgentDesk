@@ -42,7 +42,7 @@ fn trim_prompt_line(line: &str) -> &str {
 }
 
 pub fn tmux_capture_indicates_claude_tui_prompt_marker(capture: &str) -> bool {
-    claude_screen::last_prompt(&claude_screen::recent(capture)).is_some()
+    claude_screen::has_prompt(&claude_screen::recent(capture))
 }
 
 /// Strict modal veto for machine steering. Normal busy chrome (including
@@ -51,37 +51,6 @@ pub fn tmux_capture_indicates_claude_tui_prompt_marker(capture: &str) -> bool {
 /// confirmation selectors are rejected before any machine key is sent.
 pub fn tmux_capture_indicates_claude_tui_interactive_modal(capture: &str) -> bool {
     claude_screen::controls(capture).modal
-}
-
-fn nonzero_tool_summary(line: &str) -> bool {
-    line.contains("Tools:") && line.contains(" done") && !line.contains("Tools: 0 done")
-}
-
-fn tmux_lines_after_claude_prompt_show_completed_history(lines: &[&str]) -> bool {
-    tmux_lines_after_claude_prompt_show_response_output(lines)
-        || lines
-            .iter()
-            .any(|line| nonzero_tool_summary(trim_prompt_line(line)))
-}
-
-/// #3924: genuine ASSISTANT RESPONSE output after a prompt line — the
-/// `⏺`/`✻ <verb>` response/thinking markers, but NOT the `Tools: N done` footer.
-fn tmux_lines_after_claude_prompt_show_response_output(lines: &[&str]) -> bool {
-    lines.iter().any(|line| {
-        let line = trim_prompt_line(line);
-        line.starts_with('⏺')
-            || line.starts_with("✻ ")
-            || line.contains("Baked for")
-            || line.contains("Brewed for")
-            || line.contains("Crunched for")
-            || line.contains("Cogitated for")
-    })
-}
-
-fn tmux_lines_after_claude_prompt_show_freshly_submitted_footer(lines: &[&str]) -> bool {
-    lines
-        .iter()
-        .any(|line| trim_prompt_line(line).contains("Tools: 0 done"))
 }
 
 pub fn tmux_capture_indicates_claude_tui_ready_for_input(capture: &str) -> bool {
@@ -95,14 +64,7 @@ pub fn tmux_capture_indicates_claude_tui_ready_for_input(capture: &str) -> bool 
     if tmux_recent_lines_show_claude_tui_active_work(&active_forward) {
         return false;
     }
-    let last = claude_screen::last_prompt(&active_forward);
-    if let Some((_, tail)) = last
-        && tmux_lines_after_claude_prompt_show_freshly_submitted_footer(tail)
-        && !tmux_lines_after_claude_prompt_show_completed_history(tail)
-    {
-        return false;
-    }
-    last.is_some()
+    claude_screen::has_prompt(&active_forward)
 }
 
 /// #3107: inflight-INDEPENDENT "the pane is in an active TUI turn" signal.
@@ -2332,50 +2294,6 @@ mod sentinel_tests {
             tmux_capture_indicates_claude_tui_ready_for_input(&pane)
         });
         assert_eq!(ready, [true, true]);
-    }
-
-    #[test]
-    fn ready_for_input_rejects_freshly_submitted_prompt_with_bypass_banner() {
-        // #3463/#3524: the banner-present companion to
-        // A just-submitted prompt (footer `Tools: 0 done`, no output produced
-        // yet) renders the `bypass permissions` banner, which on its own
-        // satisfies idle chrome. It must STILL NOT read as ready-for-input —
-        // otherwise a follow-up injects into a turn that has not produced output.
-        // This is what keeps #3524's idle-suggestion relaxation from regressing
-        // #3463; the freshly-submitted guard lives in `ready_for_input`, so a
-        // is still reported as idle while this running one is not ready.
-        let capture = "\
-⏺ previous response
-✻ Brewed for 2s
-─────────────────────────────────────────────────────────────────────────────
-❯ direct prompt that has just been submitted
-─────────────────────────────────────────────────────────────────────────────
-  🤖 Opus(H) │ ██░░░░░░░░ │ 24%
-  CLAUDE.md: 1, MCP: 2 │ Tools: 0 done
-  ⏵⏵ bypass permissions on";
-
-        assert!(!tmux_capture_indicates_claude_tui_ready_for_input(capture));
-    }
-
-    #[test]
-    fn ready_for_input_rejects_fresh_submit_below_older_completed_prompt() {
-        // codex #3524: the `.any` readiness scan must NOT let an OLDER historical
-        // prompt — whose own `after_prompt` contains completed output — flip
-        // readiness to true while the BOTTOM-most prompt is a just-submitted,
-        // still-running turn (`Tools: 0 done`, no output). Otherwise the #3463
-        // follow-up-injection race returns for multi-prompt panes.
-        let capture = "\
-❯ previous prompt
-⏺ previous response
-✻ Brewed for 2s
-─────────────────────────────────────────────────────────────────────────────
-❯ direct prompt that has just been submitted
-─────────────────────────────────────────────────────────────────────────────
-  🤖 Opus(H) │ ██░░░░░░░░ │ 24%
-  CLAUDE.md: 1, MCP: 2 │ Tools: 0 done
-  ⏵⏵ bypass permissions on";
-
-        assert!(!tmux_capture_indicates_claude_tui_ready_for_input(capture));
     }
 
     #[test]

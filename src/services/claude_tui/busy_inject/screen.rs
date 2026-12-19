@@ -221,9 +221,8 @@ pub(crate) fn recent(capture: &str) -> Vec<&str> {
     lines
 }
 
-pub(crate) fn last_prompt<'a>(lines: &'a [&'a str]) -> Option<(&'a str, &'a [&'a str])> {
-    let at = Layout::Submission.prompt(lines)?;
-    Some((lines[at], &lines[at + 1..]))
+pub(crate) fn has_prompt(lines: &[&str]) -> bool {
+    Layout::Submission.prompt(lines).is_some()
 }
 
 pub(crate) struct Controls {

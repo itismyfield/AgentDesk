@@ -421,6 +421,10 @@ pub(in crate::services::codex_tui) fn startup_modal(
         .iter()
         .find_map(|line| line.strip_prefix(['›', '❯', '>']))?;
     option(selected)?;
+    startup_menu(&lines)
+}
+
+fn startup_menu(lines: &[&str]) -> Option<(&'static str, &'static str)> {
     let choices: Vec<_> = lines
         .iter()
         .filter_map(|line| option(line))
@@ -476,10 +480,36 @@ fn option(line: &str) -> Option<&str> {
     numbered_choice(line, false)
 }
 
+const CONTINUE_HINT: &str = "press enter to continue";
+
+fn modal_legend(lower: &str) -> bool {
+    [
+        "enter to confirm",
+        "esc to cancel",
+        CONTINUE_HINT,
+        "enter continue",
+    ]
+    .iter()
+    .any(|hint| lower.contains(hint))
+}
+
 pub(super) fn guarded_modal(pane: &str, composer: Option<usize>) -> bool {
-    const CONTINUE_HINT: &str = "press enter to continue";
     let lines: Vec<_> = pane.lines().map(str::trim).collect();
     let boundary = match composer {
+        Some(start) if selected_choice(lines[start]) => {
+            let first = lines[..start]
+                .iter()
+                .rposition(|line| line.is_empty())
+                .map_or(0, |at| at + 1);
+            if lines[start + 1..]
+                .iter()
+                .any(|line| modal_legend(&line.to_ascii_lowercase()))
+                || startup_menu(&lines[first..]).is_some()
+            {
+                return true;
+            }
+            start
+        }
         Some(start) => start,
         None if pane_has_interactive_modal(pane) => return true,
         None => match composer_footer(lines.iter().copied().enumerate().rev()) {
@@ -488,23 +518,18 @@ pub(super) fn guarded_modal(pane: &str, composer: Option<usize>) -> bool {
             _ => return false,
         },
     };
-    let legends = [
-        "enter to confirm",
-        "esc to cancel",
-        CONTINUE_HINT,
-        "select an option",
-    ];
-    let mut blocks = lines[..boundary].rsplit(|line| line.is_empty());
-    let (controls, padded) = match blocks.next().unwrap_or_default() {
-        [] => (blocks.next().unwrap_or_default(), true),
-        adjacent => (adjacent, false),
-    };
+    let before = &lines[..boundary];
+    let padded = before.last().is_some_and(|line| line.is_empty());
+    let mut blocks = before.rsplit(|line| line.is_empty());
+    let controls = if composer.is_none() {
+        blocks.find(|block| !block.is_empty())
+    } else {
+        blocks.nth(usize::from(padded))
+    }
+    .unwrap_or_default();
     let last = controls.last().copied().unwrap_or_default();
-    let choice = |line: &str| {
-        let cursor = line.strip_prefix('›');
-        (cursor.is_some() || !padded)
-            && numbered_choice(cursor.unwrap_or(line).trim(), true).is_some()
-    };
+    let choice =
+        |line: &str| selected_choice(line) || (!padded && numbered_choice(line, true).is_some());
     let has_choice = controls.iter().any(|line| choice(line));
     (if padded {
         has_choice
@@ -512,9 +537,15 @@ pub(super) fn guarded_modal(pane: &str, composer: Option<usize>) -> bool {
         choice(last) || modal_label(last, ModalRow::Anywhere)
     }) || controls.iter().any(|line| {
         let lower = line.to_ascii_lowercase();
-        legends.iter().any(|legend| lower.contains(legend))
+        modal_legend(&lower)
+            || lower.contains("select an option")
             || label_lower(&lower, ModalRow::Control { has_choice })
     })
+}
+
+fn selected_choice(line: &str) -> bool {
+    line.strip_prefix('›')
+        .is_some_and(|entry| numbered_choice(entry.trim_start(), true).is_some())
 }
 
 pub(super) fn owned_overlay(plain: &str) -> bool {
@@ -557,13 +588,12 @@ fn label_lower(line: &str, kind: ModalRow) -> bool {
 }
 
 fn numbered_choice(line: &str, allow_parenthesis: bool) -> Option<&str> {
-    let (number, text) = line.split_once(". ").or_else(|| {
-        if allow_parenthesis {
-            line.split_once(") ")
-        } else {
-            None
-        }
-    })?;
+    let (marker, text) = line.split_once(' ')?;
+    let number = if allow_parenthesis {
+        marker.strip_suffix(['.', ')'])
+    } else {
+        marker.strip_suffix('.')
+    }?;
     (!number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())).then_some(text)
 }
 

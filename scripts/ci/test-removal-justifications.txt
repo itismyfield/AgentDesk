@@ -2815,6 +2815,8 @@ adk-runtime services::tmux_common::sentinel_tests::claude_prompt_draft_detector_
 adk-runtime services::tmux_common::sentinel_tests::claude_prompt_draft_detector_recovers_stranded_followup_below_zero_tool_block | removed | Refs #9791 잔류 초안을 근거로 한 복구와 세션 재기동을 삭제했다.
 adk-runtime services::tmux_common::sentinel_tests::claude_prompt_draft_detector_treats_running_submitted_prompt_as_not_ready | removed | Refs #9791 사람 초안 판정과 빈 입력창을 요구하는 준비 조건을 폐기했다. 입력창 내용과 무관한 주입을 검증한다.
 adk-runtime services::tmux_common::sentinel_tests::claude_prompt_draft_detector_uses_wider_window_for_history_completion | removed | Refs #9791 사람 초안 판정과 빈 입력창을 요구하는 준비 조건을 폐기했다. 입력창 내용과 무관한 주입을 검증한다.
+adk-runtime services::tmux_common::sentinel_tests::ready_for_input_rejects_fresh_submit_below_older_completed_prompt | removed | Refs #9791 과거 응답 아래의 도구 0회 표시로 새 턴 진행을 추론하던 경로를 삭제했다. 같은 화면은 유휴 초안에서도 나타난다.
+adk-runtime services::tmux_common::sentinel_tests::ready_for_input_rejects_freshly_submitted_prompt_with_bypass_banner | removed | Refs #9791 권한 배너와 도구 0회 표시로 제출 직후를 추론하던 경로를 삭제했다. 유휴 입력창과 구별할 수 없다.
 adk-runtime services::tmux_diagnostics::tests::process_backend_stopped_error_forces_recreate | removed | #8709: No managed turn uses the retired wrapper stdin-error classifier; the stopped-process input guard still has registry coverage.
 adk-runtime services::tui_input::actor::gate::own_draft_tests::a_codex_draft_with_a_wrapped_osc8_link_is_owned_by_its_shown_text | removed | Refs #9791 붙여넣기 전후 텍스트 일치 검사를 삭제했다. 모달과 실행 대상 변경은 계속 차단한다.
 adk-runtime services::tui_input::actor::gate::own_draft_tests::a_flat_claude_paste_is_owned_only_as_drawn | removed | Refs #9791 붙여넣기 전후 텍스트 일치 검사를 삭제했다. 모달과 실행 대상 변경은 계속 차단한다.

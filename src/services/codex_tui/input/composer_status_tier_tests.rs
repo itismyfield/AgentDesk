@@ -202,6 +202,8 @@ fn padded_codex_menu_vetoes_submission_without_rescanning_older_output() {
         assert_eq!(screen::delivery_veto(&pane), Some(Veto::Modal), "{menu}");
         assert!(submission_modal_in_pane(&format!("{menu}\n{framed}")));
     }
+    let padded = "Run command?\n› 1. Yes\n  2. No\nEnter to confirm · Esc to cancel\n\n\n  gpt-5.4 · Fast off · Context 100% left";
+    assert_eq!(screen::delivery_veto(padded), Some(Veto::Modal));
     assert!(!submission_modal_in_pane(&format!(
         "Enter to confirm\n\n{idle}"
     )));
