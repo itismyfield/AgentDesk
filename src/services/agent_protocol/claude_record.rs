@@ -273,8 +273,6 @@ impl ClaudeClassifierTurn {
         });
         if refused.is_some() || row.turn_end() {
             *self = Self::new(true);
-        } else if self.is_open() && row.root_prompt() {
-            return None;
         } else if let Some(id) = row.prompt_id() {
             self.opener = Some((
                 id.to_owned(),

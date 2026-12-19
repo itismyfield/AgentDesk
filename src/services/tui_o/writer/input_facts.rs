@@ -641,11 +641,11 @@ impl InputFacts {
                     self.assistant_only_from = None;
                 }
                 self.saw_turn_evidence |= !matches!(fact, RecordFact::Prompt(false, _));
-                // A foreign closer cannot release this channel's running parent turn.
                 if let (RecordFact::Idle(Some(close)), Some(open)) =
                     (&fact, self.open_turn().flatten())
                     && open != close
                 {
+                    self.classifier.idle = false;
                     continue;
                 }
                 if matches!(self.capture, Capture::Observation(_)) {

@@ -454,6 +454,48 @@ async fn classifier_replay_requires_contiguous_evidence_and_a_known_boundary() {
 
 #[cfg(unix)]
 #[test]
+fn classifier_refusal_of_a_prompt_without_turn_end_still_stops_the_turn() {
+    use crate::services::provider::ProviderKind;
+    use crate::services::session_backend::{StreamLineState, process_claude_transcript_line};
+    use crate::services::tui_o::shadow::CapturedRecord;
+    use crate::services::tui_o::writer::pieces::{Derived, UnitDeriver};
+    use crate::services::tui_turn_state::jsonl_completion_scan_idle;
+    use serde_json::json;
+    let prompt = |id: &str| json!({"type":"user","uuid":id,"sessionId":"s1","message":{"role":"user","content":id}});
+    for (label, first) in [("prompt", prompt("p1")), ("task", notification(TASK, TEXT))] {
+        let rows = [first, prompt("p2"), refusal("stop-p2", "p2")];
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s1.jsonl");
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let mut state = StreamLineState::new();
+        let mut reader = UnitDeriver::new(1, ShadowProvider::Claude);
+        let (mut start, mut posted) = (0, false);
+        for row in &rows {
+            let line = row.to_string();
+            append(&path, format!("{line}\n").as_bytes());
+            assert!(process_claude_transcript_line(&line, &tx, &mut state));
+            let end = start + line.len() as u64 + 1;
+            posted = reader
+                .derive(&CapturedRecord {
+                    start,
+                    end,
+                    line: line.into_bytes(),
+                })
+                .iter()
+                .any(|item| matches!(item, Derived::Piece(_)));
+            start = end;
+        }
+        assert!(posted, "{label}");
+        assert!(state.turn_ended, "{label}");
+        assert!(
+            jsonl_completion_scan_idle(&ProviderKind::Claude, &path),
+            "{label}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn classifier_herdr_bounds_exclude_background_tasks() {
     use crate::db::dispatched_sessions::hosted_execution::HostedOwner;
     use crate::services::agent_protocol::{

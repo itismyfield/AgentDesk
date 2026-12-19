@@ -750,6 +750,7 @@ mod projection {
                 ) = (&fact, &self.state)
                     && open != close
                 {
+                    self.classifier.idle = false;
                     continue;
                 }
                 if let RecordFact::Blocked(reason) = &fact {
