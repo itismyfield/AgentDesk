@@ -54,7 +54,7 @@ pub(super) fn spawn_codex_idle_rollout_relay(shared: Arc<SharedData>) {
 
                 let candidates =
                     super::source_tick::codex_source_phase(&shared, &mut next_rehydrate).await;
-                replay_and_recover_codex_sources(&shared, candidates).await;
+                replay_codex_inputs(candidates);
 
                 drop(shared);
                 tokio::time::sleep(CODEX_IDLE_ROLLOUT_POLL_INTERVAL).await;
@@ -68,10 +68,7 @@ pub(super) fn spawn_codex_idle_rollout_relay(shared: Arc<SharedData>) {
     );
 }
 
-async fn replay_and_recover_codex_sources(
-    shared: &Arc<SharedData>,
-    candidates: Vec<super::source_tick::CodexResolvedSource>,
-) {
+fn replay_codex_inputs(candidates: Vec<super::source_tick::CodexResolvedSource>) {
     for super::source_tick::CodexResolvedSource {
         tmux_session_name,
         channel_id,

@@ -24,12 +24,8 @@ pub(super) fn spawn_claude_idle_transcript_relay(shared: Arc<SharedData>) {
                         ClaudeIdleTickPhase::Source => {
                             candidates = super::source_tick::claude_source_phase(&shared).await;
                         }
-                        ClaudeIdleTickPhase::InputAndRecovery => {
-                            relay_claude_inputs_and_recovery(
-                                &shared,
-                                std::mem::take(&mut candidates),
-                            )
-                            .await;
+                        ClaudeIdleTickPhase::Input => {
+                            relay_claude_inputs(&shared, std::mem::take(&mut candidates)).await;
                         }
                     }
                 }
@@ -44,31 +40,30 @@ pub(super) fn spawn_claude_idle_transcript_relay(shared: Arc<SharedData>) {
         )),
     );
 }
-/// Settle rotations before discovery and inflight recovery so a stranded row cannot block source work.
 #[cfg(unix)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ClaudeIdleTickPhase {
     /// Drain/settle whatever a Claude session rotation left behind.
     SettleSessionRotations,
     Source,
-    InputAndRecovery,
+    Input,
 }
 
 #[cfg(unix)]
 pub(super) const CLAUDE_IDLE_TICK_PHASES: [ClaudeIdleTickPhase; 3] = [
     ClaudeIdleTickPhase::SettleSessionRotations,
     ClaudeIdleTickPhase::Source,
-    ClaudeIdleTickPhase::InputAndRecovery,
+    ClaudeIdleTickPhase::Input,
 ];
 
 #[cfg(test)]
 pub(super) async fn relay_idle_claude_bindings(shared: &Arc<SharedData>) {
     let candidates = super::source_tick::claude_source_phase(shared).await;
-    relay_claude_inputs_and_recovery(shared, candidates).await;
+    relay_claude_inputs(shared, candidates).await;
 }
 
 #[cfg(unix)]
-async fn relay_claude_inputs_and_recovery(
+async fn relay_claude_inputs(
     shared: &Arc<SharedData>,
     candidates: Vec<super::source_tick::ClaudeIdleSource>,
 ) {
@@ -299,7 +294,6 @@ pub(super) const DEAD_ORPHANED_PANE_PROBE_DELAY: Duration = Duration::from_milli
 mod tests {
     use super::*;
 
-    // Rotation settle must run before source and Legacy inflight work.
     #[test]
     fn the_idle_tick_settles_session_rotations_before_relaying_bindings() {
         assert_eq!(
@@ -307,11 +301,8 @@ mod tests {
             [
                 ClaudeIdleTickPhase::SettleSessionRotations,
                 ClaudeIdleTickPhase::Source,
-                ClaudeIdleTickPhase::InputAndRecovery,
+                ClaudeIdleTickPhase::Input,
             ],
-            "the rotation settle phase must run FIRST; the binding relay phase \
-             skips panes with a live inflight row, which is exactly the state a \
-             session rotation strands"
         );
     }
 

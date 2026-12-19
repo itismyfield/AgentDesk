@@ -1,13 +1,9 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use poise::serenity_prelude as serenity;
-use serenity::ChannelId;
-#[cfg(test)]
-use serenity::MessageId;
+use poise::serenity_prelude::ChannelId;
 
 use crate::services::discord::admin_host_guard::ManagedReset;
-use crate::services::discord::inflight::opt_message_id;
 use crate::services::discord::mailbox_finish::legacy_restitution_refusal;
 use crate::services::discord::session_identity::tmux_name_from_session_key;
 use crate::services::discord::{self as discord, SharedData};
@@ -15,7 +11,6 @@ use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::registry_purge::MailboxRefusal;
 
 use super::HealthRegistry;
-use super::snapshot::WatcherStateSnapshot;
 pub(crate) mod self_watchdog;
 
 pub use self_watchdog::spawn_watchdog;
@@ -38,6 +33,7 @@ mod channel_runtime;
 mod runtime_lookup;
 mod runtime_stop;
 
+use channel_runtime::shared_for_provider;
 pub use channel_runtime::{
     ProviderMailboxState, resolve_tmux_session_for_cancel,
     schedule_pending_queue_drain_after_cancel, snapshot_pending_queue_state,
@@ -47,7 +43,6 @@ pub(crate) use channel_runtime::{
     rebind_channel_provider_session, resume_runtime_for_channel,
     retain_resume_runtime_owner_before_teardown,
 };
-use channel_runtime::{owning_runtime_http_for_channel, shared_for_provider};
 use runtime_lookup::find_runtime_channel_match;
 pub use runtime_lookup::{
     HardStopRuntimeResult, finish_cancelled_provider_channel_mailbox,
@@ -796,18 +791,16 @@ mod owning_runtime_http_tests {
             .register(provider.as_str().to_string(), second.clone())
             .await;
 
-        assert!(
-            super::owning_runtime_http_for_channel(&registry, &provider, second_channel)
+        for (channel, expected, has_http) in [
+            (first_channel, &first, false),
+            (second_channel, &second, true),
+        ] {
+            let owner = super::shared_for_provider(&registry, &provider, channel)
                 .await
-                .is_some(),
-            "channel-aware lookup must select the second same-provider runtime"
-        );
-        assert!(
-            super::owning_runtime_http_for_channel(&registry, &provider, first_channel)
-                .await
-                .is_none(),
-            "a first-runtime/name-only lookup would mask this missing owner HTTP"
-        );
+                .expect("channel owner");
+            assert!(std::sync::Arc::ptr_eq(&owner, expected));
+            assert_eq!(owner.serenity_http_or_token_fallback().is_some(), has_http);
+        }
     }
 }
 

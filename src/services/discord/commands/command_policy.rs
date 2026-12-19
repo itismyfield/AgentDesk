@@ -69,7 +69,7 @@ pub(super) const TEXT_COMMANDS: [(&str, TextCommand, &str); 3] = [
 ];
 
 /// Removed text command names, each with the registered slash command that replaces it.
-const RETIRED_TEXT_COMMANDS: [(&str, Option<&str>); 29] = [
+const RETIRED_TEXT_COMMANDS: &[(&str, Option<&str>)] = &[
     ("!help", Some("/help")),
     ("!pwd", Some("/pwd")),
     ("!health", Some("/health")),

@@ -127,7 +127,6 @@ pub(super) fn pending_start_reclaim_orphan_fn() -> ReclaimOrphanFn {
 
 #[cfg(test)]
 mod tests {
-    use super::orphan_row_is_reclaimable;
     use crate::services::discord::inflight::{
         InflightTurnState, RelayOwnerKind, TurnSource, load_inflight_state,
     };
@@ -221,7 +220,6 @@ mod tests {
         }
     }
 
-    /// A prior process's Herdr row the end pass owns is no orphan to downgrade here.
     #[cfg(unix)]
     #[test]
     fn pending_start_reclaim_orphan_fn_uses_real_ordering_for_session_bound_orphan() {

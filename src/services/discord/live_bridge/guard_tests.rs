@@ -1,4 +1,3 @@
-use crate::services::session_host;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -56,8 +55,8 @@ use crate::services::discord::formatting::ReplaceLongMessageOutcome;
 use crate::services::discord::gateway::{GatewayFuture, TurnGateway};
 use crate::services::discord::turn_bridge::spawn_turn_bridge;
 use crate::services::discord::turn_context::TurnBridgeContext;
-use crate::services::discord::{self as discord, Intervention, StreamMessage};
-use crate::services::turn_orchestrator::{ChannelMailboxRegistry, DispatchLease};
+use crate::services::discord::{self as discord, Intervention};
+use crate::services::turn_orchestrator::DispatchLease;
 use poise::serenity_prelude::{MessageId, UserId};
 use std::sync::mpsc;
 

@@ -490,12 +490,8 @@ pub async fn stale_mailbox_repair_handler(
             Ok(())
         },
         |session, ()| {
-            let (state, provider_filter, before_watcher_inflight, global_handle) = (
-                &state,
-                &provider_filter,
-                &before_watcher_inflight,
-                &global_handle,
-            );
+            let (state, provider_filter, global_handle) =
+                (&state, &provider_filter, &global_handle);
             async move {
                 let before_session_state = session;
                 let repair_had_active_turn = if let Some(provider) = provider_filter.as_ref() {

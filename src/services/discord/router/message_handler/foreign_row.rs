@@ -201,9 +201,7 @@ mod tests {
 
     #[tokio::test]
     async fn owned_headless_start_survives_restart_with_a_foreign_row() {
-        use crate::services::discord::{
-            recovery_engine::o_cut_recorder, router::turn_start, runtime_store,
-        };
+        use crate::services::discord::{router::turn_start, runtime_store};
         let _root = crate::config::TestRuntimeRootGuard::new();
         let _birth = runtime_store::allocate_and_publish_process_generation_for_tests(true);
         let channel = ChannelId::new(6_245_311);
@@ -218,7 +216,6 @@ mod tests {
         );
         let _restart = runtime_store::allocate_and_publish_process_generation_for_tests(true);
         let shared = crate::services::discord::make_shared_data_for_tests();
-        let discord = o_cut_recorder::start(channel.get()).await;
         let reservation = turn_start::reserve_headless_turn();
         let (_transition, token) = turn_start::claim_reserved_headless_turn(
             &shared,
@@ -263,7 +260,7 @@ mod tests {
 
     #[tokio::test]
     async fn owned_turn_keeps_its_claim_without_replacing_or_requeueing_a_foreign_row() {
-        use crate::services::discord::{recovery_engine::o_cut_recorder, runtime_store};
+        use crate::services::discord::runtime_store;
         let _root = crate::config::TestRuntimeRootGuard::new();
         let _birth = runtime_store::allocate_and_publish_process_generation_for_tests(true);
         let channel = ChannelId::new(6_245_309);
@@ -279,8 +276,6 @@ mod tests {
         let _restart = runtime_store::allocate_and_publish_process_generation_for_tests(true);
         let shared = crate::services::discord::make_shared_data_for_tests();
         let provider = &shared.provider;
-        let discord = o_cut_recorder::start(channel.get()).await;
-        assert!(discord.contents().is_empty());
         let enqueue =
             mailbox_enqueue_intervention(&shared, provider, channel, queued(message, &[message]))
                 .await;

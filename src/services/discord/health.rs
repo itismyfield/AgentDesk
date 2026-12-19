@@ -23,6 +23,7 @@ pub(crate) use adk_engine::services::discord::health::{health_port, relay_state,
 //   * `outbound::{send_target,send_gate,manual_delivery,send_api}` — manual
 //     send-to-agent/outbound dispatch, re-exported here for compatibility
 pub(in crate::services::discord) mod boot_hold;
+mod channel_clear;
 mod consumer_ports;
 mod e2e_cells;
 pub(super) use consumer_ports::registry_for;
@@ -48,8 +49,6 @@ mod recovery;
 mod redaction;
 pub(crate) mod role_expected;
 pub(in crate::services::discord) mod stale_sweep;
-pub(crate) use super::queue_io::input_owner::closed::repair_cleared_row;
-mod channel_clear;
 pub(crate) use channel_clear::ChannelClearError;
 mod channel_home_seed;
 mod runtime_resolve;
@@ -63,7 +62,6 @@ pub(crate) mod test_support;
 pub(in crate::services::discord) use tail_evidence::TailObservation;
 // #5188 (R5/R6): a delivery binding pointed at a transcript Claude abandoned.
 mod transcript_binding_stall;
-pub(in crate::services::discord) use transcript_binding_stall::o_owns;
 #[cfg(test)]
 pub(in crate::services::discord) use transcript_binding_stall::o_witness_backdate_for_tests;
 mod thread_turn;
@@ -87,11 +85,9 @@ pub(crate) use super::turn_presence::supervisor::tests::seed_presence_for_tests;
 #[cfg(test)]
 pub use crate::domain::human_input::{ExternalHold, HumanInputDelivery, HumanInputError};
 pub(crate) use crate::services::discord::outbound::send_api::handle_send;
+pub(crate) use crate::services::discord::outbound::send_gate::ManualOutboundOptions;
 #[allow(unused_imports)]
 pub use crate::services::discord::outbound::send_gate::is_allowed_send_source_for;
-pub(crate) use crate::services::discord::outbound::send_gate::{
-    ManualOutboundOptions, send_message_with_backends_and_delivery_options,
-};
 pub use headless_turn::start_headless_agent_turn;
 pub use mailbox::purge_idle_channel_mailbox_registry_entry;
 pub(crate) use presence_unknown::attach_turn_presence_unknown;
@@ -143,7 +139,7 @@ pub(crate) use recovery::{judge_provider_channel_stop, stop_judged_provider_chan
 pub(crate) use runtime_resolve::owner_runtime_for_tests;
 pub(crate) mod routine_ports;
 pub use runtime_resolve::resolve_bot_http;
-use runtime_resolve::{resolve_direct_channel_runtime, resolve_direct_channel_shared};
+use runtime_resolve::resolve_direct_channel_shared;
 pub(crate) use runtime_resolve::{resolve_intake_worker_runtime, resolve_utility_bot_http};
 #[allow(unused_imports)]
 pub use snapshot::{

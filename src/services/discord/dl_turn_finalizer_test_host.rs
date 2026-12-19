@@ -10,9 +10,6 @@ mod residue_tests;
 #[path = "queue_io/input_owner/claude_handoff/tests/actual_close_tests.rs"]
 mod claude_handoff_tests;
 
-#[path = "queue_io/input_owner/closed_tests.rs"]
-mod input_owner_closed_tests;
-
 #[cfg(test)]
 mod row_retirement_admission_tests {
     // Turns admitted around a drifted-row retirement.

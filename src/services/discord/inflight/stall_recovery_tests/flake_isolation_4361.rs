@@ -1,14 +1,3 @@
-//! #4361 test-isolation regression suite.
-//!
-//! Migrated out of the `inflight.rs` decomposition parent so its inline test
-//! residue stays under the frozen `parent_test_residue` ceiling (#4267/#4269 —
-//! raise the cap is forbidden; move the tests instead). These belong to the
-//! `stall_recovery_tests` family: the CI `stall_recovery` filter still matches
-//! their `…::stall_recovery_tests::flake_isolation_4361::…` path, and they reach
-//! the shared fixtures (`build_synth_3358`, `build_inflight_for_guard_tests`,
-//! `monotonic_3358_test_mutex`, `set_agentdesk_root_for_test`, the `_in_root`
-//! helpers, …) through the parent module via `use super::*`.
-
 use super::*;
 
 /// #4361 regression (DETERMINISTIC — no clock dependency): pins down the exact
@@ -31,13 +20,10 @@ fn carried_birth_reclaim_rejects_started_at_skew_4361() {
     let _serialized = monotonic_3358_test_mutex()
         .lock()
         .unwrap_or_else(|error| error.into_inner());
-    let _lock = crate::config::shared_test_env_lock()
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
     let temp = TempDir::new().unwrap();
     // Pin the observability runtime root to the tempdir (#3293 guard) so a
     // rejected re-claim's invariant record never resolves the live release root.
-    let _env_reset = set_agentdesk_root_for_test(temp.path());
+    let _env_reset = crate::config::set_agentdesk_root_for_test(temp.path());
     let frontier: u64 = 2_838_484;
 
     // Persist one committed-frontier row (the same shape the green test writes).

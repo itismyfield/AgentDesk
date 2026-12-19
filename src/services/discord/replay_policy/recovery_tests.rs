@@ -4,7 +4,7 @@ use crate::db::replay_disposition::{
 };
 use crate::services::discord::replay_policy::recovery::*;
 use crate::services::{
-    discord::{inflight, recovery_engine::o_cut_recorder, runtime_store},
+    discord::{inflight, runtime_store},
     provider::ProviderKind,
 };
 use sqlx::PgPool;

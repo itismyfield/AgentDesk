@@ -135,16 +135,6 @@ pub(crate) async fn channel_has_active_turn(
     discord::mailbox_has_blocking_active_turn_or_unreachable(&shared, channel_id).await
 }
 
-pub(super) async fn owning_runtime_http_for_channel(
-    registry: &HealthRegistry,
-    provider: &ProviderKind,
-    channel_id: ChannelId,
-) -> Option<Arc<serenity::http::Http>> {
-    shared_for_provider(registry, provider, channel_id)
-        .await
-        .and_then(|shared| shared.serenity_http_or_token_fallback())
-}
-
 /// Observe the mailbox and its disk queue; an unanswered mailbox has no snapshot.
 pub async fn snapshot_pending_queue_state(
     registry: &HealthRegistry,
