@@ -6,15 +6,15 @@ use futures::FutureExt;
 use futures::future::BoxFuture;
 use poise::serenity_prelude::ChannelId;
 
+use super::intent;
 use super::tmux::{self, Restart, Step};
-use crate::db::dispatched_sessions::hosted_execution::{HostedExecution, HostedState};
-use crate::services::codex::herdr_turn::restart_intent::{EffortResume, live_source};
+use crate::db::dispatched_sessions::hosted_execution::HostedState;
+use crate::services::codex::herdr_turn::restart_intent::live_source;
 use crate::services::discord::SharedData;
 use crate::services::discord::herdr_terminate::http_force::{Released, terminate_for_http};
 use crate::services::discord::herdr_terminate::{OperatorTerminate, RetiredExclusion};
 use crate::services::discord::queue_io::input_owner::restart_gate::Gate;
 use crate::services::provider::ProviderKind;
-use crate::services::turn_orchestrator::effort_intent::{Cut, Request};
 
 type Target = super::super::restart::herdr::Target;
 
@@ -171,7 +171,7 @@ async fn restart(
         Ok(turn) => turn,
         Err(reason) => return kept(format!("진행 중인 턴을 특정하지 못했습니다({reason})")),
     };
-    if tmux::stored(shared, channel)
+    if intent::stored(shared, channel)
         .await
         .is_some_and(|intent| intent.pending().is_some())
     {
@@ -188,14 +188,15 @@ async fn restart(
         },
         None => None,
     };
-    let operation = match record_restart(shared, channel, &target.record, native, episode).await {
-        Ok(operation) => operation,
-        Err(reason) => {
-            return kept(format!(
-                "자동 이어하기를 미리 기록하지 못했습니다({reason})"
-            ));
-        }
-    };
+    let operation =
+        match intent::record_herdr(shared, channel, &target.record, native, episode).await {
+            Ok(operation) => operation,
+            Err(reason) => {
+                return kept(format!(
+                    "자동 이어하기를 미리 기록하지 못했습니다({reason})"
+                ));
+            }
+        };
     let Some(registry) = shared.health_registry() else {
         tmux::cancel(shared, channel, &operation).await;
         return kept("종료 경로를 사용할 수 없습니다".into());
@@ -261,46 +262,4 @@ pub(super) async fn ended(
         Selected::Vacant => Some(false),
         Selected::Refused(_) => None,
     }
-}
-
-pub(in crate::services::discord) async fn record_restart(
-    shared: &Arc<SharedData>,
-    channel: ChannelId,
-    record: &HostedExecution,
-    native_session: String,
-    interrupted_episode: Option<String>,
-) -> Result<String, String> {
-    let logical = record.owner.logical_key.clone();
-    let bound = super::witness::bound(&shared.provider, channel.get(), &logical);
-    let request = Request {
-        operation: uuid::Uuid::new_v4().simple().to_string(),
-        native_session,
-        interrupted_episode,
-        desired_revision: chrono::Utc::now().timestamp_millis().max(0) as u64,
-        ready: false,
-        cut: Some(Cut {
-            tmux: logical,
-            bind_nonce: bound.ok().flatten().map(|bound| bound.nonce().to_string()),
-            herdr: Some(record.execution_nonce.clone()),
-        }),
-    };
-    Ok(tmux::record(shared, channel, request).await?.operation)
-}
-
-pub(in crate::services::discord) async fn herdr_resume(
-    shared: &Arc<SharedData>,
-    channel: ChannelId,
-) -> Result<Option<EffortResume>, String> {
-    let mailbox = shared.mailbox(channel);
-    let persistence = shared.queue_persistence_context(&shared.provider, channel);
-    mailbox.v2_adopt_kept_file(&persistence, channel).await?;
-    Ok(tmux::read(&mailbox).await?.and_then(|intent| {
-        let retired_nonce = intent.cut.as_ref()?.herdr.clone()?;
-        (!intent.cancelled).then(|| EffortResume {
-            required: intent.pending().is_some(),
-            operation: intent.operation,
-            native_session: intent.native_session,
-            retired_nonce,
-        })
-    }))
 }

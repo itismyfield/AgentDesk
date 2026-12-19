@@ -595,7 +595,7 @@ mod herdr {
     use crate::services::codex::herdr_turn::{
         CodexHerdrPorts, CodexHerdrTurn, restart_intent::EffortResume,
     };
-    use crate::services::discord::commands::effort_restart;
+    use crate::services::discord::commands::effort_restart::intent;
     use crate::services::discord::recovery_engine::host_reconcile::reconcile_hosted_session_pg;
     use crate::services::discord::session_transition::UnplacedLease;
     use crate::services::discord::tui_prompt_relay::herdr_source::{
@@ -792,7 +792,7 @@ mod herdr {
                     .mailbox(channel)
                     .v2_ensure_channel(&persistence, channel)
                     .await?;
-                effort_restart::record_restart(shared, channel, record, native, None)
+                intent::record_herdr(shared, channel, record, native, None)
                     .await
                     .map(drop)
             })
@@ -803,7 +803,7 @@ mod herdr {
                 return Ok(None);
             };
             let channel = poise::serenity_prelude::ChannelId::new(self.channel_id);
-            Handle::current().block_on(effort_restart::herdr_resume(shared, channel))
+            Handle::current().block_on(intent::herdr_resume(shared, channel))
         }
 
         fn unplaced_lease(&self, _: &HostedOwner) -> Result<UnplacedLease, String> {

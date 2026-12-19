@@ -3,13 +3,13 @@ use std::sync::Arc;
 
 use poise::serenity_prelude::ChannelId;
 
+use super::intent::{Intent, record, stored};
 use super::{notice, witness};
 use crate::services::discord::SharedData;
 use crate::services::discord::queue_io::input_owner::ingress::Intake;
 use crate::services::discord::router::SessionTransitionCompletion;
 use crate::services::provider::ProviderKind;
-use crate::services::turn_orchestrator::effort_intent::{Cut, EffortRestart, PROMPT, Request};
-use crate::services::turn_orchestrator::{ChannelMailboxHandle, PendingQueueItem};
+use crate::services::turn_orchestrator::effort_intent::{Cut, PROMPT, Request};
 
 /// What `/effort` did to the channel's TUI after its level was saved.
 #[derive(Debug, PartialEq, Eq)]
@@ -40,22 +40,6 @@ pub(super) enum Step {
     Unproven(String),
     Cancelled,
     Refused(String),
-}
-
-type Intent = EffortRestart<PendingQueueItem>;
-
-/// The channel's stored restart intent, if its owner holds one.
-pub(super) async fn stored(shared: &Arc<SharedData>, channel: ChannelId) -> Option<Intent> {
-    read(&shared.mailbox_peek(channel)?).await.ok().flatten()
-}
-
-pub(super) async fn read(mailbox: &ChannelMailboxHandle) -> Result<Option<Intent>, String> {
-    mailbox
-        .v2_request(|slot| match slot {
-            Some(owner) => owner.stored_effort(),
-            None => Ok(None),
-        })
-        .await
 }
 
 /// The intent still owing a step its restart did not finish, read after an unconfirmed commit is
@@ -221,22 +205,6 @@ fn prepared(
             herdr: None,
         }),
     }
-}
-
-/// Stores `request` in the channel's owner snapshot.
-pub(super) async fn record(
-    shared: &Arc<SharedData>,
-    channel: ChannelId,
-    request: Request,
-) -> Result<Intent, String> {
-    let generation = crate::services::discord::runtime_store::process_generation();
-    let mailbox = shared.mailbox(channel);
-    mailbox
-        .v2_request(move |slot| {
-            let owner = slot.as_mut().ok_or("owner not adopted")?;
-            owner.prepare_effort(Some(request), channel.get(), generation)
-        })
-        .await
 }
 
 /// Closes `operation`'s continuation and barrier; `true` once that commit is confirmed. A commit
