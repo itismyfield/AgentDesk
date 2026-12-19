@@ -286,7 +286,7 @@ class DriverTests(unittest.TestCase):
         folder = self.root / "runtime/binding_contexts/claude"
         folder.mkdir(parents=True)
         output = self.root / "logs/dcserver.stdout.log"
-        for case in ("ok", "tmux", "no_response", "wrong_bot", "other_turn", "no_assistant",
+        for case in ("ok", "both", "tmux", "no_response", "wrong_bot", "other_turn", "no_assistant",
                      "no_launch", "stale_launch", "old_incarnation", "failed_probe", "wrong_channel", "wrong_session",
                      "foreign_instance", "unrelated_first", "ambiguous_launch", "quoted_log"):
             with self.subTest(case=case):
@@ -321,25 +321,34 @@ class DriverTests(unittest.TestCase):
                                    "bot": True}, "content": sent[0]}]
 
                 def factory(identity, deadline):
+                    if case == "both" and sent:
+                        return self.client(identity, deadline)
                     clients.append(client_type(identity, deadline, request=discord))
                     return clients[-1]
 
                 def transcript(url, deadline, *, max_body_bytes):
                     self.assertEqual(url, manifest["api"]["self_url"] + "/api/agents/claude/transcripts?limit=10")
+                    if case == "both" and self.claude_transcripts:
+                        return {"agent_id": "claude", "transcripts": self.claude_transcripts}
                     return {"agent_id": "claude", "transcripts": [{"provider": "claude", "channel_id": parent,
                         "turn_id": f"discord:{parent}:{'900007' if case == 'other_turn' else message}",
                         "session_key": key, "user_message": sent[0],
                         "assistant_message": "" if case == "no_assistant" else sent[0]}]}
 
-                with mock.patch.object(driver, "admit", return_value=admitted), \
+                with mock.patch.object(driver, "admit", side_effect=[admitted]), \
                      mock.patch.object(driver, "request_json", side_effect=transcript), \
                      mock.patch.object(driver.discord_rest, "Client", side_effect=factory), \
                      mock.patch.object(driver.time, "monotonic", side_effect=lambda: now[0]), \
                      mock.patch.object(driver.time, "sleep", side_effect=lambda seconds: now.__setitem__(0, now[0]+seconds)), \
                      contextlib.redirect_stdout(io.StringIO()) as captured:
                     rc = driver.main(["--instance", self.root.name, "--provider", "claude", "--timeout", "2",
-                                      "--input-target", "channel"])
+                                      "--input-target", "both" if case == "both" else "channel"])
                 result = json.loads(captured.getvalue())
+                if case == "both":
+                    self.assertEqual(rc, 0)
+                    self.assertIn("herdr launch evidence", result["observations"]["channel"]["herdr_launch_log"])
+                    self.assertEqual(result["observations"]["thread"]["admission"]["thread_id"], 900008)
+                    continue
                 self.assertEqual((result.get("input_target"), result.get("channel_id"), result.get("message_id")),
                                  ("channel", parent, message))
                 self.assertNotIn("thread_id", result)

@@ -39,7 +39,6 @@ pub fn is_valid_bot_name(name: &str) -> bool {
 }
 
 /// Read a bot token from the canonical runtime credential path.
-/// Legacy `config/credential/` entries are migrated into `credential/` on read.
 ///
 /// Returns `None` (without touching disk) when `name` fails
 /// [`is_valid_bot_name`] — see Issue #2047 Finding 8.
@@ -52,7 +51,9 @@ pub fn read_bot_token(name: &str) -> Option<String> {
         return None;
     }
     let root = agentdesk_root()?;
-    let _ = crate::runtime_layout::ensure_credential_layout(&root);
+    if !crate::config::test_instance::requested() {
+        let _ = crate::runtime_layout::ensure_credential_layout(&root);
+    }
     let path = crate::runtime_layout::credential_token_path(&root, name);
     read_trimmed_token(&path)
 }

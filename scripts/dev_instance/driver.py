@@ -1,4 +1,4 @@
-"""One allowed-bot Discord turn for an admitted instance; no runtime lifecycle authority."""
+"""Allowed-bot Discord turns for an admitted instance; no runtime lifecycle authority."""
 import argparse
 from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
@@ -217,7 +217,7 @@ def run(base, instance_id, provider, timeout, *, input_target=None, identity_req
     if input_target is None:
         input_target = 'channel' if provider == 'agy' else 'thread'
     refused = {'status':'UNEVALUABLE(identity)','transmissions':0,'input_target':input_target}
-    if (provider not in ('claude','codex','agy') or input_target not in ('thread', 'channel')
+    if (provider not in ('claude','codex','agy') or input_target not in ('thread', 'channel', 'both')
             or (provider == 'agy' and input_target != 'channel') or type(timeout) not in (int,float)
             or not math.isfinite(timeout) or not 0<timeout<=600):
         return refused
@@ -233,7 +233,7 @@ def run(base, instance_id, provider, timeout, *, input_target=None, identity_req
         return refused
     if provider == 'codex' and 'codex_login' not in manifest:
         return {**refused,'status':'UNEVALUABLE(codex_login)','provider':'codex'}
-    deadline = min(deadline,time.monotonic()+min(MAX_OBSERVE_SECONDS,observation_seconds(manifest, provider)))
+    window = min(MAX_OBSERVE_SECONDS, observation_seconds(manifest, provider))
     summary = {'status':'UNEVALUABLE(admission)','input_source':'allowed_bot','human_input_coverage':False,
                'instance_id':instance_id,'input_target':input_target,'nonce':admitted.run['nonce'],'head':manifest['head'],
                'authors':manifest['profile']['bots'],'transmissions':0,'transmission_attempts':0}
@@ -241,15 +241,41 @@ def run(base, instance_id, provider, timeout, *, input_target=None, identity_req
         summary["provider"] = provider
     if provider == "agy":
         try:
-            return run_agy(admitted, deadline, rest_factory or discord_rest.Client, summary)
+            return run_agy(admitted, min(deadline, time.monotonic()+window), rest_factory or discord_rest.Client, summary)
         except (InstanceError, OSError, ValueError, TypeError, KeyError, AttributeError):
             return summary
+
+    def observe(target):
+        return observe_input(admitted, provider, min(deadline, time.monotonic()+window),
+                             rest_factory or discord_rest.Client, target)
+
+    if input_target == 'both':
+        channel = observe('channel')
+        thread = observe('thread') if time.monotonic() < deadline else {
+            'status':'UNEVALUABLE(timeout)', 'transmissions':0, 'transmission_attempts':0}
+        counts = channel['transmissions'], thread['transmissions']
+        summary.update(observations={'channel':channel, 'thread':thread},
+                       status=thread['status'] if channel['status'] == 'OBSERVED' else channel['status'],
+                       transmissions=None if None in counts else sum(counts),
+                       transmission_attempts=channel['transmission_attempts'] + thread['transmission_attempts'])
+    else:
+        summary.update(observe(input_target))
+    if f'{provider}_login' in manifest:
+        try:summary['log_capture'] = preserve_instance_log(manifest, provider)
+        except (InstanceError, OSError, ValueError, TypeError):
+            summary['log_capture'] = {'status': 'REFUSED'}
+    return summary
+
+
+def observe_input(admitted, provider, deadline, client_factory, input_target):
+    manifest, instance_id = admitted.manifest, admitted.run['instance_id']
+    summary = {'status':'UNEVALUABLE(admission)', 'transmissions':0, 'transmission_attempts':0}
     root, bots = Path(manifest['root']), manifest['profile']['bots']
     direct = input_target == 'channel'
     require_launch = direct and provider == 'claude' and manifest['profile']['features'].get('herdr_claude')
     try:
         with load_assertions(bots) as assertions, (instance_log(root) if require_launch else nullcontext()) as log:
-            client = (rest_factory or discord_rest.Client)(admitted, deadline)
+            client = client_factory(admitted, deadline)
             parent = manifest['profile']['channels'][('claude','codex').index(provider)]
             if direct:
                 target = client.select_parent(provider)
@@ -294,12 +320,6 @@ def run(base, instance_id, provider, timeout, *, input_target=None, identity_req
                 time.sleep(min(1.0,max(0,deadline-time.monotonic())))
     except (InstanceError,OSError,ValueError,TypeError,KeyError,AttributeError):
         summary.update(status='UNEVALUABLE(observation)',transmissions=None)
-    finally:
-        if f'{provider}_login' in manifest:
-            try:summary['log_capture'] = preserve_instance_log(manifest, provider)
-            except (InstanceError, OSError, ValueError, TypeError):
-                summary['log_capture'] = {'status': 'REFUSED'}
-    # No DELETE/archive: public threads auto-archive without broader bot permissions.
     return summary
 
 
@@ -399,10 +419,10 @@ class Parser(argparse.ArgumentParser):
 
 
 def main(argv=None):
-    parser = Parser(description='Observe one isolated instance Discord turn')
+    parser = Parser(description='Observe isolated instance Discord turns')
     parser.add_argument('--instance',required=True)
     parser.add_argument('--provider',choices=('claude','codex','agy'),required=True)
-    parser.add_argument('--input-target', choices=('thread', 'channel'))
+    parser.add_argument('--input-target', choices=('thread', 'channel', 'both'))
     parser.add_argument('--timeout',type=float,default=MAX_OBSERVE_SECONDS)
     try:
         args = parser.parse_args(argv)

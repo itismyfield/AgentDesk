@@ -163,17 +163,27 @@ lease를 남기지 않는다. 등록된 인스턴스는 이 경우에도 `down`�
 `OBSERVED`다. 결과에는 입력·응답 메시지 ID가 남고 로그 사본은 공급자와 실행별로 분리된다.
 모의 시험 통과는 실제 WSL 응답이나 양 공급자 HIGH 검증을 대신하지 않는다.
 
-## 드라이버 입력 대상: 새 스레드 또는 시험 부모 채널
+## 드라이버 입력 대상과 한 실행에서의 두 관측
 
 `tui-live`에서 Claude와 Codex의 기본 입력 대상은 `thread`다. 드라이버가 해당
 공급자의 시험 부모 아래에 새 스레드를 만든다. `--input-target channel`은 스레드
 없이 **선언된 부모 자체**에 한 번 보낸다(Claude는 `channels[0]`, Codex는
 `channels[1]`). 임의 채널 ID는 받지 않으며 직접 입력이 실패해도 스레드로 다시 보내지 않는다.
 
+한 인스턴스 실행에서 신원 접수는 한 번만 가능하다. 두 경로를 확인할 때는 새 인스턴스에서
+아래 명령을 한 번 실행한다. Codex는 `--provider codex`와 준비 단계의 `--codex-login`을 쓴다.
+
 ```sh
-python3 -m scripts.dev_instance.driver --instance <uuid> --provider claude --input-target channel
-python3 -m scripts.dev_instance.driver --instance <uuid> --provider claude --input-target thread
+python3 -m scripts.dev_instance.driver --instance <uuid> --provider claude --input-target both
 ```
+
+`both`는 부모에 먼저 보내고 전체 `--timeout`(기본 600초)이 남으면 새 스레드에
+별도 마커로 보낸다. 각 관측은 기본 120초, 로그인한 공급자는 300초까지다.
+`observations.channel`과 `observations.thread`에 각각 판정과 증거를 남긴다.
+시간이 소진되면 두 번째 입력은 전송하지 않고 `UNEVALUABLE(timeout)`으로 표시한다.
+둘 다 성공해야 전체가 `OBSERVED`다. 이때 `transmissions`는 스레드 생성을 포함해 3이다.
+시험 인스턴스는 토큰을 `credential/`에서 읽고 레거시 링크를 만들지 않는다.
+관측 뒤 `dev-instance.sh down`으로 종료와 폴더 삭제를 확인한다. 링크가 있으면 여전히 거부한다.
 
 `features.herdr_claude: true`는 `tui_writer`와 `tui_turn`이 모두 켜진
 `tui-live`의 첫 번째 시험 부모에만 Herdr를 선택한다. 직접 입력을 먼저 새 인스턴스에서
