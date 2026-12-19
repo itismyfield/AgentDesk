@@ -9,6 +9,7 @@ use crate::services::discord::queue_io::input_owner::refusal::{
     Attempt, Cause, Failure as EffectFailure, Refusal,
 };
 use crate::services::discord::queue_io::input_owner::{claude_handoff, held_watch};
+use crate::services::discord::turn_finalizer::native_prepare::unwind_untouched_start;
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, PendingQueueItem, RetryWaitCause};
 
 #[derive(Clone, Copy, serde::Serialize)]
@@ -219,10 +220,10 @@ impl Failure {
             // An unreserved exact claim waits for the failure commit, and a refusal no key followed
             // for its row's rewind even after a reserve spent the claim; EffectOwned settles now.
             let unsent = result.as_ref().is_err_and(|error| error.proof().no_key());
-            let untouched =
-                unsent && crate::services::provider::herdr_before_start::ended_untouched(&token);
+            let rewinding = unsent
+                && crate::services::provider::herdr_before_start::awaits_unsent_rewind(&token);
             let before_input = result.is_err()
-                && (untouched
+                && (rewinding
                     || tokio::runtime::Handle::current()
                         .block_on(mailbox.v2_request(move |slot| {
                             Ok(slot.as_ref().is_some_and(|owner| {
@@ -457,8 +458,18 @@ impl Failure {
             // and keeps the row for its own settlement.
             let cleanup =
                 turn.cancel.is_completion_cleanup() && turn.cancel.cancel_source_kind().is_none();
-            if unsent && !before_key && (!cancelled || cleanup) {
-                herdr_unsent_unwind::unwind(turn, self.front.1.message_id);
+            if unsent
+                && !before_key
+                && (!cancelled || cleanup)
+                && let Some(context) = &turn.native_context
+            {
+                unwind_untouched_start(
+                    turn.provider,
+                    turn.channel_id,
+                    self.front.1.message_id,
+                    &turn.cancel,
+                    context,
+                );
             }
             return Err(error);
         }
@@ -640,7 +651,6 @@ async fn token_released(
     }
     Ok(())
 }
-mod herdr_unsent_unwind;
 
 #[cfg(any(test, feature = "test-support"))]
 type FactSender = (

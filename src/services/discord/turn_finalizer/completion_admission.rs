@@ -9,8 +9,6 @@ pub enum CompletionAdmissionPlan {
 
 #[derive(Clone, Copy, Debug)]
 pub struct CompletionAdmission {
-    #[cfg(unix)]
-    pub native_input: Option<bool>,
     pub(super) plan: CompletionAdmissionPlan,
     pub(super) mailbox_released: bool,
     pub operator_released: bool,
@@ -24,8 +22,6 @@ pub struct CompletionAdmission {
 impl CompletionAdmission {
     pub fn new(plan: CompletionAdmissionPlan) -> Self {
         Self {
-            #[cfg(unix)]
-            native_input: None,
             plan,
             mailbox_released: false,
             operator_released: false,
@@ -65,10 +61,6 @@ impl CompletionAdmission {
 
     /// Whether the next claim would publish; it changes nothing.
     pub(super) fn claimable(&self) -> bool {
-        #[cfg(unix)]
-        if let Some(settled) = self.native_input {
-            return settled && self.mailbox_released && !self.queue_eligible_published;
-        }
         let barrier_satisfied = self.mailbox_released
             && match self.plan {
                 CompletionAdmissionPlan::Immediate => true,
@@ -96,10 +88,6 @@ impl CompletionAdmission {
 }
 
 pub(super) fn publish_claimed_queue_eligible(shared: &SharedData, entry: &mut LedgerEntry) -> bool {
-    // A refused Codex turn confirmation leaves the claim for the reconcile tick to retry.
-    if entry.completion_admission.claimable() && !codex_turn_confirmed(entry) {
-        return false;
-    }
     if !entry.completion_admission.claim_queue_eligible() {
         return false;
     }
@@ -132,34 +120,6 @@ pub(super) fn publish_claimed_queue_eligible(shared: &SharedData, entry: &mut Le
         });
     }
     true
-}
-
-/// Whether a selected Codex channel O took over may wake its queue: turn mode is confirmed now or
-/// was never awaited. A first confirmation registers the channel's turn presence.
-fn codex_turn_confirmed(entry: &LedgerEntry) -> bool {
-    use super::super::tui_direct_pending_start::turn_retirement::codex;
-    let channel = entry.turn_key.channel_id.get();
-    if entry.provider != ProviderKind::Codex {
-        return true;
-    }
-    let Some(turn) = crate::services::tui_o::cutover::codex_turn_awaited(channel) else {
-        return true;
-    };
-    match codex::confirm_current(channel, &turn) {
-        codex::Confirmation::Confirmed => {
-            super::super::turn_presence::supervisor::register(&ProviderKind::Codex, &[channel]);
-            true
-        }
-        codex::Confirmation::Unselected => true,
-        codex::Confirmation::Retry(detail) => {
-            tracing::info!(
-                channel,
-                detail,
-                "[tui_o] Codex turn mode waits; the queue stays held"
-            );
-            false
-        }
-    }
 }
 
 #[cfg(test)]
@@ -211,7 +171,3 @@ mod tests {
         }
     }
 }
-
-#[cfg(test)]
-#[path = "completion_admission_codex_tests.rs"]
-mod codex_tests;

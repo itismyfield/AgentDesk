@@ -137,6 +137,7 @@ mod retention_tests {
         let last_seq = recorded.frontier.last_seq;
         let plan = Plan::derive(
             Seal {
+                steered: Vec::new(),
                 key,
                 last_seq,
                 terminal: terminal.clone(),

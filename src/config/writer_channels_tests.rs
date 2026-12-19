@@ -256,23 +256,18 @@ fn readers_s1b_dormant_disk_loader_validates_actual_all_tui_selection() {
 /// What the boot selection hands the writer and turn mode: selected channels, late adoption, and
 /// the owned channels turn confirmation would offer to retirement.
 fn boot_selection(config: &Config) -> (Vec<u64>, bool, Vec<u64>) {
-    use crate::services::tui_o::{channel_policy::BootChannels, turn_mode};
+    use crate::services::tui_o::channel_policy::BootChannels;
     let boot = BootChannels::validate(config).unwrap();
     let channels: Vec<u64> = boot.channels().iter().copied().collect();
-    let mut offered = Vec::new();
     let turn = crate::services::tui_o::channel_policy::tui_o_of(config)
         .turn
         .clone();
     assert_eq!(&turn, boot.turn());
-    turn_mode::confirm_selected(
-        Some(&turn),
-        || channels.clone(),
-        |channel| channel,
-        |channel| {
-            offered.push(channel);
-            false
-        },
-    );
+    let offered = channels
+        .iter()
+        .copied()
+        .filter(|&id| turn.selects(id))
+        .collect();
     (channels, boot.late_adopt_capable(), offered)
 }
 

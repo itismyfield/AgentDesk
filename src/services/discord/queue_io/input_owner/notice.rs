@@ -56,7 +56,11 @@ async fn owed(
                 .into_iter()
                 .flat_map(|kept| state[kept].as_array().into_iter().flatten());
             let owed = entries
-                .filter(|entry| entry["notice"]["enqueued"] != true && !withheld(entry))
+                .filter(|entry| {
+                    entry["disposition"] != "native_held"
+                        && entry["notice"]["enqueued"] != true
+                        && !withheld(entry)
+                })
                 .cloned()
                 .collect();
             Ok((namespace.to_string(), owed))

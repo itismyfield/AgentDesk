@@ -539,11 +539,13 @@ fn start_tmux_turn(
         refusal: Default::default(),
     };
     if matches!(origin, InputOrigin::Decision | InputOrigin::RestartSeed) {
-        owner.read_late(true, false);
+        owner.read_late(false);
         owner.late.own_turn = origin.requires_restart_boundary();
     }
     let (host, provider) = (TurnHost::Tmux, ProviderKind::Claude);
     let turn = StreamingTurn {
+        #[cfg(unix)]
+        native_context: None,
         pool: None,
         registration_origin: None,
         agy_foreground: None,
@@ -591,11 +593,6 @@ fn running_claude_turn_takes_a_decision_despite_idle_followup() {
     running_claude_start("oi-late-join", 8_323_006, InputOrigin::Decision);
 }
 
-#[test]
-fn running_claude_turn_releases_restart_only_after_completion() {
-    running_claude_start("oi-late-own", 8_323_007, InputOrigin::RestartSeed);
-}
-
 fn running_claude_start(name: &str, channel: u64, origin: InputOrigin) {
     use crate::test_support::wait::recv_within;
     let root = crate::config::TestRuntimeRootGuard::new();
@@ -615,16 +612,14 @@ fn running_claude_start(name: &str, channel: u64, origin: InputOrigin) {
         uuid::Uuid::new_v4().to_string(),
     )
     .unwrap();
-    if origin != InputOrigin::RestartSeed {
-        fs::write(rig.renderer.join("queued-row"), "").unwrap();
-        fs::write(
-            rig.renderer.join("answer-turns"),
-            format!("{ASSISTANT}\n{IDLE}"),
-        )
-        .unwrap();
-    }
+    fs::write(rig.renderer.join("queued-row"), "").unwrap();
+    fs::write(
+        rig.renderer.join("answer-turns"),
+        format!("{ASSISTANT}\n{IDLE}"),
+    )
+    .unwrap();
     rehydrate(&rig, &session);
-    if origin != InputOrigin::Discord {
+    if origin == InputOrigin::Decision {
         let idle = rig.renderer.join("idle.jsonl");
         fs::write(&idle, IDLE).unwrap();
         let mut binding =
@@ -636,7 +631,7 @@ fn running_claude_start(name: &str, channel: u64, origin: InputOrigin) {
     assert!(crate::services::claude_tui::readiness::running_turn(name).is_some());
     let (drive, inbox) = rig.drive();
     rig.wake(&drive);
-    let mut granted = recv_within(&inbox, WAIT_CAP);
+    let granted = recv_within(&inbox, WAIT_CAP);
     if origin == InputOrigin::Discord {
         let front = granted.0.clone();
         rig.runtime
@@ -648,49 +643,20 @@ fn running_claude_start(name: &str, channel: u64, origin: InputOrigin) {
             }))
             .unwrap();
     }
-    if origin == InputOrigin::RestartSeed {
-        let (front, reply) = granted;
-        let (settled, answer) = tokio::sync::oneshot::channel();
-        let _ = start_tmux_turn(&rig, at, fresh(), (front.clone(), settled), origin, |_| {
-            None
-        });
-        let result = rig.runtime.block_on(answer).unwrap();
-        if matches!(&result, Err(error) if error.proof() == Refusal::BeforeKey(Cause::StartWaiting))
-        {
-            rig.runtime
-                .block_on(hold_start(&rig.mailbox, ChannelId::new(channel), &front));
-        }
-        reply.send(result).unwrap();
-        assert!(matches!(
-            inbox.recv_timeout(Duration::from_secs(3)),
-            Err(RecvTimeoutError::Timeout)
-        ));
-        assert!(rig.events().is_empty());
-        write_answer(&rig.transcript(), "previous", Some(&session));
-        rehydrate(&rig, &session);
-        granted = recv_within(&inbox, WAIT_CAP);
-    }
-    let mut answering = (origin == InputOrigin::RestartSeed).then(|| answers(&rig));
-    let cancel = answering.as_ref().map_or_else(fresh, Answers::token);
-    let (result, _) = start_tmux_turn(&rig, at, cancel, granted, origin, |_| None);
-    if let Some(answering) = &mut answering {
-        answering.finish();
-    }
+    let (result, _) = start_tmux_turn(&rig, at, fresh(), granted, origin, |_| None);
     crate::services::tui_prompt_dedupe::clear_tmux_runtime_binding(name);
     assert_eq!(result, Ok(()));
     assert_eq!(enters(&rig.renderer), 1);
     let body = fs::read_to_string(rig.renderer.join("body")).unwrap();
     assert_eq!(body.matches(PROMPT).count(), 1);
-    if origin != InputOrigin::RestartSeed {
-        let transcript = fs::read_to_string(rig.transcript()).unwrap();
-        let commands = transcript
-            .lines()
-            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-            .filter(|row| {
-                row["attachment"]["type"] == "queued_command" && row["attachment"]["prompt"] == body
-            });
-        assert_eq!(commands.count(), 1);
-    }
+    let transcript = fs::read_to_string(rig.transcript()).unwrap();
+    let commands = transcript
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|row| {
+            row["attachment"]["type"] == "queued_command" && row["attachment"]["prompt"] == body
+        });
+    assert_eq!(commands.count(), 1);
     assert!(matches!(rig.bind(), TurnBind::Settled(_)));
     assert_eq!(rig.snapshot()["items"], json!([]));
 }

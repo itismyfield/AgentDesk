@@ -732,14 +732,10 @@ mod waiting_input_cancel {
                 .unwrap();
             assert_eq!(provider.as_deref(), Some("claude"));
             let listed: Vec<_> = (listed.iter())
-                .map(|input| (input.message_id, input.author_kind, input.source))
+                .map(|input| (input.message_id, input.source))
                 .collect();
-            let expected = [(synthetic, "synthetic"), (bot, "bot"), (user, "user")];
-            assert_eq!(
-                listed,
-                expected.map(|(id, kind)| (id, kind, "queued")),
-                "herdr={herdr}"
-            );
+            let expected = [synthetic, bot, user];
+            assert_eq!(listed, expected.map(|id| (id, "queued")), "herdr={herdr}");
 
             let one = api.cancel(Some(bot)).await;
             assert_eq!(
@@ -1234,7 +1230,7 @@ mod waiting_input_cancel {
 
     #[tokio::test(flavor = "current_thread")]
     async fn waiting_input_clear_closes_unsubmitted_effort_continuation_pg() {
-        use crate::services::turn_orchestrator::queued_head::effort_intent::Request;
+        use crate::services::turn_orchestrator::effort_intent::Request;
 
         let _root = crate::config::TestRuntimeRootGuard::new();
         let (db, pool) = database().await;
@@ -1337,7 +1333,7 @@ mod waiting_input_cancel {
 
     #[tokio::test(flavor = "current_thread")]
     async fn waiting_input_slash_clear_can_replace_corrupt_v1_queue() {
-        use crate::services::turn_orchestrator::pending_queue_persistence::pending_queue_file_path;
+        use crate::services::turn_orchestrator::pending_queue_file_path;
 
         let _root = crate::config::TestRuntimeRootGuard::new();
         let rig = legacy_rig(7_849_843, None).await;
@@ -1561,7 +1557,7 @@ mod waiting_input_cancel {
     }
 
     fn dispatch_marker_path(rig: &Rig) -> std::path::PathBuf {
-        use crate::services::turn_orchestrator::pending_queue_persistence::pending_queue_file_path;
+        use crate::services::turn_orchestrator::pending_queue_file_path;
         pending_queue_file_path(&rig.shared.provider, &rig.shared.token_hash, rig.channel)
             .unwrap()
             .with_extension("dispatch")

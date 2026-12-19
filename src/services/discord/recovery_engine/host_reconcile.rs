@@ -8,12 +8,11 @@ use crate::db::dispatched_session_canonical_identity::{
     CanonicalSessionIdentity, SessionIdentityKind,
 };
 use crate::db::dispatched_sessions::hosted_execution::{
-    HostedExecution, HostedLookup, HostedLookupKey, HostedRecord, HostedState,
-    legacy_return::returned_pg, load_hosted_execution_pg,
+    HostedLookup, HostedLookupKey, HostedRecord, HostedState, load_hosted_execution_pg,
 };
-use crate::services::session_host::{HostKind, HostPresence, HostRecover, HostRecovery};
+use crate::services::session_host::host_for;
+use crate::services::session_host::{HostKind, HostRecover, HostRecovery};
 use crate::services::session_host::{HostKindMarker, read_host_kind_marker};
-use crate::services::session_host::{HostSessionRef, SocketHerdrReader, herdr_endpoints, host_for};
 use crate::services::{session_host::HerdrExecutionMatch, session_host::HerdrExecutionReader};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -101,96 +100,4 @@ pub(in crate::services::discord) async fn claude_row(
         channel_id: &channel.to_string(),
     };
     load_hosted_execution_pg(pool, HostedLookupKey::Canonical { provider, identity }).await
-}
-
-/// An earlier attempt's execution as read now; only `Ended` lets a start past its record.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(in crate::services::discord) enum EarlierExecution {
-    Ended,
-    Held,
-    Unproved,
-    /// Its row is gone, and the session or the spawn nonce does not rule it out.
-    RowGone,
-}
-
-/// Reads what attempt target `target` runs now, against its channel's row; nothing is written.
-pub(in crate::services::discord) async fn earlier_execution(
-    pool: &PgPool,
-    lookup: &HostedLookup,
-    target: &serde_json::Value,
-) -> EarlierExecution {
-    use crate::services::tui_prompt_dedupe::binding_context as binding;
-    use EarlierExecution::{Ended, Held, RowGone, Unproved};
-    let text = |field: &str| target[field].as_str().unwrap_or_default().trim();
-    let (owner, nonce) = (text("owner"), text("execution_nonce"));
-    if owner.is_empty() || nonce.is_empty() {
-        return Unproved;
-    }
-    match lookup {
-        HostedLookup::Missing => {}
-        HostedLookup::Found(row) => match &row.record {
-            HostedRecord::Legacy => match returned_pg(pool, row, (owner, nonce)).await {
-                Ok(true) => return Ended,
-                Ok(false) if target["host"] != HostKind::Herdr.as_str() => {}
-                Ok(false) | Err(_) => return Unproved,
-            },
-            HostedRecord::Known(stored) if stored.execution_nonce != nonce => {}
-            HostedRecord::Known(stored) if stored.owner.logical_key == owner => {
-                match (stored_execution_end(stored).await, stored.state) {
-                    (Ended, HostedState::Retired) => return Ended,
-                    (Ended, _) => {}
-                    (held, _) => return held,
-                }
-            }
-            HostedRecord::Known(_) | HostedRecord::Unknown(_) => return Unproved,
-        },
-        HostedLookup::Unknown(_) | HostedLookup::Conflict(_) => return Unproved,
-    }
-    let row_gone = *lookup == HostedLookup::Missing;
-    let name = owner.to_owned();
-    let read = move || host_for(HostKind::Tmux).presence(HostSessionRef::tmux(&name));
-    let presence = tokio::task::spawn_blocking(read).await;
-    let marker = binding::observe_spawn_nonce_marker(owner);
-    let other = matches!(&marker, binding::SpawnNonceMarker::Known(marked) if marked != nonce);
-    let unmarked = other || marker == binding::SpawnNonceMarker::Absent;
-    match presence {
-        Ok(HostPresence::Missing) if !row_gone || unmarked => Ended,
-        Ok(HostPresence::Present) if !row_gone && other => Ended,
-        _ if row_gone => RowGone,
-        Ok(HostPresence::Present) if marker != binding::SpawnNonceMarker::Unreadable => Held,
-        _ => Unproved,
-    }
-}
-
-/// Whether the stored execution reads as over where it ran, its provider's process too. Endpoints
-/// are taken on this thread, and only the socket and process reads leave it.
-async fn stored_execution_end(stored: &HostedExecution) -> EarlierExecution {
-    use crate::services::discord::herdr_terminate::{ExecutionEnd, execution_end};
-    use EarlierExecution::{Ended, Held, Unproved};
-    if stored.state == HostedState::Retired {
-        let probe = herdr_endpoints().retired_probe(stored);
-        let read = tokio::task::spawn_blocking(|| probe.map(|probe| probe.observe()));
-        return match read.await {
-            Ok(Some(Ok(_))) => Ended,
-            _ => Unproved,
-        };
-    }
-    let target = herdr_endpoints().target(stored);
-    let Some((reader, target)) = SocketHerdrReader::of(stored).zip(target) else {
-        return Unproved;
-    };
-    let record = HostedRecord::Known(stored.clone());
-    let read = tokio::task::spawn_blocking(move || reconcile_record(&record, &reader)).await;
-    match read {
-        Ok(HostReconcile::Missing) => match execution_end(target, stored.clone()).await {
-            ExecutionEnd::Ended => Ended,
-            ExecutionEnd::ProviderAlive => Held,
-            ExecutionEnd::Unconfirmed => Unproved,
-        },
-        Ok(
-            HostReconcile::Herdr(HerdrExecutionMatch::Match)
-            | HostReconcile::Pending(HerdrExecutionMatch::Match),
-        ) => Held,
-        _ => Unproved,
-    }
 }

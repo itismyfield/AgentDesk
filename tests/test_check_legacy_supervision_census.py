@@ -421,14 +421,14 @@ class DormantCensusTests(unittest.TestCase):
 
     def test_call_added_to_protected_function_fails_with_repin_digest(self):
         errors = self.protected_audit(self.TURN, lambda code: code.replace(
-            'confirm_turn_channels(provider, config.map', 'drop(0);\n    confirm_turn_channels(provider, config.map', 1))
+            'confirm_turn_channels(config.map', 'drop(0);\n    confirm_turn_channels(config.map', 1))
         self.assertEqual(len(errors), 1)
         self.assertIn(self.TURN + '::confirm_at_boot: protected boot/RETIRED body changed', errors[0])
         self.assertRegex(errors[0], r"re-pin 'confirm_at_boot': '[0-9a-f]{64}'")
 
     def test_edit_outside_protected_functions_passes(self):
-        edited = lambda code: code.replace('let retire = |channel|',
-                                           'let retire = |channel: u64|', 1)
+        edited = lambda code: code.replace('owned: impl FnOnce() -> Vec<u64>,',
+                                           'owned: impl FnOnce() -> Vec<u64> + Send,', 1)
         self.assertNotEqual(edited(guard.classifier._production_text(Path(self.TURN))),
                             guard.classifier._production_text(Path(self.TURN)))
         self.assertEqual(self.protected_audit(self.TURN, edited), [])

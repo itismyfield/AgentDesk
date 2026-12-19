@@ -270,8 +270,6 @@ pub struct HerdrLaunch {
     pub resume_start: Option<crate::services::tui_prompt_dedupe::binding_context::ResumeStart>,
     /// Where the provider's hooks may name a transcript; a Claude launch reads its own setting.
     pub provider_root: Option<PathBuf>,
-    /// Keeps the end of execution `nonce` when it is the one a Claude takeover of `channel` took.
-    pub takeover_ended: fn(u64, &str, &str),
 }
 
 pub struct HerdrLaunchCommand {
@@ -610,7 +608,6 @@ async fn launch_as(
         None
     };
     let owner = launch.owner;
-    let takeover_ended = launch.takeover_ended;
     let fence = crate::services::tmux_common::runtime_hint_fence::RuntimeHintFence::acquire_async(
         &owner.logical_key,
     )
@@ -661,10 +658,6 @@ async fn launch_as(
     match &observed.record {
         HostedRecord::Legacy => {}
         HostedRecord::Known(record) if record.state == HostedState::Retired => {
-            // The successor overwrites the row, so a Claude takeover keeps this end first.
-            if let Ok(channel) = owner.channel_id.parse() {
-                takeover_ended(channel, &record.execution_nonce, "herdr_retired");
-            }
             #[cfg(unix)]
             {
                 retired_hold::before_fresh(&owner, record).await?;
