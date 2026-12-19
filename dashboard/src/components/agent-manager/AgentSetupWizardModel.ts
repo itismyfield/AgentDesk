@@ -32,6 +32,12 @@ export interface AgentSetupWizardProps {
 
 export const steps = WIZARD_STEPS;
 
+function setupReport(value: unknown): api.AgentSetupResponse | null {
+  if (!value || typeof value !== "object") return null;
+  const report = "setup" in value ? (value as api.AgentDuplicateResponse).setup : value;
+  return Array.isArray((report as Partial<api.AgentSetupResponse>).errors) ? (report as api.AgentSetupResponse) : null;
+}
+
 export function buildDefaultDraft(sourceAgent?: Agent | null): WizardDraft {
   const sourceId = sourceAgent?.id ?? "";
   const fallbackId = sourceId ? `${sourceId}-copy` : "";
@@ -88,7 +94,7 @@ export function useAgentSetupWizardState({
   const [validating, setValidating] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [rollback, setRollback] = useState<unknown>(null);
+  const [rollback, setRollback] = useState<api.AgentSetupResponse["rolled_back"]>([]);
   const [providerAuto, setProviderAuto] = useState<string | null>(null);
   const [channelName, setChannelName] = useState<string | null>(null);
   const providerTouchedRef = useRef(false);
@@ -101,7 +107,7 @@ export function useAgentSetupWizardState({
     setLiveValidation(null);
     setLiveValidationError(null);
     setError(null);
-    setRollback(null);
+    setRollback([]);
     setProviderAuto(null);
     setChannelName(null);
     providerTouchedRef.current = false;
@@ -175,7 +181,7 @@ export function useAgentSetupWizardState({
       request
         .then((result) => {
           if (cancelled) return;
-          setLiveValidation(result);
+          setLiveValidation(setupReport(result));
           setLiveValidationError(null);
         })
         .catch((caught) => {
@@ -213,14 +219,13 @@ export function useAgentSetupWizardState({
   const runPreview = useCallback(async () => {
     setBusy(true);
     setError(null);
-    setRollback(null);
+    setRollback([]);
     try {
       const result =
         mode === "duplicate" && sourceAgent
           ? await api.duplicateAgent(sourceAgent.id, buildDuplicateBody(draft, true))
           : await api.setupAgent(buildSetupBody(draft, true));
-      setPreview(result);
-      if (result.rollback) setRollback(result.rollback);
+      setPreview(setupReport(result));
     } catch (caught) {
       setPreview(null);
       setError(caught instanceof Error ? caught.message : String(caught));
@@ -232,14 +237,10 @@ export function useAgentSetupWizardState({
   const runConfirm = useCallback(async () => {
     setBusy(true);
     setError(null);
-    setRollback(null);
+    setRollback([]);
     try {
       if (mode === "duplicate" && sourceAgent) {
-        const result = await api.duplicateAgent(
-          sourceAgent.id,
-          buildDuplicateBody(draft, false),
-        );
-        if (result.rollback) setRollback(result.rollback);
+        await api.duplicateAgent(sourceAgent.id, buildDuplicateBody(draft, false));
         if (draft.promptContent.trim()) {
           await api.updateAgent(draft.agentId.trim(), {
             prompt_content: draft.promptContent,
@@ -247,8 +248,7 @@ export function useAgentSetupWizardState({
           });
         }
       } else {
-        const result = await api.setupAgent(buildSetupBody(draft, false));
-        if (result.rollback) setRollback(result.rollback);
+        await api.setupAgent(buildSetupBody(draft, false));
         await api.updateAgent(draft.agentId.trim(), {
           name: draft.name.trim(),
           name_ko: draft.nameKo.trim() || draft.name.trim(),
@@ -260,10 +260,10 @@ export function useAgentSetupWizardState({
       onDone();
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
-      const maybeDetails = (caught as { details?: unknown } | null)?.details;
-      if (maybeDetails && typeof maybeDetails === "object") {
-        const rb = (maybeDetails as { rollback?: unknown }).rollback;
-        if (rb) setRollback(rb);
+      const report = setupReport(caught instanceof api.ApiRequestError ? caught.body : null);
+      if (report) {
+        setPreview(report);
+        setRollback(report.rolled_back);
       }
     } finally {
       setBusy(false);
