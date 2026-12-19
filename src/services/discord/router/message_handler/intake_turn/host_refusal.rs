@@ -44,19 +44,15 @@ pub(super) async fn admitted_owner_uploads(
             owned_uploads: uploads,
         }));
     }
-    notify(
-        http,
-        shared,
-        (channel_id, original_channel_id),
-        refusal.to_string(),
-    )
-    .await;
+    let notice = "세션을 준비할 수 없어 요청을 시작하지 못했어요. 잠시 후 다시 시도해 주세요. 문제가 계속되면 관리자에게 문의해 주세요.";
+    let channels = (channel_id, original_channel_id);
+    notify(http, shared, channels, notice.into()).await;
     let take = pre_admission_control::take_channel_input_state;
     let (mut taken, cleared) = take(shared, original_channel_id).await;
     taken.extend(uploads);
     let input = (taken, Some(cleared));
     if !restore(shared, original_channel_id, input).await {
-        return Err(refusal.to_string().into());
+        return Err(notice.into());
     }
     Ok(None)
 }

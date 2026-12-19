@@ -2684,6 +2684,7 @@ adk-runtime services::session_host::herdr_host::tests::herdr_content_fails_close
 adk-runtime services::session_host::herdr_host::tests::herdr_input_needs_a_fresh_off_reading_naming_the_server_that_gets_it | removed | #8705 GA-SH1 removes the direct writer; the gated witness check remains.
 adk-runtime services::session_host::herdr_host::tests::herdr_production_restore_reader_refuses_every_input_before_any_call | removed | #8705 GA-SH1 replaces the direct-writer test with the read-only host refusal contract.
 adk-runtime services::session_host::herdr_host::tests::herdr_send_text_keeps_ambiguous_outcomes_indeterminate | removed | #8705 GA-SH1 removes the direct writer; the socket transport suite covers indeterminate replies.
+adk-runtime services::session_host::host_decision::tests::codex_child_fresh_and_own_pending_never_fall_back_to_tmux_pg | removed | i8118-thread-boot-fx (landing train): test removed by the item, justification row restored at assembly
 adk-runtime services::stream_json_cli::codec::tests::grok_messages_codec_emits_init_and_done | removed | #8466 C: The Grok wire codec is retired
 adk-runtime services::stream_json_cli::codec::tests::grok_messages_codec_preserves_terminal_error | removed | #8466 C: The Grok wire codec is retired
 adk-runtime services::stream_json_cli::codec::tests::grok_messages_codec_rejects_clean_eof_after_init | removed | #8466 C: The Grok wire codec is retired
