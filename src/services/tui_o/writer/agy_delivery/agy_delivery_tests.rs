@@ -170,7 +170,7 @@ impl Transport for Wire {
 
     async fn history_before(
         &self,
-        _channel: u64,
+        channel: u64,
         before: Option<NonZeroU64>,
     ) -> Result<Vec<Evidence>, String> {
         let messages = self.messages.lock().unwrap();
@@ -178,7 +178,7 @@ impl Transport for Wire {
         newest_first.sort_by_key(|item| std::cmp::Reverse(item.id));
         Ok(newest_first
             .into_iter()
-            .filter(|item| before.is_none_or(|id| item.id < id))
+            .filter(|item| item.channel == channel && before.is_none_or(|id| item.id < id))
             .take(HISTORY_PAGE)
             .map(|item| Evidence {
                 id: item.id,
