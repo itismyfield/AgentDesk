@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import stat
 import subprocess
 import uuid
@@ -68,7 +69,7 @@ def instance_root(base: str | Path, instance_id: str) -> Path:
     return safe_absolute(safe_absolute(base) / instance_id)
 
 
-def _open_dir(path: Path) -> int:
+def _open_dir(path: Path, *, raise_missing: bool = False) -> int:
     safe_absolute(path)
     descriptor = os.open(path.anchor, os.O_RDONLY | os.O_DIRECTORY)
     try:
@@ -77,8 +78,10 @@ def _open_dir(path: Path) -> int:
             os.close(descriptor)
             descriptor = child
         return descriptor
-    except OSError:
+    except OSError as error:
         os.close(descriptor)
+        if raise_missing and isinstance(error, FileNotFoundError):
+            raise
         raise InstanceError("instance directory cannot be opened without following links") from None
 
 
@@ -303,38 +306,50 @@ def _validate_directory(descriptor: int, relative: tuple[str, ...], sockets, roo
             raise InstanceError("credential directory is not a directory")
 
 
-def create_layout(root: str | Path) -> None:
+def create_layout(root: str | Path, initialize=None) -> None:
     root = safe_absolute(root)
-    descriptor = _open_dir(root.parent)
+    parent_fd = _open_dir(root.parent)
     try:
-        os.mkdir(root.name, 0o700, dir_fd=descriptor)
-    except OSError:
-        raise InstanceError("instance root must be fresh") from None
-    finally:
-        os.close(descriptor)
-    descriptor = _open_dir(root)
-    try:
-        os.fchmod(descriptor, 0o700)
-        for relative in LAYOUT_DIRS:
-            parent, name = _open_parent(root, relative)
-            try:
-                os.mkdir(name, 0o700, dir_fd=parent)
-                child = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+        try:
+            os.mkdir(root.name, 0o700, dir_fd=parent_fd)
+        except OSError:
+            raise InstanceError("instance root must be fresh") from None
+        descriptor = os.open(root.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd)
+        try:
+            os.fchmod(descriptor, 0o700)
+            for relative in LAYOUT_DIRS:
+                parent, name = _open_parent(root, relative)
                 try:
-                    os.fchmod(child, 0o700)
+                    os.mkdir(name, 0o700, dir_fd=parent)
+                    child = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+                    try:
+                        os.fchmod(child, 0o700)
+                    finally:
+                        os.close(child)
                 finally:
-                    os.close(child)
-            finally:
-                os.close(parent)
+                    os.close(parent)
+            if initialize is not None:
+                initialize()
+        except BaseException:
+            for name in os.listdir(descriptor):
+                if stat.S_ISDIR(os.stat(name, dir_fd=descriptor, follow_symlinks=False).st_mode):
+                    shutil.rmtree(name, dir_fd=descriptor)
+                else:
+                    os.unlink(name, dir_fd=descriptor)
+            if os.path.samestat(os.fstat(descriptor), os.stat(root.name, dir_fd=parent_fd, follow_symlinks=False)):
+                os.rmdir(root.name, dir_fd=parent_fd)
+            raise
+        finally:
+            os.close(descriptor)
     finally:
-        os.close(descriptor)
+        os.close(parent_fd)
 
 
-def _write_private(root: Path, relative: str | Path, data: bytes) -> None:
+def _write_private(root: Path, relative: str | Path, data: bytes, *, private=False) -> None:
     if _child_parts(relative)[0].casefold() == "credential":
         raise InstanceError("credentials require the shared Rust writer")
     validate_tree(root)
-    parent, name = _open_parent(root, relative)
+    parent, name = _open_parent(root, relative, private=private)
     try:
         descriptor = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=parent)
         try:
