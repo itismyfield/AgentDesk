@@ -82,9 +82,10 @@ class StopTurn(Turn):
     consumed: bool = False
     quiet_since: float = None
     failed_footer: str = None
+    rejected: bool = False
 
     def confirmed(self):
-        return (self.consumed and self.phase == "cancelled" and self.acp == "Failed"
+        return (not self.rejected and self.consumed and self.phase == "cancelled" and self.acp == "Failed"
                 and self.settled and self.idle_at is not None and self.failed_footer is not None
                 and self.done_at is None)
 
@@ -97,6 +98,7 @@ class StopTurn(Turn):
             ("stop_not_sent", not self.attempted),
             ("stop_send_unconfirmed", self.attempted and self.command_id is None),
             ("stop_command_not_consumed", not self.consumed),
+            ("stop_command_rejected", self.rejected),
             ("stop_not_cancelled", self.phase != "cancelled" or self.acp != "Failed"),
             ("lease_not_released", self.idle_at is None),
             ("stop_not_settled", not self.settled),

@@ -94,7 +94,7 @@ class StopServer(AcpServer):
         consumed.write_text(json.dumps([] if self.failure == "not_consumed" else [int(self.stop_id)]))
         if self.failure == "timeout":
             return self.stop_id
-        if self.failure != "unrelated":
+        if self.failure not in ("unrelated", "cancelled_during_lease"):
             self.cancel_frames()
         self.footer_id = str(int(self.stop_id) + 1)
         self.row.update(ended="Footer" if self.failure == "unsettled" else "Complete",
@@ -114,6 +114,10 @@ class StopServer(AcpServer):
             return row
         if self.failure == "budget":
             self.now = 90
+        if self.failure == "late_done_slow_lease" and self.now == self.inputs[-1][1] + 5:
+            self.now += 4
+        if self.failure == "cancelled_during_lease" and self.stop_id is None:
+            self.cancel_frames()
         if self.failure == "unregistered" and self.stop_id:
             raise InstanceError("missing mailbox")
         if self.failure == "lease" and self.stop_id:
@@ -131,12 +135,15 @@ class StopServer(AcpServer):
             return []
         row = {"id": self.footer_id, "channel_id": channel, "author": {"id": BOT, "bot": True},
                "content": "-# Antigravity 실행 실패"}
+        if self.failure == "already_stopping":
+            return [row, {**row, "id": str(int(row["id"]) + 1), "content": "이미 중지 중이에요.",
+                          "message_reference": {"message_id": self.stop_id}}]
         if self.failure == "wrong_receipt":
             return [{**row, "id": str(int(row["id"]) + 1)}]
         if self.failure in ("check_done", "checkmark", "plain_done"):
             chrome = {"check_done": "-# ✅ 완료", "checkmark": "-# ✅ · model", "plain_done": "-# 완료"}
             return [{**row, "content": chrome[self.failure]}]
-        if self.failure == "done_footer" or (self.failure == "late_done" and self.now >= self.inputs[-1][1] + 6):
+        if self.failure == "done_footer" or (self.failure in ("late_done", "late_done_slow_lease") and self.now >= self.inputs[-1][1] + 6):
             return [row, {**row, "id": str(int(row["id"]) + 1), "content": FOOTER}]
         return [row]
 
@@ -176,7 +183,9 @@ class StopCommand(unittest.TestCase):
                  ("check_done", "unexpected_completion_footer"), ("checkmark", "unexpected_completion_footer"),
                  ("plain_done", "unexpected_completion_footer"), ("send_unconfirmed", "stop_send_unconfirmed"),
                  ("no_followup_start", "followup_not_started"),
-                 ("foreign", "stop_not_sent"), ("already_cancelled", "stop_not_sent")]
+                 ("foreign", "stop_not_sent"), ("already_cancelled", "stop_not_sent"),
+                 ("late_done_slow_lease", "unexpected_completion_footer"),
+                 ("cancelled_during_lease", "stop_not_sent"), ("already_stopping", "stop_command_rejected")]
         for mode, reason in cases:
             with self.subTest(mode=mode), tempfile.TemporaryDirectory(dir=self.root) as temp:
                 temp = str(Path(temp).resolve())
@@ -201,7 +210,7 @@ class StopCommand(unittest.TestCase):
                     self.assertEqual(result["stop_command"]["message_id"], server.stop_id)
                     self.assertTrue(result["stop_command"]["consumed"])
                     self.assertEqual(list(result["inputs"]), ["T1", "L", "T2", "stop_command", "stop_followup"])
-                if mode in ("foreign", "already_cancelled", "budget"):
+                if mode in ("foreign", "already_cancelled", "budget", "cancelled_during_lease"):
                     server.send_announce.assert_not_called()
                 else:
                     server.send_announce.assert_called_once_with(CHANNEL, "!stop")

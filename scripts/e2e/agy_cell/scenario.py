@@ -17,6 +17,7 @@ from . import judge
 
 SPEC = Path(__file__).with_name("E-65.yaml")
 AGY_PROFILES = ("agy-acp", "agy-headless")
+STOPPING_RESPONSE = "중지하고 있어요..."
 
 
 def step_names(scenario, acp):
@@ -140,6 +141,7 @@ def observe_stop(turn, client, manifest, lease_url, deadline, *, local, clock, s
     if local is local_json:
         local = partial(local, registered=True)
     while clock() < deadline:
+        polled_at = clock()
         rows = client.channel_messages(channel, turn.after)
         if len(rows) >= 100:
             raise InstanceError("stop observation truncated")
@@ -147,7 +149,10 @@ def observe_stop(turn, client, manifest, lease_url, deadline, *, local, clock, s
         for row in authored:
             content = row.get("content") or ""
             if any(line.startswith((turn.footer_prefix, "-# ✅", "-# 완료")) for line in content.splitlines()):
-                turn.done_at = clock()
+                turn.done_at = polled_at
+            if (turn.command_id is not None and content != STOPPING_RESPONSE
+                    and str((row.get("message_reference") or {}).get("message_id")) == turn.command_id):
+                turn.rejected = True
         turn.failed_footer = None
         if turn.command_id and not turn.consumed:
             try:
@@ -155,7 +160,13 @@ def observe_stop(turn, client, manifest, lease_url, deadline, *, local, clock, s
                 turn.consumed = isinstance(ids, list) and any(type(item) is int and str(item) == turn.command_id for item in ids)
             except InstanceError:
                 pass
+        try:
+            lease = local(lease_url, deadline)
+        except InstanceError:
+            lease = "unreadable"
+        turn.idle_at = clock() if lease is None and turn.command_id is not None else None
         current = agy_acp_evidence.turn_state(manifest, int(turn.input_id), turn.proof)
+        ready = turn.command_id is None and current is not None and agy_acp_evidence.pending(manifest, current[1])
         if current is not None:
             state, turn.proof = current
             try:
@@ -173,30 +184,24 @@ def observe_stop(turn, client, manifest, lease_url, deadline, *, local, clock, s
                     if (row["id"] == str(receipt.get("message"))
                             and (row.get("content") or "").splitlines()[:1] == ["-# Antigravity 실행 실패"]):
                         turn.failed_footer = row["id"]
-        try:
-            lease = local(lease_url, deadline)
-        except InstanceError:
-            lease = "unreadable"
-        turn.idle_at = clock() if lease is None and turn.command_id is not None else None
         if isinstance(lease, dict) and current is not None:
             if (lease.get("provider") != "antigravity" or str(lease.get("channel_id")) != str(channel)
                     or str(lease.get("user_message_id")) != turn.input_id
                     or lease.get("turn_nonce") != turn.proof["nonce"]):
                 return
             turn.lease_turn = lease
-        if turn.done_at is not None or turn.phase == "other_terminal" or isinstance(turn.acp, dict):
+        if turn.done_at is not None or turn.phase == "other_terminal" or isinstance(turn.acp, dict) or turn.rejected:
             return
         if turn.command_id is None:
             if turn.phase in ("cancelling", "cancelled") or turn.acp is not None:
                 return
-            if (current is not None and isinstance(lease, dict) and turn.phase == "writable"
-                    and agy_acp_evidence.pending(manifest, turn.proof) and clock() < deadline):
+            if ready and isinstance(lease, dict) and turn.phase == "writable" and clock() < deadline:
                 turn.attempted = True
                 turn.command_id = client.send_announce(channel, "!stop")
         now = clock()
         if now >= deadline:
             break
-        turn.observed_until = now
+        turn.observed_until = polled_at
         if current is None or not turn.confirmed():
             turn.quiet_since = None
         elif turn.quiet_since is None:
@@ -275,7 +280,8 @@ def run_e65(admitted, client, spec, *, local=local_json, clock=time.monotonic, s
             result["stop_command"] = {"observed": turn.terminal(), "message_id": turn.command_id, "consumed": turn.consumed,
                                       "turn": turn.proof, "relay_id": turn.log_id,
                                       "cancel_phase": turn.phase, "terminal": "Failed" if turn.acp == "Failed" else None,
-                                      "lease_released": turn.idle_at is not None, "failed_footer": turn.failed_footer}
+                                      "lease_released": turn.idle_at is not None, "failed_footer": turn.failed_footer,
+                                      "rejected": turn.rejected}
         if turn is not None:
             turns.append((step["name"], turn))
             result.setdefault("bodies", {})[step["name"]] = sorted(turn.bodies, key=int)
