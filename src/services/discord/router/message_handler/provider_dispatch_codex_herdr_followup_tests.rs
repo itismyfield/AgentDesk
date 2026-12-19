@@ -331,7 +331,7 @@ fn replacement_shared(fx: &Fixture, name: &str) -> Arc<SharedData> {
 }
 
 fn with_writer(tag: &str) -> (Fixture, ODrive) {
-    let mut fx = Fixture::admitted(tag);
+    let mut fx = Fixture::with_root(tag, crate::config::TestRuntimeRootGuard::new());
     let writer = ODrive::new();
     fx._guards.push(Guard::set_path_after_shared_test_env_lock(
         "AGENTDESK_ROOT_DIR",

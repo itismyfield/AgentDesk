@@ -220,6 +220,22 @@ fn reject_foreign_owner(local: &str, owners: &[String]) -> io::Result<()> {
     Ok(())
 }
 
+pub(in crate::services::discord) fn herdr_codex(
+    provider: &ProviderKind,
+    channel: serenity::ChannelId,
+    herdr: bool,
+) -> bool {
+    use crate::services::provider_hosting::{
+        ProviderSessionDriver, resolve_provider_session_selection_with_channel,
+    };
+    matches!(provider, ProviderKind::Codex)
+        && herdr
+        && crate::services::turn_host::herdr_turn_switched_on_for(provider)
+        && resolve_provider_session_selection_with_channel(provider, true, Some(channel.get()))
+            .driver
+            == ProviderSessionDriver::TuiHosting
+}
+
 /// Whether a Claude launch setting reaches this channel by restarting its local tmux TUI on the
 /// same session; a Herdr host, an undecided host and the non-TUI drivers keep their own paths.
 pub(in crate::services::discord) fn claude_local_tui_relaunch_applies(
