@@ -26,7 +26,7 @@ pub(super) fn read_to_provider_terminal(
     let unanswered = std::cell::Cell::new(false);
     let (offsets, relay) = (sender.clone(), sender.clone());
     let (local, local_rx) = std::sync::mpsc::channel();
-    let process = |line: &str, lines: &mut HerdrTurnLines, complete| {
+    let process = |line: &str, lines: &mut HerdrTurnLines, complete: bool| {
         if let Some(scoped) = classifier.take() {
             *lines = scoped;
         }
