@@ -27,7 +27,7 @@ use super::{
 /// (Phase 3 worker polling loop).
 pub struct SharedData {
     pub engine: Arc<EngineRuntime>,
-    pub prior_selector_cwds: super::session_runtime::restore_cwd::PriorSelectorCwds,
+    pub prior_selector_cwds: shared_state::selector_cwd::PriorSelectorCwds,
     /// Bot settings — mostly reads, rare writes
     pub settings: tokio::sync::RwLock<DiscordBotSettings>,
     /// Per-channel timestamps of the last Discord API call (for rate limiting)

@@ -1,6 +1,8 @@
 use super::worktree::{is_managed_worktree_path, restored_worktree_belongs_to_parent};
 use super::*;
 use crate::services::discord::session_locator::{before_deadline, candidates_pg};
+use crate::services::discord::shared_state::selector_cwd::SelectorSource;
+use adk_engine::services::session_selector_validity::selected_provider_session;
 use std::time::Instant;
 
 pub fn session_entry(
@@ -335,24 +337,6 @@ pub(super) async fn correct_session_cwd_to_tmux(
     false
 }
 
-#[derive(Default)]
-pub struct PriorSelectorCwds(
-    dashmap::DashMap<ChannelId, Arc<tokio::sync::Mutex<Option<SelectorSource>>>>,
-);
-
-struct SelectorSource {
-    key: String,
-    provider: String,
-    selector: String,
-    cwd: String,
-}
-
-impl SelectorSource {
-    fn matches(&self, key: &str, provider: &ProviderKind, selector: &str) -> bool {
-        self.key == key && self.provider == provider.as_str() && self.selector == selector
-    }
-}
-
 pub(in crate::services::discord) async fn prior_selector_cwd(
     shared: &SharedData,
     channel: ChannelId,
@@ -360,13 +344,9 @@ pub(in crate::services::discord) async fn prior_selector_cwd(
     row_key: &str,
     selector: &str,
 ) -> Option<String> {
-    let slot = shared
-        .prior_selector_cwds
-        .0
-        .get(&channel)
-        .map(|entry| Arc::clone(entry.value()))?;
-    let evidence = slot.lock().await;
-    evidence
+    let slot = Arc::clone(shared.prior_selector_cwds.slots.get(&channel)?.value());
+    slot.lock()
+        .await
         .as_ref()
         .filter(|old| old.matches(row_key, provider, selector))
         .map(|old| old.cwd.clone())
@@ -380,15 +360,11 @@ async fn save_cwd_with_source(
     deadline: Option<Instant>,
     update: impl Future<Output = Result<sqlx::postgres::PgQueryResult, sqlx::Error>>,
 ) -> bool {
-    let selector = adk_engine::services::session_selector_validity::selected_provider_session(
-        Some(provider.as_str()),
-        ids,
-        None,
-    );
+    let selector = selected_provider_session(Some(provider.as_str()), ids, None);
     let Some((cwd, selector)) = ids.cwd.as_deref().zip(selector) else {
         return finish_cwd_update(deadline, update).await;
     };
-    let slots = &shared.prior_selector_cwds.0;
+    let slots = &shared.prior_selector_cwds.slots;
     let slot = {
         let Some(core) = before_deadline(deadline, shared.core.lock()).await else {
             return false;
