@@ -15,6 +15,7 @@ import uuid
 
 from . import discord_rest
 from .agy_acp_evidence import delivery_terminal, pending, steering_prefix, turn_state
+from .config import provider_home
 from .driver_admission import IdentityRefused, admit
 from .files import InstanceError, safe_absolute, _open_parent, read_regular_text
 from .identity import request_json
@@ -36,6 +37,9 @@ def load_assertions(bots):
 
 
 def admission_witness(root, provider, parent, thread, message, author):
+    sources = {'claude': ('projects', '*/{}.jsonl'), 'codex': ('sessions', '**/rollout-*-{}.jsonl')}
+    if provider not in sources:
+        return None
     try:
         row = read_json(root/'runtime/discord_inflight'/provider/(thread+'.json'))
         if (row.get('provider') != provider or row.get('channel_id') != int(thread)
@@ -44,12 +48,17 @@ def admission_witness(root, provider, parent, thread, message, author):
                 or type(row.get('user_msg_id')) is not int or row['user_msg_id'] != int(message)
                 or type(row.get('source_message_ids')) is not list
                 or row['source_message_ids'] not in ([],[int(message)])
-                or not all(type(row.get(key)) is str and row[key] for key in ('turn_nonce','session_id','output_path'))
-                or not safe_absolute(row['output_path']).is_relative_to(root)):
+                or not isinstance(row.get('turn_nonce'), str) or not row['turn_nonce']
+                or not re.fullmatch(r'[A-Za-z0-9_-]+', row.get('session_id', ''))):
             return None
-        return {'lineage':'direct_message' if not row['source_message_ids'] else 'source_lineage',
+        directory, pattern = sources[provider]
+        home = safe_absolute(provider_home(root, provider) / directory)
+        transcript, = home.glob(pattern.format(row['session_id']))
+        if not safe_absolute(transcript).is_relative_to(root) or not transcript.is_file():
+            return None
+        return {'output_path':str(transcript), 'lineage':'direct_message' if not row['source_message_ids'] else 'source_lineage',
                 **{key:row[key] for key in ('provider','channel_id','logical_channel_id','thread_id','request_owner_user_id',
-                                        'user_msg_id','source_message_ids','turn_nonce','session_id','output_path')}}
+                                        'user_msg_id','source_message_ids','turn_nonce','session_id')}}
     except (InstanceError,OSError,ValueError,TypeError):
         return None
 
@@ -338,8 +347,8 @@ def run(base, instance_id, provider, timeout, *, identity_request=None, rest_fac
                             return summary
                     except assertions.AssertionError:pass
                 time.sleep(min(1.0,max(0,deadline-time.monotonic())))
-    except (InstanceError,OSError,ValueError,TypeError,KeyError,AttributeError,http.client.HTTPException):
-        summary.update(status='UNEVALUABLE(observation)',transmissions=None)
+    except (InstanceError,OSError,ValueError,TypeError,KeyError,AttributeError,http.client.HTTPException) as error:
+        summary.update(status='UNEVALUABLE(observation)', transmissions=None, observation_error=repr(type(error)))
     finally:
         if f'{provider}_login' in manifest:
             try:summary['log_capture'] = preserve_instance_log(manifest, provider)

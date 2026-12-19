@@ -12,6 +12,7 @@ import uuid
 from unittest import mock
 
 from scripts.dev_instance import identity
+from scripts.dev_instance.config import provider_home
 from tests import test_dev_instance as declarations
 
 
@@ -106,12 +107,15 @@ class DriverTests(unittest.TestCase):
                     if method == "POST":
                         marker.append(body["content"].split()[-1])
                         if missing != "admission":
+                            rollout = provider_home(root, 'codex') / 'sessions/2026/12/19/rollout-test-owned.jsonl'
+                            rollout.parent.mkdir(parents=True, exist_ok=True)
+                            fixture_json(root, rollout, {'type':'session_meta','payload':{'id':'owned'}})
                             (root/"runtime/discord_inflight/codex").mkdir(parents=True, exist_ok=True)
                             fixture_json(root, "runtime/discord_inflight/codex/"+thread+".json", {
                                 "provider":"codex", "channel_id":int(thread), "logical_channel_id":int(parent),
                                 "thread_id":int(thread), "request_owner_user_id":int(ids["notify_bot_token"]),
                                 "user_msg_id":int(message), "source_message_ids":[], "turn_nonce":"owned",
-                                "session_id":"owned", "output_path":str(root/"outputs/owned.jsonl")})
+                                "session_id":"owned", "output_path":None})
                         return {"id":message, "channel_id":thread, "author":{"id":ids["notify_bot_token"]}}
                     self.assertEqual(role, "announce")
                     if path.endswith("/messages/"+message):
@@ -235,12 +239,15 @@ class DriverTests(unittest.TestCase):
                 self.parent=channel;return '900008'
             def send_prompt(self,channel,text):
                 self.sent+=1;self.marker=text.split('ADK_INSTANCE_',1)[1].split()[0];self.marker='ADK_INSTANCE_'+self.marker
+                transcript = provider_home(root, 'claude') / 'projects/fixture/native-session.jsonl'
+                transcript.parent.mkdir(parents=True, exist_ok=True)
+                fixture_json(root, transcript, dict(type='user', sessionId='native-session', text=text))
                 path=root/'runtime/discord_inflight/claude';path.mkdir(parents=True,mode=0o700,exist_ok=True)
                 fixture_json(root,'runtime/discord_inflight/claude/'+channel+'.json',{
                     'provider':'claude','channel_id':int(channel),'logical_channel_id':int(parent),
                     'thread_id':int(channel),'request_owner_user_id':int(ids['notify_bot_token']),
                     'user_msg_id':900009,'source_message_ids':[900009],'turn_nonce':'native-turn',
-                    'session_id':'native-session','output_path':str(root/'outputs/owned.jsonl')})
+                    'session_id':'native-session','output_path':None})
                 return '900009'
             def messages(self,channel,after):
                 return [{'id':'900010','channel_id':channel,'type':0,
@@ -251,12 +258,6 @@ class DriverTests(unittest.TestCase):
         driver, _, _ = self.modules()
         def factory(admitted, deadline):
             client = self.client(admitted, deadline)
-            send = client.send_prompt
-            def start(channel, text):
-                message = send(channel, text)
-                fixture_json(self.root, 'outputs/owned.jsonl', dict(type='user', sessionId='native-session', text=text))
-                return message
-            client.send_prompt = start
             messages = client.messages
             def observe(channel, after):
                 rows = messages(channel, after)
@@ -346,13 +347,20 @@ class DriverTests(unittest.TestCase):
         self.assertEqual(json.loads(output.getvalue())['response_ids'], ['900010'])
 
     def test_non_opt_in_observed_output_golden_is_unchanged(self):
-        import hashlib
         result = self.execute(rest_factory=self.client)
-        encoded = json.dumps(result, sort_keys=True)
-        for value, label in [(str(self.root), '<root>'), (self.manifest['head'], '<head>'),
-                             (self.root.name, '<uuid>'), (self.record['nonce'], '<nonce>')]:
-            encoded = encoded.replace(value, label)
-        self.assertEqual(hashlib.sha256(encoded.encode()).hexdigest(), '3b86442518e1f59bf7a14f54f5d77585116d64bdf9a86886a045582515930e79')
+        self.assertEqual(result, {
+            'status':'OBSERVED', 'input_source':'allowed_bot', 'human_input_coverage':False,
+            'instance_id':self.root.name, 'nonce':self.record['nonce'], 'head':self.manifest['head'],
+            'authors':self.manifest['profile']['bots'], 'transmissions':2, 'transmission_attempts':2,
+            'thread_id':'900008', 'message_id':'900009', 'response_ids':['900010'],
+            'admission':{
+                'provider':'claude', 'channel_id':900008, 'thread_id':900008,
+                'logical_channel_id':int(self.manifest['profile']['channels'][0]),
+                'request_owner_user_id':900003, 'user_msg_id':900009, 'source_message_ids':[900009],
+                'lineage':'source_lineage', 'turn_nonce':'native-turn', 'session_id':'native-session',
+                'output_path':str(provider_home(self.root, 'claude') / 'projects/fixture/native-session.jsonl'),
+            },
+        })
 
     def test_driver_preserves_log_only_after_an_explicit_login_turn(self):
         from dataclasses import replace
@@ -420,13 +428,22 @@ class DriverTests(unittest.TestCase):
         child=mock.Mock();child.create_thread.side_effect=TimeoutError('synthetic response loss')
         result=self.execute(rest_factory=lambda *args:child)
         self.assertEqual(result['status'],'UNEVALUABLE(observation)')
+        self.assertEqual(result['observation_error'], repr(TimeoutError))
         self.assertIsNone(result['transmissions'])
         self.assertEqual(result['transmission_attempts'],1)
+
+    def test_ambiguous_session_cannot_prove_admission(self):
+        driver, _, _ = self.modules()
+        other = provider_home(self.root, 'claude') / 'projects/other/native-session.jsonl'
+        other.parent.mkdir(parents=True)
+        fixture_json(self.root, other, dict(type='user', sessionId='native-session', text='foreign'))
+        with mock.patch.object(driver, 'MAX_OBSERVE_SECONDS', .05):
+            self.assertEqual(self.execute(rest_factory=self.client)['status'], 'UNEVALUABLE(admission)')
 
     def test_foreign_inflight_axes_cannot_stand_in_for_admission(self):
         driver,_,_=self.modules()
         for key,value in [('provider','codex'),('channel_id',77),('logical_channel_id',77),
-                          ('thread_id',77),('request_owner_user_id',77)]:
+                          ('thread_id',77),('request_owner_user_id',77),('session_id','foreign'),('session_id','*')]:
             with self.subTest(axis=key):
                 def factory(admitted,deadline):
                     child=self.client(admitted,deadline);original=child.send_prompt
