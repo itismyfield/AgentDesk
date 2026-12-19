@@ -58,7 +58,7 @@ pub fn send(pane: &HerdrTarget, logical: &str, current: &dyn Fn() -> bool) -> Ou
     .unwrap_or_else(|| Outcome::Refused(UNREADY.into()))
 }
 
-fn composer_matches(screen: &str, entered: bool) -> bool {
+pub(super) fn composer_matches(screen: &str, entered: bool) -> bool {
     let plain = strip_ansi_escape_sequences(screen);
     let modal = if entered {
         composer_content::submission_modal_in_pane(&plain)
