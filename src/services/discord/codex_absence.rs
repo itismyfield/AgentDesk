@@ -28,7 +28,7 @@ enum ObservationKind {
 fn local_tui(channel: u64, tmux: &str) -> bool {
     channel != 0
         && !tmux.trim().is_empty()
-        && !crate::services::herdr_launch::herdr_configured_for_tui_launch(Some(channel))
+        && !crate::config::session_hosts::has_herdr_endpoint(channel)
         && {
             #[cfg(unix)]
             {

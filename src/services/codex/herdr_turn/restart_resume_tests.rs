@@ -166,12 +166,13 @@ mod greeting {
 
     /// Starts the ended rollout and, optionally, a predecessor whose output is still draining.
     pub(super) fn ended_source(captured: bool, older_draining: bool) -> SourceId {
-        ended_source_with(captured, older_draining, |_| None)
+        ended_source_with(captured, older_draining, None, |_| None)
     }
 
     fn ended_source_with(
         captured: bool,
         older_draining: bool,
+        parent: Option<u64>,
         pending_path: impl FnOnce(&SourceId) -> Option<PathBuf>,
     ) -> SourceId {
         let runtime = crate::config::runtime_root().unwrap();
@@ -198,10 +199,10 @@ mod greeting {
             .unwrap();
         if older_draining {
             let nonce = uuid::Uuid::new_v4().simple().to_string();
-            let (old, _) = record_source(&runtime, &nonce, |_| None);
+            let (old, _) = record_source(&runtime, &nonce, None, |_| None);
             channel.attach_source(&old).unwrap();
         }
-        let (source, line) = record_source(&runtime, ENDED_NONCE, pending_path);
+        let (source, line) = record_source(&runtime, ENDED_NONCE, parent, pending_path);
         channel.attach_source(&source).unwrap();
         if captured {
             let end = line.len() as u64 + 1;
@@ -227,6 +228,7 @@ mod greeting {
     fn record_source(
         runtime: &Path,
         nonce: &str,
+        parent: Option<u64>,
         pending_path: impl FnOnce(&SourceId) -> Option<PathBuf>,
     ) -> (SourceId, Vec<u8>) {
         let native = uuid::Uuid::new_v4().to_string();
@@ -257,7 +259,7 @@ mod greeting {
             expected_native_session_id: None,
             provider_root: Some(root),
             first_prompt_digest: None,
-            source_policy: None,
+            source_policy: parent.map(|id| format!("codex_thread_writer:{id}")),
             resume_start: None,
         };
         let prepared = PreparedIncarnation::create(context.clone()).unwrap();
@@ -363,7 +365,7 @@ mod greeting {
     #[tokio::test]
     async fn only_a_restart_greeting_resumes_the_ended_native_session_at_its_o_boundary() {
         let _root = crate::config::TestRuntimeRootGuard::new();
-        let source = ended_source_with(true, false, |source| Some(source.path.clone()));
+        let source = ended_source_with(true, false, None, |source| Some(source.path.clone()));
         let row = retired();
         let ordinary = launch(&row, false);
         assert!(
@@ -393,6 +395,11 @@ mod greeting {
 
     #[tokio::test]
     async fn codex_restart_fresh_injects_verified_previous() -> anyhow::Result<()> {
+        restart_with_previous(None).await?;
+        restart_with_previous(Some(CHANNEL - 1)).await
+    }
+
+    async fn restart_with_previous(parent: Option<u64>) -> anyhow::Result<()> {
         use crate::db::prompt_manifests::fetch_prompt_manifest;
         use crate::services::discord::prompt_builder::{
             DispatchProfile, PromptProfiles, build_system_prompt_with_manifest,
@@ -424,7 +431,7 @@ mod greeting {
         let mut signals = sqlx::postgres::PgListener::connect_with(&pool).await?;
         signals.listen("manifest_8452").await?;
         let binding = BindingRoot::enter(root.path());
-        let source = ended_source(true, false);
+        let source = ended_source_with(true, false, parent, |_| None);
         let home = root.path().join("codex");
         let binary = crate::services::codex::CodexHerdrLaunchable::for_tests("/usr/bin/true");
         let overlay = crate::services::provider_auth_profile::ProviderAuthOverlay::default_for(
@@ -642,7 +649,7 @@ mod greeting {
     #[tokio::test]
     async fn restart_refuses_a_resolution_to_another_rollout_path() {
         let _root = crate::config::TestRuntimeRootGuard::new();
-        ended_source_with(true, false, |source| {
+        ended_source_with(true, false, None, |source| {
             Some(
                 source
                     .path

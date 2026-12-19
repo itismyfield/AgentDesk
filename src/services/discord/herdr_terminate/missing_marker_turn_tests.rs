@@ -30,6 +30,17 @@ struct Ports {
     overlay: ProviderAuthOverlay,
 }
 impl HerdrTurnPorts for Ports {
+    fn child(
+        &self,
+        turn: &crate::services::claude::herdr_turn::HerdrTurn<'_>,
+        nonce: &str,
+    ) -> Result<
+        Option<std::sync::Arc<dyn crate::services::claude::herdr_turn::ChildExecution>>,
+        String,
+    > {
+        crate::services::claude::herdr_turn::child::of(turn, nonce)
+    }
+
     fn owner_port(&self) -> crate::services::herdr_launch::OwnerPort {
         crate::services::discord::HERDR_OWNER_PORT
     }
@@ -297,7 +308,7 @@ fn mm_retire_wakes_held_writer_and_normal_input_delivers_without_deadlock_pg() {
     let (sender, receiver) = std::sync::mpsc::channel();
     let _enter = case.rt.enter();
     let result = crate::services::tui_o::exact_submission::dispatch(|| {
-        herdr_turn::execute(
+        herdr_turn::dispatch::execute(
             HerdrTurn {
                 pool: &case.pool,
                 owner: record.owner.clone(),

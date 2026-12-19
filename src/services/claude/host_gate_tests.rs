@@ -240,7 +240,9 @@ fn a_returned_resume_without_its_resumed_start_types_nothing() {
         tx,
         None,
         NAME,
-        Some(&TeardownClearance::Returned),
+        Some(&TeardownClearance::Returned(
+            crate::services::herdr_launch::TmuxCreatePermit::standalone(None, ProviderKind::Claude),
+        )),
         None,
         clock,
         Default::default(),
@@ -375,7 +377,12 @@ esac
                     tx,
                     None,
                     &name,
-                    returned.then_some(&TeardownClearance::Returned),
+                    returned.then_some(&TeardownClearance::Returned(
+                        crate::services::herdr_launch::TmuxCreatePermit::standalone(
+                            None,
+                            ProviderKind::Claude,
+                        ),
+                    )),
                     None,
                     Default::default(),
                     Default::default(),

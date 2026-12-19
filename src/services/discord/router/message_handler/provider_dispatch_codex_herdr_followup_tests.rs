@@ -270,6 +270,19 @@ fn model_selection_replaces_bound_once_and_delivers_both_inputs_pg() {
     assert_eq!(results, [Ok(()), Ok(()), Ok(())]);
 }
 
+fn replacement_shared(fx: &Fixture, name: &str) -> Arc<SharedData> {
+    let mut shared = discord::make_shared_data_for_tests();
+    let data = Arc::get_mut(&mut shared).unwrap();
+    data.provider = ProviderKind::Codex;
+    data.token_hash = TOKEN.into();
+    fx.rt.block_on(discord::host_defer_gate::tests::map_channel(
+        &shared,
+        ChannelId::new(CHANNEL),
+        name,
+    ));
+    shared
+}
+
 fn model_selection(terminate: Option<bool>) -> Result<(), String> {
     let fx = Fixture::with_root("model-change", crate::config::TestRuntimeRootGuard::new());
     let (_config, _home, _live) = fx.model_selection_env(terminate);
@@ -283,15 +296,7 @@ fn model_selection(terminate: Option<bool>) -> Result<(), String> {
     cache_window(272000);
     let local = crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
     let channel = ChannelId::new(CHANNEL);
-    let mut shared = discord::make_shared_data_for_tests();
-    let data = Arc::get_mut(&mut shared).unwrap();
-    data.provider = ProviderKind::Codex;
-    data.token_hash = TOKEN.into();
-    fx.rt.block_on(discord::host_defer_gate::tests::map_channel(
-        &shared,
-        channel,
-        "model-change",
-    ));
+    let shared = replacement_shared(&fx, "model-change");
     let select = |model: &str| {
         let _hosts =
             crate::config::session_hosts::force_for_test(Some(&local), &[(CHANNEL, &local)]);
@@ -431,4 +436,87 @@ gpt-5.4 xhigh · /tmp",
         blocked(&fx, &ports, &fx.record(), "Indeterminate", 1);
     }
     Ok(())
+}
+
+pub(super) fn child_scope(parent: u64, rig: &HerdrRig) -> impl Sized + 'static {
+    use crate::services::agent_protocol::RuntimeHandoffKind::CodexTui;
+    use session_host::surface_policy::{Relation, force_relation_for_test};
+    let config = serde_json::from_value(json!({
+        "server": {}, "cluster": {"instance_id": NODE},
+        "agents": [{"id":"strategy", "name":"Strategy", "channels": {
+            "codex": {"id": parent.to_string(), "runtime":"tui"}}}],
+        "session_hosts": {"herdr": {
+            "endpoints": {(KEY): {"execution_node": NODE, "socket_path": rig.socket(),
+                "herdr_home":"/adk/herdr", "herdr_session": SESSION}},
+            "channels": {(parent.to_string()): KEY}}}
+    }))
+    .unwrap();
+    (
+        crate::config::session_hosts::force_config_for_test(&config),
+        force_relation_for_test(CHANNEL, Relation::Child { parent }),
+        crate::services::tui_o::cutover::test_override::force_channels(&[(CHANNEL, CodexTui)]),
+        crate::services::herdr_launch::force_writer_accepts(Some(true)),
+    )
+}
+
+#[test]
+fn codex_bound_child_replaces_changed_options_in_parent_workspace_pg() {
+    use crate::db::dispatched_sessions::hosted_execution::test_support;
+    use session_host::{HostPresence, HostSessionRef, test_support::InjectedPresenceGuard};
+    let parent = 8118570;
+    let mut fx = Fixture::with_parent("child-options", TestRuntimeRootGuard::new(), Some(parent));
+    fx.owner.runtime_root = fx._root.path().display().to_string();
+    let (_config, _home, _live) = fx.model_selection_env(Some(true));
+    let _presence =
+        InjectedPresenceGuard::set(HostSessionRef::tmux(fx.logical()), HostPresence::Missing);
+    let (store, era) = crate::services::herdr_launch::o_store_for_test(fx._root.path(), &[CHANNEL]);
+    store
+        .open_channel(&era, CHANNEL)
+        .unwrap()
+        .unwrap()
+        .set_binding_checkpoint(0)
+        .unwrap();
+    let owner = HostedOwner {
+        channel_id: parent.to_string(),
+        logical_key: "AgentDesk-codex-parent".into(),
+        ..fx.owner.clone()
+    };
+    let mut bound = test_support::record(&owner, &format!("{parent:032x}"), HostedState::Bound);
+    bound.expected.as_mut().unwrap().binding_provider = "codex".into();
+    let location = bound.location.as_mut().unwrap();
+    location.execution_node = NODE.into();
+    location.endpoint_config_key = KEY.into();
+    location.socket_addr = fx.rig.socket().display().to_string();
+    location.named_session = SESSION.into();
+    location.pane_id = "parent-pane".into();
+    fx.rt.block_on(sqlx::query("INSERT INTO sessions (session_key,provider,status,identity_kind,discord_token_hash,channel_id,hosted_execution) VALUES ($1,'codex','idle','discord_channel',$2,$3,$4)")
+        .bind(format!("codex/{TOKEN}/{NODE}:{}", owner.logical_key)).bind(TOKEN)
+        .bind(parent.to_string()).bind(test_support::wire(&bound)).execute(&fx.pool)).unwrap();
+    let launcher = Arc::new(Launcher {
+        parent: Some(parent),
+        ..Default::default()
+    });
+    let shared = replacement_shared(&fx, "child-options");
+    let mut ports = fx.ports(&launcher);
+    ports.boot.shared = Some(&shared);
+    let _effort = fx.reasoning_effort("medium");
+    fx.rig.show_panes(&[PANE]);
+    let (first, messages) = fx.turn(&HostedRecord::Legacy, &ports, || {
+        if let Some(nonce) = fx.start_provider(&launcher, true) {
+            fx.answer(&nonce).unwrap();
+        }
+    });
+    assert_eq!(first, Ok(()));
+    assert_eq!(texts(&messages), ["답"]);
+    let _changed = fx.reasoning_effort("high");
+    let path = replace(&fx, &ports, None).unwrap();
+    reuse(&fx, &ports, &path, "child-followup");
+    assert!(
+        fx.rig
+            .requests()
+            .iter()
+            .all(|request| request["method"] != "workspace.close"
+                && (request["method"] != SINGLE_PANE_TERMINATION
+                    || request["params"]["pane_id"] == PANE))
+    );
 }

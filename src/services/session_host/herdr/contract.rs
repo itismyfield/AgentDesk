@@ -350,7 +350,21 @@ pub(crate) enum CreatedPane {
 
 pub(crate) fn created_result(call: &HerdrCall, outcome: HerdrOutcome) -> CreatedPane {
     match reply_result(call, outcome) {
-        Ok(HerdrResult::WorkspaceCreated { root_pane }) if !root_pane.pane_id.trim().is_empty() => {
+        Ok(HerdrResult::WorkspaceCreated { root_pane })
+            if matches!(&call.request, HerdrRequest::WorkspaceCreate { .. })
+                && !root_pane.pane_id.trim().is_empty() =>
+        {
+            CreatedPane::Root(root_pane)
+        }
+        Ok(HerdrResult::TabCreated { tab, root_pane })
+            if matches!(&call.request, HerdrRequest::TabCreate { workspace_id, label, focus: false, .. }
+                if workspace_id == &tab.workspace_id && label == &tab.label)
+                && tab.workspace_id == root_pane.workspace_id
+                && tab.tab_id == root_pane.tab_id
+                && tab.pane_count == 1
+                && !tab.tab_id.trim().is_empty()
+                && !root_pane.pane_id.trim().is_empty() =>
+        {
             CreatedPane::Root(root_pane)
         }
         Err(Fault::Transport(HerdrTransportError::NotSent(message))) => {

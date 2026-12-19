@@ -154,6 +154,7 @@ fn herdr_claude_entry_holds_draft_modal_and_busy_without_paste_or_enter() {
             resumed: false,
             awaiting_clear: false,
             physical: None,
+            child: None,
         };
         let path = attached.transcript.clone();
         crate::services::claude_tui::readiness::test_support::pre_source(logical, &path);

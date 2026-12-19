@@ -1,11 +1,13 @@
 //! A thread's host, judged as two separate facts: the parent's policy for its next execution, and
 //! the execution this process last judged for it. The raw boot `session_hosts` read is unchanged.
 
-use std::collections::BTreeMap;
+use crate::services::provider::ProviderKind;
+use std::collections::HashMap;
+use std::sync::LazyLock;
 use std::sync::{Mutex, PoisonError};
 
 use super::surface_policy::{Relation, relation};
-use crate::config::session_hosts::{self, ChannelEndpoint};
+use crate::config::session_hosts::boot::{ChannelEndpoint, herdr_endpoint};
 
 /// The host a channel's next new execution follows. It grants no execution.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -23,7 +25,7 @@ pub enum PolicyHost {
 /// The boot entry of `channel` itself, else of the parent a resolved child follows.
 pub fn parent_policy(channel: u64) -> PolicyHost {
     // The one raw boot read of this judgement.
-    let boot = |channel: u64| session_hosts::herdr_endpoint(channel);
+    let boot = |channel: u64| herdr_endpoint(channel);
     if let Some(endpoint) = boot(channel) {
         return PolicyHost::Herdr {
             endpoint,
@@ -40,6 +42,14 @@ pub fn parent_policy(channel: u64) -> PolicyHost {
             },
             None => PolicyHost::Tmux,
         },
+    }
+}
+
+pub(crate) fn herdr_parent(channel: u64) -> Result<Option<u64>, &'static str> {
+    match parent_policy(channel) {
+        PolicyHost::Herdr { via_parent, .. } => Ok(via_parent),
+        PolicyHost::Tmux => Ok(None),
+        PolicyHost::Unknown(reason) => Err(reason),
     }
 }
 
@@ -84,7 +94,8 @@ impl Execution {
 }
 
 /// Threads under a Herdr parent whose turn host this process last judged: `true` for Herdr.
-static JUDGED: Mutex<BTreeMap<u64, Judgement>> = Mutex::new(BTreeMap::new());
+static JUDGED: LazyLock<Mutex<HashMap<(u64, ProviderKind), Judgement>>> =
+    LazyLock::new(Default::default);
 
 enum Judgement {
     Selected(bool),
@@ -110,19 +121,23 @@ pub fn reattach_route(channel: u64) -> Option<ReattachRoute> {
     }
 }
 
-pub fn reattach_route_is_current(channel: u64, expected: &ReattachRoute) -> bool {
+pub fn reattach_route_is_current(
+    channel: u64,
+    provider: &ProviderKind,
+    expected: &ReattachRoute,
+) -> bool {
     reattach_route(channel).as_ref() == Some(expected)
         && (expected.parent.is_none()
             || !matches!(
                 JUDGED
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
-                    .get(&channel),
+                    .get(&(channel, provider.clone())),
                 Some(Judgement::Selected(false))
             ))
 }
 
-pub fn record_reconnected(channel: u64, expected: ReattachRoute) -> bool {
+pub fn record_reconnected(channel: u64, provider: &ProviderKind, expected: ReattachRoute) -> bool {
     if reattach_route(channel).as_ref() != Some(&expected) {
         return false;
     }
@@ -130,28 +145,44 @@ pub fn record_reconnected(channel: u64, expected: ReattachRoute) -> bool {
         return true;
     }
     let mut judged = JUDGED.lock().unwrap_or_else(PoisonError::into_inner);
-    if matches!(judged.get(&channel), Some(Judgement::Selected(false))) {
+    if matches!(
+        judged.get(&(channel, provider.clone())),
+        Some(Judgement::Selected(false))
+    ) {
         return false;
     }
-    judged.insert(channel, Judgement::Reconnected(expected));
+    judged.insert(
+        (channel, provider.clone()),
+        Judgement::Reconnected(expected),
+    );
     true
 }
 
 /// Records the turn host's final judgement of a thread; `None` (refused or returning) forgets it.
-pub fn record_judged(channel: u64, herdr: Option<bool>) {
+pub fn record_judged(channel: u64, provider: &ProviderKind, herdr: Option<bool>) {
     if !matches!(relation(channel), Relation::Child { .. }) {
         return;
     }
     let mut judged = JUDGED.lock().unwrap_or_else(PoisonError::into_inner);
     match herdr {
-        Some(herdr) => judged.insert(channel, Judgement::Selected(herdr)),
-        None => judged.remove(&channel),
+        Some(herdr) => judged.insert((channel, provider.clone()), Judgement::Selected(herdr)),
+        None => judged.remove(&(channel, provider.clone())),
     };
 }
 
 /// A channel's own boot entry is its host until restart. A thread under a Herdr parent reads what
 /// the turn host last judged for it in this process, and nothing judged is `Unknown`.
 pub fn current_execution_cached(channel: u64) -> Execution {
+    let claude = execution_for(channel, &ProviderKind::Claude);
+    let codex = execution_for(channel, &ProviderKind::Codex);
+    match (claude, codex) {
+        (Execution::Unknown, other) | (other, Execution::Unknown) => other,
+        (herdr @ Execution::Herdr(_), _) | (_, herdr @ Execution::Herdr(_)) => herdr,
+        _ => Execution::Tmux,
+    }
+}
+
+pub fn execution_for(channel: u64, provider: &ProviderKind) -> Execution {
     match parent_policy(channel) {
         PolicyHost::Herdr {
             endpoint,
@@ -164,7 +195,7 @@ pub fn current_execution_cached(channel: u64) -> Execution {
             via_parent: Some(current_parent),
         } => {
             let judged = JUDGED.lock().unwrap_or_else(PoisonError::into_inner);
-            match judged.get(&channel) {
+            match judged.get(&(channel, provider.clone())) {
                 Some(Judgement::Selected(true)) => Execution::Herdr(endpoint),
                 Some(Judgement::Selected(false)) => Execution::Tmux,
                 Some(Judgement::Reconnected(route))
@@ -194,7 +225,18 @@ impl NextHost {
 /// The cached judgement used by synchronous readers. A thread under a Herdr parent keeps Herdr
 /// when its last judged execution matches that endpoint.
 pub(crate) fn next_host(channel: u64, execution: &Execution) -> NextHost {
-    super::thread_launch::cached_host(parent_policy(channel), execution)
+    match (parent_policy(channel), execution) {
+        (
+            PolicyHost::Herdr {
+                via_parent: None, ..
+            },
+            _,
+        ) => NextHost::Herdr,
+        (PolicyHost::Herdr { endpoint, .. }, Execution::Herdr(at)) if endpoint == *at => {
+            NextHost::Herdr
+        }
+        _ => NextHost::Tmux,
+    }
 }
 
 /// [`next_host`] over the execution this process last judged.
