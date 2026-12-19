@@ -165,6 +165,7 @@ pub(super) async fn fresh_after_reset(
         crate::services::discord::prompt_builder::DispatchProfile::Full,
         None,
         Option::<&()>::None,
+        false,
     )
     .await
     .unwrap()
@@ -332,6 +333,7 @@ async fn a_clear_ends_a_running_tmux_session_and_forgets_its_provider_session_pg
             crate::services::discord::prompt_builder::DispatchProfile::Full,
             None,
             Option::<&()>::None,
+            false,
         )
         .await
         .unwrap();

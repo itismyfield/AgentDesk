@@ -837,6 +837,13 @@ pub(in crate::services::discord) struct LateRead {
 }
 
 impl OwnerTurn {
+    pub(in crate::services::discord) fn restart_operation(&self) -> Option<&str> {
+        self.front()
+            .0
+            .as_deref()
+            .filter(|_| self.origin == InputOrigin::RestartSeed)
+    }
+
     pub(super) fn mailbox(&self) -> &ChannelMailboxHandle {
         &self.mailbox
     }
@@ -1577,6 +1584,7 @@ pub(super) fn execute_owned(
     owner: OwnerTurn,
 ) -> Attempt {
     use crate::services::platform::tmux::pane_liveness;
+    let restart = owner.restart_operation().map(str::to_owned);
     let OwnerTurn {
         mailbox,
         runtime,
@@ -1674,9 +1682,6 @@ pub(super) fn execute_owned(
         },
     );
     // Only the greeting of an explicit restart carries its operation to a Codex launch.
-    let restart = (origin == InputOrigin::RestartSeed)
-        .then(|| claim.front().0.clone())
-        .flatten();
     let as_restart = crate::services::codex::herdr_turn::restart_intent::scope;
     match registered {
         Ok(mut owner) => as_restart(restart, || {
