@@ -821,8 +821,6 @@ pub(in crate::services::discord) use boot_custody::persist_native_boot_record;
 pub(in crate::services::discord) mod boot_reaper;
 pub mod custody_notice;
 pub use boot_reaper::reap_inflight_rows_at_boot_blocking;
-#[cfg(unix)]
-pub(in crate::services::discord) use boot_reaper::recorded_recovery::mailbox_active as recorded_mailbox_active;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub use boot_reaper::recorded_recovery::observe_turn as observe_recorded_recovery_turn;
 #[cfg(unix)]

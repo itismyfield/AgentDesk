@@ -231,9 +231,7 @@ pub(super) async fn close_agy_journal(
         provider,
         token_hash: &shared.token_hash,
     };
-    let observe = |channel| {
-        crate::services::discord::inflight::removal::recorded_mailbox_active(shared, channel)
-    };
+    let observe = |channel| shared.has_active_recorded_mailbox(channel);
     let nonce = execution
         .map(uuid::Uuid::parse_str)
         .transpose()

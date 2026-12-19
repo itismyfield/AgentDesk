@@ -862,7 +862,7 @@ mod tests {
                 &projection,
                 (
                     |channel| inflight::removal::observe_recorded_recovery_turn(&shared, channel),
-                    |channel| inflight::removal::recorded_mailbox_active(&shared, channel),
+                    |channel| shared.has_active_recorded_mailbox(channel),
                 ),
                 |destination| {
                     let transition =

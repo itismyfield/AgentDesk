@@ -39,7 +39,7 @@ pub async fn recover_pending(
         &projection,
         (
             |channel| observe_turn(shared, channel),
-            |channel| mailbox_active(shared, channel),
+            |channel| shared.has_active_recorded_mailbox(channel),
         ),
         |channel| shared.try_agy_boot_host(channel).map(Some),
     )
@@ -77,53 +77,6 @@ pub(in crate::services::discord) async fn cancel_restarted(
 }
 
 #[cfg(unix)]
-fn is_active(snapshot: &crate::services::turn_orchestrator::ChannelMailboxSnapshot) -> bool {
-    snapshot.cancel_token.is_some()
-        || snapshot.active_turn_nonce.is_some()
-        || snapshot.active_user_message_id.is_some()
-}
-
-#[cfg(unix)]
-async fn mailbox_snapshot(
-    shared: &crate::services::discord::SharedData,
-    channel: u64,
-) -> Result<Option<crate::services::turn_orchestrator::ChannelMailboxSnapshot>, String> {
-    use crate::services::discord::serenity::ChannelId;
-    use std::num::NonZeroU64;
-    let channel_id = ChannelId::from(NonZeroU64::new(channel).ok_or("agy destination is missing")?);
-    let mailbox = shared.mailbox_peek(channel_id);
-    let snapshot = match &mailbox {
-        Some(mailbox) => Some(
-            tokio::time::timeout(std::time::Duration::from_secs(2), mailbox.try_snapshot())
-                .await
-                .map_err(|_| "agy mailbox observation timed out")?
-                .map_err(|_| "agy mailbox is unreachable")?,
-        ),
-        None => None,
-    };
-    let same_actor = match (mailbox, shared.mailbox_peek(channel_id)) {
-        (Some(before), Some(current)) => before.same_actor(&current),
-        (None, None) => true,
-        _ => false,
-    };
-    if !same_actor {
-        return Err("agy recorded mailbox changed during recovery".into());
-    }
-    Ok(snapshot)
-}
-
-#[cfg(unix)]
-pub(in crate::services::discord) async fn mailbox_active(
-    shared: &crate::services::discord::SharedData,
-    channel: u64,
-) -> Result<bool, String> {
-    Ok(mailbox_snapshot(shared, channel)
-        .await?
-        .as_ref()
-        .is_some_and(is_active))
-}
-
-#[cfg(unix)]
 pub async fn observe_turn(
     shared: &crate::services::discord::SharedData,
     channel: u64,
@@ -140,25 +93,24 @@ pub async fn observe_turn(
             .map_err(|error| format!("agy recorded custody unreadable: {error:?}"))
     };
     let before = read().await?;
-    let snapshot = mailbox_snapshot(shared, channel).await?;
+    let snapshot = shared.active_recorded_mailbox(channel).await?;
     let open = read().await?;
     let parse = |value: Option<&str>| {
         value
             .and_then(|value| Uuid::parse_str(value).ok())
             .filter(|value| !value.is_nil())
     };
-    if snapshot.as_ref().is_some_and(is_active) {
-        let (id, nonce, token) = snapshot
-            .and_then(|snapshot| {
-                let token = snapshot.cancel_token?;
-                let nonce = parse(snapshot.active_turn_nonce.as_deref())?;
-                (parse(token.turn_nonce()) == Some(nonce)).then_some((
-                    snapshot.active_user_message_id?.get(),
-                    nonce,
-                    token,
-                ))
-            })
-            .ok_or("agy recorded mailbox turn changed")?;
+    if let Some(snapshot) = snapshot {
+        let (id, nonce, token) = (|| {
+            let token = snapshot.cancel_token?;
+            let nonce = parse(snapshot.active_turn_nonce.as_deref())?;
+            (parse(token.turn_nonce()) == Some(nonce)).then_some((
+                snapshot.active_user_message_id?.get(),
+                nonce,
+                token,
+            ))
+        })()
+        .ok_or("agy recorded mailbox turn changed")?;
         let turn = open
             .into_iter()
             .find(|turn| turn.lease.key.id.get() == id && turn.lease.key.nonce == nonce)
