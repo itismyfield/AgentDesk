@@ -666,8 +666,7 @@ async fn restart_replay_host_orders_many_sources_without_repeated_link_scans() {
 }
 
 #[tokio::test]
-async fn same_binding_survives_two_writer_restarts_without_new_sources() {
-    let mut observations = Vec::new();
+async fn writer_restarts_replay_only_sources_bound_before_shutdown() {
     for (provider, kind, name) in [
         (ShadowProvider::Claude, ClaudeTui, "claude"),
         (ShadowProvider::Codex, CodexTui, "codex"),
@@ -678,7 +677,10 @@ async fn same_binding_survives_two_writer_restarts_without_new_sources() {
         let line = p5_event(CHANNEL, name, p5::BindingTarget::Source(source.clone()));
         p5_log(runtime, CHANNEL, &line);
         harness.gate.acquired();
-        for restart in 0..=2 {
+        let mut current = source;
+        let mut expected = vec![source_key(&current)];
+        for restart in 0..=4 {
+            let before = expected.len();
             p5::set_test_root(Some(runtime));
             p5::forget_channel_for_tests(CHANNEL);
             boot::capture();
@@ -707,11 +709,51 @@ async fn same_binding_survives_two_writer_restarts_without_new_sources() {
                 "first drain after restart",
             )
             .await;
+            drained.unwrap();
+            if restart < 2 {
+                let session = format!("fresh-{restart}");
+                let path = runtime.join(format!("{session}.jsonl"));
+                std::fs::write(&path, b"").unwrap();
+                let hook = p5::HookSignal::from_payload_for_test(
+                    "session_start",
+                    &serde_json::json!({"source":"clear"}),
+                );
+                let proposal = p5::Proposal {
+                    channel_id: CHANNEL,
+                    provider: name,
+                    tmux_session: "tmux",
+                    session_id: Some(&session),
+                    path: path.to_str().unwrap(),
+                    replaced: Some((current.path.to_str().unwrap(), Some(&current.session_id))),
+                    cause: p5::CauseSource::Hook(hook.cause_for_test()),
+                    hook: Some(&hook),
+                };
+                assert_eq!(
+                    p5::record_source(&proposal).unwrap(),
+                    p5::Committed::Appended
+                );
+                current = source_id_for(&session, &path).unwrap();
+                expected.push(source_key(&current));
+                expected.sort();
+                poll_within(
+                    async || {
+                        let seq = harness.store.peek_binding_checkpoint(CHANNEL).unwrap();
+                        (seq == Some(expected.len() as u64))
+                            .then_some(())
+                            .ok_or_else(|| {
+                                format!("{name} checkpoint={seq:?} {:?}", io.alarms.halted())
+                            })
+                    },
+                    WAIT_CAP,
+                    "fresh session bind",
+                )
+                .await
+                .unwrap();
+            }
             await_within(handles.pop().unwrap().stop_and_join(), WAIT_CAP)
                 .await
                 .unwrap();
             p5::set_test_root(None);
-            drained.unwrap();
             let count = boot::events()
                 .into_iter()
                 .find(|event| {
@@ -730,8 +772,8 @@ async fn same_binding_survives_two_writer_restarts_without_new_sources() {
                 .map(|c| source_key(&c.source))
                 .collect();
             eprintln!("provider={name} restart={restart} sources={count} keys={keys:?}");
-            observations.push((count, keys == [source_key(&source)]));
+            assert_eq!(count, before);
+            assert_eq!(keys, expected);
         }
     }
-    assert_eq!(observations, [(1, true); 6]);
 }
