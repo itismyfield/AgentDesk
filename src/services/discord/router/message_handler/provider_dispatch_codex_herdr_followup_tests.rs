@@ -68,12 +68,19 @@ pub(super) fn replacement_owner(
     }))
 }
 
-fn replace(
-    fx: &Fixture,
-    ports: &Ports<'_>,
-    transient_effort: Option<&str>,
-) -> Result<PathBuf, String> {
-    replace_turn(fx, ports, transient_effort, None).map(|(path, text)| {
+fn replace(fx: &Fixture, ports: &Ports<'_>) -> Result<PathBuf, String> {
+    let predecessor = fx.record();
+    let request_start = fx.rig.requests().len();
+    let result = replace_turn(fx, ports, None::<fn()>, None);
+    if let Err(reason) = &result {
+        assert_eq!(fx.record(), predecessor, "{reason}");
+        assert!(
+            fx.rig.requests()[request_start..]
+                .iter()
+                .all(|r| r["method"] != SINGLE_PANE_TERMINATION)
+        );
+    }
+    result.map(|(path, text)| {
         assert_eq!(text, "답");
         path
     })
@@ -93,14 +100,14 @@ fn recall_reply(path: &Path) -> String {
         .unwrap_or_else(|| "답".into())
 }
 
-fn replace_turn(
+fn replace_turn<T>(
     fx: &Fixture,
     ports: &Ports<'_>,
-    transient_effort: Option<&str>,
+    on_close: Option<impl FnOnce() -> T>,
     history: Option<(&str, &Path)>,
 ) -> Result<(PathBuf, String), String> {
     use crate::test_support::wait::recv_within;
-    let pause = transient_effort.is_some();
+    let pause = on_close.is_some();
     let (closing, closed) = std::sync::mpsc::channel();
     let launcher = &ports.launcher;
     let launched = launcher.nonces.lock().unwrap().len();
@@ -126,10 +133,12 @@ fn replace_turn(
         }
     });
     let predecessor = fx.record();
-    let (result, messages) = fx.drive(&predecessor, ports, true, || {
-        let transient = transient_effort.map(|level| {
+    let replacing =
+        matches!(&predecessor, HostedRecord::Known(row) if row.state == HostedState::Bound);
+    let (result, messages) = fx.drive(&predecessor, ports, replacing, || {
+        let transient = on_close.map(|action| {
             let resume = recv_within(&closed, LIMIT);
-            let guard = fx.reasoning_effort(level);
+            let guard = action();
             resume.send(()).unwrap();
             guard
         });
@@ -142,20 +151,10 @@ fn replace_turn(
         let nonce = launcher.nonces.lock().unwrap()[launched].clone();
         assert_ne!(nonce, old);
         assert_eq!(fx.rig.sends().len(), before);
-        let requests = fx.rig.requests();
-        let previous = &requests[request_start..];
-        let closes: Vec<_> = previous
+        let terminated = fx.rig.requests()[request_start..]
             .iter()
-            .enumerate()
-            .filter(|(_, r)| r["method"] == SINGLE_PANE_TERMINATION)
-            .collect();
-        assert_eq!(closes.len(), 1);
-        assert!(
-            previous[..closes[0].0]
-                .iter()
-                .all(|r| r["method"] != "pane.read")
-        );
-
+            .any(|r| r["method"] == SINGLE_PANE_TERMINATION);
+        assert_eq!(terminated, replacing);
         fx.rig.run_provider(&context_of(&nonce), false);
         fx.rig.show_panes(&[PANE]);
         fx.rig.answer("pane.read", screen(READY));
@@ -192,15 +191,8 @@ fn replace_turn(
     });
     fx.rig.on_reply(|_| {});
     if let Err(reason) = result {
-        assert_eq!(fx.record(), predecessor, "{reason}");
-        assert_eq!(fx.rig.sends().len(), before);
-        assert_eq!(launcher.creates.load(Ordering::SeqCst), launched);
-        assert_eq!(launcher.nonces.lock().unwrap().len(), launched);
-        assert!(
-            fx.rig.requests()[request_start..]
-                .iter()
-                .all(|r| r["method"] != SINGLE_PANE_TERMINATION)
-        );
+        assert_eq!(fx.rig.sends().len(), before, "{reason}");
+        assert!(texts(&messages).is_empty(), "{reason}");
         return Err(reason);
     }
     assert_eq!(texts(&messages).len(), 1);
@@ -422,7 +414,12 @@ fn model_selection(terminate: Option<bool>) -> Result<(), String> {
         .with_writer(log.reopen().unwrap())
         .finish();
     let _capture = tracing::subscriber::set_default(subscriber);
-    let (path, text) = replace_turn(&fx, &ports, Some("low"), Some((&id, &path)))?;
+    let (path, text) = replace_turn(
+        &fx,
+        &ports,
+        Some(|| fx.reasoning_effort("low")),
+        Some((&id, &path)),
+    )?;
     assert_eq!(text, "기억한 값은 후속");
     assert_launch(&fx, "gpt-6-sol", "medium");
     reuse(&fx, &ports, &path, "t4");
@@ -438,7 +435,7 @@ fn model_selection(terminate: Option<bool>) -> Result<(), String> {
     );
     cache_window(340000);
     fx.rig.answer("pane.read", Value::Null);
-    replace(&fx, &ports, None)?;
+    replace(&fx, &ports)?;
     let _next_effort = fx.reasoning_effort("high");
     fx.rig.answer(
         "pane.read",
@@ -448,20 +445,20 @@ fn model_selection(terminate: Option<bool>) -> Result<(), String> {
 gpt-5.4 xhigh · /tmp",
         ),
     );
-    replace(&fx, &ports, None)?;
+    replace(&fx, &ports)?;
     assert_launch(&fx, "gpt-6-sol", "high");
     if terminate.is_none() {
         std::fs::write(&files.launch_options_snapshot_path, snapshot).unwrap();
         cache_window(350000);
-        replace(&fx, &ports, None)?;
+        replace(&fx, &ports)?;
     }
     std::fs::write(&fingerprint, prior).unwrap();
     blocked(&fx, &ports, &fx.record(), "LaunchOptionsChanged", 0);
     std::fs::rename(&fingerprint, fingerprint.with_extension("absent")).unwrap();
     let recover = || match terminate {
-        Some(true) => replace(&fx, &ports, None).map(drop),
+        Some(true) => replace(&fx, &ports).map(drop),
         _ => {
-            assert_eq!(replace(&fx, &ports, None).unwrap_err(), "Disabled");
+            assert_eq!(replace(&fx, &ports).unwrap_err(), "Disabled");
             Ok(())
         }
     };
@@ -600,11 +597,11 @@ fn codex_bound_child_replaces_changed_options_in_parent_workspace_pg() {
         })
     };
     show_workspace(false);
-    assert!(replace(&fx, &ports, None).is_err());
+    assert!(replace(&fx, &ports).is_err());
     assert_eq!(fx.record(), predecessor);
     assert!(close_targets().next().is_none());
     show_workspace(true);
-    let path = replace(&fx, &ports, None).unwrap();
+    let path = replace(&fx, &ports).unwrap();
     reuse(&fx, &ports, &path, "child-followup");
     assert!(
         close_targets().all(|request| request["method"] == SINGLE_PANE_TERMINATION
@@ -651,7 +648,14 @@ fn compact_and_recall(fx: &Fixture, ports: &Ports<'_>, path: &Path) -> Result<St
     Ok(texts(&messages)[0].to_owned())
 }
 
-fn recall_after(command: &str) -> Result<bool, String> {
+#[derive(Clone, Copy)]
+enum OnClose {
+    Flush,
+    Lag,
+    RefuseCreate,
+}
+
+fn recall_after(command: &str, event: Option<OnClose>) -> Result<bool, String> {
     let (fx, mut writer) = with_writer(command);
     let (_config, _home, _live) = fx.model_selection_env(Some(true));
     let shared = replacement_shared(&fx, command);
@@ -707,22 +711,69 @@ fn recall_after(command: &str) -> Result<bool, String> {
         assert!(!shared.overrides.session_reset_pending.contains(&channel));
         blocked(&fx, &ports, &fx.record(), "live cursor", 0);
         fx.rt.block_on(writer.step());
-        replace_turn(&fx, &ports, None, Some((&id, &path)))?.1
+        let history = Some((id.as_str(), path.as_path()));
+        let during_close = || {
+            if matches!(event, Some(OnClose::RefuseCreate)) {
+                launcher.unsent.store(true, Ordering::SeqCst);
+            } else {
+                append(
+                    &path,
+                    &[json!({"type":"event_msg","payload":{"type":"shutdown"}})],
+                );
+                if matches!(event, Some(OnClose::Flush)) {
+                    fx.rt.block_on(writer.step());
+                }
+            }
+        };
+        let first = replace_turn(&fx, &ports, event.map(|_| during_close), history);
+        let retry = || replace_turn(&fx, &ports, None::<fn()>, history);
+        match event {
+            Some(OnClose::Lag) => {
+                let reason = first.unwrap_err();
+                assert!(reason.contains("O cursor"), "{reason}");
+                if retry().is_ok() {
+                    return Err("sent before the shutdown event was captured".into());
+                }
+                fx.rt.block_on(writer.step());
+                retry()?.1
+            }
+            Some(OnClose::RefuseCreate) => {
+                let reason = first.unwrap_err();
+                assert!(reason.contains("connect refused"), "{reason}");
+                retry()?.1
+            }
+            _ => first?.1,
+        }
     };
     let expected = format!("기억한 값은 {word}");
     let posts = fx.rt.block_on(writer.step());
     let answers: Vec<_> = posts.iter().filter(|text| text.contains(&word)).collect();
-    assert_eq!(answers, [&word, &expected], "{command}");
+    if answers != [&word, &expected] {
+        return Err(format!(
+            "{command} expected the original and recalled replies for {word}, got {answers:?} and response {response}"
+        ));
+    }
     Ok(response == expected)
 }
 
 #[test]
 fn codex_model_and_fast_recall_the_previous_turn_pg() {
-    let results = ["model", "fast"].map(recall_after);
+    let results = ["model", "fast"].map(|command| recall_after(command, None));
     assert_eq!(results, [Ok(true), Ok(true)]);
 }
 
 #[test]
+fn codex_settings_preserve_recall_across_shutdown_and_create_failure_pg() {
+    let results = [
+        ("model", OnClose::Flush),
+        ("fast", OnClose::Lag),
+        ("model", OnClose::RefuseCreate),
+    ]
+    .map(|(command, event)| recall_after(command, Some(event)));
+    assert_eq!(results, [Ok(true), Ok(true), Ok(true)]);
+}
+
+#[test]
 fn codex_compact_recalls_the_previous_turn_pg() {
-    assert_eq!(recall_after("compact"), Ok(true));
+    assert_eq!(recall_after("compact", None), Ok(true));
 }
