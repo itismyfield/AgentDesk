@@ -338,7 +338,7 @@ fn slash_stop_recovers_cancelled_herdr_queue_with_exact_end_evidence() {
                 } else {
                     reply.finish(shared, provider, channel).await;
                 }
-                let released = matches!(evidence, OwnEnd | ExecutionGone);
+                let released = matches!(evidence, OwnEnd | ExecutionGone | UnreadableInflight);
                 let after = mailbox.snapshot().await;
                 assert_eq!(after.cancel_token.is_none(), released, "{evidence:?}");
                 if let Some(current) = after.cancel_token {

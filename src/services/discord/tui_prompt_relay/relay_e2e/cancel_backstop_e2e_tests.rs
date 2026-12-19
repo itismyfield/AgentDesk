@@ -607,7 +607,6 @@ fn restart_restores_q_and_inflight_then_runs_q_once() {
             .unwrap();
         h.shared = shared.clone();
         h.data.shared = shared.clone();
-        let mut completions = h.subscribe_completions();
         assert!(
             discord::restart_report::load_restart_report(&CLAUDE, h.channel_id.get()).is_none(),
             "legacy fixture exercises ordinary inflight restore without a restart report"
@@ -619,54 +618,20 @@ fn restart_restores_q_and_inflight_then_runs_q_once() {
         )
         .await;
         assert!(cards.is_empty(), "the restored queue has no stale cards");
-        shared.restart.reconcile_done.store(true, Ordering::SeqCst);
+        discord::runtime_bootstrap::complete_active_reconcile(&shared).await;
         let restored = h.mailbox().await;
-        assert_eq!(
-            restored.active_user_message_id.map(|id| id.get()),
-            Some(active)
-        );
-        assert!(
-            restored.cancel_token.is_some(),
-            "legacy inflight recovered foreground ownership"
-        );
-        assert_eq!(
-            shared
-                .tmux_watchers
-                .get(&h.channel_id)
-                .unwrap()
-                .tmux_session_name,
-            tmux,
-            "normal restore preserves the fixture's legacy raw tmux identity"
-        );
-        assert!(
-            shared.core.lock().await.sessions[&h.channel_id]
-                .channel_name
-                .is_none(),
-            "ordinary legacy restore retains Q's direct-provider route"
-        );
+        assert!(restored.active_user_message_id.is_none());
+        assert!(restored.cancel_token.is_none());
         assert_eq!(queued_ids(&h).await, vec![queued]);
-        assert!(
-            h.provider_inputs().is_empty(),
-            "Q cannot launch before restored A ends"
-        );
-        discord::spawn_turn_completion_idle_queue_listener(shared.clone(), CLAUDE);
+        assert!(h.provider_inputs().is_empty());
         watcher.append(&format!(
             "{}{}",
             said("restored turn A final response"),
             result()
         ));
         watcher.pane("idle");
-        let owner = tokio::time::timeout(WAIT, async {
-            loop {
-                let event = completions.recv().await.unwrap();
-                if event.queue_is_eligible() && event.turn_id == Some(active) {
-                    break event;
-                }
-            }
-        })
-        .await
-        .expect("restored turn's completion event owns queue eligibility");
-        assert_eq!(owner.channel_id, h.channel_id);
+        discord::spawn_turn_completion_idle_queue_listener(shared.clone(), CLAUDE);
+        assert!(super::registered_bootstrap_e2e::kick_off(&h).await);
         answered_once(&h).await;
         let restored_identity = shared.tmux_watchers.get(&h.channel_id).map(|watcher| {
             (

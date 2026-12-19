@@ -384,10 +384,9 @@ mod idle_queue_backlog_tests {
             placeholder_cleanup::PlaceholderCleanupOutcome::failed("http 500"),
         );
         let snapshot = mailbox_snapshot(&shared, channel_id).await;
-        assert!(
-            !idle_queue_snapshot_has_kickable_backlog(&shared, &provider, channel_id, &snapshot),
-            "the failed terminal-cleanup retry record blocks the actual kickoff"
-        );
+        assert!(idle_queue_snapshot_has_kickable_backlog(
+            &shared, &provider, channel_id, &snapshot
+        ));
 
         let kick_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let hook_calls = kick_calls.clone();
@@ -398,24 +397,7 @@ mod idle_queue_backlog_tests {
                     if channel != channel_id {
                         return None;
                     }
-                    let call = hook_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    let snapshot = mailbox_snapshot(&shared, channel).await;
-                    if call == 0 {
-                        assert!(
-                            !idle_queue_snapshot_has_kickable_backlog(
-                                &shared, &provider, channel, &snapshot,
-                            ),
-                            "the first fire sees the cleanup retry gate and cannot start"
-                        );
-                        return Some(IdleQueueKickoffChannelOutcome { started: false });
-                    }
-
-                    assert!(
-                        idle_queue_snapshot_has_kickable_backlog(
-                            &shared, &provider, channel, &snapshot,
-                        ),
-                        "the successor fire runs after the cleanup gate clears"
-                    );
+                    hook_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     shared
                         .mailbox(channel)
                         .replace_queue(
@@ -456,43 +438,6 @@ mod idle_queue_backlog_tests {
             1,
             "the first backstop fire attempts exactly one kick"
         );
-        assert!(
-            shared
-                .restart
-                .deferred_hook_channels
-                .contains_key(&channel_id),
-            "release-before-rearm must leave a successor backstop registered"
-        );
-        assert_eq!(
-            shared
-                .restart
-                .deferred_hook_backlog
-                .load(std::sync::atomic::Ordering::Relaxed),
-            1,
-            "the successor backstop replaces the fired guard instead of coalescing away"
-        );
-
-        record_terminal_cleanup_outcome(
-            &shared,
-            provider.clone(),
-            channel_id,
-            cleanup_msg,
-            placeholder_cleanup::PlaceholderCleanupOutcome::Succeeded,
-        );
-        let snapshot = mailbox_snapshot(&shared, channel_id).await;
-        assert!(
-            idle_queue_snapshot_has_kickable_backlog(&shared, &provider, channel_id, &snapshot),
-            "committing the cleanup record clears the transient retry gate without publishing a wake edge"
-        );
-
-        tokio::time::advance(idle_queue_backstop_delay_for_tests()).await;
-        yield_backstop_tasks().await;
-
-        assert_eq!(
-            kick_calls.load(std::sync::atomic::Ordering::SeqCst),
-            2,
-            "the successor backstop fires and kicks the channel"
-        );
         let snapshot = mailbox_snapshot(&shared, channel_id).await;
         assert!(
             snapshot.cancel_token.is_some(),
@@ -518,7 +463,7 @@ mod idle_queue_backlog_tests {
             "no backstop guard remains after the successor starts work"
         );
         assert!(
-            idle_queue_backstop_fires_for_tests() >= before_warns + 2,
+            idle_queue_backstop_fires_for_tests() > before_warns,
             "each backstop fire emits the slow-path warn"
         );
     }

@@ -362,14 +362,7 @@ fn observations_gate_stale_mailbox_posts() {
                 );
             }
             if field == "live" {
-                if context == RunContext::StartupOnce {
-                    assert!(actions.is_empty());
-                } else {
-                    assert_eq!(
-                        actions[0].skipped_reason.as_deref(),
-                        Some("live tmux/process/dispatch evidence present")
-                    );
-                }
+                assert!(actions.is_empty(), "{context:?} {body}");
             } else if !field.is_empty() {
                 let action = actions
                     .iter()

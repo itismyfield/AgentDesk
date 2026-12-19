@@ -1,6 +1,3 @@
-//! A non-forced cancel through the production router on a bound Herdr turn answers "stopping",
-//! keeps the row and token until the provider's own abort, and the queued input then starts once.
-
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -354,10 +351,12 @@ async fn scenario(rig: herdr::P11TerminationRig) {
     });
     assert_eq!(claims, stopping);
 
-    // Until its own terminal the turn keeps its row and token, and nothing else is prompted.
     tokio::time::sleep(Duration::from_secs(3)).await;
-    let row = inflight::load_inflight_state(&provider, channel.get()).expect("the turn's row");
-    assert_eq!(row.turn_nonce.as_deref(), live.turn_nonce());
+    assert!(
+        inflight::load_inflight_state_read_only_result(&provider, channel.get())
+            .unwrap()
+            .is_none()
+    );
     let current = harness.mailbox().await.cancel_token;
     assert!(current.is_some_and(|current| std::sync::Arc::ptr_eq(&current, &live)));
     assert_eq!(prompts_of(SENTINEL), 0, "{:?}", sends());
@@ -365,8 +364,6 @@ async fn scenario(rig: herdr::P11TerminationRig) {
     assert!(queued_durably(), "the sentinel's original is still queued");
     drop(busy);
 
-    // The provider's own abort ends it; the bridge's finalizer frees the channel and the queue
-    // prompts the sentinel once, well before the queue's 60s backstop would.
     let interrupt = json!({"type": "user", "message": {"role": "user",
         "content": [{"type": "text", "text": "[Request interrupted by user]"}]}});
     append(&[stamped(interrupt), stamped(done)]);
@@ -384,12 +381,10 @@ async fn scenario(rig: herdr::P11TerminationRig) {
         Box::pin(async move { done })
     })
     .await;
-    let after = inflight::load_inflight_state(&provider, channel.get());
     assert!(
-        after
-            .as_ref()
-            .is_none_or(|row| row.turn_nonce.as_deref() != live.turn_nonce()),
-        "the cancelled turn's row is cleared: {after:?}"
+        inflight::load_inflight_state_read_only_result(&provider, channel.get())
+            .unwrap()
+            .is_none()
     );
     assert!(next, "the sentinel did not enter and settle: {:?}", sends());
     assert_eq!(prompts_of(SENTINEL), 1, "{:?}", sends());

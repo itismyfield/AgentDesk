@@ -309,8 +309,18 @@ fn idle_endpoint(endpoint: &str) {
         });
         completed(&intake, 1).await;
         assert!(
-            !intake.mock.written_texts().is_empty(),
-            "the delivery presentation actually reaches Discord's message boundary"
+            inflight::load_inflight_state_read_only_result(&ProviderKind::Claude, CHANNEL)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            intake
+                .posts
+                .to(CHANNEL)
+                .iter()
+                .filter(|text| text.contains("HTTP session answered 1"))
+                .count(),
+            1
         );
         {
             let heads = heads.lock().unwrap();

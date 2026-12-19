@@ -746,8 +746,7 @@ pub(super) async fn handle_text_message(
         let recorded_selected = recorded_candidate.is_some();
         #[cfg(not(unix))]
         let recorded_selected = false;
-        let writer_owned = matches!(provider, ProviderKind::Claude | ProviderKind::Codex)
-            && crate::services::tui_o::cutover::owns_output(channel_id.get());
+        let writer_owned = super::writer_turn::owns(&provider, channel_id);
         let placeholderless = recorded_selected || writer_owned || crate::services::tui_o::turn_mode::transcript_turns(channel_id.get());
         let placeholder_msg_id = if let Some(existing_notice) = reusable_busy_notice.filter(|_| !placeholderless) {
             Some(existing_notice)
@@ -1745,9 +1744,7 @@ pub(super) async fn handle_text_message(
         }
         #[cfg(unix)]
         let native_context = crate::services::discord::turn_finalizer::native_effects::execution_context(&inflight_state);
-        let primary = owner.is_some();
-        #[cfg(unix)]
-        let launched = chrono::Utc::now();
+        let writer = writer_owned.then(|| super::writer_turn::WriterTurn::new(owner.is_some(), selector_generation));
         let producer = tokio::task::spawn_blocking(move || {
             let mut first_admission = first_admission;
             let _original_registration = producer_registration;
@@ -1818,65 +1815,9 @@ pub(super) async fn handle_text_message(
         });
 
         intake_latency.mark_input_written();
-        if writer_owned {
+        if let Some(writer) = writer {
             intake_latency.log(channel_id.get(), provider_label, "submitted");
-            let shared = shared.clone();
-            let completion = tokio::spawn(async move {
-                let submitted = producer.await.unwrap_or(false);
-                #[cfg(unix)]
-                let selector = if submitted && !primary {
-                    use crate::services::agent_protocol::StreamMessage;
-                    rx.try_iter().filter_map(|message| match message {
-                        StreamMessage::Init { session_id, .. }
-                        | StreamMessage::Done { session_id: Some(session_id), .. }
-                        | StreamMessage::ClaudeTuiTerminalDone { session_id: Some(session_id), .. }
-                        | StreamMessage::CodexTuiTerminalDone { session_id: Some(session_id), .. }
-                            if !session_id.trim().is_empty() => Some(session_id),
-                        _ => None,
-                    }).last()
-                } else {
-                    None
-                };
-                drop(rx);
-                if submitted && !primary {
-                    use crate::services::discord::mailbox_finish::{mailbox_finish_judged_turn,MailboxLookup};
-                    use crate::services::turn_orchestrator::TokenFinish;
-                    #[cfg(unix)]
-                    if let Some(session) = selector
-                        && !inflight_state.routine_presentation.isolated_run()
-                        && inflight_state.replay_receipt_id.is_none()
-                        && !inflight_state.replay_rerun_blocked()
-                        && cancel_token.replay_attempt().is_none()
-                        && let Some(mailbox) = shared.mailbox_peek(channel_id)
-                        && let Ok(snapshot) = mailbox.try_snapshot().await
-                        && snapshot.cancel_token.as_ref().is_some_and(|current| Arc::ptr_eq(current, &cancel_token))
-                        && !crate::services::provider::cancel_requested(Some(&cancel_token))
-                    {
-                        use crate::services::discord::turn_finalizer::terminal_handler::native_supply::native_completion;
-                        native_completion::record_selector(&shared, &inflight_state, &session, selector_generation, launched).await;
-                    }
-                    if let TokenFinish::Finished(result) = mailbox_finish_judged_turn(&shared,&shared.provider,channel_id,Some(&cancel_token),MailboxLookup::Peek).await {
-                        if let Some(removed) = result.removed_token {
-                            removed.mark_completion_cleanup();
-                        }
-                        crate::services::discord::saturating_decrement_global_active(&shared);
-                        if result.has_pending {
-                            crate::services::discord::schedule_deferred_idle_queue_kickoff(shared.clone(),shared.provider.clone(),channel_id,"writer_completed");
-                        }
-                    }
-                } else if !submitted && (!primary || !cancel_token.native_stop.receipt_sink().may_have_written()) {
-                    crate::services::discord::mailbox_finish::unwind_unstarted_turn(&shared, channel_id, &cancel_token).await;
-                }
-                if !submitted {
-                    return Err("provider submission failed".to_string());
-                }
-                #[cfg(unix)]
-                if primary && wait_for_completion {
-                    let mailbox = shared.mailbox(channel_id);
-                    super::provider_dispatch::start_failure::token_released(&shared, channel_id, &mailbox, &cancel_token).await?;
-                }
-                Ok::<_, String>(())
-            });
+            let completion = writer.finish(shared.clone(), cancel_token.clone(), inflight_state, rx, producer, wait_for_completion);
             if wait_for_completion {
                 completion.await.map_err(|error| error.to_string())??;
             }
