@@ -68,9 +68,11 @@ pub(crate) enum ThreadLaunchQuery {
     Command,
     Input,
     Bootstrap,
+    ChildPlan,
 }
 
 pub struct ThreadLaunchFacts<'a> {
+    query: ThreadLaunchQuery,
     policy: PolicyHost,
     channel: u64,
     session_key: Option<&'a str>,
@@ -78,8 +80,9 @@ pub struct ThreadLaunchFacts<'a> {
 }
 
 impl<'a> ThreadLaunchFacts<'a> {
-    pub(crate) fn new(channel: u64, _query: ThreadLaunchQuery) -> Self {
+    pub(crate) fn new(channel: u64, query: ThreadLaunchQuery) -> Self {
         Self {
+            query,
             policy: parent_policy(channel),
             channel,
             session_key: None,
@@ -139,6 +142,7 @@ impl<'a> ThreadLaunchFacts<'a> {
             None => return hold("no hosted execution observation"),
         };
         let selector_is_tmux = match observed.map(|row| &row.record) {
+            None if self.query == ThreadLaunchQuery::Bootstrap => return ThreadLaunch::Tmux,
             None => false,
             Some(HostedRecord::Legacy) => true,
             Some(HostedRecord::Unknown(_)) => return hold("hosted execution record is unreadable"),
@@ -192,7 +196,9 @@ impl<'a> ThreadLaunchFacts<'a> {
         };
         match tmux_presence(&name) {
             HostPresence::ProbeFailed => hold("tmux probe failed"),
-            HostPresence::Missing if !has_tmux_selector => {
+            HostPresence::Missing
+                if self.query == ThreadLaunchQuery::ChildPlan && !has_tmux_selector =>
+            {
                 herdr(endpoint, HerdrLaunchKind::ChildFresh)
             }
             HostPresence::Present | HostPresence::Missing => ThreadLaunch::Tmux,
@@ -278,8 +284,8 @@ impl crate::services::turn_host::HerdrTurnPlan {
         ) -> Result<crate::services::herdr_launch::ChildLaunchPlan, String>,
     ) -> Result<Option<crate::services::herdr_launch::ChildLaunchPlan>, String> {
         let read = Ok(self.row.clone());
-        let facts =
-            ThreadLaunchFacts::new(channel, ThreadLaunchQuery::Turn).with_observation(key, &read);
+        let facts = ThreadLaunchFacts::new(channel, ThreadLaunchQuery::ChildPlan)
+            .with_observation(key, &read);
         let parent = match &facts.policy {
             PolicyHost::Herdr {
                 endpoint,

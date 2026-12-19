@@ -815,7 +815,6 @@ src/services/dispatched_sessions/hosted_cleanup/thread_gc.rs:63:        if delet
 |---|---|---|---|
 | `scripts/deploy-release.sh:422,423` | start_release_tmux_fallback | 종료/생성 → release dcserver | 아니오 · 배포 서버 대체가 선행 |
 | `scripts/deploy-release.sh:1342,2452` | _rollback_release_binary / _spawn_detached_helper | 종료/생성 → release 또는 배포 helper | 아니오 · 운영도구 |
-| `scripts/_defaults.sh:1863` | _foreign_active_turns_or_empty | 관찰 → 로컬 tmux list-sessions와 API의 local row 대조 | 아니오 · 운영도구 |
 | `scripts/dev_instance/resources.py:246,251–253,264` | create_herdr / _start_tmux | dev 전용 Herdr 또는 tmux 서버 기동 | 아니오 · 격리 시험 |
 | `scripts/e2e/tui_relay/tmux.py:47,65,96,104,115,137` | has_session / list_panes / send_keys / capture_pane / kill_pane / kill_session | 셀 세션·pane 관찰/입력/종료 | 아니오 · E2E |
 | `scripts/e2e/tui_relay/midturn_kill.py:142,148`; `scripts/e2e/tui_relay/surface_assertions.py:312` | _panes / _tmux_server_pid / probe_hosts | 관찰 → pane 목록·서버 PID·시험 세션 존재 | 아니오 · E2E |
@@ -1029,3 +1028,5 @@ git grep -nE 'new-session|has-session|kill-pane|send-keys|capture-pane|display-m
 ```
 
 이 SHA에서 `crates/`의 추적 Rust 파일은 build.rs 두 개와 adk-failure-policy의 lib.rs다. 실제 crate로 컴파일되는 공용 소스는 `src/`에 있어 양쪽을 대조했다. 런타임에 준비된 것만 찾을 수 있는 endpoint, 실제 Windows 실행 결과, 외부 실행 파일과 구성으로 선택된 분기는 이 표로 확인하지 못한다. 자동 69, 구체 수신자, Herdr wire, 저장 식별자, 시험 전용·운영 도구는 서로 다른 단위이므로 합산하지 않는다. 저수준 타입이 나타났다는 이유로 호스트 구현을 추가하거나, 미확인 경로를 0이라고 처리하지 않는다.
+
+<!-- doc-path-refs: removed src/services/discord/queue_io/input_owner/hold_bound/witness.rs -->

@@ -1151,12 +1151,13 @@ async fn start_granted_front(shared: Shared, channel: ChannelId, front: Front) -
         _ => None,
     };
     if let Some(refusal) = typed
-        && let Some(kind) = super::start_failure::confirmed(&refusal)
+        && let Some(kind) =
+            super::start_failure::confirmed_front(&refusal, &shared, channel, origin).await
     {
         if failed
             .commit(
                 kind,
-                refusal.to_string(),
+                refusal.reason_code().to_owned(),
                 Ok(None),
                 Some(shared.clone()),
                 channel,
