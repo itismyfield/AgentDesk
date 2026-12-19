@@ -214,6 +214,68 @@ fn framed_codex_idle_requires_one_empty_prompt_between_matching_rules() {
 }
 
 #[test]
+fn codex_compact_accepts_framed_and_answered_composers_it_reads_as_empty() {
+    let rule = "─".repeat(59);
+    let hint = "\x1b[0m\x1b[1m›\x1b[0m \x1b[0m\x1b[2mAsk Codex to do anything\x1b[0m";
+    let footer = "  GPT-6.3-Astra medium · weekly 75% left · Standard · Cont…";
+    let tail = "  ← for agents · ? for shortcuts ⚠ 2 warnings · f2 to view";
+    let framed = format!("{rule}\n{hint}\n{rule}\n{footer}\n{tail}");
+    let unframed = "› \n\n  gpt-5.4 · Fast off · Context 100% left";
+    let answer = "• Users must sign in again after token expiry.\n\n  Worked for 4s • 3:40 AM";
+    let shows = compact::composer_matches;
+    for idle in [
+        framed.clone(),
+        format!("{answer}\n{framed}"),
+        format!("{answer}\n\n{unframed}"),
+    ] {
+        assert!(shows(&idle, false), "{idle}");
+    }
+    for refused in [
+        format!("Approval required\n› 1. Yes\n{framed}"),
+        format!("Press enter to confirm or esc to cancel\n\n{framed}"),
+        framed.replace(hint, "› Ask Codex to do anything"),
+        framed.replace(hint, "› draft"),
+        format!("• Working (esc to interrupt)\n{framed}"),
+    ] {
+        assert!(!shows(&refused, false), "{refused}");
+    }
+    let staged = framed.replace(hint, "› /compact");
+    let popup = "› /compact        summarize conversation to prevent hitting the context limit";
+    let other = "› /model          choose what model and reasoning effort to use";
+    assert!(shows(&format!("{popup}\n{staged}"), true));
+    assert!(shows(&format!("{answer}\n\n{popup}\n\n{staged}"), true));
+    assert!(!shows(&staged, true));
+    assert!(!shows(&format!("{other}\n{staged}"), true));
+    let idle = "› \n\n  ? for shortcuts                   100% context left";
+    let typed = "› /compact\n\n  100% context left";
+    assert!(shows(idle, false));
+    assert!(shows(&format!("{popup}\n\n{typed}"), true));
+    let wrapped =
+        "› /compact        summarize\n  conversation to\n  prevent hitting\n  the context\n  limit";
+    let unframed_staged =
+        format!("{wrapped}\n\n› /compact\n\n  gpt-5.4 · Fast off · Context 100% left");
+    assert!(shows(&unframed_staged, true));
+    for (refused, entered) in [
+        (
+            format!("• Working (esc to interrupt)\n\n{unframed_staged}"),
+            true,
+        ),
+        (
+            format!("{popup}\n\n› /compact\n\n  ? for shortcuts  100% context left"),
+            true,
+        ),
+        (
+            format!("{popup}\n\n› /compact\n\n  101% context left"),
+            true,
+        ),
+        (format!("{popup}\n\n› /compact\n  100% context left"), true),
+        ("› \n\n  100% context left".to_string(), false),
+    ] {
+        assert!(!shows(&refused, entered), "{refused}");
+    }
+}
+
+#[test]
 fn padded_codex_menu_vetoes_submission_without_rescanning_older_output() {
     use crate::services::codex_tui::busy_inject::{Veto, screen};
     let idle = "\n› \n\n  gpt-5.4 · Fast off · Context 100% left";
