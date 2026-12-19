@@ -14,6 +14,13 @@ on:
     # 19:17 UTC (04:17 KST), clear of CI Nightly at 18:00 UTC.
     - cron: "17 19 * * *"
   workflow_dispatch:
+    inputs:
+      uncap:
+        description: Set both JVM thread limits to runner nproc
+        type: boolean
+        default: false
+
+run-name: Statecharts TLC (uncap=${{ inputs.uncap || false }})
 
 concurrency:
   group: statecharts-tlc-${{ github.ref }}
@@ -90,6 +97,7 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           SHARD_INDEX: ${{ matrix.shard }}
+          UNCAP: ${{ inputs.uncap || false }}
         shell: bash
         run: |
           set -euo pipefail
@@ -99,14 +107,43 @@ jobs:
           if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
             args+=(--base "$BASE_SHA" --head "$HEAD_SHA")
           fi
-          python3 scripts/ci/statecharts_tlc.py "${args[@]}"
+          if [ "$GITHUB_EVENT_NAME" != workflow_dispatch ]; then
+            exec python3 scripts/ci/statecharts_tlc.py "${args[@]}"
+          fi
+
+          cpus=$(nproc)
+          if [ "$UNCAP" = true ]; then
+            export TLC_ACTIVE_PROCESSOR_COUNT="$cpus" TLC_JIT_THREADS="$cpus"
+          fi
+          metrics="$RUNNER_TEMP/tlc-${SHARD_INDEX}.txt"
+          samples="$RUNNER_TEMP/tlc-${SHARD_INDEX}.tsv"
+          echo "uncap=$UNCAP nproc=$cpus active=${TLC_ACTIVE_PROCESSOR_COUNT:-1} jit=${TLC_JIT_THREADS:-2}" > "$metrics"
+          echo "start=$EPOCHREALTIME" >> "$metrics"
+          (
+            printf 'epoch_s\tload1\tload5\tload15\n'
+            while read -r one five fifteen _ < /proc/loadavg; do
+              printf '%s\t%s\t%s\t%s\n' "$EPOCHREALTIME" "$one" "$five" "$fifteen"
+              sleep 5
+            done
+          ) > "$samples" &
+          sampler=$!
+          trap 'kill "$sampler" 2>/dev/null || true; wait "$sampler" || true' EXIT
+          rc=0
+          /usr/bin/time -a -o "$metrics" -f 'user_s=%U sys_s=%S elapsed_s=%e' \
+            python3 scripts/ci/statecharts_tlc.py "${args[@]}" || rc=$?
+          echo "end=$EPOCHREALTIME exit=$rc" >> "$metrics"
+          cat "$metrics"
+          exit "$rc"
 
       - name: Upload shard timings and coverage
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: statecharts-tlc-${{ matrix.shard }}-attempt-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/tlc-${{ matrix.shard }}.json
+          path: |
+            ${{ runner.temp }}/tlc-${{ matrix.shard }}.json
+            ${{ runner.temp }}/tlc-${{ matrix.shard }}.txt
+            ${{ runner.temp }}/tlc-${{ matrix.shard }}.tsv
           if-no-files-found: error
           retention-days: 14
 
