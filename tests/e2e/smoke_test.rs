@@ -1132,7 +1132,7 @@ mod fake_discord {
     async fn completed_agy_turn() -> Scenario {
         let t = Scenario::start_for(
             "antigravity",
-            "new-thread",
+            "agy-clear",
             json!({"prompt9824":{"answer":"answer9824"}}),
         )
         .await;
@@ -1151,13 +1151,14 @@ mod fake_discord {
         await_within(
             async {
                 let t = completed_agy_turn().await;
-                for token in ["fixture-agy-clear", "fixture-agy-clear-again"] {
-                    let reply = t.agy_slash("clear", token).await;
-                    assert_eq!(
-                        reply, "세션을 초기화했어요.\n대기 메시지 0건을 비웠어요.",
-                        "{token}"
-                    );
-                }
+                let replies = [
+                    t.agy_slash("clear", "fixture-agy-clear").await,
+                    t.agy_slash("clear", "fixture-agy-clear-again").await,
+                ];
+                assert_eq!(
+                    replies,
+                    ["세션을 초기화했어요.\n대기 메시지 0건을 비웠어요."; 2]
+                );
                 t.assert_inputs(&["prompt9824"]);
             },
             WAIT_CAP,
