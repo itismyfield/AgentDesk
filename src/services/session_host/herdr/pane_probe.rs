@@ -362,6 +362,24 @@ pub(crate) fn occupant(
 
 /// Root shell and provider of the pane `read` reports, as launch evidence, or why not. Each
 /// attempt is the whole proof; a gap a shell-startup child can cause is read again in the window.
+pub(crate) fn verify_expected(
+    now: &ExpectedExecution,
+    root: (u32, &str),
+    process: (u32, &str),
+) -> Result<(), &'static str> {
+    if (now.root.pid, now.root.start.as_str()) != root {
+        return Err("root replaced");
+    }
+    if (
+        now.provider_process.pid,
+        now.provider_process.start.as_str(),
+    ) != process
+    {
+        return Err("provider replaced");
+    }
+    Ok(())
+}
+
 pub(crate) fn probe(
     read: &dyn Fn() -> PaneProcesses,
     os: &dyn ProcessOs,

@@ -1359,6 +1359,8 @@ fn execute_streaming_local_tui_tmux(
     system_prompt: Option<&str>,
     hook_endpoint: String,
 ) -> Result<(), String> {
+    let permit =
+        TeardownClearance::require_tmux(teardown, report_channel_id, ProviderKind::Claude)?;
     host_gate::tmux_turn_admitted(tmux_session_name)?;
     let publisher_observation =
         crate::services::tmux_common::runtime_hint_fence::TmuxPublisherObservation::capture(
@@ -1439,7 +1441,7 @@ fn execute_streaming_local_tui_tmux(
         token.bind_claude_tmux_session(tmux_session_name);
     }
     // A returned resume waits for its own resumed start; subscribed before the launch.
-    let returned = matches!(teardown, Some(TeardownClearance::Returned));
+    let returned = teardown.is_some_and(|clearance| clearance.is_returned());
     let mut starts =
         (returned && resume).then(crate::services::claude_tui::hook_server::subscribe_hook_events);
     let previous = session_id.filter(|id| !resume && *id != resolved_session_id.as_str());
@@ -1465,7 +1467,7 @@ fn execute_streaming_local_tui_tmux(
         resume,
         &auth_env_lines,
         claude_home,
-        report_channel_id,
+        &permit,
         returned && session_exists,
         Some(publisher_observation),
     )?;

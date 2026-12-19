@@ -48,6 +48,7 @@ impl Attached {
             resumed: false,
             awaiting_clear,
             physical,
+            child: None,
         }
     }
 
@@ -62,6 +63,27 @@ impl Attached {
     pub fn target_for_test(&self) -> &HerdrTarget {
         &self.target
     }
+}
+
+impl Attached {
+    fn fresh_child(&self) -> Option<&dyn ChildExecution> {
+        self.child
+            .as_deref()
+            .filter(|_| !self.bound && !self.awaiting_clear && !self.resumed)
+    }
+
+    fn admit_child(&self) -> Result<(), String> {
+        self.fresh_child().map_or(Ok(()), ChildExecution::admit)
+    }
+}
+
+pub(super) fn first_record(path: &Path, native: &str, identity: Option<(u64, u64)>) -> bool {
+    use crate::services::claude_tui::source_verify::{
+        FirstRecord, OpenedTranscript, observe_transcript,
+    };
+    matches!(observe_transcript(path),
+        Ok(OpenedTranscript::Opened { file: SourceFileIdentity::Unix {dev, ino}, first: FirstRecord::Session(session) })
+            if session == native && identity.is_none_or(|id| id == (dev, ino)))
 }
 
 /// Posts the hold's one notice row; keyed by execution and hold, so a repeat returns the row.
@@ -79,6 +101,7 @@ pub(super) fn submit(
     sender: &Sender<StreamMessage>,
 ) -> Result<Option<Submitted>, String> {
     let (logical, cancel) = (turn.owner.logical_key.as_str(), turn.cancel.as_deref());
+    attached.admit_child()?;
     write(logical, cancel, attached, turn.prompt, sender, None)
         .map_err(SubmissionError::into_legacy)
 }
@@ -114,6 +137,7 @@ pub fn owned_pending_prompt_for_tests(
             resumed: false,
             awaiting_clear: false,
             physical: physical(record),
+            child: None,
         })
     };
     let (_, lineage) = pending_handover(record, |_| source(attached))?;
@@ -133,6 +157,7 @@ pub(super) fn submit_owned(
     attached: Attached,
     sender: &Sender<StreamMessage>,
 ) -> Result<Submitted, String> {
+    attached.admit_child()?;
     let (socket, pane) = attached
         .physical
         .clone()
@@ -297,6 +322,14 @@ fn write(
                     );
                 }
             };
+            if let Some(child) = attached.fresh_child()
+                && let Err(error) = child.reserve(&attached)
+            {
+                denied = Some(error);
+                return InputRun::Refused(
+                    crate::services::claude_tui::host_input::InputRefusal::Conflict,
+                );
+            }
             // The earlier hold is judged, this hold recorded, keys sent and the outcome recorded
             // under one lock, so no pass ever reads a hold whose write still runs.
             let pending = match crate::services::claude_tui::owner_input::active() {
@@ -513,9 +546,10 @@ pub(super) fn observe(
     } else {
         readiness::launch_start_hook(logical, &attached.nonce, &attached.session_id, path)
     };
+    let child = attached.fresh_child().is_some_and(ChildExecution::is_child);
     let transcript_ready = || {
         use source_verify::{FirstRecord, OpenedTranscript};
-        if launch_start.is_none() {
+        if launch_start.is_none() && !child {
             return path.exists();
         }
         // An empty or partial first record cannot verify the launch source yet.
@@ -548,6 +582,9 @@ pub(super) fn observe(
     if early.is_some() {
         return Ok(());
     }
+    if child && !first_record(path, &attached.session_id, None) {
+        return Err("child transcript identity unverified".into());
+    }
     let binding = |last_offset| TuiRuntimeBinding {
         runtime_kind: RuntimeHandoffKind::ClaudeTui,
         output_path: transcript.clone(),
@@ -575,7 +612,12 @@ pub(super) fn observe(
                 tracing::warn!(logical, %error, "Claude launch source verification not persisted");
             }
         });
-        bound = live && runtime.block_on(bind_once_logged(turn, &attached.nonce));
+        bound = live
+            && runtime.block_on(bind_once_logged(
+                turn,
+                &attached.nonce,
+                attached.child.as_deref(),
+            ));
     }
     let (mut terminal, mut unconfirmed) = (None, false);
     if early.is_none() {
@@ -619,7 +661,11 @@ pub(super) fn observe(
         dedupe::register_launched_tmux_runtime_binding_under_source_authority(authority, handoff);
     });
     if live && !bound {
-        runtime.block_on(bind_once_logged(turn, &attached.nonce));
+        runtime.block_on(bind_once_logged(
+            turn,
+            &attached.nonce,
+            attached.child.as_deref(),
+        ));
     }
     if let Some((read, token)) = terminal.take() {
         let _ = sender.send(read.frame(&transcript, logical, &token));
@@ -819,6 +865,7 @@ pub mod regression_tests {
                 resumed: false,
                 awaiting_clear: false,
                 physical: None,
+                child: None,
             },
         )
     }

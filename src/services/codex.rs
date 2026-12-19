@@ -1002,6 +1002,7 @@ fn execute_streaming_local_tui_tmux(
             force_fresh_provider_session,
         },
         None,
+        None,
     )
 }
 

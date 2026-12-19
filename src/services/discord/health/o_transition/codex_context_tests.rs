@@ -26,6 +26,10 @@ pub(crate) struct Fixture {
 }
 impl Fixture {
     pub(crate) fn new(herdr: bool) -> Self {
+        Self::with_policy((!herdr).then(|| "shadow".into()))
+    }
+
+    fn with_policy(source_policy: Option<String>) -> Self {
         let root = crate::config::TestRuntimeRootGuard::new();
         let runtime_root = crate::config::runtime_root().unwrap();
         let config = runtime_root.join("config.yaml");
@@ -84,7 +88,7 @@ impl Fixture {
             launch_mode: "fresh".into(),
             provider_root: Some(native.clone()),
             first_prompt_digest: None,
-            source_policy: (!herdr).then(|| "shadow".into()),
+            source_policy,
             resume_start: None,
         };
         PreparedIncarnation::create(context.clone()).unwrap();
@@ -214,6 +218,16 @@ async fn codex_sweep_timeout_keeps_later_observations_running() {
         },
     )
     .await;
+}
+
+#[test]
+fn codex_child_transition_observes_the_bound_rollout() {
+    let fixture = Fixture::with_policy(Some("codex_thread_writer:8".into()));
+    let binding =
+        session_host::with_tmux_source_authority(&fixture.context.tmux_session, current_binding)
+            .unwrap();
+    assert_eq!(binding.session_id.as_deref(), Some(ID));
+    assert_eq!(PathBuf::from(binding.output_path), fixture.source.path);
 }
 
 #[test]

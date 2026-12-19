@@ -569,12 +569,20 @@ class InstanceDeclarationTests(unittest.TestCase):
             owner.close()
         self.assertEqual(child.signals, 0)
         receipt_path.write_text(json.dumps(receipt))
-        from scripts.dev_instance.host import _owner_lock
+        from scripts.dev_instance.host import _owner_lock, _same_owner
         with _owner_lock(root):
             with self.assertRaises(InstanceError):
                 owner.close()
         self.assertEqual(child.signals, 0)
         updated = {**receipt, "workspaces": [{"workspace_id": "owned-workspace", "pane_id": "owned-pane"}]}
+        self.assertTrue(_same_owner(updated, receipt))
+        for invalid in (["owned-pane"], ["tab", "tab"], "tab", [""]):
+            updated["workspaces"][0]["child_panes"] = invalid
+            receipt_path.write_text(json.dumps(updated))
+            with self.assertRaises(InstanceError):
+                owner.close()
+        self.assertEqual(child.signals, 0)
+        updated["workspaces"][0]["child_panes"] = ["owned-tab"]
         receipt_path.write_text(json.dumps(updated))
         owner.close()
         self.assertEqual(child.signals, 1)

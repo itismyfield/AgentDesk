@@ -129,6 +129,12 @@ pub async fn prepare(
         }
         return spend(shared, mailbox, channel, front, &journal.id, Held::Refused).await;
     }
+    if plan.child_fresh(channel.get()) {
+        return match refused {
+            Some(id) => spend(shared, mailbox, channel, front, &id, Held::Refused).await,
+            None => Ok(false),
+        };
+    }
     if journal.is_none()
         && !matches!(
             plan.row.as_ref().map(|row| &row.record),

@@ -94,10 +94,25 @@ fn human_without_recorded_endpoint_completes_via_print() {
         return;
     }
     let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
-    let _hosts = crate::config::session_hosts::force_for_test(Some("home"), &[]);
+
     let mut config = crate::config::Config::default();
     config.agy_acp.enabled = true;
     agy_acp::install(&config);
+    {
+        let _parent =
+            crate::config::session_hosts::force_for_test(Some("home"), &[(PARENT, "home")]);
+        let mut turn = human_turn(root.path());
+        assert_eq!(
+            execution_plan(StreamJsonDialectId::Agy, &turn).driver,
+            Driver::Acp
+        );
+        turn.agy_foreground.as_mut().unwrap().logical_channel = DESTINATION;
+        assert_eq!(
+            execution_plan(StreamJsonDialectId::Agy, &turn).driver,
+            Driver::Print
+        );
+    }
+    let _hosts = crate::config::session_hosts::force_for_test(Some("home"), &[]);
     let cli = root.path().join("agy");
     std::fs::write(&cli, r#"#!/bin/sh
 case " $* " in

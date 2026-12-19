@@ -155,6 +155,22 @@ impl<F: HerdrFraming> HerdrSocketTransport<F> {
                         .map_err(HerdrTransportError::NotSent)?;
                     true
                 }
+                HerdrRequest::TabCreate {
+                    workspace_id,
+                    cwd,
+                    label,
+                    focus,
+                } => {
+                    test_instance::validate_herdr_create_target(Path::new(cwd), label)
+                        .map_err(HerdrTransportError::NotSent)?;
+                    !*focus
+                        && label.contains('#')
+                        && owner.contains_workspace(workspace_id)
+                        && LineJsonFraming
+                            .encode(call)
+                            .map_err(HerdrTransportError::NotSent)?
+                            == frame
+                }
                 _ => {
                     let wire: serde_json::Value = serde_json::from_slice(&frame)
                         .map_err(|error| HerdrTransportError::NotSent(error.to_string()))?;
