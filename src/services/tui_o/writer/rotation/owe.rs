@@ -22,7 +22,10 @@ mod observe_memo;
 #[cfg(unix)]
 mod terminal_capture;
 #[cfg(unix)]
-use super::super::input_facts::native::receipt_note::{held, held_pending, unbound};
+use super::super::input_facts::native::{
+    ClassifierOwner,
+    receipt_note::{held, held_pending, unbound},
+};
 use super::super::input_notices::NoticeOrigin;
 #[cfg(unix)]
 struct OriginMemo {
@@ -130,17 +133,32 @@ impl<B: BindingEvents> Sources<B> {
         (identity_version, bindings): (u32, Option<&[BindingEvent]>),
         physical: Option<NoticeOrigin>,
     ) {
-        let mut derive = || {
-            deriver.derive_owed((source, key), record, identity_version, || {
-                if let Some(origin) = physical.clone() {
-                    return Ok(origin);
+        let origin = |classifier: Option<&serde_json::Value>| {
+            if let Some(origin) = &physical {
+                return classifier
+                    .is_none()
+                    .then(|| origin.clone())
+                    .ok_or_else(|| "physical tail has no classifier binding".into());
+            }
+            let loaded;
+            let events = match bindings {
+                Some(events) => events,
+                None => {
+                    loaded = self.bindings.binding_events_since(self.channel, 0)?;
+                    &loaded
                 }
-                match bindings {
-                    Some(events) => self.notice_origin_from(source, record, events),
-                    None => self.notice_origin(source, record),
-                }
-            })
+            };
+            let (event, since) = self.notice_binding(source, events, classifier.is_some())?;
+            if let (Some(row), Some(since)) = (classifier, since)
+                && crate::services::agent_protocol::claude_record::ClaudeRecord::new(row)
+                    .timestamp()
+                    .is_none_or(|at| at < since)
+            {
+                return Err("classifier row predates the current execution".into());
+            }
+            Ok(origin_record(source, record, event))
         };
+        let mut derive = || deriver.derive_owed((source, key), record, identity_version, origin);
         let Some(link) = self.rotation.links.get(key) else {
             return owed.owe(source, record, derive());
         };
@@ -186,15 +204,27 @@ impl<B: BindingEvents> Sources<B> {
         record: &CapturedRecord,
     ) -> Result<NoticeOrigin, String> {
         let events = self.bindings.binding_events_since(self.channel, 0)?;
-        self.notice_origin_from(source, record, &events)
+        let (event, _) = self.notice_binding(source, &events, false)?;
+        Ok(origin_record(source, record, event))
     }
 
-    fn notice_origin_from(
+    #[cfg(unix)]
+    fn classifier_owner(&self, source: &SourceId) -> Option<ClassifierOwner> {
+        let events = self.bindings.binding_events_since(self.channel, 0).ok()?;
+        let (event, since) = self.notice_binding(source, &events, true).ok()?;
+        Some(ClassifierOwner {
+            session: event.tmux_session.clone(),
+            nonce: event.execution_nonce.clone(),
+            since,
+        })
+    }
+
+    fn notice_binding<'a>(
         &self,
         source: &SourceId,
-        record: &CapturedRecord,
-        events: &[BindingEvent],
-    ) -> Result<NoticeOrigin, String> {
+        events: &'a [BindingEvent],
+        classifier: bool,
+    ) -> Result<(&'a BindingEvent, Option<chrono::DateTime<chrono::Utc>>), String> {
         let refreshed = events.iter().any(|event| {
             self.checkpoint.is_some_and(|seq| event.seq <= seq)
                 && event.source_refresh().is_some_and(|(_, new)| new == source)
@@ -218,7 +248,7 @@ impl<B: BindingEvents> Sources<B> {
             _ => false,
         };
         // Root sources predate rotation links; their first exact binding is the attachment proof.
-        let event = match self.rotation.link(source) {
+        let mut event = match self.rotation.link(source) {
             Some(link) => events.iter().find(|event| event.seq == link.seq),
             None => events.iter().find(|event| matches_source(event)),
         }
@@ -232,7 +262,33 @@ impl<B: BindingEvents> Sources<B> {
         {
             return Err("input notice binding belongs to another owner".into());
         }
-        Ok(origin_record(source, record, event))
+        let mut since = None;
+        if classifier {
+            for (seq, other) in (1..).zip(events) {
+                let pending = matches!(&other.record,
+                    BindingRecord::Bound{new: BindingTarget::Pending{payload_session_id,payload_transcript_path},..}
+                    if payload_session_id==&source.session_id && payload_transcript_path==&source.path);
+                let bound = matches_source(other);
+                if other.seq != seq || (pending && !bound) {
+                    return Err("classifier binding history is incomplete".into());
+                }
+                if !bound {
+                    continue;
+                }
+                if other.channel_id != self.channel
+                    || other.provider != self.provider
+                    || other.tmux_session != event.tmux_session
+                    || other.execution_nonce.trim().is_empty()
+                {
+                    return Err("classifier source belongs to another owner".into());
+                }
+                if other.execution_nonce != event.execution_nonce {
+                    since = Some(other.committed_at);
+                    event = other;
+                }
+            }
+        }
+        Ok((event, since))
     }
 
     /// Masks only identities consumed within the parent's publishing responsibility.
@@ -534,6 +590,7 @@ impl NativeSources {
         origin: &NoticeOrigin,
         snapshot: impl std::borrow::Borrow<super::super::actor::native_input::Snapshot>,
         raw: Option<&super::super::input_facts::native::terminal::RawWitness>,
+        classifier_owner: impl FnOnce() -> Option<ClassifierOwner>,
     ) -> Result<
         (
             super::super::input_facts::native::Observation,
@@ -564,21 +621,20 @@ impl NativeSources {
         })?;
         let (evidence, barriers, receipts) =
             seed.analyzed(|| &stamp.registrations, stamp.spelled, raw)?;
-        Ok((
-            Observation {
-                binding,
-                devices: devices.to_vec(),
-                generation: snapshot.generation,
-                binding_seq: origin.binding_seq,
-                revision: self.revision,
-                through: projection.through(),
-                registrations_fingerprint: stamp.fingerprint,
-                terminal: raw.cloned(),
-                evidence,
-                receipts,
-            },
-            barriers,
-        ))
+        let mut observed = Observation {
+            binding,
+            devices: devices.to_vec(),
+            generation: snapshot.generation,
+            binding_seq: origin.binding_seq,
+            revision: self.revision,
+            through: projection.through(),
+            registrations_fingerprint: stamp.fingerprint,
+            terminal: raw.cloned(),
+            evidence,
+            receipts,
+        };
+        projection.observe_tasks(classifier_owner, &mut observed);
+        Ok((observed, barriers))
     }
 }
 
@@ -688,7 +744,7 @@ impl<B: BindingEvents> Sources<B> {
         // The typed port rechecks the latest binding; Current is a resume-time history hint.
         self.native_seed(source)
             .and_then(|seed| seed.projection().ok())
-            .filter(|seed| seed.idle())
+            .filter(|seed| seed.idle_for_settlement())
             .and_then(|seed| {
                 self.readers
                     .iter()
@@ -863,11 +919,13 @@ impl<B: BindingEvents> Sources<B> {
                 }
             };
             let has_open_barrier = kept.has_open_barrier;
+            let owner = |this: &Self| this.classifier_owner(&source);
+
             let Some(native) = self.native.as_ref() else {
                 continue;
             };
             let Ok((mut observed, mut barriers)) = native
-                .observe(scope, &source, &origin, &kept, None)
+                .observe(scope, &source, &origin, &kept, None, || owner(self))
                 .inspect_err(|e| held_pending(channel, &kept.registrations, "observe", e))
             else {
                 in_progress = true;
@@ -938,7 +996,7 @@ impl<B: BindingEvents> Sources<B> {
                     .await
                     .inspect_err(note(seq, "receipt_snapshot"))
                     .and_then(|snapshot| {
-                        (native.observe(scope, &source, &origin, &snapshot, None))
+                        (native.observe(scope, &source, &origin, &snapshot, None, || owner(self)))
                             .inspect_err(note(seq, "receipt_observe"))
                     })
                 else {
@@ -968,7 +1026,7 @@ impl<B: BindingEvents> Sources<B> {
                     continue 'sources;
                 };
                 kept = snapshot;
-                let fresh = native.observe(scope, &source, &origin, &kept, None);
+                let fresh = native.observe(scope, &source, &origin, &kept, None, || owner(self));
                 let Ok(fresh) = fresh.inspect_err(note(seq, "recheck_observe")) else {
                     continue 'sources;
                 };
@@ -1005,7 +1063,7 @@ impl<B: BindingEvents> Sources<B> {
                     continue;
                 };
                 let Ok((mut current, mut current_barriers)) =
-                    native.observe(scope, &source, &origin, &snapshot, None)
+                    native.observe(scope, &source, &origin, &snapshot, None, || owner(self))
                 else {
                     continue;
                 };
@@ -1038,6 +1096,7 @@ impl<B: BindingEvents> Sources<B> {
             let Some(native) = self.native.as_ref() else {
                 continue;
             };
+
             let mut offer_held = false;
             for index in 0..observed.evidence.len() {
                 let Some(target) = observed.evidence[index]
@@ -1064,7 +1123,8 @@ impl<B: BindingEvents> Sources<B> {
                 let raw = raw
                     .as_ref()
                     .and_then(|(_, raw)| self.reuse_raw_witness(&source, raw));
-                let Ok((current, _)) = native.observe(scope, &source, &origin, &snapshot, raw)
+                let Ok((current, _)) =
+                    native.observe(scope, &source, &origin, &snapshot, raw, || owner(self))
                 else {
                     offer_held = true;
                     break;
@@ -1096,7 +1156,8 @@ impl<B: BindingEvents> Sources<B> {
                 let Some(native) = &self.native else {
                     continue;
                 };
-                let Ok((mut current, _)) = native.observe(scope, &source, &origin, &snapshot, None)
+                let Ok((mut current, _)) =
+                    native.observe(scope, &source, &origin, &snapshot, None, || owner(self))
                 else {
                     continue;
                 };

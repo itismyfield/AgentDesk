@@ -7,7 +7,9 @@
 //! `terminal_usage` child and resolves through the parent glob below.
 
 use super::*;
-use crate::services::agent_protocol::claude_record::{ClaudeKind as Kind, ClaudeRecord};
+use crate::services::agent_protocol::claude_record::{
+    ClaudeClassifierTurn, ClaudeKind as Kind, ClaudeRecord,
+};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StreamLineState {
@@ -39,12 +41,36 @@ pub struct StreamLineState {
     /// whether it was the interrupt marker; only the Herdr terminal reader ends on them.
     pub turn_ended: bool,
     pub interrupted: bool,
-    claude_prompt: Option<(String, Option<String>)>,
+    classifier_turn: ClaudeClassifierTurn,
 }
 
 impl StreamLineState {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    fn status(
+        &self,
+        row: &Value,
+        cost_usd: Option<f64>,
+        total_cost_usd: Option<f64>,
+    ) -> StreamMessage {
+        let field = |key: &str, alias: &str| {
+            let alt = (row["type"] == "system").then(|| row.get(alias)).flatten();
+            alt.unwrap_or(&row[key]).as_u64()
+        };
+        let nonzero = |n: u64| (n > 0).then_some(n);
+        StreamMessage::StatusUpdate {
+            model: self.last_model.clone(),
+            cost_usd,
+            total_cost_usd,
+            duration_ms: field("duration_ms", "durationMs"),
+            num_turns: field("num_turns", "messageCount").map(|n| n as u32),
+            input_tokens: nonzero(self.accum_input_tokens),
+            cache_create_tokens: nonzero(self.accum_cache_create_tokens),
+            cache_read_tokens: nonzero(self.accum_cache_read_tokens),
+            output_tokens: nonzero(self.accum_output_tokens),
+        }
     }
 }
 
@@ -94,107 +120,59 @@ fn process_stream_line_with_body_policy(
         }
     }
 
-    let json = match serde_json::from_str::<Value>(line) {
-        Ok(json) => json,
-        Err(_) => return true,
+    let Ok(json) = serde_json::from_str::<Value>(line) else {
+        return true;
     };
-
     let row = ClaudeRecord::new(&json);
-    if tui_transcript && let Some(prompt) = row.prompt_id() {
-        state.claude_prompt = Some((prompt.into(), json["sessionId"].as_str().map(str::to_owned)));
-    }
-    let classifier_stopped = state
-        .claude_prompt
-        .as_ref()
-        .is_some_and(|(prompt, session)| {
-            row.classifier_target(session.as_deref()) == Some(prompt.as_str())
-        });
-    if classifier_stopped || row.turn_end() {
+    let stopped = tui_transcript
+        && (row.root_prompt() || row.turn_end() || row.kind == Kind::Refusal)
+        && state.classifier_turn.observe(&json, None).is_some();
+    if stopped || row.turn_end() {
         state.turn_ended = true;
-        state.interrupted |= classifier_stopped || row.kind == Kind::User;
-        state.claude_prompt = None;
-    }
-
-    if row.kind == Kind::Assistant {
-        if let Some(message) = row.message.as_object() {
-            let current_model = message
-                .get("model")
-                .and_then(|value| value.as_str())
-                .map(str::to_string);
-            if let Some(model) = current_model.as_ref() {
-                state.last_model = Some(model.clone());
-            }
-            if let Some(usage) = message.get("usage") {
-                // #1918: input/cache_read/cache_create replace so persisted
-                // analytics reflect the LAST API call's prompt; the previous
-                // sum across multi-call (tool-use loop) turns inflated the
-                // recorded context tokens past the window. output_tokens stays
-                // accumulated for the cumulative output metric analytics
-                // expect.
-                state.saw_per_message_usage = true;
-                let input_tokens = usage.get("input_tokens").and_then(|value| value.as_u64());
-                let cache_read = usage
-                    .get("cache_read_input_tokens")
-                    .and_then(|value| value.as_u64());
-                let cache_creation = usage
-                    .get("cache_creation_input_tokens")
-                    .and_then(|value| value.as_u64());
-                state.accum_input_tokens = input_tokens.unwrap_or(0);
-                state.accum_cache_read_tokens = cache_read.unwrap_or(0);
-                state.accum_cache_create_tokens = cache_creation.unwrap_or(0);
-                if let Some(output_tokens) =
-                    usage.get("output_tokens").and_then(|value| value.as_u64())
-                {
-                    state.accum_output_tokens =
-                        state.accum_output_tokens.saturating_add(output_tokens);
-                }
-
-                if let (Some(input_tokens), Some(cache_creation), Some(cache_read)) =
-                    (input_tokens, cache_creation, cache_read)
-                {
-                    if sender
-                        .send(StreamMessage::ActiveUsageSnapshot {
-                            model: current_model,
-                            input_tokens,
-                            cache_create_tokens: cache_creation,
-                            cache_read_tokens: cache_read,
-                        })
-                        .is_err()
-                    {
-                        return false;
-                    }
-                }
-            }
+        state.interrupted |= stopped || row.kind == Kind::User;
+        if stopped && let Some(id) = json_str(&json, "sessionId") {
+            state.last_session_id = Some(id.into());
         }
     }
 
+    if row.kind == Kind::Assistant {
+        let model = row.message["model"].as_str().map(str::to_owned);
+        if model.is_some() {
+            state.last_model = model.clone();
+        }
+        if let Some(usage) = row.message.get("usage") {
+            state.saw_per_message_usage = true;
+            let tokens = |key: &str| usage[key].as_u64();
+            let input = tokens("input_tokens");
+            let read = tokens("cache_read_input_tokens");
+            let create = tokens("cache_creation_input_tokens");
+            state.accum_input_tokens = input.unwrap_or(0);
+            state.accum_cache_read_tokens = read.unwrap_or(0);
+            state.accum_cache_create_tokens = create.unwrap_or(0);
+            state.accum_output_tokens = state
+                .accum_output_tokens
+                .saturating_add(tokens("output_tokens").unwrap_or(0));
+            if let (Some(input_tokens), Some(cache_create_tokens), Some(cache_read_tokens)) =
+                (input, create, read)
+                && sender
+                    .send(StreamMessage::ActiveUsageSnapshot {
+                        model,
+                        input_tokens,
+                        cache_create_tokens,
+                        cache_read_tokens,
+                    })
+                    .is_err()
+            {
+                return false;
+            }
+        }
+    }
     if row.kind == Kind::Result {
-        // #1918/#3344: provenance + magnitude gated. Codex-legacy terminal usage
-        // is known-cumulative and suppressed so analytics re-parse never carries
-        // poisoned context numbers. See [`adopt_terminal_result_usage`].
         adopt_terminal_result_usage(&json, state);
-
-        let cost_usd = json.get("cost_usd").and_then(|value| value.as_f64());
-        let total_cost_usd = json.get("total_cost_usd").and_then(|value| value.as_f64());
-        let duration_ms = json.get("duration_ms").and_then(|value| value.as_u64());
-        let num_turns = json
-            .get("num_turns")
-            .and_then(|value| value.as_u64())
-            .map(|value| value as u32);
-        if cost_usd.is_some() || total_cost_usd.is_some() || state.last_model.is_some() {
-            let _ = sender.send(StreamMessage::StatusUpdate {
-                model: state.last_model.clone(),
-                cost_usd,
-                total_cost_usd,
-                duration_ms,
-                num_turns,
-                input_tokens: (state.accum_input_tokens > 0).then_some(state.accum_input_tokens),
-                cache_create_tokens: (state.accum_cache_create_tokens > 0)
-                    .then_some(state.accum_cache_create_tokens),
-                cache_read_tokens: (state.accum_cache_read_tokens > 0)
-                    .then_some(state.accum_cache_read_tokens),
-                output_tokens: (state.accum_output_tokens > 0).then_some(state.accum_output_tokens),
-            });
+        let cost = json["cost_usd"].as_f64();
+        let total = json["total_cost_usd"].as_f64();
+        if cost.is_some() || total.is_some() || state.last_model.is_some() {
+            let _ = sender.send(state.status(&json, cost, total));
         }
     }
 
@@ -204,8 +182,10 @@ fn process_stream_line_with_body_policy(
     }
 
     if tui_transcript && row.kind == Kind::Assistant {
-        for block in row.blocks() {
-            let message =
+        return row
+            .blocks()
+            .iter()
+            .filter_map(|block| {
                 crate::services::claude_tui::transcript_tail::visible_assistant_block_text(block)
                     .filter(|text| !text.is_empty())
                     .map(|text| StreamMessage::Text {
@@ -215,21 +195,10 @@ fn process_stream_line_with_body_policy(
                         Some("tool_use") => parse_claude_tool_use(block),
                         Some("thinking") => Some(StreamMessage::redacted_thinking()),
                         _ => None,
-                    });
-            let Some(message) = message else { continue };
-            let bytes = match &message {
-                StreamMessage::Text { content } => content.len() as u64,
-                _ => 0,
-            };
-            if sender.send(message).is_err() {
-                return false;
-            }
-            state.forwarded_message_count += 1;
-            state.forwarded_assistant_text_bytes += bytes;
-        }
-        return true;
+                    })
+            })
+            .all(|message| state.forward(sender, message));
     }
-
     let Some(message) = parse_stream_message_with_state(&json, state) else {
         return true;
     };
@@ -251,37 +220,33 @@ fn process_stream_line_with_body_policy(
         _ => {}
     }
 
-    // #3281: harvest accounting, observation-only (counted on successful send).
-    // `StatusUpdate` (turn_duration housekeeping) is metadata, not content.
-    let (harvested, text_bytes) = match &message {
-        StreamMessage::Text { content } => (1, content.len() as u64),
-        StreamMessage::Done { .. }
-        | StreamMessage::StatusUpdate { .. }
-        | StreamMessage::ActiveUsageSnapshot { .. } => (0, 0),
-        _ => (1, 0),
-    };
-    if sender.send(message).is_err() {
-        return false;
-    }
-    state.forwarded_message_count += harvested;
-    state.forwarded_assistant_text_bytes += text_bytes;
+    state.forward(sender, message)
+        && parse_assistant_extra_tool_uses(&json)
+            .into_iter()
+            .all(|m| state.forward(sender, m))
+}
 
-    for extra in parse_assistant_extra_tool_uses(&json) {
-        if sender.send(extra).is_err() {
+impl StreamLineState {
+    fn forward(&mut self, sender: &Sender<StreamMessage>, message: StreamMessage) -> bool {
+        let (harvested, text_bytes) = match &message {
+            StreamMessage::Text { content } => (1, content.len() as u64),
+            StreamMessage::Done { .. }
+            | StreamMessage::StatusUpdate { .. }
+            | StreamMessage::ActiveUsageSnapshot { .. } => (0, 0),
+            _ => (1, 0),
+        };
+        if sender.send(message).is_err() {
             return false;
         }
-        state.forwarded_message_count += 1;
+        self.forwarded_message_count += harvested;
+        self.forwarded_assistant_text_bytes += text_bytes;
+        true
     }
-
-    true
 }
 
 pub fn emit_status_events_from_stream_json(json: &Value, sender: &Sender<StreamMessage>) -> bool {
     let events = status_events_from_workflow_json(json);
-    if events.is_empty() {
-        return true;
-    }
-    sender.send(StreamMessage::StatusEvents { events }).is_ok()
+    events.is_empty() || sender.send(StreamMessage::StatusEvents { events }).is_ok()
 }
 
 fn json_str<'a>(json: &'a Value, key: &str) -> Option<&'a str> {
@@ -309,157 +274,80 @@ pub fn parse_stream_message_with_state(
     json: &Value,
     state: &StreamLineState,
 ) -> Option<StreamMessage> {
-    let msg_type = json.get("type")?.as_str()?;
-
-    match msg_type {
-        "system" => {
-            let subtype = json.get("subtype").and_then(|value| value.as_str())?;
-            match subtype {
-                "init" => {
-                    let session_id = json.get("session_id")?.as_str()?.to_string();
-                    Some(StreamMessage::Init {
-                        session_id,
-                        raw_session_id: None,
-                    })
-                }
-                "task_notification" => Some(StreamMessage::TaskNotification {
-                    task_id: json_str(json, "task_id").unwrap_or("").to_string(),
-                    tool_use_id: ["tool_use_id", "tool-use-id", "toolUseId"]
-                        .into_iter()
-                        .find_map(|key| json_str(json, key))
-                        .map(str::trim)
-                        .filter(|value| !value.is_empty())
-                        .map(str::to_string),
-                    status: json_str(json, "status").unwrap_or("").to_string(),
-                    summary: json_str(json, "summary").unwrap_or("").to_string(),
-                    kind: classify_task_notification_kind(json, state),
-                }),
-                "stop_hook_summary" => Some(StreamMessage::Done {
-                    result: String::new(),
-                    session_id: claude_session_id(json),
-                }),
-                "turn_duration" => Some(StreamMessage::StatusUpdate {
-                    model: state.last_model.clone(),
-                    cost_usd: None,
-                    total_cost_usd: None,
-                    duration_ms: json
-                        .get("durationMs")
-                        .or_else(|| json.get("duration_ms"))
-                        .and_then(|value| value.as_u64()),
-                    num_turns: json
-                        .get("messageCount")
-                        .or_else(|| json.get("num_turns"))
-                        .and_then(|value| value.as_u64())
-                        .map(|value| value as u32),
-                    input_tokens: (state.accum_input_tokens > 0)
-                        .then_some(state.accum_input_tokens),
-                    cache_create_tokens: (state.accum_cache_create_tokens > 0)
-                        .then_some(state.accum_cache_create_tokens),
-                    cache_read_tokens: (state.accum_cache_read_tokens > 0)
-                        .then_some(state.accum_cache_read_tokens),
-                    output_tokens: (state.accum_output_tokens > 0)
-                        .then_some(state.accum_output_tokens),
-                }),
-                _ => None,
-            }
-        }
+    match json_str(json, "type")? {
+        "system" => match json_str(json, "subtype")? {
+            "init" => Some(StreamMessage::Init {
+                session_id: json_str(json, "session_id")?.into(),
+                raw_session_id: None,
+            }),
+            "task_notification" => Some(StreamMessage::TaskNotification {
+                task_id: json_str(json, "task_id").unwrap_or("").to_string(),
+                tool_use_id: ["tool_use_id", "tool-use-id", "toolUseId"]
+                    .into_iter()
+                    .find_map(|key| json_str(json, key))
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .map(str::to_string),
+                status: json_str(json, "status").unwrap_or("").to_string(),
+                summary: json_str(json, "summary").unwrap_or("").to_string(),
+                kind: classify_task_notification_kind(json, state),
+            }),
+            "stop_hook_summary" => Some(StreamMessage::Done {
+                result: String::new(),
+                session_id: claude_session_id(json),
+            }),
+            "turn_duration" => Some(state.status(json, None, None)),
+            _ => None,
+        },
         "assistant" => {
-            let content = json.get("message")?.get("content")?.as_array()?;
-            let mut has_thinking = false;
-
-            for item in content {
-                let item_type = match item.get("type").and_then(|value| value.as_str()) {
-                    Some(item_type) => item_type,
-                    None => continue,
-                };
-                match item_type {
-                    "text" => {
-                        let text = item
-                            .get("text")
-                            .and_then(|value| value.as_str())
-                            .unwrap_or("");
-                        if !text.is_empty() {
-                            return Some(StreamMessage::Text {
-                                content: text.to_string(),
-                            });
-                        }
-                    }
-                    "tool_use" => {
-                        if let Some(message) = parse_claude_tool_use(item) {
-                            return Some(message);
-                        }
-                    }
-                    "thinking" => {
-                        has_thinking = true;
-                    }
-                    _ => {}
-                }
-            }
-
-            if has_thinking {
-                return Some(StreamMessage::redacted_thinking());
-            }
-            None
+            let row = ClaudeRecord::new(json);
+            row.blocks()
+                .iter()
+                .find_map(|block| match json_str(block, "type")? {
+                    "text" => text_block(block).map(|content| StreamMessage::Text {
+                        content: content.into(),
+                    }),
+                    "tool_use" => parse_claude_tool_use(block),
+                    _ => None,
+                })
+                .or_else(|| {
+                    row.blocks_of("thinking")
+                        .next()
+                        .map(|_| StreamMessage::redacted_thinking())
+                })
         }
         "user" => {
-            let content = json.get("message")?.get("content")?.as_array()?;
-            for item in content {
-                let item_type = item.get("type")?.as_str()?;
-                if item_type == "tool_result" {
-                    let content_text = if let Some(text) =
-                        item.get("content").and_then(|value| value.as_str())
-                    {
-                        text.to_string()
-                    } else if let Some(items) =
-                        item.get("content").and_then(|value| value.as_array())
-                    {
-                        items
-                            .iter()
-                            .filter_map(|value| value.get("text").and_then(|text| text.as_str()))
-                            .collect::<Vec<_>>()
-                            .join("\n")
-                    } else {
-                        String::new()
-                    };
-                    let is_error = item
-                        .get("is_error")
-                        .and_then(|value| value.as_bool())
-                        .unwrap_or(false);
-                    let tool_use_id = item
-                        .get("tool_use_id")
-                        .and_then(|value| value.as_str())
-                        .map(str::to_string);
-                    return Some(StreamMessage::ToolResult {
-                        content: content_text,
-                        is_error,
-                        tool_use_id,
-                    });
-                }
-            }
-            None
+            let block = ClaudeRecord::new(json).blocks_of("tool_result").next()?;
+            let body = &block["content"];
+            let content = match body.as_str() {
+                Some(text) => text.into(),
+                None => body
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|v| json_str(v, "text"))
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            };
+            Some(StreamMessage::ToolResult {
+                content,
+                is_error: block["is_error"] == true,
+                tool_use_id: json_str(block, "tool_use_id").map(str::to_owned),
+            })
         }
         "result" => {
-            let is_error = json
-                .get("is_error")
-                .and_then(|value| value.as_bool())
-                .unwrap_or(false);
-            if is_error {
-                let error_message = json
-                    .get("errors")
-                    .and_then(|value| value.as_array())
+            if json["is_error"] == true {
+                let error_message = json["errors"]
+                    .as_array()
                     .map(|items| {
                         items
                             .iter()
-                            .filter_map(|value| value.as_str())
+                            .filter_map(Value::as_str)
                             .collect::<Vec<_>>()
                             .join("; ")
                     })
-                    .or_else(|| {
-                        json.get("result")
-                            .and_then(|value| value.as_str())
-                            .map(str::to_string)
-                    })
-                    .unwrap_or_else(|| "Unknown error".to_string());
+                    .or_else(|| json_str(json, "result").map(str::to_owned))
+                    .unwrap_or_else(|| "Unknown error".into());
                 return Some(StreamMessage::Error {
                     message: error_message,
                     stdout: String::new(),
@@ -468,11 +356,7 @@ pub fn parse_stream_message_with_state(
                 });
             }
             Some(StreamMessage::Done {
-                result: json
-                    .get("result")
-                    .and_then(|value| value.as_str())
-                    .unwrap_or("")
-                    .to_string(),
+                result: json_str(json, "result").unwrap_or_default().into(),
                 session_id: claude_session_id(json),
             })
         }
@@ -488,57 +372,24 @@ fn claude_session_id(json: &Value) -> Option<String> {
 }
 
 pub fn observe_stream_context(json: &Value, state: &mut StreamLineState) {
-    let Some(msg_type) = json.get("type").and_then(|value| value.as_str()) else {
-        return;
-    };
-
-    match msg_type {
-        "assistant" => {
-            let Some(content) = json
-                .get("message")
-                .and_then(|message| message.get("content"))
-                .and_then(|content| content.as_array())
-            else {
-                return;
-            };
-
-            for item in content {
-                if item.get("type").and_then(|value| value.as_str()) != Some("tool_use") {
-                    continue;
-                }
-                let Some(tool_use_id) = item.get("id").and_then(|value| value.as_str()) else {
-                    continue;
-                };
-                let Some(tool_name) = item.get("name").and_then(|value| value.as_str()) else {
-                    continue;
-                };
-                state
-                    .tool_use_names
-                    .insert(tool_use_id.to_string(), tool_name.to_string());
+    let row = ClaudeRecord::new(json);
+    if row.kind == Kind::Assistant {
+        for block in row.blocks_of("tool_use") {
+            if let (Some(id), Some(name)) = (json_str(block, "id"), json_str(block, "name")) {
+                state.tool_use_names.insert(id.into(), name.into());
             }
         }
-        "system" => {
-            if json.get("subtype").and_then(|value| value.as_str()) != Some("task_started") {
-                return;
-            }
-            let Some(task_id) = json.get("task_id").and_then(|value| value.as_str()) else {
-                return;
-            };
-            state.task_starts.insert(
-                task_id.to_string(),
-                TaskStartInfo {
-                    tool_use_id: json
-                        .get("tool_use_id")
-                        .and_then(|value| value.as_str())
-                        .map(|value| value.to_string()),
-                    task_type: json
-                        .get("task_type")
-                        .and_then(|value| value.as_str())
-                        .map(|value| value.to_string()),
-                },
-            );
-        }
-        _ => {}
+    } else if json["type"] == "system"
+        && json["subtype"] == "task_started"
+        && let Some(id) = json_str(json, "task_id")
+    {
+        state.task_starts.insert(
+            id.into(),
+            TaskStartInfo {
+                tool_use_id: json_str(json, "tool_use_id").map(str::to_owned),
+                task_type: json_str(json, "task_type").map(str::to_owned),
+            },
+        );
     }
 }
 
@@ -546,27 +397,19 @@ pub fn classify_task_notification_kind(
     json: &Value,
     state: &StreamLineState,
 ) -> TaskNotificationKind {
-    if let Some(kind) = json
-        .get("task_notification_kind")
-        .and_then(|value| value.as_str())
-        .and_then(TaskNotificationKind::from_label)
+    if let Some(kind) =
+        json_str(json, "task_notification_kind").and_then(TaskNotificationKind::from_label)
     {
         return kind;
     }
 
-    let task_id = json.get("task_id").and_then(|value| value.as_str());
+    let task_id = json_str(json, "task_id");
     let task_info = task_id.and_then(|id| state.task_starts.get(id));
-    let tool_use_id = json
-        .get("tool_use_id")
-        .and_then(|value| value.as_str())
+    let tool_use_id = json_str(json, "tool_use_id")
         .or_else(|| task_info.and_then(|info| info.tool_use_id.as_deref()));
     let tool_name = tool_use_id.and_then(|id| state.tool_use_names.get(id).map(String::as_str));
     let task_type = task_info.and_then(|info| info.task_type.as_deref());
-    let summary = json
-        .get("summary")
-        .and_then(|value| value.as_str())
-        .map(str::trim)
-        .unwrap_or("");
+    let summary = json_str(json, "summary").map(str::trim).unwrap_or("");
 
     if tool_name == Some("Monitor")
         || task_type == Some("monitor")
@@ -585,62 +428,20 @@ pub fn classify_task_notification_kind(
 /// Extract tool_use blocks that appear after an initial text block in a single
 /// assistant event so downstream relay logic sees both narration and tools.
 pub fn parse_assistant_extra_tool_uses(json: &Value) -> Vec<StreamMessage> {
-    if json.get("type").and_then(|value| value.as_str()) != Some("assistant") {
+    let row = ClaudeRecord::new(json);
+    if row.kind != Kind::Assistant {
         return Vec::new();
     }
+    row.blocks()
+        .iter()
+        .skip_while(|b| text_block(b).is_none())
+        .filter(|b| b["type"] == "tool_use")
+        .filter_map(parse_claude_tool_use)
+        .collect()
+}
 
-    let content = match json
-        .get("message")
-        .and_then(|message| message.get("content"))
-        .and_then(|content| content.as_array())
-    {
-        Some(content) => content,
-        None => return Vec::new(),
-    };
-
-    let mut saw_text_first = false;
-    let mut extras = Vec::new();
-    for item in content {
-        let item_type = match item.get("type").and_then(|value| value.as_str()) {
-            Some(item_type) => item_type,
-            None => continue,
-        };
-        match item_type {
-            "text" if extras.is_empty() => {
-                let text = item
-                    .get("text")
-                    .and_then(|value| value.as_str())
-                    .unwrap_or("");
-                if !text.is_empty() {
-                    saw_text_first = true;
-                }
-            }
-            "tool_use" if saw_text_first => {
-                let name = item
-                    .get("name")
-                    .and_then(|value| value.as_str())
-                    .unwrap_or("");
-                if !name.is_empty() {
-                    let input = item
-                        .get("input")
-                        .map(|value| serde_json::to_string_pretty(value).unwrap_or_default())
-                        .unwrap_or_default();
-                    let tool_use_id = item
-                        .get("id")
-                        .and_then(|value| value.as_str())
-                        .map(str::to_string);
-                    extras.push(StreamMessage::ToolUse {
-                        name: name.to_string(),
-                        input,
-                        tool_use_id,
-                    });
-                }
-            }
-            _ => {}
-        }
-    }
-
-    extras
+fn text_block(block: &Value) -> Option<&str> {
+    json_str(block, "text").filter(|s| block["type"] == "text" && !s.is_empty())
 }
 
 #[cfg(test)]

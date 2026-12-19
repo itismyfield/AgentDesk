@@ -44,31 +44,19 @@ fn scan_strict_terminator_idle_with_strictness(
     strictness: TerminatorStrictness,
     herdr_abort: bool,
 ) -> bool {
-    let Ok(window) = read_recent_jsonl_window(path, TURN_STATE_TAIL_BYTES) else {
-        // A read error cannot prove the turn has ended → conservative Busy.
-        return false;
-    };
-    match scan_strict_terminator(provider, &window.lines, strictness, herdr_abort) {
-        StrictTerminatorScan::Idle | StrictTerminatorScan::ClassifierStopped => return true,
-        StrictTerminatorScan::Busy => return false,
-        // Inconclusive over the whole file stays Busy; otherwise widen once (#3030).
-        StrictTerminatorScan::Inconclusive | StrictTerminatorScan::ClassifierNeedsPrompt => {
-            if window.window_covers_file {
-                return false;
-            }
+    use StrictTerminatorScan::*;
+    for size in [TURN_STATE_TAIL_BYTES, TURN_STATE_MAX_TAIL_BYTES] {
+        let Ok(window) = read_recent_jsonl_window(path, size) else {
+            return false;
+        };
+        match scan_strict_terminator(provider, &window, strictness, herdr_abort) {
+            Idle | ClassifierStopped => return true,
+            Busy => return false,
+            Inconclusive | ClassifierNeedsPrompt if window.window_covers_file => return false,
+            _ => {}
         }
     }
-
-    let Ok(wide) = read_recent_jsonl_window(path, TURN_STATE_MAX_TAIL_BYTES) else {
-        return false;
-    };
-    match scan_strict_terminator(provider, &wide.lines, strictness, herdr_abort) {
-        StrictTerminatorScan::Idle | StrictTerminatorScan::ClassifierStopped => true,
-        // Still no terminator at the 1MB ceiling: stay Busy, not idle-by-default.
-        StrictTerminatorScan::Busy
-        | StrictTerminatorScan::Inconclusive
-        | StrictTerminatorScan::ClassifierNeedsPrompt => false,
-    }
+    false
 }
 
 /// How permissive the reverse scan is about what counts as an Idle verdict.
@@ -96,10 +84,11 @@ enum StrictTerminatorScan {
 /// reports `Idle` on plausible in-flight evidence — false-idle is worse (#3030).
 fn scan_strict_terminator(
     provider: &ProviderKind,
-    lines: &[String],
+    window: &JsonlTailWindow,
     strictness: TerminatorStrictness,
     herdr_abort: bool,
 ) -> StrictTerminatorScan {
+    let lines = &window.lines;
     let mut allow_torn_trailing_skip = true;
     for (rev_index, line) in lines.iter().rev().enumerate() {
         let trimmed = line.trim();
@@ -134,11 +123,18 @@ fn scan_strict_terminator(
         }
         let claude = (*provider == ProviderKind::Claude).then(|| ClaudeRecord::new(&json));
         if let Some(row) = claude {
-            match claude_classifier_ends_turn(row, &lines[..lines.len() - rev_index - 1]) {
+            match claude_classifier_ends_turn(
+                row,
+                &lines[..lines.len() - rev_index - 1],
+                window.window_covers_file,
+            ) {
                 Some(true) => return StrictTerminatorScan::ClassifierStopped,
                 None => return StrictTerminatorScan::ClassifierNeedsPrompt,
                 Some(false) => {}
             }
+        }
+        if claude.is_some_and(|row| row.classifier_task_opener(None).is_some()) {
+            return StrictTerminatorScan::Busy;
         }
         let classified = match provider {
             ProviderKind::Claude => claude.and_then(ClaudeRecord::turn_state),
@@ -173,7 +169,7 @@ fn scan_strict_terminator(
 pub(super) fn claude_classifier_stopped(window: &JsonlTailWindow) -> Option<bool> {
     match scan_strict_terminator(
         &ProviderKind::Claude,
-        &window.lines,
+        window,
         TerminatorStrictness::DrainReadiness,
         false,
     ) {
@@ -183,44 +179,24 @@ pub(super) fn claude_classifier_stopped(window: &JsonlTailWindow) -> Option<bool
     }
 }
 
-impl TuiTurnState {
-    pub(crate) fn claude_classifier_target<'a>(
-        row: &'a Value,
-        session: Option<&str>,
-    ) -> Option<&'a str> {
-        ClaudeRecord::new(row).classifier_target(session)
-    }
-
-    pub(crate) fn claude_prompt_id(row: &Value) -> Option<&str> {
-        ClaudeRecord::new(row).prompt_id()
-    }
-}
-
-fn claude_classifier_ends_turn(row: ClaudeRecord<'_>, earlier: &[String]) -> Option<bool> {
-    let Some(target) = row.classifier_target(None) else {
+fn claude_classifier_ends_turn(
+    row: ClaudeRecord<'_>,
+    earlier: &[String],
+    from_start: bool,
+) -> Option<bool> {
+    if row.classifier_target(None).is_none() {
         return Some(false);
-    };
-    for line in earlier.iter().rev().filter(|line| !line.trim().is_empty()) {
-        let Ok(prior) = serde_json::from_str::<Value>(line) else {
-            return Some(false);
-        };
-        let prior = ClaudeRecord::new(&prior);
-        if prior.sidechain {
-            continue;
-        }
-        if prior.turn_end() {
-            return Some(false);
-        }
-        if let Some(prompt) = prior.prompt_id() {
-            return Some(
-                prompt == target
-                    && row
-                        .classifier_target(prior.raw["sessionId"].as_str())
-                        .is_some(),
-            );
-        }
     }
-    None
+    let mut turn = ClaudeClassifierTurn::new(from_start);
+    for line in earlier.iter().filter(|line| !line.trim().is_empty()) {
+        let Ok(prior) = serde_json::from_str::<Value>(line) else {
+            turn = ClaudeClassifierTurn::default();
+            continue;
+        };
+        turn.observe(&prior, None);
+    }
+    let stopped = turn.observe(row.raw, None).is_some();
+    (stopped || from_start || turn.is_open() || turn.idle).then_some(stopped)
 }
 
 /// Under settlement and a caller's Herdr policy, a Codex `turn_aborted` ends the latest

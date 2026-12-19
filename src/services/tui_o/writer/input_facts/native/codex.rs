@@ -231,6 +231,7 @@ impl Rollout {
                 run: Some(Run {
                     start: run.start,
                     native_id: Some(id.to_owned()),
+                    classifier_task: false,
                 }),
                 range: (fact.range.1, end.1),
                 absorbed_range: None,

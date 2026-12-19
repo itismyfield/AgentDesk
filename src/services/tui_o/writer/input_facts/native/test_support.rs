@@ -18,6 +18,7 @@ impl Evidence {
             run: Some(Run {
                 start,
                 native_id: None,
+                classifier_task: false,
             }),
             range: (opening_end, end),
             absorbed_range: None,
@@ -155,6 +156,7 @@ pub(crate) fn analyze_batch(
                     let opened = Run {
                         start: range.0,
                         native_id: native_turn_id.clone(),
+                        classifier_task: false,
                     };
                     run = Some(opened.clone());
                     for input in &mut inputs {

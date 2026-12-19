@@ -173,6 +173,7 @@ pub(super) fn reduce(
                         (owned.range, owned.row.as_deref()),
                         (record.range, record.row.as_deref(), hashes),
                     ) {
+                        Ok(Some(_)) if owned.run.task_opener(owned.range.0) => ambiguous[i] = true,
                         Ok(Some(barrier)) => {
                             if replacement(record).is_some()
                                 && owned.range.0 == owned.run.start
@@ -204,8 +205,12 @@ pub(super) fn reduce(
                     let opened = Run {
                         start: range.0,
                         native_id: native_turn_id.clone(),
+                        classifier_task: record.classifier_task,
                     };
                     run = Some(opened.clone());
+                    if record.classifier_task {
+                        continue;
+                    }
                     for input in &mut inputs {
                         if input.stage != Stage::Attached {
                             continue;
@@ -255,12 +260,24 @@ pub(super) fn reduce(
                         opened_members.push(owner);
                     }
                 }
-                Edge::Closed { range, aborted, .. } => {
+                Edge::Closed {
+                    range,
+                    aborted,
+                    classifier,
+                } => {
                     last_boundary = range.1;
                     if let Some(closing) = run.take() {
                         for (i, membership) in member.iter().enumerate() {
                             if let Some(owned) = membership
                                 && owned.run == closing
+                                && classifier.as_ref().map_or(
+                                    !closing.task_opener(owned.range.0),
+                                    |target| {
+                                        owned.range.0 == closing.start
+                                            && owned.row.as_ref() == Some(target)
+                                            && registered[i].receipts.contains(target)
+                                    },
+                                )
                                 && !ambiguous[i]
                                 && barriers[i].is_none()
                             {
@@ -401,7 +418,34 @@ pub(super) fn reduce(
             | Event::Prompt { hashes: body, .. } => {
                 let absorption = matches!(event, Event::Absorbed(_));
                 let command = matches!(event, Event::Human(_) | Event::Command(_));
-                let receipt = candidate(body, true);
+                let receipt = if record.classifier_task {
+                    let Some(i) = candidate(body, false) else {
+                        continue;
+                    };
+                    let r = registered[i];
+                    let Some(episode) = &r.ticket.owning_episode else {
+                        continue;
+                    };
+                    if !r.candidate
+                        || r.not_sent
+                        || r.barrier.is_some()
+                        || episode.turn_nonce.is_empty()
+                        || r.ticket.key["identity"]["primary"].as_u64()
+                            != Some(episode.user_message_id)
+                        || record.receipt.as_ref().and_then(|f| f.hashes.first())
+                            != Some(&r.exact_frame_hash)
+                        || !(membership.is_some() && r.receipts.is_empty()
+                            || record
+                                .row
+                                .as_ref()
+                                .is_some_and(|row| r.receipts.contains(row)))
+                    {
+                        continue;
+                    }
+                    Some(i)
+                } else {
+                    candidate(body, true)
+                };
                 if receipt.is_none()
                     && (record.meta
                         || (matches!(event, Event::Command(_)) && consumed_command != Some(index)))
@@ -413,7 +457,8 @@ pub(super) fn reduce(
                     .into_iter()
                     .filter(|&at| {
                         let i = &inputs[at];
-                        i.stage != Stage::Removed
+                        !record.classifier_task
+                            && i.stage != Stage::Removed
                             && if absorption {
                                 !i.absorbed
                             } else if command {

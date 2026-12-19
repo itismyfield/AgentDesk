@@ -684,7 +684,7 @@ async fn physical_end_seals_only_released_codex_body_once() {
             at = record.end;
             assert!(
                 deriver
-                    .derive_owed((&fixture.new, &key), &record, IDENTITY_VERSION, || {
+                    .derive_owed((&fixture.new, &key), &record, IDENTITY_VERSION, |_| {
                         Err("not an input notice".into())
                     })
                     .is_empty()

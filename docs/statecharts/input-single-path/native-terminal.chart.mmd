@@ -10,6 +10,18 @@ stateDiagram-v2
     RawCandidate --> Held: partial·nonterminal·foreign·unread
     Held --> CompletePrefix: 기존 O retry와 재관측
     RawCandidate --> Candidate: same source·nonce·EOF와 strict whole JSON
+    [*] --> ClassifierSource: O의 같은 source·session·execution JSONL 관측
+    ClassifierSource --> ClassifierMatch: exact 사람 또는 독립 task opener와 거절 UUID
+    ClassifierSource --> Held: 열린 턴 안 meta·다른 귀속·인용·잘린 행
+    ClassifierMatch --> ClassifierNotice: 기존 UUID 안내 1회, actor 불필요
+    ClassifierNotice --> ClassifierNotice: 재생은 같은 키, 추가 게시 없음
+    ClassifierMatch --> Held: native primary membership·ticket 미확정
+    ClassifierMatch --> ClassifierDurable: 정확한 membership·ticket, Cancelled durable ACK
+    ClassifierDurable --> ClassifierViewClosed: 같은 원본 ⏳ 정산, 성공 ✅ 없음
+    ClassifierViewClosed --> ClassifierReceipt: 종료 영수증 1회
+    ClassifierReceipt --> ClassifierCleanup: 기존 exact cleanup
+    ClassifierCleanup --> QueueEligible: cleanup ACK로만 다음 입력 열림
+    QueueEligible --> [*]: 대기 원본 B 1회
     Candidate --> CompletePrefix: current stamp 변경
     Candidate --> DurableResult: exact native 결과 CAS와 flush ACK
     BoundReceipt --> DurableResult: 기존 exact control 또는 E-notice policy
