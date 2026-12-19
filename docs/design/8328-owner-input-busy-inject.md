@@ -579,7 +579,7 @@ S1은 `execution_capacity`를 건드리지 않는다(§1.1). Codex 파일도 건
 ### S1-D — Claude 사람 입력 단일 경로 (w3 A3)
 - 파일(prod 12개):
   - 새 child: `src/services/discord/router/message_handler/provider_dispatch/owner_input/inject.rs`(+290), `src/services/discord/router/message_handler/intake_turn/owned_busy/late_start.rs`(이동 +60)
-  - 수정·삭제: OI(-210), `busy_turn.rs`(삭제 -41), OB(-250), IT(-20), WF(관찰자 본문 송신을 `claim_then_send` 안으로 +10), `busy_retry.rs`(+5), `claude_tui/busy_inject/ownership.rs`(+15, 키 전 보류 판정), `queue_io/input_owner/effect/claude.rs`(-10, 제출 뒤 알림 → 키 전 거절), `claude_tui/host_input/busy/herdr.rs`(owner 경로에서 C-s 안 씀 -8), `claude_tui/busy_inject.rs`(같음 -5)
+  - 수정·삭제: OI(-210), `busy_turn.rs`(삭제 -41), OB(-250), IT(-20), WF(관찰자 본문 송신을 `claim_then_send` 안으로 +10), `busy_retry.rs`(+5), [당시 `composer_owner_for`](https://github.com/itismyfield/AgentDesk/blob/82702fe252aa8efe01f36d7d066d36a207a4a630/src/services/claude_tui/busy_inject/ownership.rs#L74-L90)(+15, #9791에서 키 전 초안 보류 폐기), `queue_io/input_owner/effect/claude.rs`(-10, 제출 뒤 알림 → 키 전 거절), `claude_tui/host_input/busy/herdr.rs`(owner 경로에서 C-s 안 씀 -8), `claude_tui/busy_inject.rs`(같음 -5)
 - 예상: prod 12파일 / 순 약 -165.
 - RED 계획:
   1. #8432 모양(남은 토큰 + Idle) → Submitted 1회. 현행은 NotSent 반복이다.
@@ -636,7 +636,7 @@ S2 = Codex 항상 Tab + 채널 lease·slot 공유 표. S1 착지 뒤 별도 설�
 - `session_host::PinnedInput`(`session_host/submit.rs:56-59`)에 `Tab`을 더한다.
 - `codex_tui::input::TuiInputAction`(`codex_tui/input.rs:467-472`, 3128줄 giant)에 enum 변형만 더한다.
 - `codex/herdr_turn/busy.rs:125-128`의 `[PasteBuffer, Enter]` 한 번 실행을 "붙여넣기 → 반영 확인 → Tab"으로 나눈다.
-- `codex_tui/busy_inject.rs:436`과 `effect/codex.rs` `idle_codex`(Enter)는 같은 절차로 합친다.
+- [`codex_tui/busy_inject.rs`의 `inject_locked`에서 보내는 Enter](https://github.com/itismyfield/AgentDesk/blob/82702fe252aa8efe01f36d7d066d36a207a4a630/src/services/codex_tui/busy_inject.rs#L436)과 `effect/codex.rs` `idle_codex`(Enter)는 같은 절차로 합친다.
 - `target::route`의 Codex 경로 넷(CodexBusy·CodexIdle·CodexHerdrBusy·Codex HerdrIdle, `target.rs:44-57,81-88`)은 host별 하나씩(tmux·herdr)으로 줄인다.
 
 #### 13.1.2 Codex 화면 상태별 Tab의 뜻 (근거와 처리)
@@ -657,7 +657,7 @@ S2 = Codex 항상 Tab + 채널 lease·slot 공유 표. S1 착지 뒤 별도 설�
 | 빈 composer | 무효(새 턴 없음) | 실측 키별 2/2 | 반영 확인이 실패하므로 키를 누르지 않음 |
 | slash 명령 popup(composer가 `/`로 시작) | 명령 자동완성 | 바이너리 "Type `/` to open the command popup; `Tab` autocompletes slash commands.". frame은 `[`로 시작해 열리지 않는다(`src/services/tui_input/human_frame.rs:102-115` `plain_inject`) | **보관**(`completion_popup` veto, `screen.rs:85-99`) |
 | 파일 mention 등 제안 메뉴(`@…`) | 선택 항목 삽입 | 코드 `screen.rs:97` 힌트 "enter/tab insert · esc close". 바이너리 "only suggestion menus use above-composer placement" | 붙여넣기 뒤 열리면 반영 확인에서 거부하고 키 없이 WriteUncertain(Esc는 바쁜 턴을 끊으므로 쓰지 않음) |
-| 승인·권한 모달, 번호 선택 메뉴, "press enter to continue" | 모달 조작(Tab 뜻 미확인) | 코드 `codex_tui/input/submission.rs:236` `submission_modal_in_pane`, `input/inline_banner.rs:12` `pane_has_blocking_action_menu`. 바이너리 승인 동작 목록 | **보관**(veto) |
+| 승인·권한 모달, 번호 선택 메뉴, "press enter to continue" | 모달 조작(Tab 뜻 미확인) | 코드 [당시 `submission_modal_in_pane`](https://github.com/itismyfield/AgentDesk/blob/82702fe252aa8efe01f36d7d066d36a207a4a630/src/services/codex_tui/input/submission.rs#L236), `input/inline_banner.rs:12` `pane_has_blocking_action_menu`. 바이너리 승인 동작 목록 | **보관**(veto) |
 | 닫을 수 있는 action banner(빈 composer에서 숫자·Esc를 받음) | 미확인 | 코드 `inline_banner.rs:5-10` | **보관**. `delivery_veto`가 이 banner를 포함하지 않으므로 A5에서 더한다 |
 | request_user_input 질문 화면 | 질문 이동("Move forward through questions…") | 바이너리 | **보관**. 화면 문자열 판정은 A5에서 fixture로 더한다(미확인 → 보관) |
 | transcript overlay·review picker | overlay 조작 | 코드 `screen.rs:15-21` MODAL_FOOTERS | **보관**(veto) |
