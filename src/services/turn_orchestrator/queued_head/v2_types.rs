@@ -21,7 +21,7 @@ use crate::domain::session_identity::PaneEpoch;
 use serde::{Deserialize, Serialize};
 
 pub(crate) mod cold_source;
-pub mod effort_restart;
+pub(crate) mod effort_restart;
 #[cfg(any(test, feature = "test-support"))]
 #[path = "v2/owner_tests/fixtures/previous_v2_reader.rs"]
 pub mod previous_v2;
@@ -49,6 +49,8 @@ pub struct SnapshotV2 {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) refused_fronts: Vec<RefusedFront>,
     pub terminal_identities: Vec<TerminalIdentity>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) native_clear: Option<(uuid::Uuid, String)>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub source_bindings: Vec<cold_source::BindingIntent>,
     #[serde(default)]
@@ -219,6 +221,7 @@ pub struct RetainedInput {
 pub(crate) enum RetainedDisposition {
     OpaqueUnsent,
     KnownNotSent,
+    NativeHeld,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -279,10 +282,25 @@ pub(crate) struct NoticeIntent {
     pub(crate) enqueued: bool,
 }
 
+impl NoticeIntent {
+    const CLEARED: &'static str = "cleared";
+
+    pub(crate) fn is_cleared(&self) -> bool {
+        self.kind == Self::CLEARED
+    }
+
+    pub(crate) fn mark_cleared(&mut self) {
+        self.enqueued = true;
+        self.kind = Self::CLEARED.into();
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct TerminalIdentity {
     pub(crate) identity: QueueIdentity,
     pub(crate) settled_at_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) native_attempt: Option<String>,
 }
 
 /// Caller provenance follows the ticket through reservation and settlement.

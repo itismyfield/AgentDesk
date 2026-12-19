@@ -1032,13 +1032,8 @@ fn check_herdr_idle_scan(name: &str, case: IdleScanCase) {
                     crate::server::maintenance_tick::run_idle_cleanup(&ctx, &mut scan).await;
                     assert!(host::turn_kept(&active, channel, &token).await);
                     assert_eq!(closes(), 0);
-                    let path = host::inflight_needing_backfill(channel);
-                    let before = std::fs::read(&path).unwrap();
+                    std::fs::remove_file(host::inflight_needing_backfill(channel)).unwrap();
                     scan.set_hosted_port(Some(registry));
-                    crate::server::maintenance_tick::run_idle_cleanup(&ctx, &mut scan).await;
-                    assert_eq!(closes(), 0);
-                    assert_eq!(std::fs::read(&path).unwrap(), before);
-                    std::fs::remove_file(path).unwrap();
                     rig.provider_seen(&context, true);
                     rig.foreground(&[PROVIDER, 30]);
                     crate::server::maintenance_tick::run_idle_cleanup(&ctx, &mut scan).await;
@@ -1875,16 +1870,21 @@ fn resume_refuses_a_session_whose_teardown_the_runtime_keeps_pg() {
         let pool = pg_db.connect_and_migrate_with_max_connections(4).await;
         let (shared, registry) = host_runtime::runtime(&pool).await;
         let (old_cwd, target_cwd) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let target_sid = "99999999-9999-9999-9999-999999999999";
-        let claude_home = resume_transcript_home(target_cwd.path(), target_sid);
-        let opts = ResumePreviousOptions {
-            session_id: Some(target_sid.to_string()),
-            cwd: Some(target_cwd.path().to_str().unwrap().to_string()),
+        let target = |sid: String| {
+            let home = resume_transcript_home(target_cwd.path(), &sid);
+            let opts = ResumePreviousOptions {
+                session_id: Some(sid.clone()),
+                cwd: Some(target_cwd.path().to_str().unwrap().to_string()),
+            };
+            (sid, home, opts)
         };
+        let (_, claude_home, opts) = target("99999999-9999-9999-9999-999999999999".into());
         for (round, condition) in [LiveServer, MissingBinary, NoServerSocket]
             .into_iter()
             .enumerate()
         {
+            let (target_sid, claude_home, opts) =
+                target(format!("99999999-9999-9999-9999-99999999999{round}"));
             let tmux = TmuxEnv::install(condition);
             for taken in [false, true] {
                 host::allow_channels(&shared, if taken { &[] } else { &[1] }).await;
@@ -1922,7 +1922,11 @@ fn resume_refuses_a_session_whose_teardown_the_runtime_keeps_pg() {
                 if taken {
                     resumed.expect("a teardown the runtime admits resumes");
                     let sid = field(&pool, "sessions", &key, "claude_session_id").await;
-                    assert_eq!(sid, target_sid, "{condition:?}: the row is rebound");
+                    assert_eq!(
+                        sid,
+                        target_sid.as_str(),
+                        "{condition:?}: the row is rebound"
+                    );
                     assert!(
                         !tmux.alive(&name),
                         "{condition:?}: the old tmux is torn down"

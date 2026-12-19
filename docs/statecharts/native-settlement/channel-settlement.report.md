@@ -1,16 +1,16 @@
-# Native settlement: Before and After models (native-redesign P1, P2, P3a, P3b1, P4 S1–S4)
+# Native settlement: historical counterexamples and the channel owner
 
-Code SHA: Before `4c3b982d0c52e4b3f5da41d3cf768b27ceb566ff`, After `6ffc8d40b392a6d5357ee5b7c3c6d103d5228818`.
+Original code SHA: Before `4c3b982d0c52e4b3f5da41d3cf768b27ceb566ff`, After `6ffc8d40b392a6d5357ee5b7c3c6d103d5228818`.
 
 `ChannelSettlement.tla` is the central model of the native settlement redesign
 (`design-native-redesign` §2.7). The constant `After` picks the structure. `After = FALSE`
-is the current code. `After = TRUE` is the redesign: each channel's `ChannelSettlement` owns
+is a counterexample generator, not a selectable backend. `After = TRUE` models the active design: each channel's `ChannelSettlement` owns
 its commit and its effect work, keeps one uncommitted candidate per channel, and leaves
 NotSent and Abandoned siblings out of the receipt rival set.
 
 The existing native control model leaves out the mutex and the flock
 (`native-attribution-control.report.md`), so its GREEN result cannot show anything about
-contention between channels. This model adds the two shared points:
+contention between channels. Only the Before cases share these two resources:
 
 - every channel's history commit takes one shared lock (the `Registry` cache Mutex plus the
   `injected_frames.lock` flock) and scans and publishes the whole file while holding it;
@@ -159,7 +159,8 @@ Paths in this table start at `src/services/`. The phase file is
 
 ## Code mapping
 
-After: `src/services/turn_orchestrator/native_settlement.rs` is not wired into the runtime yet (P6).
+The initial model covered `src/services/turn_orchestrator/native_settlement.rs` in isolation.
+The Bundle B table below maps the activated paths and supersedes historical line numbers.
 
 | Model (After) | Code |
 |---|---|
@@ -192,16 +193,16 @@ files are under `native_settlement/`.
 | `Lock` / `Publish` | `Registry::locked` (`history/v2.rs:347–421`): cache Mutex, flock, pending, `refresh`, apply, `prune_due`, `publish` |
 | `StallIo` | the publication's parent-directory fsync (`durable_publish::flush_dir`); harness latch `flush_probe::Plan::block` |
 | `ClearBusy` | `/clear` native custody admission refused as `native control cache busy` for its retry window (`queue_io.rs` `count_unknown`) |
-| `Take` / `DbDone` | `handle_native` awaits `NativeCleanup::drive` (`turn_finalizer/actor_state.rs:406–408`) |
-| `StallDb` | `record_native_terminal` → `receipt_settle::settle_terminal` (`terminal_handler.rs:816–818`); harness latch: an open transaction holding the `turns` row |
-| `Receipt` | `try_scoped_native_receipt` → `collision::contested` (`native_receipt.rs:84–90`, `collision.rs:59–77`) |
+| `Take` / `DbDone` | `handle_native` awaits `NativeCleanup::drive` (historical `handle_native`) |
+| `StallDb` | `record_native_terminal` → `receipt_settle::settle_terminal` (historical `record_native_terminal`); harness latch: an open transaction holding the `turns` row |
+| `Receipt` | `try_scoped_native_receipt` → `collision::contested` (historical `try_scoped_native_receipt` and `contested`) |
 | `Notice` | boot custody InputNotSent notice withdrawn only by `Delivered` (`custody_notice/input_evidence.rs`) |
 
 ## Code RED harness
 
-`mod native_redesign_red` in `src/services/discord/turn_finalizer/native_input_tests.rs` replays each trace through
-the real paths; every test is `#[ignore = "native-redesign RED — GREEN at P6"]`. P2 adds no
-production caller, so they stay ignored until the cutover:
+The original `native_redesign_red` module in `src/services/discord/turn_finalizer/native_input_tests.rs`
+kept the following cases ignored at P2. Test names below identify the traces,
+not evidence of a Rust run at the cutover.
 
 | Trace | Test |
 |---|---|
@@ -252,16 +253,16 @@ Paths are relative to `src/services/`. The settlement module is
 | Init, Arrive, FollowArrive | native_settlement.rs:164–185,187–203 and store.rs:68–119 open one channel, read the epoch and accept an event. |
 | Lock, FollowLock, StallIo, Publish, FollowPublish | tui_input/human_frame/history/v2.rs:337–427 holds the legacy lock. native_settlement.rs:187–250 and store.rs:118–183,194–221 admit one pending candidate per channel and wait for its own worker. |
 | ClearTry, ClearAdmit, ClearBusy | discord/queue_io.rs:149–276 handles the existing clear result. P6 owns live cutover. |
-| Submit, Take, StallDb, DbDone | discord/turn_finalizer/actor_state.rs:313–408 and discord/turn_finalizer/terminal_handler.rs:573–590,816–818 submit and consume the live terminal work. |
+| Submit, Take, StallDb, DbDone | The historical actor awaited `handle_native` and `record_native_terminal` in sequence. The channel driver below replaces this ordering. |
 | Plan, FirstKeyForPlan, FirstKey, ReplaceReservation | evidence.rs:16–169, native_settlement.rs:297–325,454–488, turn_orchestrator/queued_head/v2.rs:332–374,471–498,839–845, turn_orchestrator/queued_head/v2/actor.rs:100–112, turn_orchestrator/queued_head/v2/attempt.rs:83–116 and turn_orchestrator/queued_head/v2/readiness_hold.rs:508–530 check the head and ordered followers, every source ID, input fence, prior send, reservation stamp and durable intent before the callback. |
 | Notice, input_not_sent | native_settlement.rs:276–284,319–324,424–444 updates and queries one durable record per original. retention.rs:172–213 keeps all live members and advances the input fence when the last attempt leaves. discord/inflight/removal/custody_notice/input_evidence.rs:33–59 is the legacy consumer. |
-| HistoryRecord::new, ChannelStore::restore_history | evidence.rs:217–329,528–578 and native_settlement.rs:187–230 check registration, channel and duplicates. turn_orchestrator/queued_head/v2.rs:799–845,875–890 obtains phase and ordered members from the exact head or retained attempt in one pre-recovery snapshot. The head must match the front. The snapshot itself stays outside the digest. The original record digest stays with the attempt for retries across reopen. |
+| Legacy evidence inventory | The historical v3 import is retired. `runtime_bootstrap/native_input.rs` reads history, custody and V2 only for the first zero-obligation gate; an activated channel recovers its existing v4 snapshot and ordered members. |
 | Plan → Planned, BindSource → Bound or late Keyed binding | evidence.rs:331–373,579–604, tui_input/human_frame/history/v2/native_validation.rs:13–48, native_settlement.rs:297–345 and phase.rs:577–603 compare source expectations and frame. New reservations and recovered registrations use the exact SHA-256 digest. The numeric v4 hash has its own variant in phase.rs:24–45. |
 | Planned/Bound → NotSent, Abandoned, Keyed | evidence.rs:384–414, phase.rs:581–596. Exact no-key or matching pre-key discard permits the corresponding no-key state. Unknown, MayHaveSent and unresolved Reserved become Keyed even without any_key. Missing key history cannot authorize a receipt or terminal. |
-| Receipt → Receipted, provenance | evidence.rs:331–382,605–614, native_settlement.rs:345–388,503–523 and phase.rs:31–39,63–80,604–620. Incomparable hashes retain eligible live rivals. Only verified history may complete a missing end on the same owned row. It preserves the delivery owner and input counts. |
+| Receipt → Receipted, provenance | evidence.rs:331–382,605–614, native_settlement.rs:345–388,503–523 and phase.rs:31–39,63–80,604–620. Incomparable hashes retain eligible live rivals. A live receipt retains its exact source, identity, and end. It preserves the delivery owner and input counts. |
 | RecordBarrier → Barriered | evidence.rs:288–314,615–619, tui_input/human_frame/history/v2/native_barrier.rs:105–174 and phase.rs:117–218,621–635 validate stored witnesses and owners after all memberships. An unconfirmed foreign prompt stays Barriered. |
 | CommitSuperseded, CommitOutcome, CommitControl → OutcomeCommitted | evidence.rs:416–524,620–622, tui_input/human_frame/history/v2/native_proof.rs:10–65 and phase.rs:387–400,502–574 dispatch by proof. Both supersession kinds require a range from membership end to closer end. native_settlement.rs:389–407 invokes phase.rs:157–197 at capture and commit to check provider, full target including execution nonce, row owners, source and generation. Control retains the verified row and notice UUID through cleanup. A normal cancellation may also carry a range. |
-| AckWithdrawalNotice, AckCleanup → CleanupDone | evidence.rs:623–628 and phase.rs:636–666 replay saved acknowledgements only. Replay never retires an attempt. |
+| AckWithdrawalNotice, AckCleanup → CleanupDone | evidence.rs:623–628 and phase.rs:636–666 replay saved acknowledgements only. The current effect owner retires only after receipt, projection, lease and V2 acknowledgement. |
 | Issue, Rename, FailRename, SyncFail | native_settlement.rs:232–274 and store.rs:118–183,194–221,263–305 stage once, publish once, commit on matching acknowledgement, discard on confirmed failure and hold an uncertain write. |
 | Close, Crash, Reopen | store.rs:45–49,68–113,187–192,240–261,307–340 join the worker and reconstruct the next epoch from the confirmed file. |
 | DrainInit, DrainSettle, DrainBind | native_settlement.rs:103–150,327–445, store.rs:240–261, retention.rs:103–159 freeze and enforce existing drain rights. A history batch cannot bypass a frozen drain. |
@@ -345,7 +346,7 @@ TEST_OVER_PROD: The four category ① regressions need a serialized v4 fixture, 
 At `aea283bd01301c255c8bb123d43d078b7571f7cc`, GCP job
 `i9054-bundle-a-p4-red` passed the workspace check. The single regression
 `p4_legacy_interrupt_supersession_preserves_barrier_and_cancelled_range`
-failed at `tests/evidence_contract.rs:988` with `ImportBlocked` instead of
+failed at [evidence_contract (묶음 A 기록 L988)](https://github.com/itismyfield/AgentDesk/blob/b6f5f0a28ba37156e77c5035eb7f0cba80b88ceb/src/services/turn_orchestrator/native_settlement/tests/evidence_contract.rs#L988) with `ImportBlocked` instead of
 revision 2 (exit 101). Both cases remove the v4 execution attribution.
 The second retains the ends of the two receipts and the stored barrier.
 
@@ -359,21 +360,19 @@ execution. The Rust fixture covers the two wire representations.
 
 ### Bundle A: inactive effects, controls, and boot
 
-All new ports in this table are preparation only. The running finalizer still uses
-`turn_finalizer/actor_state.rs:359–389`; the running boot still uses
-`runtime_bootstrap/native_input.rs:25–78`. Gateway, REST, `/clear`, `!clear`,
-Cancel, stop and Terminate continue to enter their existing backend until P6d.
+Bundle A prepared these ports without activating them. This is a historical
+mapping. It is not a second backend for Bundle B.
 
 | Model transition | Scoped code and entry |
 |---|---|
 | C/E: outcome, exact effect claim, acknowledgement | `turn_orchestrator/native_settlement/effects.rs`: `publish_effect`, `apply_effect`, `effect_claim`, `ack_effect`; `store.rs`: `wait_commit`. Only a promoted commit exposes a claim. The payload is discarded after the last durable obligation; its identity and logical wake remain. |
-| Receipt, projection, lease, queue eligibility | `discord/turn_finalizer/native_effects.rs`: `dispatch`, `run`, `release`; `discord/receipt_settle.rs`: `commit_native_receipt`; `discord/inflight/clear_store/snapshot.rs:74–165`: `retire_native_projection`. Only exact old row plus successful flush retires; a proven successor is kept. Absent rows and unproved leases hold. |
+| Receipt, projection, lease, queue eligibility | `discord/turn_finalizer/native_effects.rs`: `dispatch`, `run`, `release`; `discord/receipt_settle.rs`: `commit_native_receipt`; [Bundle A's retired projection adapter](https://github.com/itismyfield/AgentDesk/blob/939bc981093633e419d63fdfe2977c7f9571b923/src/services/discord/inflight/clear_store/snapshot.rs#L72-L165). Only exact old row plus successful flush retires; a proven successor is kept. Absent rows and unproved leases hold. |
 | T2, clear fence, removal, selector, host confirmation | `native_settlement/control.rs`: `apply_clear` and `commit_clear` gate independent acknowledgements. `src/db/dispatched_sessions/rotation_selector.rs`: `clear_selector_pg` resets the exact selector and updates the resume-fence token and channel clear boundary in one PG transaction. This slice does not wire the selector CAS into the live clear command. The count is unknown until the precise set is proved. |
 | Classifier refusal | `discord/turn_finalizer/native_effects.rs`: `capture_classifier_result`, `classifier_refusal`, `close_refusal`. The durable member and exact refusal row must yield the canonical O classifier key. Generic cancellation cannot close this view; there is no new body POST. |
 | D: queued reservation cancel, active intent, foreground claim, terminal result | `native_settlement/control.rs`: `cancel_queued_reservation`, `request_native_control`, `claim_native_control`, `NativeControlPermit::perform`, `apply_native_control`. The permit is live-only; the durable result is not a synthetic terminal outcome. |
 | F: closed intake, stopped writer, existing durable-only recovery | `native_settlement/evidence.rs`: `restore_history`; `store.rs`: `inspect_boot`, `load_existing`; `native_settlement/boot.rs`: `inspect_channel`; `discord/runtime_bootstrap/native_input.rs`: `settlement_boot::inspect`. These entry points do not start or recover a host. An unproved activation or descendant, missing debt, corrupt digest or mismatched selector scope holds that channel. |
 
-The model in `ChannelSettlement.tla:228–375,622,653,737,778–803` exercises these
+The historical Bundle A model exercised these
 cases as independent small scenarios; it does not represent full PG sessions or
 Discord/host traffic. TLC 1.7.4 with the scoped repo runner matched all six
 configurations (83.0s, exit 0). Channel Before: 14 safety counterexamples and
@@ -394,8 +393,58 @@ not acknowledged. P6d must consume committed queue eligibility when it connects
 the existing wake path, retain unresolved debts, and wire only the single owner.
 
 Same-turn-ID replacement of transcript body and events is outside Bundle A.
-The inactive terminal port still invokes the existing transcript writer
-(`discord/turn_finalizer/native_effects.rs:371–396`;
-`db/session_transcripts.rs:383–427`). Bundle B must protect the successor's
-transcript on that key before activation. That deferral does not relax exact
-projection-row, selector, lease, queue or effect acknowledgement checks.
+Its inactive terminal port called the pre-existing transcript writer. Bundle B
+adds the conditional write below without relaxing projection, selector, lease,
+queue or effect checks.
+
+## Bundle B: one-way activation and handoff
+
+The After configurations use a channel owner, not a choice between old and
+new writers. The Before configurations still generate the historical failures.
+The drain model checks existing snapshot quotas; it does not import Submitted
+work at first activation. There is no reverse-format reader in this contract.
+
+Paths in the next table start at `src/services/`. The owner files are in
+`turn_orchestrator/native_settlement/`. Discord paths start at `discord/`,
+and database paths start at `src/db/`. The boot, effects, source, clear,
+control and two-channel contention cases are separate finite scenarios.
+
+| Transition and invariant | Entry and evidence |
+|---|---|
+| `BootJoin`, `InterpretExisting`, `FirstActivationNeedsZero` | `runtime_bootstrap/native_input.rs:23–79,113–240` checks closed intake, singleton root, writer readiness, history and custody. `boot.rs:59–97,358–528` checks the queue only on first activation. Unreadable or outstanding work, an active writer, or orphan channel files prevent the first manifest. Unsubmitted items are not removed. |
+| `ConfirmManifest`, `BootOnlyOpensDurableExisting`, `ForwardBootKeepsDebt`, `NoLegacyRestartDuringAdoption` | `boot.rs:68–97,223–251` confirms the namespace manifest and opens a channel in that lineage. `store.rs:118–163` validates stamp, epoch, revision and digest before republishing. A valid restart loads its saved obligations without repeating the legacy-zero gate. Failure to prove the channel keeps it unavailable, not empty. `runtime_bootstrap/queued_recovery.rs:34–83` includes previously activated channels. |
+| `Arrive`, `Lock`, `Publish`, `FollowLock`, `NoOvertakeUncommitted`, `NoCrossChannelIoWait` | `router/message_handler/provider_dispatch/owner_input/native_input.rs:78–128,231–256` selects the exact owner; `store.rs:193–299` serializes a channel candidate and waits for its own worker. `runtime_bootstrap/o_writer_host.rs:275–296` supplies the channel evidence port. `turn_finalizer/active_supply.rs:68–169,198–302` checks the observed binding and the committed attempt before changing the owner. |
+| `Submit`, `Take`, `DbDone`, `NoCrossChannelDbWait`, `EffectAck`, `NoOldAckChangesSuccessor` | `turn_finalizer/native_effects.rs:726–801` extracts the claim and drops the store lock for the operation. `effects.rs:204–311,368–409` verifies the exact claim. `turn_finalizer/native_completion.rs:316–408` uses `session_transcripts.rs:239–295,500–555` to guard body and events on a reused turn ID. The SQL comparison itself is not a TLC action. |
+| `RetireProjection`, `ProjectionCrash`, `ProjectionProofThroughAck` | `turn_finalizer/native_effects.rs` (`run`, `stage_projection`, `discard_projection`). A primary needs the committed receipt. Move the exact original under its effect key and flush before ACK. An unconfirmed rename may reopen at either name. Missing at both names is not success. A proven durable successor is left intact. Only the subsequent ReleaseLease step may discard the matching archive. |
+| `EffectProgress`, `EffectWake`, `WakeOnlyAfterReceiptProjectionLease` | `turn_finalizer/native_effects.rs:726–842,1027–1134`, `turn_orchestrator/queued_head/v2/retained.rs:217–283`. Verify original and ordered followers before clearing their terminal stamps. A superseded projection or durable clear does not authorize a wake. This scenario models a primary. An Observe ACK does not retire the primary. |
+| `CommitClearFence`, `CommitFirstOutcome`, `ClearRetainedEffects`, `ClearRemove`, `ClearSelector`, `ClearHostAck`, `FinishClear` | `commands/control.rs:622–635` routes native clear into `commands/control/native.rs` (`settle`, `commit_verified_clear_host`). The committed capture fixes removal identities. Preserve prior Executed effects, and count exact removals. The selector and host are proved separately; the owner clears memory under the same transition before the last host ACK admits a successor. `dispatched_sessions/rotation_selector.rs:30–69,207–305` serializes the write with the clear boundary. Unknown is not a confirmed count. |
+| `UsePermit`, `StalePermitNeverControlsSuccessor`, `StopRequiresVerifiedEnd` | `queue_io.rs:90–143,228–281` handles selected and batch cancellation. `turn_finalizer/native_control.rs:39–131` checks the captured foreground before use; `turn_stop/codex_stop_delivery.rs:416–425` and `herdr_terminate.rs:509–521` enter control through the common claim. `control.rs:513–558,637–671` separates authorization from evidence of termination. |
+| `SourceHandoff`, `SourceReleaseIsExact` | `herdr_terminate.rs:682–703`, `turn_finalizer/native_effects.rs:303–347` seal A's exact execution and EOF prefix. `boot.rs:108–154` and `store.rs:376–418` resolve the committed route for acquisition. `turn_finalizer/native_effects.rs:189–267` reopens the prefix, stages B's exact grant, commits A's release, then binds B. In `src/services/turn_orchestrator/native_settlement/retention.rs`, `release_route` uses `closing_ordinals` to forbid release over outstanding debt, and `bind_route` sets B's floor to the checkpoint. |
+| `SourceNext`, `SourceReceipt`, `NoPriorReceiptAfterHandoff` | `router/message_handler/provider_dispatch/owner_input/native_input.rs의 recover`, `turn_finalizer/active_supply.rs:394–408`, `turn_finalizer/native_effects.rs:290–301` resume the staged grant. Ordinary receipts use `src/services/turn_orchestrator/native_settlement/evidence.rs` (`ChannelStore::record_exact_receipt`) and `src/services/turn_orchestrator/native_settlement/store.rs` (`ChannelStore::check_source_owner`) in the channel store, not a cross-channel receipt lock. A cannot take a late receipt after releasing. B cannot claim A's prefix. |
+
+The source case represents one transcript. A owns the row starting at 1;
+its seal is at 2. A grant names B's exact attempt, beginning at the checkpoint,
+and digest 1. Digest 2, an earlier start and a different target are negative
+choices. Closing and reopening preserves both channel snapshots at each commit
+boundary. A staged grant is not a receipt right. The projection case permits one
+crash between the receipt and lease steps. Before the durable projection ACK,
+a surviving exact archive can still prove retirement. After it, even a crash
+after discard leaves the ACK as evidence. The boot case abstracts stopped
+writer and root ownership as entry proofs; it does not run a real process join.
+
+Runtime evidence is separate. The boot fixture
+`candidate_boot_keeps_custody_without_accepting_unconfirmed_activation`
+covers a broken queue, preserved unsubmitted bytes, forward recovery and a
+damaged channel next to a valid one. The R1–R3 fixtures above exercise the
+fsync latch, PG row wait and shared transcript, respectively.
+`native_effects_db_wait_and_late_ack_isolated_pg` covers retirement replay;
+`late_native_completion_does_not_overwrite_a_same_turn_successor_pg` checks
+the SQL write. The model does not run Rust, PG, the Discord gateway, a host
+or E-50. It does not prove delivery after a network failure.
+
+On 2026-12-14 the repository checker ran only the six ChannelSettlement
+configurations against model blob `97ac273fba9c61b6939160649299cd0a6c4040f6`
+using the pinned TLA+ tools 1.7.4. All 34 TLC runs completed in 96.0 seconds
+(exit 0). All three After configurations reported no violation. The channel,
+store and drain Before cases reproduced exactly 15, 7 and 4 listed failures.
+The expectations file is unchanged.

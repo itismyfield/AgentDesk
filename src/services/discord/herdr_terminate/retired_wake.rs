@@ -43,6 +43,11 @@ impl RetiredWake {
 
     /// Called once the exclusion is dropped: wakes the owner when this run changed the channel and
     /// input still waits, so a postlude that emptied the queue wakes nothing.
+    pub(super) fn without_wake(mut self) -> Self {
+        self.changed = false;
+        self
+    }
+
     pub(super) async fn after_release(self) {
         if !self.changed {
             return;

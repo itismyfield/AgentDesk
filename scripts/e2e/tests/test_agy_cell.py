@@ -70,14 +70,14 @@ class Cell:
     def local(self, url, deadline):
         if url.endswith("/api/health"):
             return {"test_instance": {"nonce": self.nonce_after}}
-        if not self.inputs:
-            return None
-        input_id, sent, _ = self.inputs[-1]
-        return {"user_message_id": int(input_id), "turn_nonce": f"t{input_id}"} if self.now < sent + self.busy else None
+        busy = bool(self.inputs) and self.now < self.inputs[-1][1] + self.busy
+        return {"mailboxes": [{"provider": "antigravity", "channel_id": CHANNEL, "has_cancel_token": busy,
+                               "active_user_message_id": int(self.inputs[-1][0]) if busy else None,
+                               "queue_depth": 0, "queue_holds_input": False, "agent_turn_status": "active" if busy else "idle"}]}
 
     def run(self, **patches):
         with mock.patch.object(scenario, "inflight_session",
-                               lambda root, channel, input_id: self.session(int(input_id) // 1000 - 1)):
+                               lambda root, channel, input_id: (self.session(int(input_id) // 1000 - 1), f"t{input_id}")):
             return scenario.run_e65(ADMITTED, self, scenario.load_spec(), local=self.local, clock=self.clock,
                                     sleep=self.sleep, run_id="r1", **patches)
 
@@ -105,7 +105,7 @@ class E65Verdict(unittest.TestCase):
         cases = [(Cell(lost), "L", "reassembly_mismatch"), (Cell(duplicated), "L", "duplicate_body"),
                  (Cell(two), "L", "not_split_into_three"), (Cell(late), "T2", "late_body"),
                  (Cell(unfixed, busy=6), "L", "early_fragments_not_fixed"), (Cell(no_footer), "T1", "timeout"),
-                 (Cell(good, busy=99), "T1", "lease_not_released"),
+                 (Cell(good, busy=99), "T1", "mailbox_not_idle"),
                  (Cell(good, session=lambda i: f"s{i}"), "scenario", "conversation_not_continued"),
                  (Cell(good, session=lambda i: None), "scenario", "conversation_not_continued"),
                  (Cell(good, nonce_after="n2"), "scenario", "instance_restarted_or_unobserved")]
@@ -127,12 +127,12 @@ class E65Verdict(unittest.TestCase):
 
     def test_last_turn_needs_its_late_duplicate_window(self):
         turn = judge.Turn("short", "AGY-r1-T2", "3000", "-# ⏱️", done_at=10.0, idle_at=11.0, session="s1",
-                          lease_turn={"user_message_id": 3000, "turn_nonce": "x"}, observed_until=14.0)
+                          identity={"user_message_id": 3000, "turn_nonce": "x"}, observed_until=14.0)
         turn.observe({"id": "3001", "content": "AGY-r1-T2"}, 9.0)
         self.assertIn("late_window_unobserved", judge.judge_turn(turn, last=True))
         self.assertNotIn("late_window_unobserved", judge.judge_turn(turn, last=False))
 
-    def test_busy_or_unreadable_lease_at_start_sends_nothing(self):
+    def test_busy_or_unreadable_mailbox_at_start_sends_nothing(self):
         cell = Cell(good)
         cell.inputs = [("1", 0.0, "foreign")]
         self.assertEqual((cell.run()["status"], len(cell.inputs)), ("UNEVALUABLE(precondition)", 1))
@@ -140,18 +140,12 @@ class E65Verdict(unittest.TestCase):
         broken.local = mock.Mock(side_effect=InstanceError("down"))
         self.assertEqual((broken.run()["transmissions"], broken.inputs), (0, []))
 
-    def test_unregistered_mailbox_lease_reads_idle_and_other_conflicts_stay_unreadable(self):
-        url = MANIFEST["api"]["self_url"] + "/api/turn-lease/antigravity/" + CHANNEL
-        for body, idle in ((b'{"error":"mailbox is not registered"}', True), (b'{"error":"mailbox actor did not answer"}', False)):
-            errors = [urllib.error.HTTPError(url, 409, "Conflict", {}, io.BytesIO(body)) for _ in range(2)]
-            opener = contextlib.nullcontext(mock.Mock(open=mock.Mock(side_effect=errors)))
-            with self.subTest(idle=idle), mock.patch.object(scenario.identity, "_transport", return_value=opener):
-                if idle:
-                    self.assertIsNone(scenario.local_json(url, float("inf")))
-                    with self.assertRaises(InstanceError):
-                        scenario.local_json(url, float("inf"), registered=True)
-                else:
-                    self.assertRaises(InstanceError, scenario.local_json, url, float("inf"))
+    def test_conflict_is_not_idle_evidence(self):
+        url = MANIFEST["api"]["self_url"] + "/api/health/detail"
+        error = urllib.error.HTTPError(url, 409, "Conflict", {}, io.BytesIO(b"{}"))
+        opener = contextlib.nullcontext(mock.Mock(open=mock.Mock(side_effect=error)))
+        with mock.patch.object(scenario.identity, "_transport", return_value=opener):
+            self.assertRaises(InstanceError, scenario.local_json, url, float("inf"))
 
     def test_refused_driver_admission_never_builds_the_rest_client(self):
         factory = mock.Mock()
@@ -389,12 +383,8 @@ class AcpServer(Cell):
                 for delay, offset, content in self.replies(index, prompt) if self.now >= sent + delay]
 
     def local(self, url, deadline):
-        if url.endswith("/api/health/detail"):
-            return self.detail
         row = super().local(url, deadline)
-        if row is not None and "user_message_id" in row:
-            row["turn_nonce"] = str(uuid.UUID(int=row["user_message_id"]))
-        return row
+        return {**row, **self.detail} if url.endswith("/api/health/detail") else row
 
 
 class AcpCell(unittest.TestCase):
@@ -420,7 +410,7 @@ class AcpCell(unittest.TestCase):
         self.assertEqual(unready["reasons"], {"preflight": ["acp_writer_unready"]})
         missing = self.run_acp(server := AcpServer(READY_DETAIL))
         self.assertIn("acp_evidence_missing", missing["reasons"]["T1"])
-        self.assertNotIn("turn_identity_unobserved", missing["reasons"]["T1"])
+        self.assertIn("turn_identity_unobserved", missing["reasons"]["T1"])
         self.assertEqual(server.delivered[0], ("antigravity", "42", "agy-e2e-r1-T1"))
         for name in ("T1", "L", "T2"):
             acp_delivery(self.root, "r1", name, destination=int(CHANNEL) + 1)
@@ -468,19 +458,14 @@ class AcpCell(unittest.TestCase):
         self.assertEqual((result["status"], result["transmissions"], server.now), ("FAIL", 1, 0))
         self.assertIn("acp_terminal_failed", result["reasons"]["T1"])
 
-    def test_stale_delivery_nonce_cannot_complete_a_new_lease(self):
+    def test_swapped_delivery_nonce_cannot_complete_the_same_input(self):
         acp_delivery(self.root, "r1", "T1")
         server = AcpServer(READY_DETAIL)
-        original = server.local
-
-        def local(url, deadline):
-            row = original(url, deadline)
-            if row is not None and "turn_nonce" in row:
-                row["turn_nonce"] = str(uuid.UUID(int=1))
-            return row
-
-        server.local = local
-        result = self.run_acp(server)
+        read = scenario.agy_acp_evidence.delivery_state
+        state = read(self.root, int(CHANNEL), int(imessage_message_id(CHANNEL, "agy-e2e-r1-T1")))
+        changed = {**state, "key": {**state["key"], "nonce": str(uuid.UUID(int=1))}}
+        with mock.patch.object(scenario.agy_acp_evidence, "delivery_state", side_effect=[state, changed]):
+            result = self.run_acp(server)
         self.assertEqual((result["status"], result["transmissions"]), ("FAIL", 1))
         self.assertIn("observation_failed", result["reasons"]["T1"])
 

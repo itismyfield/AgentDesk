@@ -46,7 +46,7 @@ pub(super) async fn handoff(
     provider: &ProviderKind,
     (channel, front): (u64, Front),
     runtime: Option<&Shared>,
-    (row, origin): (InflightTurnState, InputOrigin),
+    (row, origin): (RunningTarget, InputOrigin),
 ) -> (Attempt, Option<u64>) {
     let id = ChannelId::new(channel);
     retry_front(mailbox, front, |front| {
@@ -238,12 +238,7 @@ impl OwnerTurn {
         let Some(owner) = owner else {
             return Ok((None, true));
         };
-        let eligible = match provider {
-            ProviderKind::Claude if !fresh => true,
-            ProviderKind::Claude | ProviderKind::Codex => owner.origin == InputOrigin::Discord,
-            _ => false,
-        };
-        if owner.late.own_turn || !eligible {
+        if owner.late.own_turn || !matches!(provider, ProviderKind::Claude | ProviderKind::Codex) {
             return Ok((Some(owner), true));
         }
         #[cfg(any(test, feature = "test-support"))]

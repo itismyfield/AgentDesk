@@ -129,7 +129,7 @@ pub(super) fn has_attachments(message: &Message) -> bool {
 
 /// Classification needs a nonempty surface for attachment-only human messages.
 pub(super) fn classification_text(text: &str, message: &Message) -> String {
-    if text.is_empty() && !message.author.bot && has_attachments(message) {
+    if text.is_empty() && has_attachments(message) {
         return message.attachments[0].filename.clone();
     }
     text.to_owned()
@@ -140,7 +140,7 @@ pub(super) async fn enqueue_recovered_message<A: CatchUpDiscordApi + ?Sized>(
     (channel_id, observed): (ChannelId, ClaimObservation),
     msg: &Message,
     intervention_text: &str,
-    (allowed_bot_ids, announce_resolution): (&[u64], health::UtilityBotUserIdResolution),
+    _: (&[u64], health::UtilityBotUserIdResolution),
     already_noticed: bool,
     consumed: &consumed_commands::ConsumedCommands,
 ) -> MailboxEnqueueOutcome {
@@ -151,14 +151,7 @@ pub(super) async fn enqueue_recovered_message<A: CatchUpDiscordApi + ?Sized>(
         ..
     } = context.deps;
     let queued_generation = crate::services::discord::runtime_store::process_generation();
-    let source_generation = catch_up_source_generation(
-        msg.id,
-        queued_generation,
-        msg.author.id.get(),
-        msg.author.bot,
-        allowed_bot_ids,
-        announce_resolution,
-    );
+    let source_generation = SourceMessageQueuedGeneration::new(msg.id, queued_generation);
     let mut intervention = Intervention {
         author_id: msg.author.id,
         author_is_bot: msg.author.bot,
@@ -176,10 +169,7 @@ pub(super) async fn enqueue_recovered_message<A: CatchUpDiscordApi + ?Sized>(
         ),
         reply_context: None,
         has_reply_boundary: msg.message_reference.is_some(),
-        merge_consecutive: !msg.author.bot
-            && !intervention_text.starts_with('!')
-            && !intervention_text.starts_with('/')
-            && !intervention_text.starts_with("DISPATCH:"),
+        merge_consecutive: false,
         pending_uploads: Vec::new(),
     };
     let enqueue = async move {

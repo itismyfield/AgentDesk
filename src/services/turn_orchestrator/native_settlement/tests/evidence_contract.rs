@@ -9,7 +9,7 @@ use crate::services::tui_o::{
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
-use crate::services::turn_orchestrator::queued_head::v2_types::{AttemptRef, SnapshotV2};
+use crate::services::turn_orchestrator::queued_head::v2_types::AttemptRef;
 use fixtures::{NS, Root, native as open_native, owned_root, reserve_sources};
 
 pub(super) mod fixtures {
@@ -367,7 +367,6 @@ fn legacy_interrupt_supersession_preserves_barrier_and_cancelled_range() {
     let (mut blocked, id, _) = receipted(&pending.ticket, [own, end]);
     commit(&mut blocked, &id, RecordBarrier(prompt.clone())).unwrap();
     for command in [
-        superseded(outcome.range),
         CommitOutcome(cancelled),
         CommitControl(Control::Cancelled { row: None }),
     ] {
@@ -376,6 +375,10 @@ fn legacy_interrupt_supersession_preserves_barrier_and_cancelled_range() {
     let phase = &blocked.attempt(&id).unwrap().phase;
     assert!(matches!(phase, AttemptPhase::Barriered { .. }));
     assert_eq!(phase.barrier(), Some(&prompt));
+    commit(&mut blocked, &id, superseded(outcome.range)).unwrap();
+    let verified = &blocked.attempt(&id).unwrap().phase;
+    assert_eq!(verified.outcome(), Some(cancelled));
+    assert!(matches!(verified.barrier(), Some(Barrier::Superseded(_))));
 
     let (mut channel, id, file) = receipted(&saved.ticket, [own, end]);
     commit(&mut channel, &id, RecordBarrier(barrier.clone())).unwrap();
@@ -447,14 +450,6 @@ pub(super) fn on(nonce: &str, command: Command) -> SettlementEvent {
     }
 }
 
-fn legacy_cancel(range: [u64; 2]) -> native::Outcome {
-    native::Outcome {
-        disposition: native::Disposition::Cancelled,
-        range: Some(range),
-        extra: Default::default(),
-    }
-}
-
 fn cancelled(range: [u64; 2]) -> Option<Outcome> {
     Some(Outcome {
         disposition: Disposition::Cancelled,
@@ -483,45 +478,7 @@ fn check_originals(store: &ChannelStore, id: &AttemptId, key: &AttemptRef) {
     }
 }
 
-fn from_registration(reg: &native::EvidenceRegistration) -> HistoryRecord {
-    let saved = serde_json::from_value(json!({"ticket":reg.ticket,"outcome":null})).unwrap();
-    HistoryRecord::new(reg, saved)
-}
-
 type CommitResult = Result<Option<u64>, StoreError>;
-
-fn restore(store: &mut ChannelStore, records: Vec<HistoryRecord>) -> CommitResult {
-    let mut inputs = BTreeMap::new();
-    let frame = "한국어 원본 입력";
-    for record in &records {
-        let ticket = &record.saved.ticket;
-        let key = &ticket.key;
-        let id = &key["identity"];
-        let sources = id["sources"].as_array().unwrap();
-        let ids: Vec<_> = sources.iter().map(|s| &s["message_id"]).collect();
-        let unsent = record.saved.not_sent();
-        let phase = if unsent { "reserved" } else { "may_have_sent" };
-        inputs.insert(key["attempt"]["nonce"].as_str().unwrap(),json!({
-            "input":{"identity":id,"attempt":key["attempt"],"phase":phase,
-            "original":{"author_id":7,"message_id":id["primary"],"channel_id":ticket.channel_id,"text":frame,
-            "queued_generation":id["queued_generation"],"source_message_ids":ids,"source_message_queued_generations":sources},
-            "payload":{"frame":frame,"digest":hex::encode(Sha256::digest(frame)),"attribution":{}}},
-            "reason":{"kind":"unconfirmed"},"notice":{"kind":"unconfirmed","enqueued":false}}));
-    }
-    let queue = serde_json::from_value(
-        json!({"version":2,"namespace":NS,"items":[],"terminal_identities":[],
-        "retained_inputs": inputs.into_values().collect::<Vec<_>>() }),
-    )
-    .unwrap();
-    store.restore_history(store.settlement().epoch(), records, &queue)
-}
-
-fn blocked(store: &mut ChannelStore, records: Vec<HistoryRecord>) {
-    let before = store.settlement().committed.clone();
-    assert_eq!(restore(store, records), Err(Refused(ImportBlocked)));
-    assert_eq!(store.settlement().committed, before);
-    assert!(store.settlement().pending.is_none());
-}
 
 async fn rejected_replays(root: &Root, channel: u64, store: &mut ChannelStore, reason: Refusal) {
     let mut callbacks = 0;
@@ -628,372 +585,154 @@ async fn p4_originals_share_first_key_and_delivery_ownership() {
 #[tokio::test]
 async fn p4_uncertain_reservation_cannot_be_reissued_without_key_history() {
     let (_dir, root, _) = owned_root();
-    let env = crate::config::set_agentdesk_root_for_test(&root.1);
+    let _env = crate::config::set_agentdesk_root_for_test(&root.1);
     let channel = 905405;
-    let (mailbox, key, _) = fixtures::reserve_frame(&root, channel, "old", &[42], Some(43)).await;
-    let history = Registry::at(root.1.join("runtime/injected_frames.json"));
-    let prepared = history.clone();
-    let queue = mailbox
-        .v2_request(move |slot| {
-            let owner = slot.as_ref().unwrap();
-            owner.prepare_history(&prepared)?;
-            Ok(owner.snapshot.clone())
-        })
+    let (mailbox, key, original) =
+        fixtures::reserve_frame(&root, channel, "old", &[42], Some(43)).await;
+    let mut store = open_native(&root, channel);
+    let (id, _) = store
+        .prepare_first_key(&mailbox, &key, &original, 0)
         .await
         .unwrap();
-    let ticket = history.native_ticket(NS, &json!(key)).unwrap();
-    let saved = history.native_settlement(NS, &ticket).unwrap();
-    assert!(!saved.extra.contains_key("any_key") && !saved.not_sent());
-    let reg = &history.native_classification_registrations().unwrap()[0];
-    let reserved = HistoryRecord::new(reg, saved);
-    let mut store = open_native(&root, channel);
-    let (independent, b, original) = reserve_sources(&root, channel, "independent", &[45]).await;
-    let mut forged = queue.clone();
-    let head = forged.head_injection.as_mut().unwrap();
-    let payload = head.payload.as_mut().unwrap();
-    payload.followers.push(original.clone());
-    let result = store.restore_history(EPOCH, vec![reserved.clone()], &forged);
-    store.wait_commit().unwrap();
-    let mut issued = 0;
-    let callback = store
-        .with_first_key(EPOCH, &independent, &b, &original, |_, _, _| issued += 1)
-        .await;
-    assert_eq!(issued, 1, "restore={result:?}, first key={callback:?}");
-    assert_eq!(result, Err(Refused(ImportBlocked)));
-    callback.unwrap();
-    let before = store.settlement().committed.clone();
-    let mut reject = |record, queue: &SnapshotV2| {
-        let result = store.restore_history(EPOCH, vec![record], queue);
-        assert_eq!(result, Err(Refused(ImportBlocked)));
-        assert_eq!(store.settlement().committed, before);
-        assert!(store.settlement().pending.is_none());
-    };
-    for change in 0..5 {
-        let mut other = queue.clone();
-        match change {
-            0 => other.head_injection = None,
-            1 => other.items.reverse(),
-            2 => other.items[1].queued_generation += 1,
-            3 => other.items[1].channel_id = Some(channel + 1),
-            _ => other.head_injection.as_mut().unwrap().attempt = Some(b.attempt.clone()),
-        }
-        reject(reserved.clone(), &other);
-    }
-    let mut bad_hash = (**reg).clone();
-    bad_hash.exact_frame_hash = hex::encode(Sha256::digest(b"different"));
-    let bad = HistoryRecord::new(&bad_hash, reserved.saved.clone());
-    reject(bad, &queue);
-    let mut wrong = reserved.clone();
-    wrong.pre_key_discard = Some(b.clone());
-    reject(wrong, &queue);
-    let active = key.clone();
-    let (armed, unknown, held) = mailbox
-        .v2_request(move |slot| {
-            let owner = slot.as_mut().unwrap();
-            drop(owner.arm(&active, 0)?);
-            let armed = owner.snapshot.clone();
-            owner.settle(&active, false, 0)?;
-            let unknown = owner.snapshot.clone();
-            owner.tick(30_000)?;
-            Ok((armed, unknown, owner.snapshot.clone()))
-        })
-        .await
-        .unwrap();
-    assert!(held.head_injection.is_none());
-    let mut rollback = reserved.clone();
-    rollback.pre_key_discard = Some(key.clone());
-    let mut unsent = reserved.clone();
-    unsent.saved.extra.insert("not_sent".into(), json!(true));
-    reject(unsent.clone(), &held);
-    reject(rollback.clone(), &held);
-    drop(env);
-    for (snapshot, record, phase) in [
-        (&queue, &unsent, "NotSent"),
-        (&queue, &rollback, "Abandoned"),
-        (&queue, &reserved, "Keyed"),
-        (&armed, &reserved, "Keyed"),
-        (&unknown, &reserved, "Keyed"),
-        (&held, &reserved, "Keyed"),
-    ] {
-        let (_dir, root, _) = owned_root();
-        let _env = crate::config::set_agentdesk_root_for_test(&root.1);
-        let mut other = open_native(&root, channel);
-        let batch = vec![record.clone()];
-        other
-            .restore_history(EPOCH, batch.clone(), snapshot)
-            .unwrap();
-        assert_eq!(other.wait_commit(), Ok(Some(1)));
-        drop(other);
-        let mut restored = open_native(&root, channel);
-        assert_eq!(restored.restore_history(2, batch, snapshot), Ok(None));
-        let state = restored.settlement();
-        let saved = state.attempt(&native_id("old")).unwrap();
-        assert_eq!(saved.phase.name(), phase);
-        let follower = &saved.attribution.as_ref().unwrap().followers[0];
-        assert_eq!((follower.primary, follower.queued_generation), (43, 8));
-        assert_eq!(state.input_not_sent(43), phase == "NotSent");
-        if phase == "Keyed" {
-            rejected_replays(&root, channel, &mut restored, KeyAlreadyIssued).await;
-        }
-    }
-    let (_dir, root, _) = owned_root();
-    let budget = fixtures::debt_budget(0);
-    let open = || ChannelStore::open(&root.0, &root.1, NS, channel, budget).unwrap();
-    let mut first = open();
-    let imported = first.restore_history(EPOCH, vec![reserved], &queue);
-    assert_eq!(imported, Ok(Some(1)));
-    assert_eq!(first.wait_commit(), imported);
-    let state = &first.settlement().committed;
-    let frozen = state.migration_drain.clone().unwrap();
-    assert_eq!(frozen.inputs, BTreeSet::from([42, 43]));
-    drop(first);
-    assert_eq!(open().settlement().committed.migration_drain, Some(frozen));
-}
-
-fn check_release(root: &Root, channel: u64) {
-    let (history, ticket) = prepared(&root.1.join("runtime"), channel);
-    let ticket = &ticket;
-    history.note_native_any_key(NS, ticket).unwrap();
-    let reg = &history.native_classification_registrations().unwrap()[0];
-    let file = ticket.source.as_ref().unwrap();
-    let episode = ticket.owning_episode.as_ref().unwrap();
-    let row = json!({"provider":"claude","channel_id":channel,"user_msg_id":episode.user_message_id,
-        "born_generation":episode.generation,"turn_nonce":episode.turn_nonce,"session_id":file.session_id,
-        "output_path":file.transcript,"hosted_execution_nonce":"run","started_at":"2026-12-01T00:00:00Z","turn_start_offset":3});
-    let notice = Some(uuid::Uuid::new_v4());
-    let release = native::Disposition::OperatorReleased;
-    let row = Some(row);
-    history
-        .try_native_control_with_notice(NS, ticket, release, row.clone(), notice)
-        .unwrap();
-    let saved = history.native_settlement(NS, ticket).unwrap();
-    assert!(!saved.cleanup_complete);
-    let mut record = HistoryRecord::new(reg, saved);
-    record.source = Some(handle_for(ticket, 13));
-    let state = replay_in_new_store(channel, vec![record]);
-    let id = native_id(&format!("attempt-{channel}"));
-    let phase = &state.attempts[&id].phase;
-    assert_eq!(phase.name(), "OutcomeCommitted");
-    let expected = Control::OperatorReleased {
-        row,
-        hold_bound_notice: notice,
-    };
-    assert_eq!(phase.control(), Some(&expected));
-}
-
-fn replay_in_new_store(channel: u64, records: Vec<HistoryRecord>) -> State {
-    let (_dir, root, _) = owned_root();
-    let mut store = open_native(&root, channel);
-    assert_eq!(restore(&mut store, records), Ok(Some(1)));
-    assert_eq!(store.wait_commit(), Ok(Some(1)));
+    store.authorize_first_key(&id).await.unwrap();
+    let before = store.settlement().attempt(&id).unwrap().clone();
     drop(store);
-    open_native(&root, channel).settlement().committed.clone()
+    let mut store = open_native(&root, channel);
+    assert_eq!(store.settlement().attempt(&id), Some(&before));
+    assert!(store.has_pending_recovery());
+    assert_eq!(before.attribution.unwrap().followers[0].primary, 43);
+    rejected_replays(&root, channel, &mut store, KeyAlreadyIssued).await;
 }
 
 #[tokio::test]
-async fn p4_legacy_interrupt_supersession_preserves_barrier_and_cancelled_range() {
-    let (pending, saved, [own, end], reg) = stored_interrupt();
-    let ticket = &saved.ticket;
-    let channel = ticket.channel_id;
-    let key: AttemptRef = serde_json::from_value(ticket.key.clone()).unwrap();
-    let id = native_id(&key.attempt.nonce);
-    let file = ticket.source.as_ref().unwrap();
-    assert!(!file.transcript.exists());
-    let handle = handle_for(ticket, end + 20);
-    let source = &handle.source;
-    let member = |uuid: &str, range: [u64; 2]| Membership {
-        uuid: uuid.into(),
-        receipt: row(source, range),
-    };
-    let barrier = Barrier::from_stored(NS, &saved).unwrap().unwrap();
-    let mut interrupt = HistoryRecord::new(&reg, saved.clone());
-    interrupt.source = Some(handle.clone());
-    interrupt.membership.push(member("own", [0, own]));
-    let mut unresolved = interrupt.clone();
-    unresolved.saved = pending;
-    let mut ordinary = interrupt.clone();
-    ordinary.saved.extra.remove("foreign_prompt_barrier");
-    ordinary.saved.outcome.as_mut().unwrap().extra["native_proof"]
-        .as_object_mut()
-        .unwrap()
-        .remove("supersedes");
-    let ordinary_state = replay_in_new_store(channel, vec![ordinary]);
-    let phase = &ordinary_state.attempts[&id].phase;
-    assert_eq!(phase.barrier(), None);
-    assert_eq!(phase.outcome(), cancelled([own, end]));
-    let held = replay_in_new_store(channel, vec![unresolved]);
-    let phase = &held.attempts[&id].phase;
-    assert_eq!(phase.name(), "Barriered");
-    assert!(matches!(phase.barrier(), Some(Barrier::ForeignPrompt(_))));
-
-    let sibling = |nonce: &str, input, membership: Option<Membership>| {
-        let mut registration = (*reg).clone();
-        registration.ticket.key["attempt"]["nonce"] = json!(nonce);
-        if input != 42 {
-            registration.ticket.key["identity"] = json!({"primary":input,"queued_generation":5,
-                "sources":[{"message_id":input,"queued_generation":5}]});
-            registration.ticket.owning_episode = None;
-        }
-        registration.receipts = membership.iter().map(|m| m.uuid.clone()).collect();
-        let mut record = from_registration(&registration);
-        if membership.is_some() {
-            record.saved.extra.insert("any_key".into(), json!(true));
-        }
-        record.source = Some(handle.clone());
-        record.membership.extend(membership);
-        record
-    };
-    let possible = sibling("possible", 42, None);
-    let mut unsent = sibling("unsent", 42, None);
-    unsent.saved.extra.insert("not_sent".into(), json!(true));
-    let owner = sibling("z-owner", 47, Some(member("z", [end + 10, end + 20])));
-    let mut cancelled_record = sibling("a", 46, Some(member("a", [end, end + 10])));
-    cancelled_record.superseded_by =
-        Some((native_id("z-owner"), owner.membership[0].receipt.clone()));
-    cancelled_record.saved.outcome = Some(legacy_cancel([end + 10, end + 20]));
-
-    for missing_end in [true, false] {
-        let mut a = sibling("a", 46, Some(member("a", [20, 30])));
-        let b = sibling("z-owner", 47, Some(member("z", [30, 40])));
-        a.superseded_by = Some((native_id("z-owner"), b.membership[0].receipt.clone()));
-        resume_v4(channel, a, b, missing_end);
-    }
-
+async fn keyed_native_refusal_cannot_cross_a_committed_clear_fence() {
     let (_dir, root, _) = owned_root();
     let _env = crate::config::set_agentdesk_root_for_test(&root.1);
+    let channel = 905411;
+    let (mailbox, key, item) = reserve_sources(&root, channel, "covered", &[42]).await;
     let mut store = open_native(&root, channel);
-    check_release(&root, channel + 1);
-    let mut conflict = sibling(&key.attempt.nonce, 45, None);
-    blocked(&mut store, vec![interrupt.clone(), conflict.clone()]);
-    assert_eq!(store.settlement().committed, State::default());
-    conflict = sibling("thief", 43, Some(member("thief", [end, end + 1])));
-    blocked(&mut store, vec![interrupt.clone(), conflict]);
-    blocked(&mut store, vec![cancelled_record.clone()]);
-    for range in [None, Some([end + 10, end + 19]), Some([end + 9, end + 20])] {
-        let mut bad = cancelled_record.clone();
-        bad.saved.outcome.as_mut().unwrap().range = range;
-        blocked(&mut store, vec![bad, owner.clone()]);
-    }
-    let mut other = owner.clone();
-    other.source.as_mut().unwrap().generation += 1;
-    other.membership[0].receipt.generation += 1;
-    let mut bad = cancelled_record.clone();
-    bad.superseded_by = Some((native_id("z-owner"), other.membership[0].receipt.clone()));
-    blocked(&mut store, vec![bad, other]);
-    for change in 0..7 {
-        let mut bad = interrupt.clone();
-        match change {
-            0 => bad.membership[0].receipt.generation += 1,
-            1 => bad.membership[0].receipt.end -= 1,
-            2 => bad.membership[0].uuid.push('!'),
-            3 => bad.source.as_mut().unwrap().source.ino += 1,
-            4 => bad.source.as_mut().unwrap().range[1] = own - 1,
-            5 => {
-                bad.saved.extra.remove("any_key");
-            }
-            _ => {
-                let outcome = bad.saved.outcome.as_mut().unwrap();
-                outcome.extra.remove("native_proof");
-            }
-        }
-        blocked(&mut store, vec![possible.clone(), bad]);
-    }
-    let mut cold = (*reg).clone();
-    cold.receipts.clear();
-    cold.ticket.source.as_mut().unwrap().binding_watermark = Some("pinned".into());
-    cold.ticket.key["attempt"]["source"] = json!({"kind":"pre_source",
-        "expected_session_id":file.session_id,"expected_transcript":file.transcript,
-        "binding_watermark":"pinned"});
-    let delayed = |registration: &native::EvidenceRegistration| {
-        let mut record = from_registration(registration);
-        record.source = Some(handle.clone());
-        record
+    let epoch = store.settlement().epoch();
+    store
+        .with_first_key(epoch, &mailbox, &key, &item, |_, _, _| ())
+        .await
+        .unwrap();
+    let attempt = native_id("covered");
+    let owner = store.settlement().attempt(&attempt).unwrap();
+    let attribution = owner.attribution.as_ref().unwrap();
+    let episode = ClearEpisode {
+        attempt: attempt.clone(),
+        episode: attribution.owning_episode.clone().unwrap(),
+        target: attribution.key.attempt.target.clone(),
     };
-    let bound = replay_in_new_store(channel, vec![delayed(&cold)]);
-    assert_eq!(bound.attempts[&id].phase.source(), Some(&handle));
-    for field in [
-        "expected_session_id",
-        "expected_transcript",
-        "binding_watermark",
-    ] {
-        let mut changed = cold.clone();
-        changed.ticket.key["attempt"]["source"][field] = json!("wrong");
-        blocked(&mut store, vec![delayed(&changed)]);
-    }
-    let mut reversed = cold.clone();
-    reversed.ticket.key["identity"]["sources"]
-        .as_array_mut()
-        .unwrap()
-        .reverse();
-    blocked(&mut store, vec![delayed(&cold), delayed(&reversed)]);
-    let mut records = vec![cancelled_record, interrupt.clone(), owner, possible, unsent];
-    let expected = replay_in_new_store(channel, records.clone());
-    records.reverse();
-    records.push(interrupt);
-    assert_eq!(restore(&mut store, records.clone()), Ok(Some(1)));
-    assert_eq!(store.settlement().committed, State::default());
-    assert_eq!(store.wait_commit(), Ok(Some(1)));
-    assert_eq!(store.settlement().committed, expected);
-    drop(store);
-    let mut restored = open_native(&root, channel);
-    assert_eq!(restore(&mut restored, records), Ok(None));
-    let state = restored.settlement();
-    assert_eq!(state.committed, expected);
-    check_originals(&restored, &id, &key);
-    let phase = &state.attempt(&id).unwrap().phase;
-    assert_eq!(phase.name(), "CleanupDone");
-    assert_eq!(phase.barrier(), Some(&barrier));
-    assert_eq!(phase.outcome(), cancelled([own, end]));
-    let owner = state.provenance(source, ReceiptKind::User, 0);
-    assert_eq!(owner, Provenance::Attempt(id));
-    for kind in [ReceiptKind::User, ReceiptKind::Command] {
-        assert_eq!(state.provenance(source, kind, own), Provenance::Unknown);
-    }
-    let phase = |nonce| &state.committed.attempts[&native_id(nonce)].phase;
-    assert_eq!(phase("possible").name(), "Keyed");
-    assert_eq!(phase("unsent").name(), "NotSent");
-    assert_eq!(phase("a").outcome(), cancelled([end + 10, end + 20]));
-    rejected_replays(&root, channel, &mut restored, KeyAlreadyIssued).await;
+    let fence = ClearFence {
+        request: uuid::Uuid::new_v4(),
+        epoch,
+        revision: store.settlement().revision(),
+        episode: Some(episode),
+        targets: ClearTargets::default(),
+        selector: SelectorExpectation::VerifiedAbsent,
+        queue: None,
+        host: None,
+    };
+    fixtures::commit(
+        &mut store,
+        SettlementEvent::Clear(ClearEvent::Fence(Box::new(fence))),
+    )
+    .unwrap();
+    assert_eq!(
+        fixtures::commit(
+            &mut store,
+            SettlementEvent::ConfirmNativeRefusal(NativeRefusal {
+                attempt: attempt.clone(),
+                reason: "no first key".into(),
+            })
+        ),
+        Err(Refused(ControlMismatch)),
+    );
+    assert!(matches!(
+        store.settlement().attempt(&attempt).unwrap().phase,
+        AttemptPhase::Keyed { .. }
+    ));
 }
 
-fn resume_v4(channel: u64, mut a: HistoryRecord, b: HistoryRecord, missing_end: bool) {
+#[test]
+fn inode_address_reuse_preserves_old_identity_and_refuses_live_alias() {
+    use std::os::unix::fs::MetadataExt;
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let lease = adk_runtime::services::dcserver_singleton::acquire_for_tests(&base).unwrap();
+    let active =
+        super::super::boot::ActivationRoot::activate(&lease, &base, "claude/token", || Ok(()))
+            .unwrap();
+    let old = base.join("old.jsonl");
+    let new = base.join("new.jsonl");
+    std::fs::write(&old, "").unwrap();
+    std::fs::hard_link(&old, &new).unwrap();
+    let meta = new.metadata().unwrap();
+    let source = |path: &std::path::Path| super::super::SourceId {
+        path: path.to_str().unwrap().to_owned(),
+        ino: meta.ino(),
+    };
+    let binding = |session: &str, channel| super::super::SourceBinding {
+        namespace: "claude/token".into(),
+        channel,
+        logical: session.into(),
+        nonce: session.into(),
+        ordinal: channel,
+        session: session.into(),
+        file: [meta.dev(), meta.ino()],
+        start: 0,
+    };
+    active
+        .pin_source_address(&source(&old), meta.dev(), &binding("old", 1), 1)
+        .unwrap();
+    assert!(
+        active
+            .pin_source_address(&source(&new), meta.dev(), &binding("new", 2), 1)
+            .is_err()
+    );
+    std::fs::remove_file(&old).unwrap();
+    active
+        .pin_source_address(&source(&new), meta.dev(), &binding("new", 2), 1)
+        .unwrap();
+    assert!(
+        active
+            .source_route(&source(&new), meta.dev(), "new")
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        active
+            .source_route(&source(&old), meta.dev(), "old")
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn only_confirmed_originals_retry_after_receipt_and_restart() {
+    use DeliveryEvent::{Ack, Import, Receipt as Committed};
     let (_dir, root, _) = owned_root();
-    let mut wire = json!(replay_in_new_store(channel, vec![a.clone(), b.clone()]));
-    let attempts = wire["attempts"].as_array_mut().unwrap();
-    for (pair, name) in attempts.iter_mut().zip(["Barriered", "Receipted"]) {
-        pair[1].as_object_mut().unwrap().remove("attribution");
-        let phase = &mut pair[1]["phase"][name];
-        phase["frame"]["hash"] = json!(17);
-        if missing_end {
-            let row = &mut phase["receipts"]["User"];
-            row.as_object_mut().unwrap().remove("end").unwrap();
-            if let Some(row) = phase.pointer_mut("/barrier/Superseded/NativeReceipt/receipt") {
-                row.as_object_mut().unwrap().remove("end").unwrap();
-            }
-        }
-    }
-    let path = fixtures::path(&root, channel);
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    let old = serde_json::from_value(wire).unwrap();
-    store::write_snapshot(&path, NS, channel, 1, &old);
-    let mut store = open_native(&root, channel);
-    a.saved.outcome = Some(legacy_cancel([30, 40]));
-    blocked(&mut store, vec![a.clone()]);
-    let batch = vec![a, b];
-    let mut wrong = batch.clone();
-    wrong[1].membership[0].receipt.end -= 1;
-    blocked(&mut store, wrong.clone());
-    let before = store.settlement().committed.clone();
-    assert_eq!(restore(&mut store, batch.clone()), Ok(Some(2)));
-    assert_eq!(store.settlement().committed, before);
-    assert_eq!(store.wait_commit(), Ok(Some(2)));
+    let mut store = fixtures::open(&root, Budget::default()).unwrap();
+    let run = Delivery {
+        channel: CHANNEL,
+        primary: 101,
+        execution: "current".into(),
+        evidence: "confirmed".into(),
+        messages: [101, 102].into(),
+    };
+    store.delivery_event(Import(run.clone())).await.unwrap();
+    assert!(store.pending_reactions().is_empty());
+    assert!(store.delivery_event(Ack(run.clone(), 101)).await.is_err());
+    store.delivery_event(Committed(run.clone())).await.unwrap();
+    store.delivery_event(Ack(run.clone(), 101)).await.unwrap();
     drop(store);
-    let mut store = open_native(&root, channel);
-    blocked(&mut store, wrong);
-    assert_eq!(restore(&mut store, batch), Ok(None));
-    let after = &store.settlement().committed;
-    assert_eq!(after.rows, before.rows);
-    assert_eq!(after.inputs, before.inputs);
-    let a = &after.attempts[&native_id("a")];
-    assert_eq!(a.phase.outcome(), cancelled([30, 40]));
+    let mut restored = fixtures::open(&root, Budget::default()).unwrap();
+    restored.delivery_event(Import(run.clone())).await.unwrap();
+    assert_eq!(restored.pending_reactions(), [(run.clone(), 102)]);
+    let mut changed = run.clone();
+    changed.messages.insert(103);
+    assert!(restored.delivery_event(Committed(changed)).await.is_err());
+    fixtures::commit(&mut restored, fixtures::planned("next", 104)).unwrap();
+    restored.delivery_event(Ack(run, 102)).await.unwrap();
+    assert!(restored.pending_reactions().is_empty());
 }

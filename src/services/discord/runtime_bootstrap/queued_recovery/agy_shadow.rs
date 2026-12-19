@@ -68,12 +68,9 @@ pub(super) async fn observe(http: &Http, provider: &ProviderKind) {
         };
         let root = root.clone();
         let gate = Arc::clone(&gate);
-        let prior_legacy_settled =
-            super::super::super::inflight::load_inflight_state_read_only_result(provider, channel)
-                .is_ok_and(|inflight| inflight.is_none());
         let observation = tokio::task::spawn_blocking(move || {
             AgyShadowHost::start(root, target, gate)?
-                .map(|host| host.adopt(&Default::default(), prior_legacy_settled))
+                .map(|host| host.adopt(&Default::default(), true))
                 .transpose()
         })
         .await;

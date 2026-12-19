@@ -178,6 +178,9 @@ pub(super) async fn retry_pending_watcher_respawns(
 ) -> usize {
     let mut attempted = 0usize;
     for channel_id in pending_absent_channels(provider) {
+        if crate::services::tui_o::cutover::owns_output(channel_id.get()) {
+            continue;
+        }
         // An actor that did not answer this tick keeps its entry, attempts and due time.
         if tick.is_unknown(channel_id) {
             continue;
@@ -243,6 +246,9 @@ async fn unwatched_relay_work_candidates(
     let mut candidates: Vec<(ChannelId, Arc<SharedData>)> = Vec::new();
     for (shared, mailboxes) in tick.mailboxes() {
         for (&channel_id, mailbox) in mailboxes {
+            if crate::services::tui_o::cutover::owns_output(channel_id.get()) {
+                continue;
+            }
             // An actor that did not answer may still owe work, so it stays a candidate.
             if mailbox
                 .as_ref()
