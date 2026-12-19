@@ -1,5 +1,3 @@
-//! Only the greeting of an explicit restart, or a launch an effort restart owes its thread, may
-//! resume the conversation its predecessor ended.
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 
@@ -45,6 +43,28 @@ pub(super) enum StartIntent {
     Fresh,
     Resume(String, ResumeStart),
     Fallback(Previous),
+}
+
+pub(super) fn settings_resume(
+    channel: u64,
+    record: &HostedExecution,
+    root: &Path,
+) -> Result<StartIntent, String> {
+    let (store, source) = live_source(channel, record)?;
+    if !source
+        .path
+        .starts_with(root.canonicalize().map_err(|error| error.to_string())?)
+    {
+        return Err("Codex settings changed across provider homes".into());
+    }
+    let start = ResumeStart::capture_proven(
+        record.execution_nonce.clone(),
+        channel,
+        &source,
+        &store,
+        false,
+    )?;
+    Ok(StartIntent::Resume(source.session_id, start))
 }
 
 pub(super) fn resume_of(

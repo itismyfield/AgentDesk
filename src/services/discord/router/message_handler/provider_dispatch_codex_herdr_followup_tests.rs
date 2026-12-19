@@ -174,11 +174,12 @@ fn replace_turn(
             let reply = std::fs::read_to_string(&path)
                 .unwrap()
                 .lines()
+                .rev()
                 .filter_map(|line| serde_json::from_str::<Value>(line).ok())
                 .find_map(|row| {
                     row["payload"]["last_agent_message"]
                         .as_str()
-                        .map(str::to_owned)
+                        .map(|message| format!("기억한 값은 {message}"))
                 })
                 .unwrap_or_else(|| "답".into());
             append(&path, &turn_lines("replacement", &reply));
@@ -187,7 +188,7 @@ fn replace_turn(
     });
     fx.rig.on_reply(|_| {});
     if let Err(reason) = result {
-        assert_eq!(fx.record(), predecessor);
+        assert_eq!(fx.record(), predecessor, "{reason}");
         assert_eq!(fx.rig.sends().len(), before);
         assert_eq!(launcher.creates.load(Ordering::SeqCst), launched);
         assert_eq!(launcher.nonces.lock().unwrap().len(), launched);
@@ -325,8 +326,17 @@ fn replacement_shared(fx: &Fixture, name: &str) -> Arc<SharedData> {
     shared
 }
 
+fn with_writer(tag: &str) -> (Fixture, ODrive) {
+    let root = TestRuntimeRootGuard::new();
+    let writer = ODrive::new();
+    let runtime = Guard::set_path_after_shared_test_env_lock("AGENTDESK_ROOT_DIR", writer.root());
+    let mut fx = Fixture::with_root(tag, root);
+    fx._guards.push(runtime);
+    (fx, writer)
+}
+
 fn model_selection(terminate: Option<bool>) -> Result<(), String> {
-    let fx = Fixture::with_root("model-change", crate::config::TestRuntimeRootGuard::new());
+    let (fx, mut writer) = with_writer("model-change");
     let (_config, _home, _live) = fx.model_selection_env(terminate);
     let _effort = fx.reasoning_effort("medium");
     let cache = fx.home.join(".codex/models_cache.json");
@@ -367,7 +377,7 @@ fn model_selection(terminate: Option<bool>) -> Result<(), String> {
         }
     });
     assert_eq!(first, Ok(()));
-    let (_, path) = original.unwrap();
+    let (id, path) = original.unwrap();
     assert_launch(&fx, "gpt-6-luna", "medium");
     reuse(&fx, &ports, &path, "t2");
     reuse(&fx, &ports, &path, "t3");
@@ -388,6 +398,7 @@ fn model_selection(terminate: Option<bool>) -> Result<(), String> {
         untrusted["fields"]["developer_instructions"] = json!(["not for logs"]);
         std::fs::write(&files.launch_options_snapshot_path, untrusted.to_string()).unwrap();
     }
+    fx.rt.block_on(writer.step());
     select("gpt-6-sol");
     if terminate == Some(false) {
         before_replacement(&fx, &mut ports);
@@ -406,9 +417,10 @@ fn model_selection(terminate: Option<bool>) -> Result<(), String> {
         .with_writer(log.reopen().unwrap())
         .finish();
     let _capture = tracing::subscriber::set_default(subscriber);
-    let path = replace(&fx, &ports, Some("low"))?;
+    let (path, text) = replace_turn(&fx, &ports, Some("low"), Some((&id, &path)))?;
+    assert_eq!(text, "기억한 값은 후속");
     assert_launch(&fx, "gpt-6-sol", "medium");
-    reuse(&fx, &ports, &path, "t2");
+    reuse(&fx, &ports, &path, "t4");
     assert_eq!(launcher.creates.load(Ordering::SeqCst), 2);
     assert_eq!(launcher.nonces.lock().unwrap().len(), 2);
     assert_eq!(
@@ -474,6 +486,7 @@ gpt-5.4 xhigh · /tmp",
     assert!(changes[1].contains("compact_token_limit: 217600 -> 272000"));
     assert!(!changes[1].contains("model:"));
     if terminate == Some(true) {
+        fx.rt.block_on(writer.step());
         select("gpt-6-luna");
         blocked(&fx, &ports, &fx.record(), "Indeterminate", 1);
     }
@@ -596,18 +609,13 @@ fn codex_bound_child_replaces_changed_options_in_parent_workspace_pg() {
 
 #[test]
 fn codex_model_and_fast_recall_the_previous_turn_pg() {
-    use crate::services::tui_o::shadow::{
-        CaptureOutcome, CaptureSource, binding_reader::source_id_for, capture::SourceCapture,
-    };
     let results = ["model", "fast"].map(|command| {
-        let fx = Fixture::admitted(command);
+        let (fx, mut writer) = with_writer(command);
         let (_config, _home, _live) = fx.model_selection_env(Some(true));
         let shared = replacement_shared(&fx, command);
         let launcher = Arc::new(Launcher::default());
         let mut ports = fx.ports(&launcher);
         ports.boot.shared = Some(&shared);
-        let (store, era) =
-            crate::services::herdr_launch::o_store_for_test(fx._root.path(), &[CHANNEL]);
         let id = uuid::Uuid::new_v4().to_string();
         let word = uuid::Uuid::new_v4().to_string();
         let path = fx.rollout(&id);
@@ -624,16 +632,6 @@ fn codex_model_and_fast_recall_the_previous_turn_pg() {
         });
         assert_eq!(first, Ok(()));
         assert_eq!(texts(&messages), [word.as_str()]);
-        {
-            let mut writer = store.open_channel(&era, CHANNEL).unwrap().unwrap();
-            let source = source_id_for(&id, &path).unwrap();
-            writer.attach_source(&source).unwrap();
-            let mut capture = SourceCapture::open(source, 0).unwrap();
-            let CaptureOutcome::Batch(batch) = capture.poll(1 << 20) else {
-                panic!("capture failed")
-            };
-            writer.append_spool(&batch, &capture.prefix_hash()).unwrap();
-        }
         let channel = ChannelId::new(CHANNEL);
         let local =
             crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
@@ -649,17 +647,22 @@ fn codex_model_and_fast_recall_the_previous_turn_pg() {
                 Some("gpt-6-sol".into()),
             ))
         } else {
-            fx.rt.block_on(commands::update_channel_fast_mode(
-                &shared,
-                "test-token",
-                channel,
-                &provider,
-                true,
-                channel,
-            ))
+            fx.rt
+                .block_on(commands::fast_save_notice(
+                    &shared,
+                    "test-token",
+                    channel,
+                    &provider,
+                    async { channel },
+                ))
+                .map(|notice| !notice.contains("맥락 소실"))
         };
         assert!(changed.unwrap());
-        replace_turn(&fx, &ports, None, Some((&id, &path))).map(|(_, reply)| reply == word)
+        assert!(!shared.overrides.session_reset_pending.contains(&channel));
+        blocked(&fx, &ports, &fx.record(), "live cursor", 0);
+        fx.rt.block_on(writer.step());
+        replace_turn(&fx, &ports, None, Some((&id, &path)))
+            .map(|(_, reply)| reply == format!("기억한 값은 {word}"))
     });
     assert_eq!(results, [Ok(true), Ok(true)]);
 }

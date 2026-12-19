@@ -11,6 +11,18 @@ pub(super) struct Replacement<'a> {
 
 #[cfg(unix)]
 impl<'a> Replacement<'a> {
+    pub(super) fn resume_target(&self) -> Option<&'a HostedExecution> {
+        let fields = self.reason.changed_field_names()?;
+        let selected = fields.contains(&"model") || fields.contains(&"fast_mode_enabled");
+        let compatible = fields.iter().all(|name| {
+            matches!(
+                *name,
+                "model" | "fast_mode_enabled" | "compact_token_limit" | "reasoning_effort"
+            )
+        });
+        (selected && compatible).then_some(self.record)
+    }
+
     pub(super) fn nonce(&self) -> &'a str {
         &self.record.execution_nonce
     }
