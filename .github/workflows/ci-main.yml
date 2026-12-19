@@ -138,7 +138,7 @@ jobs:
         run: bash scripts/ci/preinstalled-tool.sh "$TOOL"
       - name: Install cargo-nextest
         if: steps.preinstalled_nextest.outputs.found != 'true'
-        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
         with:
           tool: cargo-nextest@0.9.149
       - name: Setup sccache
@@ -294,7 +294,7 @@ jobs:
       - name: Install ripgrep
         id: ripgrep
         continue-on-error: true
-        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
         with:
           tool: ripgrep
       # A release download outage must not stop the workers; any packaged rg runs the runbook command.
@@ -315,7 +315,7 @@ jobs:
         with:
           toolchain: "1.94.1"
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
         with:
           tool: cargo-nextest@0.9.149
       - name: Verify archive and plan
@@ -475,7 +475,7 @@ jobs:
           components: clippy, rustfmt
 
       - name: Install just
-        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
         with:
           tool: just@1.51.0
 

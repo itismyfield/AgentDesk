@@ -68,7 +68,7 @@ jobs:
 
       # Rollback rehearsal executes the runbook's literal rg command.
       - name: Install ripgrep
-        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
         with:
           tool: ripgrep
 
@@ -138,7 +138,7 @@ jobs:
 
       # Rollback rehearsal executes the runbook's literal rg command.
       - name: Install ripgrep
-        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
         with:
           tool: ripgrep
 
@@ -164,7 +164,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
         with:
           tool: cargo-nextest@0.9.149
 
@@ -251,7 +251,7 @@ jobs:
           cache-bin: false
           shared-key: cargo-dependencies-v2
           save-if: false
-      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+      - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
         with:
           tool: cargo-nextest@0.9.149
       - name: Writer namespace exact Windows targets
@@ -304,7 +304,7 @@ jobs:
         with:
           toolchain: "1.94.1"
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
         with:
           tool: cargo-nextest@0.9.149
       - name: Setup sccache
@@ -424,7 +424,7 @@ jobs:
       - name: Install ripgrep
         id: ripgrep
         continue-on-error: true
-        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
         with:
           tool: ripgrep
       # A release download outage must not stop the workers; any packaged rg runs the runbook command.
@@ -445,7 +445,7 @@ jobs:
         with:
           toolchain: "1.94.1"
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
         with:
           tool: cargo-nextest@0.9.149
       - name: Verify archive and plan
