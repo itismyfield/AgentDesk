@@ -9,6 +9,7 @@ mod activation;
 use crate::services::discord::krx_session_host_test_host::herdr_termination_rig::SINGLE_PANE_TERMINATION;
 use crate::services::discord::{self, SharedData, commands};
 use crate::services::provider::ProviderRuntimeExt;
+use crate::services::session_host::herdr_socket_rig_tests::PROVIDER;
 use poise::serenity_prelude::ChannelId;
 
 pub(super) async fn settings(
@@ -125,6 +126,7 @@ fn replace_turn<T>(
             rig.provider_seen(&context, false);
             rig.show_panes(&[]);
             rig.answer("pane.read", Value::Null);
+            rig.answer("pane.process_info", Value::Null);
             if pause {
                 let (resume, resumed) = std::sync::mpsc::channel::<()>();
                 closing.send(resume).unwrap();
@@ -156,6 +158,7 @@ fn replace_turn<T>(
             .any(|r| r["method"] == SINGLE_PANE_TERMINATION);
         assert_eq!(terminated, replacing);
         fx.rig.run_provider(&context_of(&nonce), false);
+        fx.rig.foreground(&[PROVIDER]);
         fx.rig.show_panes(&[PANE]);
         fx.rig.answer("pane.read", screen(READY));
         if wait_for(&fx.finished, "first prompt", || {
