@@ -8,6 +8,7 @@ use crate::domain::replay_evidence::recovery::root::OwnedRuntimeRoot;
 
 use super::{ChannelStore, StoreError, store};
 
+use crate::services::tui_input::human_frame::history::v2::native;
 use store::BootStamp;
 pub use store::confirm_legacy_file;
 
@@ -71,7 +72,7 @@ fn find_address(
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                 Ok(metadata) if [metadata.dev(), metadata.ino()] != file => {}
                 _ => {
-                    return Err(StoreError::Corrupt(
+                    return Err(StoreError::Reservation(
                         "native source is owned by another session".into(),
                     ));
                 }
@@ -100,11 +101,21 @@ pub struct ActivationRoot {
 }
 
 impl ActivationRoot {
+    #[cfg(any(test, feature = "test-support"))]
     pub fn activate(
         root: &OwnedRuntimeRoot,
         runtime: &Path,
         namespace: &str,
         first_check: impl FnOnce() -> Result<(), StoreError>,
+    ) -> Result<Self, StoreError> {
+        Self::activate_with(root, runtime, namespace, |_| first_check())
+    }
+
+    pub fn activate_with(
+        root: &OwnedRuntimeRoot,
+        runtime: &Path,
+        namespace: &str,
+        first_check: impl FnOnce(&Self) -> Result<(), StoreError>,
     ) -> Result<Self, StoreError> {
         if namespace.split_once('/').is_none() {
             return Err(StoreError::InvalidNamespace);
@@ -112,10 +123,10 @@ impl ActivationRoot {
         let (runtime, directory) = store::namespace_dir(root, runtime, namespace)?;
         let manifest = directory.join("activation");
         let slot = store::reserve_path(manifest.clone())?;
-        let active = match store::read_owned(&manifest)? {
-            Some(raw) => Activation::decode(&raw, namespace)?,
+        let existing = store::read_owned(&manifest)?;
+        let active = match &existing {
+            Some(raw) => Activation::decode(raw, namespace)?,
             None => {
-                first_check()?;
                 if !channel_files(&directory)?.is_empty() {
                     return Err(StoreError::Corrupt(
                         "native channel state has no activation".into(),
@@ -127,18 +138,40 @@ impl ActivationRoot {
                 }
             }
         };
-        store::confirmed(store::write(
-            &runtime,
-            &manifest,
-            &encode_manifest(&active)?,
-        ))?;
-        Ok(Self {
+        let mut owner = Self {
             root: root.clone(),
             runtime,
             directory,
             active,
             _slot: slot,
-        })
+        };
+        let encoded = encode_manifest(&owner.active)?;
+        if existing.is_some() {
+            store::confirmed(store::write(&owner.runtime, &manifest, &encoded))?;
+        } else {
+            let io = |e: std::io::Error| StoreError::Unconfirmed(e.to_string());
+            let parent = owner.directory.parent().ok_or(StoreError::ForeignRoot)?;
+            std::fs::create_dir_all(parent).map_err(io)?;
+            let stage = tempfile::tempdir_in(parent).map_err(io)?;
+            let target = std::mem::replace(&mut owner.directory, stage.path().to_owned());
+            first_check(&owner)?;
+            store::confirmed(store::write(
+                &owner.runtime,
+                &owner.directory.join("activation"),
+                &encoded,
+            ))?;
+            std::fs::rename(stage.path(), &target).map_err(io)?;
+            crate::domain::file_sync::fsync_parent_dir(&target).map_err(io)?;
+            owner.directory = target;
+        }
+        Ok(owner)
+    }
+
+    pub fn legacy_root(&self) -> Result<&Path, StoreError> {
+        if !self.namespace().starts_with("claude/") {
+            return Err(StoreError::InvalidNamespace);
+        }
+        Ok(&self.runtime)
     }
 
     pub fn namespace(&self) -> &str {
@@ -188,7 +221,7 @@ impl ActivationRoot {
                 || serial < current.serial
                 || (serial == current.serial && current.channel != binding.channel)
             {
-                return Err(StoreError::Corrupt(
+                return Err(StoreError::Reservation(
                     "native source address regressed".into(),
                 ));
             }
@@ -207,7 +240,7 @@ impl ActivationRoot {
                 serial,
             });
         } else {
-            return Err(StoreError::Corrupt(
+            return Err(StoreError::Reservation(
                 "native source address missing or full".into(),
             ));
         }
@@ -372,20 +405,25 @@ impl ActivationRoot {
             previous.as_ref(),
         )?;
         if previous.is_none() {
-            let stamp = BootStamp {
-                namespace: self.namespace().to_owned(),
-                channel,
-                epoch: store.settlement().epoch(),
-                revision: store.settlement().revision(),
-                digest,
-            };
-            store::confirmed(store::write(
-                &self.runtime,
-                &channel_stamp_path(&self.directory, channel),
-                &encode_manifest(&stamp)?,
-            ))?;
+            self.stamp(store.settlement(), digest)?;
         }
         Ok(store)
+    }
+
+    fn stamp(&self, state: &super::ChannelSettlement, digest: String) -> Result<(), StoreError> {
+        let channel = state.channel();
+        let stamp = BootStamp {
+            namespace: self.namespace().to_owned(),
+            channel,
+            epoch: state.epoch(),
+            revision: state.revision(),
+            digest,
+        };
+        store::confirmed(store::write(
+            &self.runtime,
+            &channel_stamp_path(&self.directory, channel),
+            &encode_manifest(&stamp)?,
+        ))
     }
 }
 
@@ -451,7 +489,6 @@ fn read_channel_stamp(
     if stamp.namespace != namespace
         || stamp.channel != channel
         || stamp.epoch == 0
-        || stamp.revision != 0
         || stamp.digest.len() != 64
     {
         return Err(StoreError::Corrupt(
@@ -459,6 +496,17 @@ fn read_channel_stamp(
         ));
     }
     Ok(Some(stamp))
+}
+
+fn channel_number(path: &Path) -> Result<u64, StoreError> {
+    path.file_stem()
+        .and_then(|stem| stem.to_str())
+        .and_then(|stem| {
+            stem.parse::<u64>()
+                .ok()
+                .filter(|id| *id > 0 && id.to_string() == stem)
+        })
+        .ok_or_else(|| StoreError::Corrupt("native channel file name invalid".into()))
 }
 
 fn channel_files(dir: &Path) -> Result<BTreeSet<u64>, StoreError> {
@@ -478,182 +526,105 @@ fn channel_files(dir: &Path) -> Result<BTreeSet<u64>, StoreError> {
         ) {
             continue;
         }
-        let id = path
-            .file_stem()
-            .and_then(|stem| stem.to_str())
-            .and_then(|stem| {
-                stem.parse::<u64>()
-                    .ok()
-                    .filter(|id| *id > 0 && id.to_string() == stem)
-            })
-            .ok_or_else(|| StoreError::Corrupt("native channel file name invalid".into()))?;
-        channels.insert(id);
+        channels.insert(channel_number(&path)?);
     }
     Ok(channels)
 }
 
-pub fn legacy_queue_quiescent(
-    root: &OwnedRuntimeRoot,
-    runtime: &Path,
-    namespace: &str,
-    writer_live: impl Fn(u64) -> bool,
-) -> Result<(), StoreError> {
-    use crate::services::turn_orchestrator::queued_head::{
-        HeadPhase,
-        compat::{self, SnapshotRead},
-        v2::sources::identity,
-        v2_types::BindAt,
-    };
-
-    let (runtime, _) = store::namespace_dir(root, runtime, namespace)?;
-    let (provider, token) = namespace
-        .split_once('/')
-        .ok_or(StoreError::InvalidNamespace)?;
-    let dir = runtime
-        .join("runtime/discord_pending_queue")
-        .join(provider)
-        .join(token);
-    let entries = match std::fs::read_dir(&dir) {
-        Ok(entries) if dir.canonicalize().is_ok_and(|path| path == dir) => entries,
-        Ok(_) => {
-            return Err(StoreError::Corrupt(
-                "native queue directory escaped its owner".into(),
-            ));
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            for parent in dir
-                .ancestors()
-                .take_while(|path| *path != runtime.as_path())
-            {
-                match std::fs::symlink_metadata(parent) {
-                    Ok(metadata) if !metadata.is_dir() => {
-                        return Err(StoreError::Corrupt(
-                            "native queue directory escaped its owner".into(),
-                        ));
-                    }
-                    Ok(_) => {}
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(error) => return Err(StoreError::Unconfirmed(error.to_string())),
-                }
-            }
-            return Ok(());
-        }
-        Err(error) => return Err(StoreError::Unconfirmed(error.to_string())),
-    };
-    for entry in entries {
-        let path = entry
-            .map_err(|error| StoreError::Unconfirmed(error.to_string()))?
-            .path();
-        if path.extension().is_none_or(|extension| extension != "json") {
-            continue;
-        }
-        let channel = path
-            .file_stem()
-            .and_then(|name| name.to_str())
-            .and_then(|name| {
-                name.parse::<u64>()
-                    .ok()
-                    .filter(|id| *id > 0 && id.to_string() == name)
-            })
-            .ok_or_else(|| StoreError::Corrupt("native queue channel invalid".into()))?;
-        if writer_live(channel) {
-            return Err(StoreError::Unconfirmed(format!(
-                "native queue writer still holds channel {channel}"
-            )));
-        }
-        let raw = store::read_owned(&path)?
-            .ok_or_else(|| StoreError::Unconfirmed("native queue vanished".into()))?;
-        let queue = compat::inspect(&raw).map_err(StoreError::Reservation)?;
-        let outstanding = match queue {
-            SnapshotRead::Legacy(items, meta) => {
-                items
-                    .iter()
-                    .any(|item| item.channel_id.is_some_and(|id| id != channel))
-                    || meta.is_some_and(|meta| meta.head_injection.is_some())
-            }
-            SnapshotRead::ReadOnlyV2(queue) => {
-                let unsettled_attempt = queue.head_injection.as_ref().is_some_and(|head| {
-                    head.phase != HeadPhase::Reserved
-                        || head.identity != identity(&head.original)
-                        || head
-                            .members()
-                            .any(|item| item.channel_id.is_some_and(|id| id != channel))
-                });
-                let unsettled_retained = queue.retained_inputs.iter().any(|record| {
-                    record.owed_to_owner()
-                        || record.input.identity != identity(&record.input.original)
-                        || record
-                            .input
-                            .members()
-                            .any(|item| item.channel_id.is_some_and(|id| id != channel))
-                });
-                queue
-                    .namespace
-                    .as_deref()
-                    .is_some_and(|saved| saved != namespace)
-                    || queue
-                        .items
-                        .iter()
-                        .any(|item| item.channel_id.is_some_and(|id| id != channel))
-                    || unsettled_attempt
-                    || unsettled_retained
-                    || !queue.source_bindings.is_empty()
-                    || queue
-                        .terminal_identities
-                        .iter()
-                        .any(|terminal| terminal.native_attempt.is_some())
-                    || !queue.owed_drop_receipts.is_empty()
-                    || queue.unfinished_handoff.is_some()
-                    || queue
-                        .effort_restart
-                        .as_ref()
-                        .is_some_and(|intent| intent.pending().is_some())
-                    || queue.rotation.as_ref().is_some_and(|intent| {
-                        intent
-                            .barrier
-                            .as_ref()
-                            .is_none_or(|barrier| barrier.fenced || barrier.due)
-                    })
-                    || queue
-                        .hold_notices
-                        .iter()
-                        .any(|notice| notice.pending.is_some())
-                    || queue
-                        .refused_inputs
-                        .iter()
-                        .any(|input| !input.notice.enqueued)
-                    || queue
-                        .refused_fronts
-                        .iter()
-                        .any(|input| !input.notice.enqueued)
-                    || queue
-                        .routine_withdrawals
-                        .values()
-                        .any(|effect| effect.unconfirmed)
-                    || queue.admission_binds.iter().any(|bind| match &bind.at {
-                        BindAt::Queued { index, .. } => *index >= queue.items.len(),
-                        BindAt::Settled { .. } => false,
-                        BindAt::Opaque => !queue.closes_opaque_bind(&bind.receipt),
-                        BindAt::Attempt { identity, attempt } => {
-                            !queue
-                                .retained_inputs
-                                .iter()
-                                .any(|input| input.closes_bind(identity, attempt))
-                                && !queue.head_injection.as_ref().is_some_and(|head| {
-                                    head.phase == HeadPhase::Reserved
-                                        && head.identity == *identity
-                                        && head.attempt.as_ref() == Some(attempt)
-                                })
-                        }
-                    })
-            }
+impl ActivationRoot {
+    pub fn adopt_legacy_queues(
+        &self,
+        writer_live: impl Fn(u64) -> bool,
+        mut candidate: impl FnMut(u64) -> Option<(native::Shared, u64)>,
+    ) -> Result<(), StoreError> {
+        use crate::services::turn_orchestrator::queued_head::v2::{Owner, sources};
+        let runtime = self.legacy_root()?;
+        let namespace = self.namespace();
+        let (provider, token) = namespace
+            .split_once('/')
+            .ok_or(StoreError::InvalidNamespace)?;
+        let dir = runtime
+            .join("runtime/discord_pending_queue")
+            .join(provider)
+            .join(token);
+        store::check_directory(runtime, &dir)?;
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(StoreError::Unconfirmed(error.to_string())),
         };
-        if outstanding {
-            return Err(StoreError::Reservation(format!(
-                "legacy native queue still owes work in channel {channel}"
-            )));
+        for entry in entries {
+            let path = entry
+                .map_err(|error| StoreError::Unconfirmed(error.to_string()))?
+                .path();
+            if path.extension().is_none_or(|extension| extension != "json") {
+                continue;
+            }
+            let channel = channel_number(&path)?;
+            if writer_live(channel) {
+                return Err(StoreError::Unconfirmed(format!(
+                    "native queue writer still holds channel {channel}"
+                )));
+            }
+            let raw = store::read_owned(&path)?
+                .ok_or_else(|| StoreError::Unconfirmed("native queue vanished".into()))?;
+            let queue = sources::restore(&raw, namespace).map_err(StoreError::Reservation)?;
+            if queue
+                .items
+                .iter()
+                .chain(queue.head_injection.iter().flat_map(|head| head.members()))
+                .chain(
+                    queue
+                        .retained_inputs
+                        .iter()
+                        .flat_map(|held| held.input.members()),
+                )
+                .any(|item| item.channel_id.is_some_and(|id| id != channel))
+            {
+                return Err(StoreError::Corrupt("legacy queue channel mismatch".into()));
+            }
+            confirm_legacy_file(runtime, &path)?;
+            let transfer = candidate(channel).and_then(|(reg, ordinal)| {
+                let key = serde_json::from_value(reg.ticket.key.clone()).ok()?;
+                let followers = queue.legacy_followers(&key)?;
+                let inherited =
+                    super::ChannelSettlement::inherit_keyed(&reg, &key, &followers, ordinal)?;
+                Some((key, inherited))
+            });
+            if transfer.is_none()
+                && queue.head_injection.is_none()
+                && queue.source_bindings.is_empty()
+            {
+                continue;
+            }
+            let mut owner =
+                Owner::adopt(path, namespace.into()).map_err(StoreError::Reservation)?;
+            let mut adopted = None;
+            if let Some((key, (mut state, source, binding))) = transfer {
+                let lineage = Some(self.active.lineage);
+                let bytes = store::opening_snapshot(namespace, lineage, &mut state)?;
+                let digest =
+                    store::scoped_digest(&state.committed, lineage).map_err(StoreError::Corrupt)?;
+                match self.pin_source_address(&source, binding.file[0], &binding, 1) {
+                    Ok(()) => {}
+                    Err(StoreError::Reservation(_)) => {
+                        owner.adopt_legacy(None).map_err(StoreError::Reservation)?;
+                        continue;
+                    }
+                    Err(error) => return Err(error),
+                }
+                store::confirmed(store::write(
+                    runtime,
+                    &self.directory.join(format!("{channel}.json")),
+                    &bytes,
+                ))?;
+                self.stamp(&state, digest)?;
+                adopted = Some(key);
+            }
+            owner
+                .adopt_legacy(adopted.as_ref())
+                .map_err(StoreError::Reservation)?;
         }
-        confirm_legacy_file(&runtime, &path)?;
+        Ok(())
     }
-    Ok(())
 }

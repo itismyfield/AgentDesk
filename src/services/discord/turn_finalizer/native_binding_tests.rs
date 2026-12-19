@@ -738,8 +738,8 @@ async fn native_8148_coldsource_cap_preserves_debt_and_reclaims_only_after_ack()
 
 #[tokio::test]
 async fn native_8148_coldsource_actual_o_empty_owner_boot_receipt_cleans_row_pg() {
-    use crate::services::discord::turn_finalizer::native_prepare::legacy_quiescent;
-    use crate::services::turn_orchestrator::{native_settlement::StoreError, v2_queue};
+    use crate::services::discord::turn_finalizer::native_prepare::adopt_legacy;
+    use crate::services::turn_orchestrator::{queued_head::v2::Owner, v2_queue};
 
     let runtime = crate::config::TestRuntimeRootGuard::new();
     let base = runtime.path().canonicalize().unwrap();
@@ -747,7 +747,7 @@ async fn native_8148_coldsource_actual_o_empty_owner_boot_receipt_cleans_row_pg(
     let channel = 81_489_973;
     let shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
     let path = base.join("old-cold-source.jsonl");
-    let (mailbox, key, _) = reserve(
+    let (mailbox, key, original) = reserve(
         &shared,
         channel,
         "old-cold",
@@ -770,15 +770,17 @@ async fn native_8148_coldsource_actual_o_empty_owner_boot_receipt_cleans_row_pg(
         channel,
     )
     .unwrap();
-    let queue = std::fs::read(&queue_path).unwrap();
-    let activate = ActivationRoot::activate(&root, &base, &scope, || {
-        legacy_quiescent(&root, &base, &scope)
-    });
-    assert!(matches!(
-        activate, Err(StoreError::Reservation(error))
-            if error.contains("legacy native queue still owes work")
-    ));
-    assert_eq!(std::fs::read(queue_path).unwrap(), queue);
+    let active = ActivationRoot::activate_with(&root, &base, &scope, adopt_legacy).unwrap();
+    assert!(active.protected_channels().unwrap().is_empty());
+    let restored = Owner::adopt(queue_path, scope).unwrap();
+    assert!(restored.front().is_none());
+    assert!(
+        restored
+            .snapshot
+            .retained_inputs
+            .iter()
+            .any(|held| held.holds_custody(original.message_id))
+    );
 }
 
 struct FixtureBindingLog {

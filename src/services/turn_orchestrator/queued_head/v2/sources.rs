@@ -72,7 +72,7 @@ impl Owner {
     }
 }
 
-pub(super) fn restore(raw: &str, namespace: &str) -> Result<SnapshotV2, String> {
+pub(crate) fn restore(raw: &str, namespace: &str) -> Result<SnapshotV2, String> {
     let mut snapshot = match super::super::compat::inspect(raw)? {
         super::super::compat::SnapshotRead::ReadOnlyV2(snapshot) => *snapshot,
         super::super::compat::SnapshotRead::Legacy(items, meta) => {
