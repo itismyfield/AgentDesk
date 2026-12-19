@@ -514,12 +514,7 @@ async fn start_reserved_headless_turn_admitted(
     fresh_recovery |= expired_provider_session;
     #[cfg(unix)]
     let owner = owner.map(|mut owner| {
-        let channel_pane = channel_name
-            .as_deref()
-            .map(|name| provider.build_tmux_session_name(name));
-        let own = tmux_session_name.is_some()
-            && (canonical_registration || channel_pane == tmux_session_name);
-        owner.read_late(own, fresh_recovery);
+        owner.read_late(fresh_recovery);
         if expired_provider_session {
             owner.guard_expired_start();
         }
@@ -1005,6 +1000,11 @@ async fn start_reserved_headless_turn_admitted(
             &inflight_state,
             &turn_host,
         );
+        #[cfg(unix)]
+        let native_context =
+            crate::services::discord::turn_finalizer::native_effects::execution_context(
+                &inflight_state,
+            );
         tokio::task::spawn_blocking(move || {
             let prompt_capture = session_prompt::Scope::enter(&cancel_token_clone);
             let _original_registration = producer_registration;
@@ -1024,6 +1024,8 @@ async fn start_reserved_headless_turn_admitted(
                         }
                         super::provider_dispatch::execute(
                             super::provider_dispatch::StreamingTurn {
+                                #[cfg(unix)]
+                                native_context: Some(native_context),
                                 pool: execution_pool.as_ref(),
                                 registration_origin: canonical_registration.then_some(false),
                                 agy_foreground,

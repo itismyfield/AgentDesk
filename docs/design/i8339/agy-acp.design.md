@@ -266,7 +266,7 @@ r2c-2 §6의 RED·GREEN 표가 정본이다. 시험 이름과 위치는 다음�
 | 9 | `src/services/tui_o/store/agy_spool/replay.rs:124,365`, `src/services/tui_o/writer/host/agy_host.rs:45-159`, `src/services/tui_o/writer/agy_delivery/mod.rs:87,98`, `src/services/discord/outbound/o_writer_io/agy.rs:20-93`, `src/services/tui_o/channel_policy/agy.rs:40-66` | 스풀 재생, writer, 전달 | 유지 |
 | 10 | `src/services/discord/runtime_bootstrap/queued_recovery/agy_shadow.rs:11`, `…/runtime_bootstrap/o_writer_host.rs:549` | 부팅 shadow, writer host | 유지 |
 | 11 | `src/services/imsg_reply/agy_input.rs:52-142`, `src/server/routes/agents_turn_deliver.rs:255`, `…/agents_turn_deliver/agy_input.rs:28`, `…/router/intake_dispatch/queued.rs:102,248,407`, `…/headless_turn/replay_start.rs:72-87`, `…/recovery_engine/restore_inflight.rs:139` | iMessage custody, 큐, 복구 보류 | 유지 |
-| 12 | `src/services/discord/router/intake_gate.rs:990-1004`(→ `busy_inject::offered`), `:1005-1031`(BusyActiveTurn 큐) | **실행 중 Discord 입력** | 유지(giant, 손대지 않음) |
+| 12 | `src/services/discord/router/intake_gate.rs`의 `handle_event` → `busy_inject::offered`, `IntakeQueueCommitSource::BusyActiveTurn` | **실행 중 Discord 입력** | 유지(giant, 손대지 않음) |
 | 13 | `src/services/discord/router/intake_gate/busy_inject.rs:283-298`(`offered`), `:311-357`(`attempt`), `:373-400`(`settle`: ➕ 반응, 핸드백 시 큐 앞자리와 checkpoint 전진) | busy inject | **보강**. Antigravity ACP 턴이면 `covers` 앞에서 `acp_steer::offer`를 부른다. 핸드백 경로는 쓰지 않는다. 본체는 새 child `intake_gate/busy_inject/acp_steer.rs`(부모 `busy_inject.rs`의 `mod` 한 줄)에 둔다 |
 | 14 | `src/services/discord/health/turn_deliver/inject.rs:342-367`(`has_inject_turn`), `:399-410`(`resolve`: Claude/Codex 외에는 `provider_unsupported`) | 주입 대상 판정 | 유지. ACP 분기는 13에서 먼저 처리한다 |
 | 15 | `src/services/discord/health/turn_deliver/prepared.rs:75`, `src/services/discord/health/turn_deliver.rs:322-355` | HTTP 입력. agy 선택 채널은 주입하지 않는다 | 유지(iMessage는 큐에 남긴다, 6.5절) |
@@ -399,7 +399,7 @@ ACP 어댑터(`agy_acp::turn`)는 기존 runner와 같은 두 출구로만 내�
 
 1. Discord 메시지가 실행 중인 agy 채널에 들어온다. `intake_gate.rs:990-1004`에서 `busy_inject::offered`가 먼저 이 메시지를 받는다(`busy_inject.rs:283`).
 2. `owner_takes`·`covers`(env `ADK_BUSY_INJECT_DISCORD_CHANNELS` 게이트, `busy_inject.rs:22-92`)를 지나면 `attempt`로 간다. `has_inject_turn`(`inject.rs:342-352`)은 mailbox에 cancel token이 있으면 provider와 상관없이 참이다. 그러나 `resolve`(`inject.rs:399-410`)가 Claude/Codex 외에는 `provider_unsupported`로 `NotSent`를 낸다.
-3. `settle`(`busy_inject.rs:373-387`)은 `NotSent`를 받으면 false를 돌려준다. 메시지는 `intake_gate.rs:1005-1031`의 BusyActiveTurn 큐로 들어가고, 앞 턴이 끝난 뒤 새 턴(새 `agy -p` 프로세스)으로 실행된다.
+3. `settle`(`busy_inject.rs:373-387`)은 `NotSent`를 받으면 false를 돌려준다. 메시지는 `intake_gate.rs`의 `handle_event`에서 `BusyActiveTurn` 큐로 들어가고, 앞 턴이 끝난 뒤 새 턴(새 `agy -p` 프로세스)으로 실행된다.
 4. HTTP iMessage는 `turn_deliver/prepared.rs:75`에서 agy writer 선택 채널이면 주입하지 않는다. 큐 custody로 간다(`intake_dispatch/queued.rs:102`).
 5. 정리하면 지금 agy에는 busy inject가 없다. 실행 중 입력은 항상 다음 턴이 된다.
 

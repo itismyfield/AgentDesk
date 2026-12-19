@@ -168,6 +168,8 @@ pub(super) fn run_bot_build_shared_data(
             pending_starts: Default::default(),
             channel_recovery: Default::default(),
             replay_restart: std::sync::OnceLock::new(),
+            #[cfg(unix)]
+            native_channel_owners: std::sync::OnceLock::new(),
             recovering_channels: dashmap::DashMap::new(),
             shutting_down: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             intake_worker_lifecycle:

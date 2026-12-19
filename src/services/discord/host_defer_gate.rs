@@ -124,7 +124,7 @@ pub(super) async fn returning_session_key(
 /// write no row and run off tmux, and no inflight row is stored for it.
 fn unkeyed_and_idle(provider: &ProviderKind, channel_id: u64) -> bool {
     let fallback = super::adk_session::registered_channel_fallback_name;
-    let inflight = super::inflight::load_inflight_state_read_only_result(provider, channel_id);
+    let inflight = super::inflight::legacy_channel_state_result(provider, channel_id);
     fallback(ChannelId::new(channel_id), provider).is_none() && matches!(inflight, Ok(None))
 }
 

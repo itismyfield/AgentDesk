@@ -29,7 +29,7 @@ pub(in crate::services::discord) use managed_reset::reset_managed_process_sessio
 pub(in crate::services::discord) use managed_reset::{
     verified_codex_reset_refusal, verified_codex_reset_refusal_for_target,
 };
-pub(in crate::services::discord) mod native;
+pub(crate) mod native;
 mod relaunch;
 mod relaunch_confirm;
 #[cfg(all(test, unix))]
@@ -601,6 +601,18 @@ pub(in crate::services::discord) async fn clear_channel_session_state_with_sessi
     .await
 }
 
+#[cfg(unix)]
+fn native_clear_is_herdr(
+    shared: &SharedData,
+    channel: serenity::ChannelId,
+) -> adk_discord::services::discord::shared_state::PortFuture<'_, bool> {
+    Box::pin(async move {
+        host_decision_of(shared, &ProviderKind::Claude, channel.get())
+            .await
+            .is_herdr()
+    })
+}
+
 async fn clear_channel_session_state_with_audit(
     http: &Arc<serenity::Http>,
     shared: &Arc<SharedData>,
@@ -610,6 +622,32 @@ async fn clear_channel_session_state_with_audit(
     explicit_session_key: Option<&str>,
     mut audit: Option<&mut clear_audit::ClearAudit<'_>>,
 ) -> anyhow::Result<ClearReport> {
+    #[cfg(unix)]
+    if let Some(result) = native::settlement::route_clear(
+        shared,
+        provider,
+        channel_id,
+        false,
+        (
+            explicit_session_key,
+            audit
+                .as_deref_mut()
+                .map(|audit| audit as &mut dyn native::settlement::Checkpoint),
+        ),
+        native::CLEAR_ACTIONS,
+    )
+    .await
+    {
+        return Ok(match result {
+            Ok(progress) => ClearReport::from_native(&progress),
+            Err(detail) => {
+                let mut report = ClearReport::default();
+                report.native_completion = Some(false);
+                report.fail("native_clear", &detail);
+                report
+            }
+        });
+    }
     let mut report = ClearReport::default();
     let first_pause = crate::services::tui_o::cutover::pause_codex_first(channel_id.get());
     // A pane effect holding the transition is waited out for the usual window, then overtaken.
@@ -1046,4 +1084,33 @@ async fn clear_all_fast_mode_reset_markers(
         .channel_fast_mode_reset_pending
         .retain(|entry| entry != &channel_key && !entry.ends_with(&suffix));
     save_bot_settings(token, &settings);
+}
+
+#[cfg(unix)]
+impl native::settlement::Checkpoint for clear_audit::ClearAudit<'_> {
+    fn checkpoint<'a>(
+        &'a mut self,
+        target: Option<(i64, Option<&'a str>)>,
+    ) -> adk_discord::services::discord::shared_state::PortFuture<'a, ()> {
+        Box::pin(async move {
+            match target {
+                Some((row, locator)) => self.checkpoint_hosted(row, locator).await,
+                None => self.checkpoint(None).await,
+            }
+        })
+    }
+}
+
+#[cfg(unix)]
+fn discard_native_cleared(
+    shared: &SharedData,
+    channel: serenity::ChannelId,
+    discarded: std::collections::BTreeSet<u64>,
+) {
+    super::super::catch_up::retry_state::discard_cleared_backlog(
+        shared,
+        &ProviderKind::Claude,
+        channel,
+        discarded.into_iter(),
+    );
 }

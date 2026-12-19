@@ -277,7 +277,6 @@ async fn codex_resume_boundary_pg(operator_mode: bool) {
         resume: true,
         resume_start: start,
         provider_root: Some(root.clone()),
-        takeover_ended: crate::services::discord::HERDR_OWNER_PORT.takeover_ended,
     };
     let missing = launch_herdr_session(&pool, request(None), command, host.clone()).await;
     assert!(matches!(missing, Err(HerdrLaunchError::Prepare(_))));

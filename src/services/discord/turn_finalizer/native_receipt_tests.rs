@@ -1,440 +1,639 @@
+use super::native_redesign_red::{r3_boot, r3_keyed};
+use super::terminal::{EffectOwner, effect_fixture};
 use super::*;
+use crate::db::test_postgres_db::TestPostgresDb;
+use crate::services::discord::{inflight, turn_finalizer::native_effects::port_for_tests};
+use crate::services::turn_orchestrator::native_settlement::{
+    AttemptId, AttemptPhase, Disposition as ResultKind, EffectStep,
+};
+use serde_json::{Value, json};
+use std::fs::File;
+use std::io::Write;
+use std::path::Path;
+use std::time::Duration;
+use tokio::sync::oneshot;
+
+const FRAME: &str = "한국어 원본 입력";
+const CLOSE: &str = r#"{"type":"system","subtype":"turn_duration"}"#;
+
+fn answer(id: &str, text: &str) -> Value {
+    json!({
+        "type":"assistant", "uuid":id, "sessionId":"native", "apiBlockIndex":0,
+        "message":{"id":id, "role":"assistant", "stop_reason":"end_turn",
+                   "content":[{"type":"text", "text":text}]}
+    })
+}
+
+fn user(id: &str, text: &str) -> Value {
+    json!({"type":"user", "uuid":id, "sessionId":"native", "message":{"content":text}})
+}
+
+fn command(text: &str) -> Value {
+    json!({"type":"attachment", "uuid":"own-command", "sessionId":"native", "attachment":{
+        "type":"queued_command", "prompt":text, "commandMode":"prompt", "origin":{"kind":"human"}
+    }})
+}
+
+fn slot_rows(transcript: &mut File) {
+    for row in [
+        json!({"type":"queue-operation", "operation":"enqueue", "sessionId":"native"}),
+        json!({"type":"queue-operation", "operation":"dequeue", "sessionId":"native"}),
+        user("slot-turn", "slot turn"),
+    ] {
+        writeln!(transcript, "{row}").unwrap();
+    }
+}
+
+fn absorption_rows(transcript: &mut File, text: &str) {
+    for row in [
+        json!({"type":"queue-operation", "operation":"enqueue", "sessionId":"native", "content":text}),
+        json!({"type":"queue-operation", "operation":"remove", "sessionId":"native", "content":text,
+            "reason":"absorbed_mid_turn"}),
+        command(text),
+        answer("own-answer", "the absorbed answer"),
+    ] {
+        writeln!(transcript, "{row}").unwrap();
+    }
+    writeln!(transcript, "{CLOSE}").unwrap();
+}
+
+fn pasted_frame() -> String {
+    format!("<pasted_content id=\"abcd\">\n{FRAME}\n</pasted_content id=\"abcd\">")
+}
+
+async fn native_poll(capture: &mut SupplyCapture, shared: &Arc<SharedData>) {
+    let port = port_for_tests(
+        capture.writer.channel(),
+        shared.clone(),
+        capture.bindings.clone(),
+    );
+    capture.sources.follow(&mut capture.writer).unwrap();
+    capture
+        .sources
+        .capture(&mut capture.writer, &mut capture.deriver, &mut capture.owed)
+        .unwrap();
+    capture.sources.tend(&mut capture.writer).unwrap();
+    capture.sources.offer_native(&port).await;
+}
+
+async fn active_owner(shared: &SharedData, channel: u64) -> EffectOwner {
+    shared
+        .restart
+        .native_channel_owners
+        .get()
+        .unwrap()
+        .existing(channel)
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+async fn retired(owner: &EffectOwner, id: &AttemptId, expected: ResultKind) {
+    let store = owner.lock().await;
+    assert!(matches!(
+        store.settlement().attempt(id).unwrap().phase,
+        AttemptPhase::Retired { disposition, .. } if disposition == expected
+    ));
+    assert_eq!(
+        store
+            .settlement()
+            .pending_effects()
+            .filter(|(key, _)| *key == id)
+            .count(),
+        0
+    );
+}
+
+async fn owned_receipts(owner: &EffectOwner, id: &AttemptId) -> Vec<String> {
+    owner
+        .lock()
+        .await
+        .native_evidence_registrations()
+        .iter()
+        .find(|registration| {
+            registration.namespace == id.namespace
+                && registration.ticket.key["attempt"]["nonce"].as_str() == Some(id.key.as_str())
+        })
+        .unwrap()
+        .receipts
+        .clone()
+}
 
 #[tokio::test]
-async fn a_restored_queued_command_opens_the_boot_gate_after_its_turn_ends_pg() {
-    use crate::db::test_postgres_db::TestPostgresDb;
-    use crate::services::discord::turn_finalizer::native_prepare;
-    use serde_json::json;
-    use std::io::Write;
-
+async fn a_restored_queued_command_remains_pending_until_its_turn_ends_pg() {
     let runtime = crate::config::TestRuntimeRootGuard::new();
+    let root = runtime.path().canonicalize().unwrap();
+    let authority = adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    let root = runtime.path().join("runtime");
-    let mut shared = b2b_shared(Some(pool.clone()));
-    let channel = ChannelId::new(8289004);
-    let namespace = format!("claude/{}", shared.token_hash);
-    let f = Fixture::at_namespace(
-        root.join("injected_frames.json"),
-        channel.get(),
-        channel.get() + 1,
+    let live = r3_boot(&root, &authority, &pool, 1);
+    let (f, id, owner) = effect_fixture(
+        &live,
+        &root.join("runtime/command.json"),
+        8289004,
         false,
-        json!({"host":"herdr", "owner":"fixture-pane", "execution_nonce":"incarnation-1"}),
-        &namespace,
-    );
-    let source = f.ticket.source.as_ref().unwrap();
-    let frame = f.input["payload"]["frame"].as_str().unwrap();
-    let pasted = format!("<pasted_content id=\"abcd\">\n{frame}\n</pasted_content id=\"abcd\">");
-    let answer = |id, text| {
-        json!({
-            "type":"assistant", "uuid":id, "sessionId":"native", "apiBlockIndex":0,
-            "message":{"id":id, "role":"assistant", "stop_reason":"end_turn",
-                       "content":[{"type":"text", "text":text}]}
-        })
-    };
-    let close = json!({"type":"system", "subtype":"turn_duration"});
-    let mut transcript = std::fs::File::create(&source.transcript).unwrap();
-    let rows = [
+        target(&root, "fixture-pane", "incarnation-1"),
+    )
+    .await;
+    let text = pasted_frame();
+    let mut transcript = File::options()
+        .append(true)
+        .open(&f.ticket.source.as_ref().unwrap().transcript)
+        .unwrap();
+    for row in [
         json!({"type":"attachment", "uuid":"note", "attachment":{
-            "type":"queued_command", "prompt":pasted, "commandMode":"task-notification",
+            "type":"queued_command", "prompt":text, "commandMode":"task-notification",
             "origin":{"kind":"task-notification"}
         }}),
         answer("note-answer", "task done"),
-        close.clone(),
-        json!({"type":"queue-operation", "operation":"enqueue", "content":pasted}),
-        json!({"type":"queue-operation", "operation":"remove", "content":pasted}),
-    ];
-    for row in rows {
+        serde_json::from_str(CLOSE).unwrap(),
+        json!({"type":"queue-operation", "operation":"enqueue", "content":text}),
+        json!({"type":"queue-operation", "operation":"remove", "content":text}),
+    ] {
         writeln!(transcript, "{row}").unwrap();
     }
-    f.history
-        .note_native_any_key(&namespace, &f.ticket)
-        .unwrap();
-    Arc::get_mut(&mut shared)
-        .unwrap()
-        .restart
-        .current_generation = 2;
-    native_prepare::BootInputs::prepare_off_worker(root.clone(), 2)
-        .await
-        .unwrap()
-        .restore(&shared)
-        .await
-        .unwrap();
-    assert!(!shared.turn_finalizer.native_boot_ready(channel).await);
-    assert!(native_prepare::boot_ready(&shared, channel).await);
-
+    drop(owner);
+    drop(live);
+    let shared = r3_boot(&root, &authority, &pool, 2);
+    let owner = active_owner(&shared, f.ticket.channel_id).await;
     let mut capture = SupplyCapture::new(&f, &root.join("writer"), true);
-    capture.poll(&shared).await;
-    let removal = f.history.native_settlement(&namespace, &f.ticket).unwrap();
-    assert_eq!(
-        removal.outcome, None,
-        "bare remove at EOF must remain unsettled"
-    );
-    assert!(native_prepare::boot_ready(&shared, channel).await);
+    assert!(owner.lock().await.has_pending_recovery());
 
-    let command = json!({"type":"attachment", "uuid":"own-command", "sessionId":"native", "attachment":{
-        "type":"queued_command", "prompt":pasted, "commandMode":"prompt"
-    }});
+    native_poll(&mut capture, &shared).await;
+    assert!(matches!(
+        owner.lock().await.settlement().attempt(&id).unwrap().phase,
+        AttemptPhase::Keyed { .. }
+    ));
+    assert!(owned_receipts(&owner, &id).await.is_empty());
+    assert!(owner.lock().await.has_pending_recovery());
+
     writeln!(
         transcript,
-        "{command}\n{}",
+        "{}\n{}",
+        command(&text),
         answer("own-answer", "the queued answer")
     )
     .unwrap();
-    capture.poll(&shared).await;
-    assert!(
-        !shared.turn_finalizer.native_boot_ready(channel).await,
-        "an open command still awaits settlement"
-    );
-    let registration = &f.history.native_classification_registrations().unwrap()[0];
-    assert_eq!(registration.receipts, ["own-command"]);
+    native_poll(&mut capture, &shared).await;
+    assert_eq!(owned_receipts(&owner, &id).await, ["own-command"]);
+    assert!(matches!(
+        owner.lock().await.settlement().attempt(&id).unwrap().phase,
+        AttemptPhase::Receipted { .. }
+    ));
+    assert!(owner.lock().await.has_pending_recovery());
 
-    writeln!(transcript, "{close}").unwrap();
-    capture.poll(&shared).await;
-    let settled = f.history.native_settlement(&namespace, &f.ticket).unwrap();
-    let outcome = settled.outcome.expect("the queued command's turn ended");
-    assert_eq!(outcome.disposition, Disposition::Executed);
-    assert_eq!(
-        outcome.extra["native_proof"]["membership_row"],
-        "own-command"
-    );
-    assert!(settled.cleanup_complete);
-    assert!(shared.turn_finalizer.native_boot_ready(channel).await);
-    assert!(native_prepare::boot_ready(&shared, channel).await);
+    writeln!(transcript, "{CLOSE}").unwrap();
+    native_poll(&mut capture, &shared).await;
+    retired(&owner, &id, ResultKind::Executed).await;
+    assert!(!owner.lock().await.has_pending_recovery());
     pool.close().await;
     db.drop().await;
 }
 
 #[tokio::test]
 async fn a_busy_paste_absorbed_after_a_contentless_enqueue_is_delivered_across_restart_pg() {
-    use crate::db::test_postgres_db::TestPostgresDb;
-    use crate::services::discord::turn_finalizer::native_prepare;
-    use crate::services::tui_input::human_frame::history::v2::native_delivery::Delivered;
-    use serde_json::json;
-    use std::io::Write;
-
     let runtime = crate::config::TestRuntimeRootGuard::new();
+    let root = runtime.path().canonicalize().unwrap();
+    let authority = adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    let root = runtime.path().join("runtime");
-    let mut shared = b2b_shared(Some(pool.clone()));
-    let channel = ChannelId::new(8487004);
-    let namespace = format!("claude/{}", shared.token_hash);
-    let frames = root.join("injected_frames.json");
-    let f = Fixture::at_namespace(
-        frames.clone(),
-        channel.get(),
-        channel.get() + 1,
-        false,
-        json!({"host":"herdr", "owner":"fixture-pane", "execution_nonce":"incarnation-1"}),
-        &namespace,
-    );
-    let source = f.ticket.source.as_ref().unwrap();
-    let frame = f.input["payload"]["frame"].as_str().unwrap();
-    let pasted = format!("<pasted_content id=\"abcd\">\n{frame}\n</pasted_content id=\"abcd\">");
-    let user = |id, text| json!({"type":"user", "uuid":id, "sessionId":"native", "message":{"content":text}});
-    let answer = |id, text| {
-        json!({
-            "type":"assistant", "uuid":id, "sessionId":"native", "apiBlockIndex":0,
-            "message":{"id":id, "role":"assistant", "stop_reason":"end_turn",
-                       "content":[{"type":"text", "text":text}]}
-        })
-    };
-    let queue =
-        |operation| json!({"type":"queue-operation", "operation":operation, "sessionId":"native"});
-    let close = json!({"type":"system", "subtype":"turn_duration"});
-    let mut absorbed = queue("remove");
-    absorbed["content"] = json!(pasted);
-    absorbed["reason"] = json!("absorbed_mid_turn");
-    let mut enqueue = queue("enqueue");
-    enqueue["content"] = json!(pasted);
-    let slot = [
-        queue("enqueue"),
-        queue("dequeue"),
-        user("slot-turn", "slot turn"),
-    ];
-    let absorption = [
-        enqueue,
-        absorbed,
-        json!({"type":"attachment", "uuid":"own-command", "sessionId":"native", "attachment":{
-            "type":"queued_command", "prompt":pasted, "commandMode":"prompt",
-            "origin":{"kind":"human"}
-        }}),
-        answer("own-answer", "the absorbed answer"),
-        close,
-    ];
-    let mut transcript = std::fs::File::create(&source.transcript).unwrap();
-    for row in slot {
-        writeln!(transcript, "{row}").unwrap();
-    }
-    f.history
-        .note_native_any_key(&namespace, &f.ticket)
-        .unwrap();
-    Arc::get_mut(&mut shared)
-        .unwrap()
-        .restart
-        .current_generation = 2;
-    native_prepare::BootInputs::prepare_off_worker(root.clone(), 2)
-        .await
-        .unwrap()
-        .restore(&shared)
-        .await
-        .unwrap();
-
-    let mut capture = SupplyCapture::new(&f, &root.join("writer"), true);
-    capture.poll(&shared).await;
-    for row in absorption {
-        writeln!(transcript, "{row}").unwrap();
-    }
-    capture.poll(&shared).await;
-    let settled = f.history.native_settlement(&namespace, &f.ticket).unwrap();
-    let outcome = settled.outcome.expect("the absorbed input's turn ended");
-    assert_eq!(outcome.disposition, Disposition::Executed);
-    assert!(
-        Delivered::read(&frames, "claude")
-            .unwrap()
-            .contains(channel.get(), channel.get() + 1),
-        "the delivered message carries the evidence boot custody reads"
-    );
-    pool.close().await;
-    db.drop().await;
-}
-
-/// A native completion commits its row's terminal with the origin it consumed, kept through a
-/// rewrite of the row, before the cleanup removes the row.
-#[tokio::test]
-async fn native_completion_commits_the_row_origin_before_removing_it_pg() {
-    use crate::services::discord::inflight;
-    let runtime = crate::config::TestRuntimeRootGuard::new();
-    std::fs::create_dir_all(runtime.path().join("runtime")).unwrap();
-    let dir = tempfile::tempdir_in(runtime.path().join("runtime")).unwrap();
-    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
-    let f = Fixture::at(dir.path().join("frames.json"), 8289001, true);
-    let shared = b2b_shared(Some(pool.clone()));
-    let (key, actor) = b2b_active(&f, &shared).await;
-    let mut row = b2b_row(&f);
-    row.input_origin_ids = vec!["dlg:8289:native".into()];
-    inflight::save_inflight_state(&row).unwrap();
-    let mut row = inflight::load_inflight_state(&ProviderKind::Claude, row.channel_id).unwrap();
-    row.full_response = "streamed".into();
-    inflight::save_inflight_state(&row).unwrap();
-    let prepared = NativePrepared::capture(
-        &f.history,
-        "native-fixture",
-        f.ticket.clone(),
-        key,
-        Some(actor),
-        &shared,
-    )
-    .await
-    .unwrap();
-    prepared.any_key(&f.history).unwrap();
-    let (batch, target) = (b2b_batch(&f), &f.ticket.source.as_ref().unwrap().target);
-    let cleanup = prepared
-        .admit(&batch, &batch, 0, target, &f.history, &shared)
-        .await
-        .unwrap();
-    assert!(b2b_submit(&shared, cleanup, &f.history).await.unwrap());
-    assert!(inflight::load_inflight_state(&ProviderKind::Claude, row.channel_id).is_none());
-    let receipt: (Vec<String>, Option<String>) = sqlx::query_as(
-        "SELECT consumed_origin_ids, terminal_outcome FROM turns WHERE turn_id = $1",
-    )
-    .bind(format!("discord:{}:{}", key.channel_id, key.user_msg_id))
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(
-        receipt,
-        (vec!["dlg:8289:native".into()], Some("completed".into()))
-    );
-    pool.close().await;
-    db.drop().await;
-}
-
-/// A native completion whose receipt could not commit keeps its row marked through a restart:
-/// boot proceeds while PG is still down, and the next boot settles the receipt and the row.
-#[tokio::test]
-async fn native_receipt_debt_survives_restart_without_holding_boot_pg() {
-    use crate::db::test_postgres_db::TestPostgresDb;
-    use crate::services::discord::inflight;
-    let runtime = crate::config::TestRuntimeRootGuard::new();
-    let db = TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
-    let root = runtime.path().join("runtime");
-    let f = Fixture::at(root.join("injected_frames.json"), 8289002, true);
-    let live = b2b_shared(Some(pool.clone()));
-    let (key, actor) = b2b_active(&f, &live).await;
-    let mut row = b2b_row(&f);
-    row.input_origin_ids = vec!["dlg:8289:restart".into()];
-    inflight::save_inflight_state(&row).unwrap();
-    let outage = "CREATE OR REPLACE FUNCTION i8289_down() RETURNS trigger LANGUAGE plpgsql AS
-        $$ BEGIN RAISE EXCEPTION 'pg down'; END $$;
-        CREATE TRIGGER i8289_down BEFORE INSERT OR UPDATE ON turns
-        FOR EACH ROW EXECUTE FUNCTION i8289_down();";
-    sqlx::raw_sql(outage).execute(&pool).await.unwrap();
-    let prepared = NativePrepared::capture(
-        &f.history,
-        "native-fixture",
-        f.ticket.clone(),
-        key,
-        Some(actor),
+    let live = r3_boot(&root, &authority, &pool, 1);
+    let (f, id, owner) = effect_fixture(
         &live,
-    )
-    .await
-    .unwrap();
-    prepared.any_key(&f.history).unwrap();
-    let (batch, target) = (b2b_batch(&f), &f.ticket.source.as_ref().unwrap().target);
-    let cleanup = prepared
-        .admit(&batch, &batch, 0, target, &f.history, &live)
-        .await
-        .unwrap();
-    assert!(!b2b_submit(&live, cleanup, &f.history).await.unwrap());
-    inflight::mark_restart_mode_blocking(
-        ProviderKind::Claude,
-        crate::domain::lifecycle::InflightRestartMode::DrainRestart,
+        &root.join("runtime/absorb.json"),
+        8487004,
+        false,
+        target(&root, "fixture-pane", "incarnation-1"),
     )
     .await;
-    let on_disk = || inflight::load_inflight_state_read_only(&ProviderKind::Claude, row.channel_id);
-    assert!(on_disk().is_some_and(|row| row.terminal_receipt.is_some()));
-    for (generation, down) in [(2, true), (3, false)] {
-        if !down {
-            sqlx::raw_sql("DROP TRIGGER i8289_down ON turns")
-                .execute(&pool)
-                .await
-                .unwrap();
-        }
-        let mut shared = b2b_shared(Some(pool.clone()));
-        Arc::get_mut(&mut shared)
-            .unwrap()
-            .restart
-            .current_generation = generation;
-        let plan =
-            crate::services::discord::turn_finalizer::native_prepare::BootInputs::prepare_off_worker(root.clone(), generation)
-                .await
-                .unwrap();
-        let reaped = inflight::reap_inflight_rows_at_boot_blocking(
-            &ProviderKind::Claude,
-            Some(pool.clone()),
-        )
-        .await;
-        assert!(reaped.native_preparation_complete());
-        plan.restore(&shared).await.unwrap();
-        assert_eq!(on_disk().is_some(), down, "boot {generation}");
-    }
-    let receipt: (Vec<String>, Option<String>) = sqlx::query_as(
-        "SELECT consumed_origin_ids, terminal_outcome FROM turns WHERE turn_id = $1",
-    )
-    .bind(format!("discord:{}:{}", key.channel_id, key.user_msg_id))
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(
-        receipt,
-        (vec!["dlg:8289:restart".into()], Some("completed".into()))
-    );
-    assert!(
-        f.history
-            .native_settlement("native-fixture", &f.ticket)
-            .unwrap()
-            .cleanup_complete
-    );
+    let mut transcript = File::options()
+        .append(true)
+        .open(&f.ticket.source.as_ref().unwrap().transcript)
+        .unwrap();
+    slot_rows(&mut transcript);
+    drop(owner);
+    drop(live);
+    let shared = r3_boot(&root, &authority, &pool, 2);
+    let owner = active_owner(&shared, f.ticket.channel_id).await;
+    let mut capture = SupplyCapture::new(&f, &root.join("writer"), true);
+    native_poll(&mut capture, &shared).await;
+    assert!(owned_receipts(&owner, &id).await.is_empty());
+    absorption_rows(&mut transcript, &pasted_frame());
+    native_poll(&mut capture, &shared).await;
+    retired(&owner, &id, ResultKind::Executed).await;
+    assert_eq!(owned_receipts(&owner, &id).await, ["own-command"]);
+    drop(owner);
+    drop(shared);
+
+    let reboot = r3_boot(&root, &authority, &pool, 3);
+    let owner = active_owner(&reboot, f.ticket.channel_id).await;
+    let revision = owner.lock().await.settlement().revision();
+    let mut replay = SupplyCapture::new(&f, &root.join("writer-reopened"), true);
+    native_poll(&mut replay, &reboot).await;
+    retired(&owner, &id, ResultKind::Executed).await;
+    assert_eq!(owned_receipts(&owner, &id).await, ["own-command"]);
+    assert_eq!(owner.lock().await.settlement().revision(), revision);
     pool.close().await;
     db.drop().await;
 }
 
-/// A native result that lands after shutdown marked its row DrainRestart: once the receipt
-/// commits (live, or at boot after PG recovers), the next generation boots and removes the row.
-#[tokio::test]
-async fn native_result_after_restart_mark_settles_at_next_boot_pg() {
-    use crate::services::discord::{inflight, runtime_store::set_process_generation_for_tests};
-    for down in [false, true] {
-        let runtime = crate::config::TestRuntimeRootGuard::new();
-        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
-        let pool = db.connect_and_migrate().await;
-        set_process_generation_for_tests(Some(1));
-        let root = runtime.path().join("runtime");
-        let f = Fixture::at(root.join("injected_frames.json"), 8289003, true);
-        let live = b2b_shared(Some(pool.clone()));
-        let (key, actor) = b2b_active(&f, &live).await;
-        let mut row = b2b_row(&f);
-        row.input_origin_ids = vec!["dlg:8289:marked".into()];
-        inflight::save_inflight_state(&row).unwrap();
-        let prepared = NativePrepared::capture(
-            &f.history,
-            "native-fixture",
-            f.ticket.clone(),
-            key,
-            Some(actor),
-            &live,
-        )
+fn target(root: &Path, logical: &str, execution: &str) -> Value {
+    json!({"host":"herdr", "root":root, "owner":logical, "execution_nonce":execution})
+}
+
+async fn receipt_primary(
+    shared: &Arc<SharedData>,
+    root: &Path,
+    channel: u64,
+    origin: &str,
+) -> (Fixture, AttemptId, EffectOwner, TurnKey, Arc<CancelToken>) {
+    let (f, id, owner) = effect_fixture(
+        shared,
+        &root.join(format!("runtime/receipt-{channel}.json")),
+        channel,
+        true,
+        target(root, "fixture-pane", "incarnation-1"),
+    )
+    .await;
+    let (turn, token) = b2b_active(&f, shared).await;
+    let mut row = b2b_row(&f);
+    row.input_origin_ids = vec![origin.into()];
+    inflight::save_inflight_state(&row).unwrap();
+    (f, id, owner, turn, token)
+}
+
+fn primary_rows(f: &Fixture, close: bool) -> File {
+    let mut transcript = File::create(&f.ticket.source.as_ref().unwrap().transcript).unwrap();
+    writeln!(
+        transcript,
+        "{}\n{}",
+        user("own", FRAME),
+        answer("answer", "the native answer")
+    )
+    .unwrap();
+    if close {
+        writeln!(transcript, "{CLOSE}").unwrap();
+    }
+    transcript
+}
+
+fn row_at(channel: u64) -> Option<inflight::InflightTurnState> {
+    inflight::load_inflight_state_read_only_result(&ProviderKind::Claude, channel).unwrap()
+}
+
+async fn receipts(pool: &sqlx::PgPool, turn: TurnKey) -> Vec<(Vec<String>, Option<String>)> {
+    sqlx::query_as("SELECT consumed_origin_ids, terminal_outcome FROM turns WHERE turn_id = $1")
+        .bind(crate::db::turns::discord_turn_id(
+            turn.channel_id.get(),
+            turn.user_msg_id,
+        ))
+        .fetch_all(pool)
         .await
-        .unwrap();
-        prepared.any_key(&f.history).unwrap();
-        let (batch, target) = (b2b_batch(&f), &f.ticket.source.as_ref().unwrap().target);
-        let cleanup = prepared
-            .admit(&batch, &batch, 0, target, &f.history, &live)
-            .await
-            .unwrap();
-        inflight::mark_restart_mode_blocking(
-            ProviderKind::Claude,
-            crate::domain::lifecycle::InflightRestartMode::DrainRestart,
+        .unwrap()
+}
+
+fn completed(origin: &str) -> Vec<(Vec<String>, Option<String>)> {
+    vec![(vec![origin.into()], Some("completed".into()))]
+}
+
+async fn assert_receipt_debt(owner: &EffectOwner, id: &AttemptId, origin: &str) {
+    let state = owner.lock().await;
+    assert!(matches!(
+        state.settlement().attempt(id).unwrap().phase,
+        AttemptPhase::OutcomeCommitted { .. }
+    ));
+    let claim = state.settlement().effect_claim(id).unwrap();
+    assert_eq!(claim.step(), EffectStep::TerminalReceipt);
+    assert_eq!(claim.capture().origins, [origin]);
+}
+
+async fn registered_primary(
+    shared: &Arc<SharedData>,
+    root: &Path,
+    channel: u64,
+    origin: &str,
+) -> (Fixture, AttemptId, EffectOwner) {
+    let message = channel + 1;
+    let mut input = inflight::InflightTurnState::new(
+        shared.provider.clone(),
+        channel,
+        None,
+        7,
+        message,
+        0,
+        FRAME.into(),
+        None,
+        None,
+        None,
+        None,
+        0,
+    );
+    input.input_origin_ids = vec![origin.into()];
+    super::terminal::effect_fixture_with_context(
+        shared,
+        &root.join("runtime/registered.json"),
+        channel,
+        message,
+        true,
+        target(root, "fixture-pane", "incarnation-1"),
+        Some(crate::services::discord::turn_finalizer::native_effects::execution_context(&input)),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn native_completion_persists_confirmed_origins_without_a_projection_pg() {
+    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let root = runtime.path().canonicalize().unwrap();
+    let authority = adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let shared = r3_boot(&root, &authority, &pool, 1);
+
+    let channel = 940_000_000_008_289;
+    let message = channel + 1;
+    let origin = "dlg:8289:registered";
+    let (f, id, owner) = registered_primary(&shared, &root, channel, origin).await;
+    let (turn, _actor) = b2b_active(&f, &shared).await;
+    primary_rows(&f, true);
+    let mut capture = SupplyCapture::new(&f, &root.join("writer"), true);
+    native_poll(&mut capture, &shared).await;
+    retired(&owner, &id, ResultKind::Executed).await;
+    let saved = receipts(&pool, turn).await;
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].1.as_deref(), Some("completed"));
+    assert!(saved[0].0.contains(&origin.to_owned()));
+    assert!(
+        saved[0]
+            .0
+            .contains(&crate::db::turns::discord_delivery_origin(channel, message))
+    );
+    assert!(row_at(channel).is_none());
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn native_receipt_includes_only_the_paste_consumed_in_the_primary_run_pg() {
+    use super::native_redesign_red::r3_reserve_at;
+    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let root = runtime.path().canonicalize().unwrap();
+    let authority = adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let shared = r3_boot(&root, &authority, &pool, 1);
+    shared
+        .turn_view_reconciler
+        .record_test_reactions(Arc::new(poise::serenity_prelude::Http::new("")));
+    let channel = 940_000_000_008_300;
+    let origin = "dlg:8289:joined";
+    let (f, id, owner) = registered_primary(&shared, &root, channel, origin).await;
+    let (turn, _actor) = b2b_active(&f, &shared).await;
+    let mut source = f.ticket.source.clone().unwrap();
+    let mut file = File::create(&source.transcript).unwrap();
+    writeln!(file, "{}", user("own", FRAME)).unwrap();
+    source.offset = file.metadata().unwrap().len();
+    for (offset, body) in [(2, "joined paste"), (3, "not consumed")] {
+        let (attempt, key) = r3_reserve_at(
+            &shared,
+            channel,
+            (channel + offset, body, None),
+            &format!("paste-{offset}"),
+            &source,
+            false,
+            true,
         )
         .await;
-        let on_disk =
-            || inflight::load_inflight_state_read_only(&ProviderKind::Claude, row.channel_id);
-        assert!(on_disk().is_some_and(|row| row.restart_mode.is_some()));
-        let outage = "CREATE FUNCTION i8289_down() RETURNS trigger LANGUAGE plpgsql AS
+        shared
+            .restart
+            .native_channel_owners
+            .get()
+            .unwrap()
+            .bind_source_for_tests(channel, &attempt, source.clone(), 1)
+            .await
+            .unwrap();
+        r3_keyed(&shared, channel, &attempt, &key).await;
+    }
+    absorption_rows(&mut file, "joined paste");
+    let mut capture = SupplyCapture::new(&f, &root.join("writer"), true);
+    native_poll(&mut capture, &shared).await;
+    let mut saved = receipts(&pool, turn).await;
+    assert_eq!(
+        saved.len(),
+        1,
+        "confirmed primary rows {:?}",
+        owned_receipts(&owner, &id).await
+    );
+    retired(&owner, &id, ResultKind::Executed).await;
+    saved[0].0.sort();
+    let mut expected = vec![
+        origin.to_owned(),
+        crate::db::turns::discord_delivery_origin(channel, channel + 1),
+        crate::db::turns::discord_delivery_origin(channel, channel + 2),
+    ];
+    expected.sort();
+    assert_eq!(saved, vec![(expected, Some("completed".into()))]);
+    crate::services::discord::turn_finalizer::native_effects::retry_reactions(&shared).await;
+    let joined = shared
+        .turn_view_reconciler
+        .ops()
+        .into_iter()
+        .filter(|op| op.add && op.emoji == '➕')
+        .map(|op| (op.target.channel_id.get(), op.target.message_id.get()))
+        .collect::<Vec<_>>();
+    assert_eq!(joined, [(channel, channel + 2)]);
+    let mut completed = shared
+        .turn_view_reconciler
+        .ops()
+        .into_iter()
+        .filter(|op| op.add && op.emoji == '✅')
+        .map(|op| (op.target.channel_id.get(), op.target.message_id.get()))
+        .collect::<Vec<_>>();
+    completed.sort_unstable();
+    assert_eq!(completed, [(channel, channel + 1), (channel, channel + 2)]);
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn native_completion_commits_the_row_origin_before_removing_it_pg() {
+    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let root = runtime.path().canonicalize().unwrap();
+    let authority = adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let shared = r3_boot(&root, &authority, &pool, 1);
+    let (channel, origin) = (8289001, "dlg:8289:native");
+    let (f, id, owner, turn, token) = receipt_primary(&shared, &root, channel, origin).await;
+    let mut row = row_at(channel).unwrap();
+    row.full_response = "streamed".into();
+    inflight::save_inflight_state(&row).unwrap();
+    let rewritten = row_at(channel).unwrap();
+    primary_rows(&f, true);
+    let mut latch = pool.begin().await.unwrap();
+    sqlx::query("INSERT INTO turns (turn_id, channel_id, started_at, finished_at) VALUES ($1, $2, NOW(), NOW())")
+        .bind(crate::db::turns::discord_turn_id(channel, turn.user_msg_id))
+        .bind(channel.to_string())
+        .execute(&mut *latch).await.unwrap();
+    let live = shared.clone();
+    let mut capture = SupplyCapture::new(&f, &root.join("writer"), true);
+    let publishing = tokio::spawn(async move { native_poll(&mut capture, &live).await });
+    poll_within(
+        async || {
+            let waiting: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database()
+                 AND wait_event_type = 'Lock' AND query LIKE 'INSERT INTO turns%'",
+            )
+            .fetch_one(&pool)
+            .await
+            .map_err(|error| error.to_string())?;
+            (waiting > 0)
+                .then_some(())
+                .ok_or_else(|| "terminal receipt has not reached PG".to_string())
+        },
+        WAIT_CAP,
+        "exact terminal receipt PG latch",
+    )
+    .await
+    .unwrap();
+    assert_receipt_debt(&owner, &id, origin).await;
+    let held = row_at(channel).unwrap();
+    assert_eq!(held.updated_at, rewritten.updated_at);
+    assert_eq!(held.save_generation, rewritten.save_generation);
+    assert_eq!(held.full_response, "streamed");
+    assert!(Arc::ptr_eq(
+        &shared
+            .mailbox(turn.channel_id)
+            .snapshot()
+            .await
+            .cancel_token
+            .unwrap(),
+        &token
+    ));
+    assert!(receipts(&pool, turn).await.is_empty());
+
+    latch.rollback().await.unwrap();
+    tokio::time::timeout(WAIT_CAP, publishing)
+        .await
+        .unwrap()
+        .unwrap();
+    retired(&owner, &id, ResultKind::Executed).await;
+    assert!(row_at(channel).is_none());
+    assert_eq!(receipts(&pool, turn).await, completed(origin));
+    pool.close().await;
+    db.drop().await;
+}
+
+async fn receipt_outage(pool: &sqlx::PgPool, down: bool) {
+    let sql = if down {
+        "CREATE FUNCTION i8289_down() RETURNS trigger LANGUAGE plpgsql AS
             $$ BEGIN RAISE EXCEPTION 'pg down'; END $$;
             CREATE TRIGGER i8289_down BEFORE INSERT OR UPDATE ON turns
-            FOR EACH ROW EXECUTE FUNCTION i8289_down();";
-        if down {
-            sqlx::raw_sql(outage).execute(&pool).await.unwrap();
+            FOR EACH ROW EXECUTE FUNCTION i8289_down();"
+    } else {
+        "DROP TRIGGER i8289_down ON turns"
+    };
+    sqlx::raw_sql(sql).execute(pool).await.unwrap();
+}
+
+#[tokio::test]
+async fn native_receipt_debt_survives_restart_without_holding_boot_pg() {
+    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let root = runtime.path().canonicalize().unwrap();
+    let authority = adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let live = r3_boot(&root, &authority, &pool, 1);
+    let (channel, origin) = (8289002, "dlg:8289:restart");
+    let (f, id, owner, turn, _) = receipt_primary(&live, &root, channel, origin).await;
+    primary_rows(&f, true);
+    receipt_outage(&pool, true).await;
+    let mut capture = SupplyCapture::new(&f, &root.join("writer"), true);
+    native_poll(&mut capture, &live).await;
+    assert_receipt_debt(&owner, &id, origin).await;
+    assert!(row_at(channel).is_some_and(|row| row.terminal_receipt.is_none()));
+    drop(owner);
+    drop(live);
+    for (generation, down) in [(2, true), (3, false)] {
+        if !down {
+            receipt_outage(&pool, false).await;
         }
-        assert!(!b2b_submit(&live, cleanup, &f.history).await.unwrap());
-        assert!(on_disk().is_some_and(|row| row.terminal_receipt.is_some() == down));
+        let shared = r3_boot(&root, &authority, &pool, generation);
+        let owner = active_owner(&shared, channel).await;
+        assert_eq!(owner.lock().await.settlement().epoch(), generation);
+        assert!(owner.lock().await.has_pending_recovery());
+        let mut capture = SupplyCapture::new(&f, &root.join(format!("writer-{generation}")), true);
+        native_poll(&mut capture, &shared).await;
         if down {
-            sqlx::raw_sql("DROP TRIGGER i8289_down ON turns")
-                .execute(&pool)
-                .await
-                .unwrap();
+            assert_receipt_debt(&owner, &id, origin).await;
+            assert!(row_at(channel).is_some());
+            assert!(receipts(&pool, turn).await.is_empty());
+        } else {
+            retired(&owner, &id, ResultKind::Executed).await;
+            assert!(!owner.lock().await.has_pending_recovery());
+            assert!(row_at(channel).is_none());
         }
-        set_process_generation_for_tests(Some(2));
-        let mut shared = b2b_shared(Some(pool.clone()));
-        Arc::get_mut(&mut shared)
-            .unwrap()
-            .restart
-            .current_generation = 2;
-        let plan = crate::services::discord::turn_finalizer::native_prepare::BootInputs::prepare_off_worker(root.clone(), 2)
-            .await
-            .unwrap();
-        let reaped = inflight::reap_inflight_rows_at_boot_blocking(
-            &ProviderKind::Claude,
-            Some(pool.clone()),
-        )
-        .await;
-        assert!(reaped.native_preparation_complete());
-        let booted = plan.restore(&shared).await;
-        set_process_generation_for_tests(None);
-        booted.unwrap();
-        assert!(on_disk().is_none(), "down={down}");
-        let receipts: Vec<(Vec<String>, Option<String>)> = sqlx::query_as(
-            "SELECT consumed_origin_ids, terminal_outcome FROM turns WHERE turn_id = $1",
-        )
-        .bind(format!("discord:{}:{}", key.channel_id, key.user_msg_id))
-        .fetch_all(&pool)
-        .await
-        .unwrap();
-        assert_eq!(
-            receipts,
-            vec![(vec!["dlg:8289:marked".into()], Some("completed".into()))]
-        );
-        assert!(
-            f.history
-                .native_settlement("native-fixture", &f.ticket)
-                .unwrap()
-                .cleanup_complete
-        );
+    }
+    assert_eq!(receipts(&pool, turn).await, completed(origin));
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn native_result_after_restart_mark_settles_at_next_boot_pg() {
+    for down in [false, true] {
+        let runtime = crate::config::TestRuntimeRootGuard::new();
+        let root = runtime.path().canonicalize().unwrap();
+        let authority =
+            adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
+        let db = TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let live = r3_boot(&root, &authority, &pool, 1);
+        let (channel, origin) = (940_000_000_008_290, "dlg:8289:marked");
+        let (f, id, owner) = registered_primary(&live, &root, channel, origin).await;
+        let (turn, _actor) = b2b_active(&f, &live).await;
+        inflight::save_inflight_state(&b2b_row(&f)).unwrap();
+        let mut expected = vec![
+            origin.to_owned(),
+            crate::db::turns::discord_delivery_origin(channel, channel + 1),
+        ];
+        expected.sort();
+        let mut transcript = primary_rows(&f, false);
+        let mut capture = SupplyCapture::new(&f, &root.join("writer"), true);
+        native_poll(&mut capture, &live).await;
+        assert_eq!(owned_receipts(&owner, &id).await, ["own"]);
+        let mode = crate::domain::lifecycle::InflightRestartMode::DrainRestart;
+        let report = inflight::mark_restart_mode_blocking(ProviderKind::Claude, mode).await;
+        assert_eq!(report.marked, 1);
+        assert!(row_at(channel).is_some_and(|row| row.restart_mode == Some(mode)));
+        if down {
+            receipt_outage(&pool, true).await;
+        }
+        writeln!(transcript, "{CLOSE}").unwrap();
+        native_poll(&mut capture, &live).await;
+        if down {
+            assert!(receipts(&pool, turn).await.is_empty());
+            assert!(row_at(channel).is_some());
+            receipt_outage(&pool, false).await;
+        } else {
+            retired(&owner, &id, ResultKind::Executed).await;
+            let mut saved = receipts(&pool, turn).await;
+            assert_eq!(saved.len(), 1);
+            saved[0].0.sort();
+            assert_eq!(saved, vec![(expected.clone(), Some("completed".into()))]);
+        }
+        drop(owner);
+        drop(live);
+
+        let shared = r3_boot(&root, &authority, &pool, 2);
+        let owner = active_owner(&shared, channel).await;
+        let mut replay = SupplyCapture::new(&f, &root.join("writer-boot"), true);
+        native_poll(&mut replay, &shared).await;
+        retired(&owner, &id, ResultKind::Executed).await;
+        let mut saved = receipts(&pool, turn).await;
+        assert_eq!(saved.len(), 1);
+        saved[0].0.sort();
+        assert_eq!(saved, vec![(expected.clone(), Some("completed".into()))]);
         pool.close().await;
         db.drop().await;
     }
@@ -446,9 +645,6 @@ use crate::services::session_host::herdr_socket_rig_tests::{HerdrRig, KEY, NODE,
 use crate::services::tui_o::writer::host;
 use crate::services::tui_prompt_dedupe::{binding_context::PreparedIncarnation, binding_events};
 use adk_test_support::test_support::wait::{WAIT_CAP, poll_within};
-use serde_json::json;
-use std::io::Write;
-use std::path::Path;
 use std::sync::atomic::Ordering;
 
 const CHANNEL: u64 = 9_054_401;
@@ -467,7 +663,7 @@ fn an_old_receipt_beside_a_not_sent_sibling_does_not_hold_the_next_turn_open_pg(
     let runtime = crate::config::TestRuntimeRootGuard::new();
     let _home = Guard::set_path_after_shared_test_env_lock("CLAUDE_CONFIG_DIR", runtime.path());
     let _tmux = discord::host_defer_gate::tests::ScriptedTmux::install();
-    let ingress = Ingress::new();
+    let _ingress = Ingress::new();
     let rig = HerdrRig::start();
     let _registry = rig.registry_on_this_thread();
     let bin = runtime.path().join("claude");
@@ -523,14 +719,13 @@ fn an_old_receipt_beside_a_not_sent_sibling_does_not_hold_the_next_turn_open_pg(
         .on_thread_stop(|| WORKER.with(|slot| *slot.borrow_mut() = None))
         .build()
         .unwrap()
-        .block_on(receipt_kickoff(runtime.path(), &rig, &ingress));
+        .block_on(receipt_kickoff(runtime.path(), &rig));
 }
 
 async fn receipt_pane(
     shared: &Arc<SharedData>,
     pool: &sqlx::PgPool,
     rig: &HerdrRig,
-    ingress: &Ingress,
     dir: &Path,
 ) -> (host::ManagedWriterHandle, oneshot::Receiver<()>) {
     use crate::db::dispatched_sessions::hosted_execution::{
@@ -546,7 +741,13 @@ async fn receipt_pane(
         PreparedIncarnation::prepare("claude", &logical, Some(CHANNEL), Some(&session), false)
             .unwrap();
     let nonce = &launch.context.execution_nonce;
-    let path = ingress.path(&session);
+    let path = crate::services::claude_tui::transcript_tail::claude_transcript_path(
+        dir,
+        &session,
+        Some(dir),
+    )
+    .unwrap();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, "").unwrap();
     let source = source_id_for(&session, &path).unwrap();
     let io = host::test_io::TestHost::new([(CHANNEL, source.clone())]);
@@ -615,7 +816,11 @@ async fn receipt_pane(
         let marker = crate::services::session_host::session_temp_path(&logical, ext);
         std::fs::write(marker, value).unwrap();
     }
-    assert_eq!(path, ingress.transcript(&session));
+    std::fs::write(
+        &path,
+        format!("{}\n", json!({"type":"mode","sessionId":session})),
+    )
+    .unwrap();
     let binding = claude(&path, &session);
     let proposal = binding_events::Proposal::for_binding_for_test(
         Some(CHANNEL),
@@ -663,16 +868,76 @@ async fn receipt_pane(
     (writer, rx)
 }
 
-async fn receipt_kickoff(dir: &Path, rig: &HerdrRig, ingress: &Ingress) {
-    use crate::db::test_postgres_db::TestPostgresDb;
-    use crate::services::discord::turn_finalizer::native_prepare;
-    use crate::services::tui_input::human_frame::history::v2::native::{Episode, Ticket};
+async fn reserve_receipt(
+    shared: &Arc<SharedData>,
+    channel: u64,
+    message: u64,
+    source: &crate::domain::human_input::native_source::Source,
+    frame: &str,
+    primary: bool,
+) -> (
+    AttemptId,
+    crate::services::turn_orchestrator::queued_head::v2_types::AttemptRef,
+) {
+    let context = primary.then(|| {
+        let input = inflight::InflightTurnState::new(
+            shared.provider.clone(),
+            channel,
+            None,
+            7,
+            message,
+            0,
+            frame.into(),
+            Some(source.session_id.clone()),
+            Some("fixture-pane".into()),
+            Some(source.transcript.display().to_string()),
+            None,
+            source.offset,
+        );
+        crate::services::discord::turn_finalizer::native_effects::execution_context(&input)
+    });
+    let (id, key) = super::native_redesign_red::r3_reserve_at(
+        shared,
+        channel,
+        (message, frame, context),
+        &format!("receipt-attempt-{message}"),
+        source,
+        primary,
+        true,
+    )
+    .await;
+    let owners = shared.restart.native_channel_owners.get().unwrap();
+    owners
+        .bind_source_for_tests(channel, &id, source.clone(), 1)
+        .await
+        .unwrap();
+    (id, key)
+}
+
+async fn receipt_fixture(owner: &EffectOwner, id: &AttemptId, path: &Path) -> Fixture {
+    Fixture {
+        history: crate::services::tui_input::human_frame::history::v2::Registry::at(
+            path.to_path_buf(),
+        ),
+        ticket: owner.lock().await.native_ticket(id).unwrap(),
+        input: Value::Null,
+    }
+}
+
+async fn receipt_kickoff(dir: &Path, rig: &HerdrRig) {
+    use crate::services::claude_tui::owner_input;
+    use crate::services::discord::shared_state::ChannelOwners;
+    use crate::services::turn_orchestrator::native_settlement::boot::ActivationRoot;
     use discord::{
         queue_io::cancel_backstop_test_support as probe, tui_prompt_relay::relay_e2e::discord_mock,
     };
+    use sha2::{Digest, Sha256};
+
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    let root = dir.join("runtime");
+    let base = dir.canonicalize().unwrap();
+    let root = base.join("runtime");
+    let authority = adk_runtime::services::dcserver_singleton::acquire_for_tests(&base).unwrap();
     let mut shared = b2b_shared(Some(pool.clone()));
     let channel = ChannelId::new(CHANNEL);
     let api = discord::admin_host_guard::tests::Recorder::start().await;
@@ -681,6 +946,16 @@ async fn receipt_kickoff(dir: &Path, rig: &HerdrRig, ingress: &Ingress) {
     own.provider = ProviderKind::Claude;
     own.token_hash = crate::db::dispatched_sessions::hosted_execution::test_support::TOKEN.into();
     own.api_port = api.port;
+    let namespace = format!("claude/{}", own.token_hash);
+    let active = ActivationRoot::activate(&authority, &base, &namespace, || Ok(())).unwrap();
+    assert!(
+        own.restart
+            .native_channel_owners
+            .set(ChannelOwners::new(active).unwrap().with_clear_ports(
+                crate::services::discord::commands::control::native::clear_ports(),
+            ))
+            .is_ok()
+    );
     shared.settings.write().await.provider = ProviderKind::Claude;
     shared.restart.reconcile_done.store(true, Ordering::Release);
     let generation = discord::runtime_store::generation_path().unwrap();
@@ -694,139 +969,98 @@ async fn receipt_kickoff(dir: &Path, rig: &HerdrRig, ingress: &Ingress) {
     let (proxy, gateway, server) = discord_mock::start(mock).await;
     let ctx = discord_mock::serenity_context(proxy, gateway).await;
     discord::ready_gateway_for_test(&shared, ctx);
-    let (writer, entered) = receipt_pane(&shared, &pool, rig, ingress, dir).await;
-    let namespace = "native-fixture";
-    let frames = root.join("injected_frames.json");
-    let target =
-        |execution| json!({"host":"herdr", "owner":"fixture-pane", "execution_nonce":execution});
-    let sibling = Fixture::at_execution(frames.clone(), channel.get(), false, "incarnation-0");
-    sibling
-        .history
-        .native_not_sent_blocking(namespace, &sibling.ticket)
-        .unwrap();
-    let old = Fixture::at_execution(frames, channel.get(), false, "incarnation-1");
-    let not_sent = old
-        .history
-        .native_settlement(namespace, &sibling.ticket)
-        .unwrap();
-    assert!(not_sent.not_sent() && not_sent.outcome.is_none());
-    let source = old.ticket.source.as_ref().unwrap().clone();
-    let frame = old.input["payload"]["frame"].as_str().unwrap();
-    let pasted = format!("<pasted_content id=\"abcd\">\n{frame}\n</pasted_content id=\"abcd\">");
-    let user = |id, text| json!({"type":"user", "uuid":id, "sessionId":"native", "message":{"content":text}});
-    let answer = |id, text| {
-        json!({
-            "type":"assistant", "uuid":id, "sessionId":"native", "apiBlockIndex":0,
-            "message":{"id":id, "role":"assistant", "stop_reason":"end_turn",
-                       "content":[{"type":"text", "text":text}]}
-        })
+    let (writer, entered) = receipt_pane(&shared, &pool, rig, dir).await;
+    let mut transcript = File::create(root.join("kickoff.jsonl")).unwrap();
+    let (dev, ino) =
+        crate::services::tui_o::shadow::capture::file_identity(&transcript.metadata().unwrap());
+    let mut source = crate::domain::human_input::native_source::Source {
+        target: target(&base, "fixture-pane", "incarnation-1"),
+        provider: "claude".into(),
+        session_id: "native".into(),
+        transcript: root.join("kickoff.jsonl"),
+        file: [dev, ino],
+        offset: 0,
+        binding_watermark: None,
     };
-    let queue =
-        |operation| json!({"type":"queue-operation", "operation":operation, "sessionId":"native"});
-    let close = json!({"type":"system", "subtype":"turn_duration"});
-    let mut absorbed = queue("remove");
-    absorbed["content"] = json!(pasted);
-    absorbed["reason"] = json!("absorbed_mid_turn");
-    let mut enqueue = queue("enqueue");
-    enqueue["content"] = json!(pasted);
-    let mut transcript = std::fs::File::create(&source.transcript).unwrap();
-    for row in [
-        queue("enqueue"),
-        queue("dequeue"),
-        user("slot-turn", "slot turn"),
-    ] {
-        writeln!(transcript, "{row}").unwrap();
-    }
-    old.history
-        .note_native_any_key(namespace, &old.ticket)
-        .unwrap();
-    native_prepare::BootInputs::prepare_off_worker(root.clone(), 2)
-        .await
-        .unwrap()
-        .restore(&shared)
-        .await
-        .unwrap();
     let mailbox = shared.mailbox(channel);
-    let pending = discord::queue_persistence_context(&shared, &ProviderKind::Claude, channel);
-    mailbox.v2_ensure_channel(&pending, channel).await.unwrap();
+    let (sibling, sibling_key) =
+        reserve_receipt(&shared, CHANNEL, CHANNEL + 2, &source, FRAME, false).await;
+    let owner = active_owner(&shared, CHANNEL).await;
+    let mut failed = source.target.clone();
+    failed["_attempt"] = serde_json::to_value(&sibling_key).unwrap();
+    let (_, proof) = owner_input::capture_scope(
+        "claude".into(),
+        failed,
+        CHANNEL,
+        Arc::new(|_| Ok(())),
+        Arc::new(|_, _| Ok(())),
+        Arc::new(|_| Ok(())),
+        || owner_input::vetoed("fixture: no key reached the old pane"),
+    );
+    let proof = proof.unwrap();
+    owner
+        .lock()
+        .await
+        .confirm_no_first_key(&sibling, &proof)
+        .await
+        .unwrap();
+    mailbox
+        .v2_request(move |slot| slot.as_mut().unwrap().refuse_not_sent(&sibling_key, proof))
+        .await
+        .unwrap();
+    owner.lock().await.ack_no_first_key(&sibling).await.unwrap();
+    assert!(owner.lock().await.settlement().input_not_sent(CHANNEL + 2));
+
+    let (older, old_key) =
+        reserve_receipt(&shared, CHANNEL, CHANNEL + 1, &source, FRAME, false).await;
+    r3_keyed(&shared, CHANNEL, &older, &old_key).await;
+    let frames = root.join("unused-registry.json");
+    let old = receipt_fixture(&owner, &older, &frames).await;
+    slot_rows(&mut transcript);
     let baseline = probe::owner_wakes(channel);
     let completion = probe::KickoffCompletion::install(channel);
     discord::spawn_turn_completion_idle_queue_listener(shared.clone(), ProviderKind::Claude);
     completion.listener_ready(Duration::from_secs(10)).await;
     assert_eq!(probe::owner_wakes(channel), baseline);
     let mut capture = SupplyCapture::new(&old, &root.join("writer"), true);
-    capture.poll(&shared).await;
-    for row in [
-        enqueue,
-        absorbed,
-        json!({"type":"attachment", "uuid":"own-command", "sessionId":"native", "attachment":{
-            "type":"queued_command", "prompt":pasted, "commandMode":"prompt",
-            "origin":{"kind":"human"}
-        }}),
-        answer("own-answer", "the absorbed answer"),
-        close.clone(),
-    ] {
-        writeln!(transcript, "{row}").unwrap();
-    }
+    native_poll(&mut capture, &shared).await;
+    absorption_rows(&mut transcript, &pasted_frame());
 
     let message = 1_430_000_000_009_054_404;
     let body = "새 턴 입력";
-    let key = json!({"identity":{"primary":message,"sources":[{"message_id":message,"queued_generation":1}]},
-        "attempt":{"nonce":format!("attempt-{message}"),"provider":"claude","target":target("incarnation-1"),
-            "source":{"kind":"existing","session_id":"native","transcript":source.transcript,
-                "file":source.file,"offset":0}}});
-    let input = json!({"identity":key["identity"],"attempt":key["attempt"],
-        "original":{"author_id":7},"payload":{"frame":body}});
-    old.history.prepare(namespace, &input).unwrap();
-    let ticket = Ticket {
-        key: key.clone(),
-        channel_id: channel.get(),
-        source: Some(old.history.source(namespace, &key).unwrap()),
-        extra: Default::default(),
-        owning_episode: Some(Episode {
-            user_message_id: message,
-            turn_nonce: format!("episode-{message}"),
-            generation: 2,
-            extra: Default::default(),
-        }),
-    };
-    old.history.prepare_native(namespace, &ticket).unwrap();
-    let next = Fixture {
-        history: old.history.clone(),
-        ticket,
-        input,
-    };
+    source.offset = transcript.metadata().unwrap().len();
+    let (next, next_key) = reserve_receipt(&shared, CHANNEL, message, &source, body, true).await;
+    let fixture = receipt_fixture(&owner, &next, &frames).await;
+    let (turn, actor) = b2b_active(&fixture, &shared).await;
+    r3_keyed(&shared, CHANNEL, &next, &next_key).await;
     let http = &shared.http.cached_serenity_ctx.get().unwrap().http;
-    let register = async |f: &Fixture, bot: &Arc<SharedData>| {
-        let (key, actor) = b2b_active(f, bot).await;
-        let target = poise::serenity_prelude::MessageId::new(key.user_msg_id);
-        let start = discord::turn_view_reconciler::note_intake_turn_started_current;
-        assert!(
-            start(
-                bot,
-                http,
-                key.channel_id,
-                target,
-                "native_input_turn_started"
-            )
-            .await
-        );
-        b2b_row(f);
-        supply_register(f, bot, key, Some(actor.clone())).await;
-        (key, actor)
-    };
-    let (_, actor) = register(&next, &shared).await;
-    capture.poll(&shared).await;
-    writeln!(transcript, "{}", user("next-turn", body)).unwrap();
-    capture.poll(&shared).await;
-    assert!(shared.turn_finalizer.native_boot_ready(channel).await);
     assert!(
-        next.history
-            .native_settlement(namespace, &next.ticket)
-            .unwrap()
-            .outcome
-            .is_none()
+        discord::turn_view_reconciler::note_intake_turn_started_current(
+            &shared,
+            http,
+            channel,
+            turn.user_msg_id.into(),
+            "native_input_turn_started",
+        )
+        .await
     );
+    native_poll(&mut capture, &shared).await;
+    retired(&owner, &older, ResultKind::Executed).await;
+    assert_eq!(owned_receipts(&owner, &older).await, ["own-command"]);
+    writeln!(transcript, "{}", user("next-turn", body)).unwrap();
+    native_poll(&mut capture, &shared).await;
+    assert_eq!(owned_receipts(&owner, &next).await, ["next-turn"]);
+    assert!(matches!(
+        owner
+            .lock()
+            .await
+            .settlement()
+            .attempt(&next)
+            .unwrap()
+            .phase,
+        AttemptPhase::Receipted { .. }
+    ));
+    assert!(!owner.lock().await.has_pending_recovery());
     let original = serde_json::from_value(json!({
         "author_id":7, "message_id":message+1, "channel_id":CHANNEL,
         "queued_generation":2, "source_message_ids":[message+1], "text":ORIGINAL
@@ -839,29 +1073,25 @@ async fn receipt_kickoff(dir: &Path, rig: &HerdrRig, ingress: &Ingress) {
     );
     assert_eq!(probe::owner_wakes(channel), baseline);
     assert!(rig.sends().is_empty());
-    let mut events =
-        crate::services::discord::turn_completion_events::subscribe_turn_completion_events(&shared);
-    for row in [answer("next-answer", "the next answer"), close] {
-        writeln!(transcript, "{row}").unwrap();
-    }
-    for _ in 0..4 {
-        capture.poll(&shared).await;
-    }
+    let mut events = discord::turn_completion_events::subscribe_turn_completion_events(&shared);
+    writeln!(
+        transcript,
+        "{}\n{CLOSE}",
+        answer("next-answer", "the next answer")
+    )
+    .unwrap();
+    native_poll(&mut capture, &shared).await;
+    retired(&owner, &next, ResultKind::Executed).await;
 
-    let old_settled = old
-        .history
-        .native_settlement(namespace, &old.ticket)
+    tokio::time::timeout(WAIT_CAP, entered)
+        .await
+        .unwrap()
         .unwrap();
-    let settled = next
-        .history
-        .native_settlement(namespace, &next.ticket)
-        .unwrap();
-    let arrival = tokio::time::timeout(WAIT_CAP, entered).await;
     let sent = rig.sends();
     assert_eq!(
         sent.len(),
         2,
-        "B's QueueEligible listener must deliver C through Herdr: {sent:?}"
+        "B's completion must pass C through Herdr exactly once"
     );
     assert_eq!(
         sent[0]["text"].as_str().unwrap().matches(ORIGINAL).count(),
@@ -870,7 +1100,37 @@ async fn receipt_kickoff(dir: &Path, rig: &HerdrRig, ingress: &Ingress) {
     assert!(sent[0]["keys"].as_array().is_none_or(Vec::is_empty));
     assert_eq!(sent[1]["keys"], json!(["enter"]));
     assert!(sent[1]["text"].as_str().is_none_or(str::is_empty));
-    arrival.unwrap().unwrap();
+    let (c_id, c_ticket) = poll_within(
+        async || {
+            let state = owner.lock().await;
+            state
+                .settlement()
+                .attempts()
+                .filter(|(_, attempt)| {
+                    attempt.ticket.input == message + 1 && attempt.phase.may_have_sent()
+                })
+                .find_map(|(id, _)| Some((id.clone(), state.native_ticket(id)?)))
+                .filter(|(_, ticket)| ticket.source.is_some())
+                .ok_or_else(|| "C's exact source and first-key intent not durable".to_string())
+        },
+        WAIT_CAP,
+        "C's native custody",
+    )
+    .await
+    .unwrap();
+    let actual_source = c_ticket.source.as_ref().unwrap();
+    let logical = actual_source.target["owner"].as_str().unwrap();
+    let execution = actual_source.target["execution_nonce"].as_str().unwrap();
+    let mut actual = SupplyCapture::resume_at_scope(
+        &c_ticket,
+        &root.join("herdr-receipt-writer"),
+        true,
+        (0, hex::encode(Sha256::digest(b""))),
+        actual_source.file[0],
+        (logical, execution),
+    );
+    native_poll(&mut actual, &shared).await;
+    retired(&owner, &c_id, ResultKind::Executed).await;
     completion.processed(1, WAIT_CAP).await;
     assert!(probe::owner_wakes(channel) > baseline);
     assert_eq!(completion.started_requests(), 0);
@@ -886,6 +1146,7 @@ async fn receipt_kickoff(dir: &Path, rig: &HerdrRig, ingress: &Ingress) {
     )
     .await
     .unwrap();
+
     let checks = |bot: &SharedData, id| {
         bot.turn_view_reconciler
             .ops()
@@ -893,38 +1154,14 @@ async fn receipt_kickoff(dir: &Path, rig: &HerdrRig, ingress: &Ingress) {
             .filter(|op| op.add && op.emoji == '✅' && op.target.message_id.get() == id)
             .count()
     };
-    let old_outcome = old_settled
-        .outcome
-        .expect("the old receipt beside the NotSent sibling is accepted");
-    assert_eq!(old_outcome.disposition, Disposition::Executed);
-    assert_eq!(
-        old_outcome.extra["native_proof"]["membership_row"],
-        "own-command"
-    );
-    let outcome = settled
-        .outcome
-        .expect("the next turn completes behind the old receipt");
-    assert_eq!(outcome.disposition, Disposition::Executed);
-    assert!(settled.cleanup_complete);
-    assert!(old_settled.cleanup_complete);
-    assert!(
-        old.history
-            .native_settlement(namespace, &sibling.ticket)
-            .unwrap()
-            .not_sent()
-    );
+    assert!(owner.lock().await.settlement().input_not_sent(CHANNEL + 2));
     assert_eq!(checks(&shared, message), 1);
-    assert_eq!(checks(&shared, channel.get() + 1), 0);
+    assert_eq!(checks(&shared, CHANNEL + 1), 0);
     let event = events.try_recv().unwrap();
     assert!(event.queue_is_eligible() && event.turn_id == Some(message));
-    let terminal = sqlx::query_scalar::<_, Option<String>>(
-        "SELECT terminal_outcome FROM turns WHERE turn_id=$1",
-    )
-    .bind(format!("discord:{CHANNEL}:{message}"))
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(terminal.as_deref(), Some("completed"));
+    let terminal = receipts(&pool, turn).await;
+    assert_eq!(terminal.len(), 1);
+    assert_eq!(terminal[0].1.as_deref(), Some("completed"));
     let snapshot = mailbox.snapshot().await;
     assert_ne!(snapshot.active_turn_nonce.as_deref(), actor.turn_nonce());
     if let Some(token) = snapshot.cancel_token {
@@ -932,16 +1169,16 @@ async fn receipt_kickoff(dir: &Path, rig: &HerdrRig, ingress: &Ingress) {
         assert_ne!(token.turn_nonce(), actor.turn_nonce());
         assert_eq!(snapshot.active_user_message_id.unwrap().get(), message + 1);
     }
-    let inflight = discord::inflight::load_inflight_state_read_only_result;
-    if let Some(row) = inflight(&ProviderKind::Claude, CHANNEL).unwrap() {
+    if let Some(row) = row_at(CHANNEL) {
         assert_eq!(row.user_msg_id, message + 1);
         assert_ne!(row.turn_nonce.as_deref(), actor.turn_nonce());
     }
+    let pending = discord::queue_persistence_context(&shared, &ProviderKind::Claude, channel);
     let (file, ns) = crate::services::turn_orchestrator::v2_queue(&pending, channel).unwrap();
     mailbox.v2_adopt(file, ns).await.unwrap();
-    capture.poll(&shared).await;
+    native_poll(&mut capture, &shared).await;
     let mut replay = SupplyCapture::new(&old, &root.join("writer-reloaded"), true);
-    replay.poll(&shared).await;
+    native_poll(&mut replay, &shared).await;
     assert!(
         admission::exact_turn(&mailbox, &admitted, &original)
             .await
@@ -954,42 +1191,302 @@ async fn receipt_kickoff(dir: &Path, rig: &HerdrRig, ingress: &Ingress) {
         assert_ne!(event.turn_id, Some(message));
     }
     writer.stop_and_join().await.unwrap();
-    let cancelled = b2b_shared(Some(pool.clone()));
-    let f = Fixture::at_message(
-        root.join("cancel.json"),
-        CHANNEL + 10,
-        message + 2,
+    let cancel = complete_independent_cancel(&shared, &base, CHANNEL + 10).await;
+    assert_eq!(checks(&shared, cancel.user_msg_id), 0);
+    server.abort();
+    pool.close().await;
+    db.drop().await;
+}
+
+async fn complete_independent_cancel(
+    shared: &Arc<SharedData>,
+    root: &Path,
+    channel: u64,
+) -> TurnKey {
+    use crate::services::discord::turn_finalizer::native_effects::NativeEffectPorts;
+    use crate::services::turn_orchestrator::native_settlement::{
+        Command, Control, EffectCapture, EffectReason, NativeControlKind, NativeControlResult,
+    };
+    let (f, id, owner) = effect_fixture(
+        shared,
+        &root.join("runtime/cancel.json"),
+        channel,
         true,
-        target("incarnation-1"),
-    );
-    let (key, _) = register(&f, &cancelled).await;
-    let result = cancelled
+        target(root, "fixture-pane", "incarnation-1"),
+    )
+    .await;
+    let (key, token) = b2b_active(&f, shared).await;
+    let row = b2b_row(&f);
+    let mailbox = shared.mailbox(key.channel_id);
+    let ordinary = shared
         .turn_finalizer
         .submit_terminal(
             key,
             ProviderKind::Claude,
             TerminalEvent::Cancel,
             FinalizeContext::host_terminated(),
-            cancelled.clone(),
+            shared.clone(),
         )
         .await;
-    assert!(matches!(result, FinalizeOutcome::Finalized { .. }));
-    let cancel = poll_within(
-        async || {
-            let state = f.history.native_settlement(namespace, &f.ticket).unwrap();
-            state
-                .cleanup_complete
-                .then_some(state)
-                .ok_or_else(|| "Cancel cleanup pending".to_string())
+    assert!(matches!(ordinary, FinalizeOutcome::Deferred));
+    let snapshot = mailbox.snapshot().await;
+    assert!(Arc::ptr_eq(snapshot.cancel_token.as_ref().unwrap(), &token));
+    let mut state = owner.lock().await;
+    let fence = state.settlement().control_fence(&id).unwrap();
+    let event = state
+        .settlement()
+        .request_native_control(fence.clone(), &snapshot, NativeControlKind::Terminate)
+        .unwrap();
+    state.commit_native_control(event).await.unwrap();
+    let permit = state.claim_native_control(&fence, &snapshot).await.unwrap();
+    let event = permit
+        .perform(
+            state.settlement(),
+            &fence,
+            &snapshot,
+            |_| true,
+            |_, kind| {
+                assert_eq!(kind, NativeControlKind::Terminate);
+                NativeControlResult::Ended
+            },
+        )
+        .unwrap();
+    state.commit_native_control(event).await.unwrap();
+    let row = serde_json::to_value(row).unwrap();
+    state
+        .publish_effect(
+            id.clone(),
+            Command::CommitControl(Control::Cancelled {
+                row: Some(row.clone()),
+            }),
+            EffectCapture {
+                joined: Vec::new(),
+                row: Some(row),
+                proof: None,
+                origins: Vec::new(),
+                confirmed_at: chrono::Utc::now(),
+                reason: EffectReason::Outcome,
+            },
+        )
+        .await
+        .unwrap();
+    drop(state);
+    assert!(
+        NativeEffectPorts::new(shared)
+            .drive(&owner, &id)
+            .await
+            .unwrap()
+    );
+    retired(&owner, &id, ResultKind::Cancelled).await;
+    let terminal = receipts(shared.pg_pool.as_ref().unwrap(), key).await;
+    assert_eq!(terminal.len(), 1);
+    assert_eq!(terminal[0].1.as_deref(), Some("cancelled"));
+    assert!(row_at(channel).is_none());
+    key
+}
+
+async fn codex_primary(
+    pool: &sqlx::PgPool,
+    root: &Path,
+    channel: u64,
+) -> (Arc<SharedData>, Fixture, AttemptId, EffectOwner) {
+    let mut shared = b2b_shared(Some(pool.clone()));
+    Arc::get_mut(&mut shared).unwrap().provider = ProviderKind::Codex;
+    shared.settings.write().await.provider = ProviderKind::Codex;
+    crate::services::discord::turn_finalizer::native_prepare::fixtures::activate(&shared, root);
+    crate::services::discord::host_defer_gate::tests::map_channel(
+        &shared,
+        ChannelId::new(channel),
+        "codex",
+    )
+    .await;
+    let (fixture, id, owner) = registered_primary(&shared, root, channel, "dlg:8705:codex").await;
+    (shared, fixture, id, owner)
+}
+
+fn codex_rollout(f: &Fixture) -> (u64, u64) {
+    let source = f.ticket.source.as_ref().unwrap();
+    let mut file = File::create(&source.transcript).unwrap();
+    for row in [
+        json!({"type":"session_meta","payload":{"id":source.session_id}}),
+        json!({"type":"event_msg","payload":{"type":"task_started","turn_id":"one"}}),
+    ] {
+        writeln!(file, "{row}").unwrap();
+    }
+    let start = file.metadata().unwrap().len();
+    let prompt = json!({"type":"response_item","payload":{"type":"message","role":"user",
+        "internal_chat_message_metadata_passthrough":{"turn_id":"one"},
+        "content":[{"type":"input_text","text":FRAME}]}});
+    writeln!(file, "{prompt}").unwrap();
+    let end = file.metadata().unwrap().len();
+    for row in [
+        json!({"type":"response_item","payload":{"type":"message","role":"assistant",
+            "phase":"final_answer","content":[{"type":"output_text","text":"codex answer"}]}}),
+        json!({"type":"event_msg","payload":{"type":"task_complete","turn_id":"one"}}),
+    ] {
+        writeln!(file, "{row}").unwrap();
+    }
+    (start, end)
+}
+
+#[tokio::test]
+async fn codex_rollout_completes_and_marks_the_original_input_pg() {
+    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let root = runtime.path().canonicalize().unwrap();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let channel = 940_000_000_008_705;
+    let (shared, f, _id, _owner) = codex_primary(&pool, &root, channel).await;
+    shared
+        .turn_view_reconciler
+        .record_test_reactions(Arc::new(poise::serenity_prelude::Http::new("")));
+    let (turn, _actor) = b2b_active(&f, &shared).await;
+    codex_rollout(&f);
+    let mut capture = SupplyCapture::new(&f, &root.join("writer"), true);
+    native_poll(&mut capture, &shared).await;
+    crate::services::discord::turn_finalizer::native_effects::retry_reactions(&shared).await;
+    let saved = receipts(&pool, turn).await;
+    let completed = shared
+        .turn_view_reconciler
+        .ops()
+        .into_iter()
+        .filter(|op| op.add && op.emoji == '✅')
+        .map(|op| (op.target.channel_id.get(), op.target.message_id.get()))
+        .collect::<Vec<_>>();
+    pool.close().await;
+    db.drop().await;
+    assert_eq!(
+        completed,
+        [(channel, channel + 1)],
+        "terminal receipts {saved:?}"
+    );
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].1.as_deref(), Some("completed"));
+    assert!(
+        saved[0]
+            .0
+            .contains(&crate::db::turns::discord_delivery_origin(
+                channel,
+                channel + 1
+            ))
+    );
+}
+
+#[tokio::test]
+async fn codex_native_completion_saves_the_answer_and_session_pg() {
+    use crate::services::discord::turn_finalizer::native_effects::{
+        NativeEffectPorts, capture_evidence,
+    };
+    use crate::services::tui_o::writer::input_facts::native::Projection;
+    use crate::services::turn_orchestrator::native_settlement::{Receipt, ReceiptKind};
+    use sha2::{Digest, Sha256};
+
+    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let root = runtime.path().canonicalize().unwrap();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let channel = 940_000_000_008_715;
+    let (shared, f, id, owner) = codex_primary(&pool, &root, channel).await;
+    let (turn, _actor) = b2b_active(&f, &shared).await;
+    let (row, end) = codex_rollout(&f);
+    let source = f.ticket.source.as_ref().unwrap();
+    let bytes = std::fs::read(&source.transcript).unwrap();
+    let through = bytes.len() as u64;
+    let binding = SourceBinding {
+        channel_id: channel,
+        provider: ShadowProvider::Codex,
+        source: SourceId {
+            session_id: source.session_id.clone(),
+            path: source.transcript.clone(),
+            dev: source.file[0],
+            ino: source.file[1],
         },
-        WAIT_CAP,
-        "independent Cancel",
+    };
+    let (_, projection) =
+        Projection::reopen(binding, through, &hex::encode(Sha256::digest(&bytes))).unwrap();
+    let turn_id = crate::db::turns::discord_turn_id(channel, channel + 1);
+    let revision = crate::db::session_transcripts::capture_native_transcript_revision(
+        &pool,
+        &turn_id,
+        &channel.to_string(),
     )
     .await
     .unwrap();
-    assert_eq!(cancel.outcome.unwrap().disposition, Disposition::Cancelled);
-    assert_eq!(checks(&cancelled, key.user_msg_id), 0);
-    server.abort();
+    {
+        let mut state = owner.lock().await;
+        let bound = state
+            .settlement()
+            .attempt(&id)
+            .unwrap()
+            .phase
+            .source()
+            .unwrap();
+        let receipt = Receipt {
+            source: bound.source.clone(),
+            generation: bound.generation,
+            kind: ReceiptKind::User,
+            row,
+            end,
+        };
+        let marker = format!(
+            "{row}:{:x}",
+            Sha256::digest(&bytes[row as usize..end as usize])
+        );
+        let frame = hex::encode(Sha256::digest(FRAME.as_bytes()));
+        state
+            .record_exact_receipt(&id, &f.ticket, receipt, &marker, &frame, through)
+            .await
+            .unwrap();
+        let evidence = projection
+            .unwrap()
+            .analyze(&state.native_evidence_registrations())
+            .unwrap()
+            .evidence
+            .pop()
+            .expect("completed Codex rollout");
+        let (command, capture) = capture_evidence(
+            state.settlement().attempt(&id).unwrap(),
+            &id,
+            &evidence,
+            None,
+            None,
+            Some(revision),
+            true,
+        )
+        .unwrap();
+        state
+            .publish_effect(id.clone(), command, capture)
+            .await
+            .unwrap();
+    }
+    NativeEffectPorts::new(&shared)
+        .drive(&owner, &id)
+        .await
+        .unwrap();
+    let saved = receipts(&pool, turn).await;
+    let answers = sqlx::query_scalar::<_, String>(
+        "SELECT assistant_message FROM session_transcripts WHERE turn_id = $1",
+    )
+    .bind(turn_id)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    let selector = shared
+        .core
+        .lock()
+        .await
+        .sessions
+        .get(&ChannelId::new(channel))
+        .and_then(|live| live.session_id.clone());
     pool.close().await;
     db.drop().await;
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].1.as_deref(), Some("completed"));
+    assert_eq!(
+        (answers, selector),
+        (
+            vec!["codex answer".to_owned()],
+            Some(source.session_id.clone())
+        )
+    );
 }

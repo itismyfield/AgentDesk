@@ -167,12 +167,13 @@ mod recorded {
             origins.push(discord_turn_id(key.destination.get(), message));
             origins.push(discord_delivery_origin(key.destination.get(), message));
         }
-        crate::db::turns::record_turn_receipt_pg(
+        crate::db::turns::record_turn_receipt_checked(
             &mut tx,
             &TurnReceipt {
                 consumed_origin_ids: &origins,
                 ..*original
             },
+            true,
         )
         .await?;
         sqlx::query(
