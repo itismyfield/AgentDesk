@@ -1,4 +1,6 @@
-use crate::services::stream_json_cli::stream_error::{NO_OUTPUT_ERROR_MARKER, matches_stream_error};
+use crate::services::stream_json_cli::stream_error::{
+    NO_OUTPUT_ERROR_MARKER, matches_stream_error,
+};
 
 /// Stale-resume error detection helpers.
 ///

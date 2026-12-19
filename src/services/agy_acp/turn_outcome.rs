@@ -283,16 +283,15 @@ pub fn inline_media_budget_exceeded(message: &str, stderr: &str) -> bool {
 }
 
 pub(super) fn media_failure(text: &str, reached_model: bool) -> Option<TurnFailure> {
-    inline_media_budget_exceeded(text, "")
-        .then(|| TurnFailure {
-            code: Some(INLINE_MEDIA.into()),
-            disposition: Disposition::Broken,
-            retryable: !reached_model,
-            ..TurnFailure::new(
-                FailureClass::ProviderError,
-                "Antigravity conversation media limit reached.",
-            )
-        })
+    inline_media_budget_exceeded(text, "").then(|| TurnFailure {
+        code: Some(INLINE_MEDIA.into()),
+        disposition: Disposition::Broken,
+        retryable: !reached_model,
+        ..TurnFailure::new(
+            FailureClass::ProviderError,
+            "Antigravity conversation media limit reached.",
+        )
+    })
 }
 
 /// `None` is a successful turn as far as the stop reason and log can tell.
