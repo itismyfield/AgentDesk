@@ -73,6 +73,32 @@ fn replace(
     ports: &Ports<'_>,
     transient_effort: Option<&str>,
 ) -> Result<PathBuf, String> {
+    replace_turn(fx, ports, transient_effort, None).map(|(path, text)| {
+        assert_eq!(text, "답");
+        path
+    })
+}
+
+fn recall_reply(path: &Path) -> String {
+    std::fs::read_to_string(path)
+        .unwrap()
+        .lines()
+        .rev()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find_map(|row| {
+            row["payload"]["last_agent_message"]
+                .as_str()
+                .map(|message| format!("기억한 값은 {message}"))
+        })
+        .unwrap_or_else(|| "답".into())
+}
+
+fn replace_turn(
+    fx: &Fixture,
+    ports: &Ports<'_>,
+    transient_effort: Option<&str>,
+    history: Option<(&str, &Path)>,
+) -> Result<(PathBuf, String), String> {
     use crate::test_support::wait::recv_within;
     let pause = transient_effort.is_some();
     let (closing, closed) = std::sync::mpsc::channel();
@@ -136,16 +162,37 @@ fn replace(
         if wait_for(&fx.finished, "first prompt", || {
             fx.rig.sends().len() >= before + 2
         }) {
-            let id = uuid::Uuid::new_v4().to_string();
-            let path = fx.rollout(&id);
-            assert_eq!(fx.session_start(&context_of(&nonce), &id, &path), 202);
-            append(&path, &answer_lines());
+            let script =
+                std::fs::read_to_string(session_host::session_temp_path(fx.logical(), "sh"))
+                    .unwrap();
+            let exec = script
+                .lines()
+                .find(|line| line.starts_with("exec "))
+                .unwrap();
+            let resumed = history.filter(|(id, _)| {
+                exec.split_once("'resume'")
+                    .is_some_and(|(_, args)| args.contains(&format!("'{id}'")))
+            });
+            let (id, path, source) = match resumed {
+                Some((id, path)) => (id.to_owned(), path.to_owned(), "resume"),
+                None => {
+                    let id = uuid::Uuid::new_v4().to_string();
+                    let path = fx.rollout(&id);
+                    (id, path, "startup")
+                }
+            };
+            assert_eq!(
+                fx.session_hook(&context_of(&nonce), &id, &path, source),
+                202
+            );
+            let reply = recall_reply(&path);
+            append(&path, &turn_lines("replacement", &reply));
             rollout = Some(path);
         }
     });
     fx.rig.on_reply(|_| {});
     if let Err(reason) = result {
-        assert_eq!(fx.record(), predecessor);
+        assert_eq!(fx.record(), predecessor, "{reason}");
         assert_eq!(fx.rig.sends().len(), before);
         assert_eq!(launcher.creates.load(Ordering::SeqCst), launched);
         assert_eq!(launcher.nonces.lock().unwrap().len(), launched);
@@ -156,10 +203,10 @@ fn replace(
         );
         return Err(reason);
     }
-    assert_eq!(texts(&messages), ["답"]);
+    assert_eq!(texts(&messages).len(), 1);
     assert_eq!(fx.rig.sends()[before..], prompt_sends());
     assert_eq!(fx.row(), Some(HostedState::Bound));
-    Ok(rollout.unwrap())
+    Ok((rollout.unwrap(), texts(&messages)[0].to_string()))
 }
 
 fn reuse(fx: &Fixture, ports: &Ports<'_>, path: &Path, turn: &str) {
@@ -283,8 +330,18 @@ fn replacement_shared(fx: &Fixture, name: &str) -> Arc<SharedData> {
     shared
 }
 
+fn with_writer(tag: &str) -> (Fixture, ODrive) {
+    let mut fx = Fixture::with_root(tag, crate::config::TestRuntimeRootGuard::new());
+    let writer = ODrive::new();
+    fx._guards.push(Guard::set_path_after_shared_test_env_lock(
+        "AGENTDESK_ROOT_DIR",
+        writer.root(),
+    ));
+    (fx, writer)
+}
+
 fn model_selection(terminate: Option<bool>) -> Result<(), String> {
-    let fx = Fixture::with_root("model-change", crate::config::TestRuntimeRootGuard::new());
+    let (fx, mut writer) = with_writer("model-change");
     let (_config, _home, _live) = fx.model_selection_env(terminate);
     let _effort = fx.reasoning_effort("medium");
     let cache = fx.home.join(".codex/models_cache.json");
@@ -325,7 +382,7 @@ fn model_selection(terminate: Option<bool>) -> Result<(), String> {
         }
     });
     assert_eq!(first, Ok(()));
-    let (_, path) = original.unwrap();
+    let (id, path) = original.unwrap();
     assert_launch(&fx, "gpt-6-luna", "medium");
     reuse(&fx, &ports, &path, "t2");
     reuse(&fx, &ports, &path, "t3");
@@ -346,6 +403,7 @@ fn model_selection(terminate: Option<bool>) -> Result<(), String> {
         untrusted["fields"]["developer_instructions"] = json!(["not for logs"]);
         std::fs::write(&files.launch_options_snapshot_path, untrusted.to_string()).unwrap();
     }
+    fx.rt.block_on(writer.step());
     select("gpt-6-sol");
     if terminate == Some(false) {
         before_replacement(&fx, &mut ports);
@@ -364,9 +422,10 @@ fn model_selection(terminate: Option<bool>) -> Result<(), String> {
         .with_writer(log.reopen().unwrap())
         .finish();
     let _capture = tracing::subscriber::set_default(subscriber);
-    let path = replace(&fx, &ports, Some("low"))?;
+    let (path, text) = replace_turn(&fx, &ports, Some("low"), Some((&id, &path)))?;
+    assert_eq!(text, "기억한 값은 후속");
     assert_launch(&fx, "gpt-6-sol", "medium");
-    reuse(&fx, &ports, &path, "t2");
+    reuse(&fx, &ports, &path, "t4");
     assert_eq!(launcher.creates.load(Ordering::SeqCst), 2);
     assert_eq!(launcher.nonces.lock().unwrap().len(), 2);
     assert_eq!(
@@ -432,6 +491,7 @@ gpt-5.4 xhigh · /tmp",
     assert!(changes[1].contains("compact_token_limit: 217600 -> 272000"));
     assert!(!changes[1].contains("model:"));
     if terminate == Some(true) {
+        fx.rt.block_on(writer.step());
         select("gpt-6-luna");
         blocked(&fx, &ports, &fx.record(), "Indeterminate", 1);
     }
@@ -550,4 +610,119 @@ fn codex_bound_child_replaces_changed_options_in_parent_workspace_pg() {
         close_targets().all(|request| request["method"] == SINGLE_PANE_TERMINATION
             && request["params"]["pane_id"] == PANE)
     );
+}
+
+fn compact_and_recall(fx: &Fixture, ports: &Ports<'_>, path: &Path) -> Result<String, String> {
+    use crate::services::claude_tui::input::compact::Outcome;
+    use crate::services::codex_tui::input::compact;
+
+    let bound = fx.record();
+    let HostedRecord::Known(record) = &bound else {
+        panic!("expected a bound pane")
+    };
+    let _registry = fx.rig.registry_on_this_thread();
+    let _admission = open_admission();
+    let target = session_host::herdr_endpoints().target(record).unwrap();
+    let ansi = |text| {
+        let mut view = screen(text);
+        view["read"]["format"] = json!("ansi");
+        view
+    };
+    let staged = "› /compact        summarize conversation to prevent hitting the context limit\n\n› /compact\n\n  gpt-5.4 · Fast off · Context 100% left";
+    fx.rig.answer_sequence(
+        "pane.read",
+        [
+            ansi("› \n\n  gpt-5.4 · Fast off · Context 100% left"),
+            ansi(staged),
+            screen(READY),
+        ],
+    );
+    assert_eq!(
+        compact::send(&target, fx.logical(), &|| fx.record() == bound),
+        Outcome::Sent
+    );
+    append(path, &[json!({"type":"compacted","payload":{}})]);
+    let before = fx.rig.sends().len();
+    let (result, messages) = fx.turn(&fx.record(), ports, || {
+        reply(fx, path, before + 2, "after-compact", &recall_reply(path))
+    });
+    result?;
+    assert_eq!(texts(&messages).len(), 1);
+    Ok(texts(&messages)[0].to_owned())
+}
+
+fn recall_after(command: &str) -> Result<bool, String> {
+    let (fx, mut writer) = with_writer(command);
+    let (_config, _home, _live) = fx.model_selection_env(Some(true));
+    let shared = replacement_shared(&fx, command);
+    let launcher = Arc::new(Launcher::default());
+    let mut ports = fx.ports(&launcher);
+    ports.boot.shared = Some(&shared);
+    let id = uuid::Uuid::new_v4().to_string();
+    let word = uuid::Uuid::new_v4().to_string();
+    let path = fx.rollout(&id);
+    fx.rig.show_panes(&[PANE]);
+    let (first, messages) = fx.turn(&HostedRecord::Legacy, &ports, || {
+        let nonce = fx.start_provider(&launcher, true).unwrap();
+        assert!(wait_for(&fx.finished, "first prompt", || fx
+            .rig
+            .sends()
+            .len()
+            == 2));
+        assert_eq!(fx.session_start(&context_of(&nonce), &id, &path), 202);
+        append(&path, &turn_lines("original", &word));
+    });
+    assert_eq!(first, Ok(()));
+    assert_eq!(texts(&messages), [word.as_str()]);
+    let response = if command == "compact" {
+        fx.rt.block_on(writer.step());
+        compact_and_recall(&fx, &ports, &path)?
+    } else {
+        let channel = ChannelId::new(CHANNEL);
+        let local =
+            crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
+        let _hosts =
+            crate::config::session_hosts::force_for_test(Some(&local), &[(CHANNEL, &local)]);
+        let provider = ProviderKind::Codex;
+        let changed = if command == "model" {
+            fx.rt.block_on(commands::update_channel_model_override(
+                &shared,
+                "test-token",
+                channel,
+                &provider,
+                Some("gpt-6-sol".into()),
+            ))
+        } else {
+            fx.rt
+                .block_on(commands::fast_save_notice(
+                    &shared,
+                    "test-token",
+                    channel,
+                    &provider,
+                    async { channel },
+                ))
+                .map(|notice| !notice.contains("맥락 소실"))
+        };
+        assert!(changed.unwrap());
+        assert!(!shared.overrides.session_reset_pending.contains(&channel));
+        blocked(&fx, &ports, &fx.record(), "live cursor", 0);
+        fx.rt.block_on(writer.step());
+        replace_turn(&fx, &ports, None, Some((&id, &path)))?.1
+    };
+    let expected = format!("기억한 값은 {word}");
+    let posts = fx.rt.block_on(writer.step());
+    let answers: Vec<_> = posts.iter().filter(|text| text.contains(&word)).collect();
+    assert_eq!(answers, [&word, &expected], "{command}");
+    Ok(response == expected)
+}
+
+#[test]
+fn codex_model_and_fast_recall_the_previous_turn_pg() {
+    let results = ["model", "fast"].map(recall_after);
+    assert_eq!(results, [Ok(true), Ok(true)]);
+}
+
+#[test]
+fn codex_compact_recalls_the_previous_turn_pg() {
+    assert_eq!(recall_after("compact"), Ok(true));
 }
