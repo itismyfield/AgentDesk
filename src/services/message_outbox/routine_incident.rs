@@ -1,12 +1,18 @@
 use sqlx::PgPool;
 
 const SOURCE: &str = "routine-runtime";
-const FENCED_REASONS: [&str; 2] = ["routine_failure_incident", "routine_input"];
 /// A `posting` row whose worker is gone after this long is closed as `unknown`.
 const ABANDONED_POSTING_SECS: i64 = 10 * 60;
 
+pub const DECISION_FOLLOWUP: &str = "decision_followup";
+const FENCED: [(&str, &str); 3] = [
+    (SOURCE, "routine_failure_incident"),
+    (SOURCE, "routine_input"),
+    (DECISION_FOLLOWUP, DECISION_FOLLOWUP),
+];
+
 pub fn is_fenced(source: &str, reason_code: Option<&str>) -> bool {
-    source == SOURCE && reason_code.is_some_and(|reason| FENCED_REASONS.contains(&reason))
+    reason_code.is_some_and(|reason| FENCED.contains(&(source, reason)))
 }
 
 /// One claimed row's lease; every transition is a CAS on it.
@@ -21,13 +27,11 @@ pub async fn begin_posting(pool: &PgPool, lease: Lease<'_>) -> Result<bool, sqlx
     let changed = sqlx::query(
         "UPDATE message_outbox SET status = 'held', transport_state = 'posting', error = NULL
           WHERE id = $1 AND status = 'processing' AND claim_owner = $2 AND claimed_at = $3
-            AND transport_state IS NULL AND source = $4 AND reason_code = ANY($5)",
+            AND transport_state IS NULL",
     )
     .bind(lease.id)
     .bind(lease.claim_owner)
     .bind(lease.claimed_at)
-    .bind(SOURCE)
-    .bind(FENCED_REASONS.as_slice())
     .execute(pool)
     .await?;
     Ok(changed.rows_affected() == 1)
@@ -50,6 +54,20 @@ pub async fn ack(pool: &PgPool, lease: Lease<'_>, message_id: &str) -> Result<bo
     .execute(pool)
     .await?;
     Ok(changed.rows_affected() == 1)
+}
+
+pub async fn confirm(pool: &PgPool, id: i64, message_id: &str) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE message_outbox
+            SET status = 'sent', sent_at = NOW(), transport_state = 'acked',
+                transport_message_id = $2, error = NULL, claim_owner = NULL, claimed_at = NULL
+          WHERE id = $1 AND transport_state IN ('posting', 'unknown')",
+    )
+    .bind(id)
+    .bind(message_id)
+    .execute(pool)
+    .await
+    .map(drop)
 }
 
 /// The post may have reached Discord: keep the held fence and never post again.
@@ -108,10 +126,9 @@ pub async fn close_abandoned_posting(pool: &PgPool) -> Result<u64, sqlx::Error> 
     Ok(sqlx::query(
         "UPDATE message_outbox
             SET transport_state = 'unknown', error = 'post outcome lost before its ack was stored'
-          WHERE source = 'routine-runtime' AND reason_code = ANY($1) AND transport_state = 'posting'
-            AND claimed_at <= NOW() - ($2::BIGINT * INTERVAL '1 second')",
+          WHERE transport_state = 'posting'
+            AND claimed_at <= NOW() - ($1::BIGINT * INTERVAL '1 second')",
     )
-    .bind(FENCED_REASONS.as_slice())
     .bind(ABANDONED_POSTING_SECS)
     .execute(pool)
     .await?

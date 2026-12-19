@@ -3,6 +3,7 @@ use super::provider_dispatch::producer_panic;
 use super::turn_context::retired_dm_target;
 use super::*;
 use crate::services::discord::adk_session::build_namespaced_session_key;
+use crate::services::discord::decision_drain;
 use crate::services::discord::live_bridge::register_without_requeue as register_headless_original;
 use crate::services::provider::{ProviderRuntimeExt, session_prompt};
 
@@ -48,7 +49,10 @@ async fn start_reserved_headless_turn_admitted(
             "DM turn targets are retired".into(),
         ));
     }
-    let prompt = prompt.trim();
+    let prompt = match decision_drain::is_approved(prompt) {
+        true => prompt,
+        false => prompt.trim(),
+    };
     if prompt.is_empty() {
         return Err(HeadlessTurnStartError::Internal(
             "prompt is required".to_string(),
@@ -196,6 +200,7 @@ async fn start_reserved_headless_turn_admitted(
     live_events.observe_panel_channel_kind(channel_id, is_dm_hint, None);
     let resolved_channel_name_for_session = channel_name_hint
         .clone()
+        .or(early_channel_name)
         .or_else(|| early_resolved_channel_name.clone())
         .or_else(|| {
             super::super::super::adk_session::registered_channel_fallback_name(
@@ -551,6 +556,13 @@ async fn start_reserved_headless_turn_admitted(
 
     let memory_injection_plan =
         build_memory_injection_plan(&provider, session_id.is_some(), dispatch_profile);
+    let codex_restart = provider == ProviderKind::Codex
+        && owner
+            .as_ref()
+            .is_some_and(|owner| owner.restart_operation().is_some())
+        && !replay_start::retrying()
+        && !fresh_recovery
+        && !session_was_cleared;
     let channel_recent_context = load_channel_recent_context(
         shared.pg_pool.as_ref(),
         channel_id,
@@ -561,6 +573,7 @@ async fn start_reserved_headless_turn_admitted(
         dispatch_profile,
         None,
         session_retry_context.as_ref(),
+        codex_restart,
     )
     .await;
     let selected_strategy = super::turn_context::panel_strategy(
@@ -594,7 +607,7 @@ async fn start_reserved_headless_turn_admitted(
             .as_deref(),
         author_name: request_owner_name,
         author_id: request_owner,
-        user_input: ai_screen::sanitize_user_input(prompt),
+        user_input: decision_drain::turn_input(prompt),
     }
     .build();
 

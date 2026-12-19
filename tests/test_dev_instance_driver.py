@@ -84,6 +84,82 @@ class DriverTests(unittest.TestCase):
         self.assertIn('ConnectionRefusedError', errors.getvalue())
         self.assertNotIn('FAKE_SENTINEL', errors.getvalue())
 
+    def _codex_observed_requires_exact_turn_input_completion_and_transcript(self):
+        from types import SimpleNamespace
+        driver, _, rest = self.modules()
+        for missing in (None, "admission", "provider", "reaction", "empty_reaction", "custom_emoji",
+                        "foreign_input", "foreign_author", "old_turn", "foreign_channel", "assistant",
+                        "unavailable", "over_bound", "no_opt_in"):
+            with self.subTest(missing=missing):
+                manifest = copy.deepcopy(self.manifest)
+                if missing != "no_opt_in":
+                    manifest["codex_login"] = {}
+                admitted = SimpleNamespace(manifest=manifest, run=self.record, observed=self.observed)
+                root, ids, marker = self.root, self.ids, []
+                thread, message = "900008", "900009"
+                parent = manifest["profile"]["channels"][1]
+                if (root/"runtime/discord_inflight/codex"/(thread+".json")).exists():
+                    (root/"runtime/discord_inflight/codex"/(thread+".json")).unlink()
+                def discord(role, method, path, body=None):
+                    if path.endswith("/threads"):
+                        return {"type":11, "id":thread, "parent_id":parent, "owner_id":ids["notify_bot_token"]}
+                    if method == "POST":
+                        marker.append(body["content"].split()[-1])
+                        if missing != "admission":
+                            (root/"runtime/discord_inflight/codex").mkdir(parents=True, exist_ok=True)
+                            fixture_json(root, "runtime/discord_inflight/codex/"+thread+".json", {
+                                "provider":"codex", "channel_id":int(thread), "logical_channel_id":int(parent),
+                                "thread_id":int(thread), "request_owner_user_id":int(ids["notify_bot_token"]),
+                                "user_msg_id":int(message), "source_message_ids":[], "turn_nonce":"owned",
+                                "session_id":"owned", "output_path":str(root/"outputs/owned.jsonl")})
+                        return {"id":message, "channel_id":thread, "author":{"id":ids["notify_bot_token"]}}
+                    self.assertEqual(role, "announce")
+                    if path.endswith("/messages/"+message):
+                        reactions = [] if missing == "reaction" else [{"count":0 if missing == "empty_reaction" else 1,
+                            "emoji":{"id":"900007" if missing == "custom_emoji" else None, "name":"✅"}}]
+                        return {"id":"900007" if missing == "foreign_input" else message,
+                                "channel_id":thread, "reactions":reactions,
+                                "author":{"id":ids["codex_bot_token" if missing == "foreign_author" else "notify_bot_token"]}}
+                    return [{"id":"900010", "channel_id":thread, "type":0, "content":marker[0],
+                             "author":{"id":ids["claude_bot_token" if missing == "provider" else "codex_bot_token"],
+                                       "bot":True}}]
+                def open_transcript(request, timeout):
+                    self.assertEqual(request.full_url,
+                        manifest["api"]["self_url"]+"/api/agents/codex/transcripts?limit=10")
+                    self.assertIsNone(request.get_header("Authorization"))
+                    if missing == "unavailable":
+                        raise ConnectionRefusedError()
+                    turn_id = f"discord:{thread}:{'900007' if missing == 'old_turn' else message}"
+                    record = {"turn_id":turn_id, "provider":"codex",
+                        "channel_id":"900007" if missing == "foreign_channel" else thread,
+                        "user_message":marker[0], "assistant_message":"" if missing == "assistant" else marker[0],
+                        "events":"x"*(2*1024*1024 if missing == "over_bound" else 18000)}
+                    response = io.BytesIO(json.dumps({"agent_id":"codex","transcripts":[record]}).encode())
+                    response.status = 200
+                    return response
+                @contextlib.contextmanager
+                def transport(deadline):
+                    yield SimpleNamespace(open=open_transcript)
+                now = [1000.0]
+                with mock.patch.object(driver, "admit", return_value=admitted), \
+                     mock.patch.object(identity, "_transport", side_effect=transport), \
+                     mock.patch.object(driver.time, "monotonic", side_effect=lambda: now[0]), \
+                     mock.patch.object(driver.time, "sleep", side_effect=lambda delay: now.__setitem__(0, now[0]+delay)), \
+                     mock.patch.object(driver, "preserve_instance_log", return_value={"status":"SAVED"}):
+                    result = driver.run(self.fixture.base, root.name, "codex", 2,
+                        rest_factory=lambda admitted, deadline: rest.Client(admitted, deadline, request=discord))
+                if missing is None:
+                    self.assertEqual(result["status"], "OBSERVED")
+                    self.assertEqual(result.get("provider"), "codex")
+                    self.assertEqual(result["message_id"], message)
+                    self.assertEqual(result["response_ids"], ["900010"])
+                    self.assertEqual(result["completion_mark"], "✅")
+                    self.assertIs(result["transcript_persisted"], True)
+                else:
+                    self.assertNotEqual(result["status"], "OBSERVED")
+                    if missing == "no_opt_in":
+                        self.assertEqual(result["transmissions"], 0)
+
     def test_id_gate_precedes_assertion_import_and_first_post(self):
         driver, admission, _ = self.modules()
         cases = [('missing',None),('duplicate','900002'),('zero','0'),
@@ -216,15 +292,18 @@ class DriverTests(unittest.TestCase):
         self.assertEqual(result['transmissions'],2)
         encoded=json.dumps(result)
         for token in self.tokens.values():self.assertNotIn(token.decode(),encoded)
+        self._codex_observed_requires_exact_turn_input_completion_and_transcript()
 
     def test_run_uses_manifest_observation_window_and_shorter_caller_limit(self):
         from types import SimpleNamespace
         driver, _, _ = self.modules()
-        for opt_in, timeout, expected in [(False, 600, 120), (True, 600, 300), (True, 7, 7)]:
-            with self.subTest(opt_in=opt_in, timeout=timeout):
+        for provider, opt_in, timeout, expected in [
+                ('claude', False, 600, 120), ('claude', True, 600, 300), ('claude', True, 7, 7),
+                ('codex', True, 600, 300), ('codex', True, 7, 7)]:
+            with self.subTest(provider=provider, opt_in=opt_in, timeout=timeout):
                 now, deadlines = [1000.0], []
                 manifest = copy.deepcopy(self.manifest)
-                if opt_in:manifest['claude_login'] = {}
+                if opt_in:manifest[f'{provider}_login'] = {}
                 def factory(admitted, deadline):
                     deadlines.append(deadline)
                     child = self.client(admitted, deadline)
@@ -234,7 +313,7 @@ class DriverTests(unittest.TestCase):
                      mock.patch.object(driver.time, 'monotonic', side_effect=lambda: now[0]), \
                      mock.patch.object(driver.time, 'sleep', side_effect=lambda seconds: now.__setitem__(0, now[0]+seconds)), \
                      mock.patch.object(driver, 'preserve_instance_log', return_value={'status': 'SAVED'}):
-                    result = driver.run(self.fixture.base, self.root.name, 'claude', timeout,
+                    result = driver.run(self.fixture.base, self.root.name, provider, timeout,
                                         rest_factory=factory)
                 self.assertEqual(deadlines, [1000+expected])
                 self.assertEqual(now[0], 1000+expected)
@@ -294,6 +373,16 @@ class DriverTests(unittest.TestCase):
         self.assertEqual(result['status'], 'OBSERVED')
         self.assertEqual(result['log_capture']['status'], 'SAVED')
         self.assertEqual((self.root/result['log_capture']['path']).read_text(), 'EARLY_ADMISSION_EVIDENCE\n')
+
+        manifest["codex_login"] = {}
+        with mock.patch.object(driver, "child_environment"):
+            first = driver.preserve_instance_log(manifest, "codex")
+            second = driver.preserve_instance_log(manifest, "codex")
+        paths = {first["path"], second["path"], result["log_capture"]["path"]}
+        self.assertEqual(len(paths), 3)
+        self.assertTrue(first["path"].startswith("outputs/codex-"))
+        for path in paths:
+            self.assertEqual((self.root/path).read_text(), "EARLY_ADMISSION_EVIDENCE\n")
 
     def test_actual_direct_message_receipt_preserves_empty_source_lineage(self):
         driver,_,_=self.modules()

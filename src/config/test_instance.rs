@@ -8,6 +8,7 @@ use serde_json::Value;
 
 mod agy_cell;
 pub(crate) mod claude_slot;
+mod codex_slot;
 pub mod environment;
 pub mod lifecycle;
 
@@ -230,6 +231,7 @@ fn load_instance_declaration(
         object.len()
             != keys.len()
                 + usize::from(object.contains_key("claude_login"))
+                + usize::from(object.contains_key("codex_login"))
                 + usize::from(object.contains_key("agy_login"))
             || keys.iter().any(|key| !object.contains_key(*key))
     }) || manifest["hosts"]
@@ -312,7 +314,7 @@ fn load_instance_declaration(
                 .clone(),
         );
     }
-    for key in ["claude_login", "agy_login"] {
+    for key in ["claude_login", "agy_login", "codex_login"] {
         if let Some(login) = manifest.get(key) {
             receipt.insert(key.into(), login.clone());
         }

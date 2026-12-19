@@ -250,7 +250,10 @@ async fn exact<P: DiscordPort>(
         .await
         .ok()?
         .ok()??;
-    if message.id != id || message.author_id != port.bot_id() || message.content != payload {
+    if message.id != id
+        || message.author_id != port.bot_id()
+        || confirm::echo_text(&message.content) != confirm::echo_text(payload)
+    {
         return None;
     }
     u64::try_from(MessageId::new(id).created_at().timestamp_millis()).ok()

@@ -8,7 +8,12 @@ use crate::db::dispatched_sessions::hosted_execution::{HostedLookup, HostedRecor
 use crate::domain::human_input::HumanInputError;
 use crate::services::discord::SharedData;
 use crate::services::provider::ProviderKind;
-use crate::services::session_host::{self, HostKind};
+use crate::services::session_host::{self, HostKind, HostLiveness};
+
+pub(super) enum ThreadHost {
+    Live(HostKind),
+    Cold { channel_name: String },
+}
 
 pub(crate) struct ThreadTurnRuntime {
     pub(super) shared: Arc<SharedData>,
@@ -87,6 +92,13 @@ impl ThreadTurnRuntime {
 
     /// Reads the child's current execution before the routes can reserve an original.
     pub(crate) async fn check_live(&self) -> Result<HostKind, &'static str> {
+        match self.host().await? {
+            ThreadHost::Live(kind) => Ok(kind),
+            ThreadHost::Cold { .. } => Err("thread_cold"),
+        }
+    }
+
+    pub(super) async fn host(&self) -> Result<ThreadHost, &'static str> {
         let shared = &self.shared;
         let channel = self.channel.get();
         let restart = &shared.restart;
@@ -111,20 +123,18 @@ impl ThreadTurnRuntime {
         }
         let pool = shared.pg_pool.as_ref().ok_or("thread_owner_unverified")?;
         self.check_owner(pool).await?;
-        let (logical, session_id) = {
+        let known = {
             let core = shared.core.lock().await;
-            let session = core.sessions.get(&self.channel).ok_or("thread_cold")?;
-            let name = session
-                .channel_name
-                .as_deref()
-                .ok_or("thread_boot_unverified")?;
-            let session = session
-                .session_id
-                .clone()
-                .filter(|id| !id.is_empty())
-                .ok_or("thread_boot_unverified")?;
-            (shared.provider.build_tmux_session_name(name), session)
+            core.sessions.get(&self.channel).map(|session| {
+                let id = session.session_id.clone().filter(|id| !id.is_empty());
+                (session.channel_name.clone(), id)
+            })
         };
+        let (channel_name, session_id) = match known {
+            Some((name, session_id)) => (name.ok_or("thread_boot_unverified")?, session_id),
+            None => (self.unstarted_name().await?, None),
+        };
+        let logical = shared.provider.build_tmux_session_name(&channel_name);
         let lookup = super::super::host_key_derivation::derive_hosted_lookup(
             pool,
             std::slice::from_ref(&shared.token_hash),
@@ -175,7 +185,8 @@ impl ThreadTurnRuntime {
                             && at.socket_addr == plan.endpoint.socket_addr
                             && at.named_session == plan.endpoint.herdr_session
                     });
-                let same = !plan.bootstrap
+                let same = session_id.is_some()
+                    && !plan.bootstrap
                     && plan.row.is_some_and(|observed| {
                         observed.record == HostedRecord::Known(row.clone())
                     });
@@ -198,13 +209,31 @@ impl ThreadTurnRuntime {
                     || matches!(&record, HostedRecord::Known(row)
                         if row.state == HostedState::Retired) =>
             {
-                live_tmux(channel, logical, &session_id)
-                    .await
-                    .then_some(HostKind::Tmux)
+                match tmux_liveness(&logical).await {
+                    HostLiveness::DeadOrAbsent => return Ok(ThreadHost::Cold { channel_name }),
+                    HostLiveness::ProbeError => None,
+                    HostLiveness::Live => maps_to_child(channel, &logical, session_id.as_deref())
+                        .then_some(HostKind::Tmux),
+                }
             }
             _ => None,
         };
-        live.ok_or("thread_execution_unverified")
+        live.map(ThreadHost::Live)
+            .ok_or("thread_execution_unverified")
+    }
+
+    async fn unstarted_name(&self) -> Result<String, &'static str> {
+        use crate::services::discord::session_runtime::{
+            resolve_thread_parent_and_record, synthetic_thread_channel_name,
+        };
+        let ctx = self.shared.http.cached_serenity_ctx.get();
+        let http = &ctx.ok_or("thread_runtime_unavailable")?.http;
+        let (_, parent_name) = resolve_thread_parent_and_record(http, self.channel)
+            .await
+            .filter(|(parent, _)| *parent == self.parent)
+            .ok_or("thread_parent_conflict")?;
+        let parent_name = parent_name.ok_or("thread_parent_unnamed")?;
+        Ok(synthetic_thread_channel_name(&parent_name, self.channel))
     }
 
     pub(super) async fn check_owner(&self, pool: &sqlx::PgPool) -> Result<(), &'static str> {
@@ -228,23 +257,28 @@ impl ThreadTurnRuntime {
     }
 }
 
-async fn live_tmux(channel: u64, logical: String, session_id: &str) -> bool {
+fn maps_to_child(channel: u64, logical: &str, session_id: Option<&str>) -> bool {
     use crate::services::tui_prompt_dedupe::{
         owner_channel_for_tmux_session, peek_tmux_runtime_binding,
     };
-    let maps_to_child = owner_channel_for_tmux_session(&logical) == Some(channel)
-        && peek_tmux_runtime_binding(&logical)
-            .is_some_and(|binding| binding.session_id.as_deref() == Some(session_id));
-    maps_to_child
-        && tokio::task::spawn_blocking(move || {
-            use crate::services::session_host::{HostLiveness, HostSessionRef, TmuxHost};
-            session_host::operation_policy::marker_is_tmux(&session_host::read_host_kind_marker(
-                &logical,
-            )) && TmuxHost.liveness_within(
-                HostSessionRef::tmux(&logical),
-                std::time::Duration::from_secs(2),
-            ) == HostLiveness::Live
-        })
-        .await
-        .unwrap_or(false)
+    owner_channel_for_tmux_session(logical) == Some(channel)
+        && peek_tmux_runtime_binding(logical)
+            .and_then(|binding| binding.session_id)
+            .is_some_and(|bound| session_id.map_or(!bound.is_empty(), |known| known == bound))
+}
+
+async fn tmux_liveness(logical: &str) -> HostLiveness {
+    let logical = logical.to_owned();
+    tokio::task::spawn_blocking(move || {
+        use crate::services::session_host::{HostSessionRef, TmuxHost};
+        let at = HostSessionRef::tmux(&logical);
+        let live = TmuxHost.liveness_within(at, std::time::Duration::from_secs(2));
+        let marker = session_host::read_host_kind_marker(&logical);
+        if live == HostLiveness::Live && !session_host::operation_policy::marker_is_tmux(&marker) {
+            return HostLiveness::ProbeError;
+        }
+        live
+    })
+    .await
+    .unwrap_or(HostLiveness::ProbeError)
 }

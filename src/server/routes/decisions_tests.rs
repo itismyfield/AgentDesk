@@ -192,7 +192,7 @@ async fn decision_ask_stores_one_request_under_its_capability_hash_pg() {
     let other_path = format!("/api/decisions/{other_id}");
     let other_request_id = uuid::Uuid::parse_str(other_id).unwrap();
     for id in [request_id, other_request_id] {
-        begin_publication(&pool, id, 11, 12, 13).await.unwrap();
+        begin_publication(&pool, id, 11, 12, 13, &[]).await.unwrap();
     }
     let question = ask_body("질문");
     for (owner, body, path, outcome, expected) in [
@@ -232,8 +232,12 @@ async fn decision_ask_stores_one_request_under_its_capability_hash_pg() {
                 .await
                 .unwrap();
         }
+        let asked = match expected[0] {
+            "post_failed" => StatusCode::BAD_GATEWAY,
+            _ => StatusCode::ACCEPTED,
+        };
         for (method, payload, expected_status) in [
-            (post, body, StatusCode::ACCEPTED),
+            (post, body, asked),
             (("GET", path), &Value::Null, StatusCode::OK),
         ] {
             let (status, response) = call(&app, method, Some(owner), payload).await;

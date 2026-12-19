@@ -17,6 +17,7 @@ from . import discord_rest
 from .agy_acp_evidence import delivery_terminal, pending, steering_prefix, turn_state
 from .driver_admission import IdentityRefused, admit
 from .files import InstanceError, safe_absolute, _open_parent, read_regular_text
+from .identity import request_json
 from .manifest import child_environment
 from .manifest import read_json
 from .profile import AGY_ACP_PROFILE, snowflake
@@ -53,8 +54,8 @@ def admission_witness(root, provider, parent, thread, message, author):
         return None
 
 
-def observation_seconds(manifest):
-    return 300 if 'claude_login' in manifest else 120
+def observation_seconds(manifest, provider='claude'):
+    return 300 if provider in ('claude', 'codex') and f'{provider}_login' in manifest else 120
 
 
 def instance_log(manifest):
@@ -74,8 +75,8 @@ def instance_log(manifest):
     return data
 
 
-def preserve_instance_log(manifest):
-    if 'claude_login' not in manifest:
+def preserve_instance_log(manifest, provider='claude'):
+    if provider not in ('claude', 'codex') or f'{provider}_login' not in manifest:
         return None
     child_environment(manifest, {})
     root, limit = Path(manifest['root']), 8*1024*1024
@@ -85,7 +86,7 @@ def preserve_instance_log(manifest):
     content = re.sub(r'(?<![A-Za-z0-9_-])(?:mfa[.][A-Za-z0-9_-]{80,100}|[A-Za-z0-9_-]{23,28}[.][A-Za-z0-9_-]{6}[.][A-Za-z0-9_-]{27,45}|[A-Za-z0-9_-]{40,})(?![A-Za-z0-9_-])', '<redacted>', content)
     content = re.sub(r"(?im)((?:token|password|authorization|api[_-]?key|(?:client[_-]?)?secret|(?:set[-_])?cookie|private[_-]?key)[\"']?\s*[=:]\s*)[^\r\n]+", r'\1<redacted>', content)
     content = re.sub(r"(?im)^.*\b(?:account|organization|subscription)\w*[\"']?\s*[:=].*$", '<redacted>', content)
-    relative = 'outputs/instance-startup.log'
+    relative = f'outputs/{provider}-instance-startup-{uuid.uuid4().hex}.log'
     parent, name = _open_parent(root, relative, private=True)
     try:
         descriptor = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=parent)
@@ -210,6 +211,42 @@ def run_agy(admitted, deadline, client_factory, summary):
     return summary
 
 
+def codex_transcript_persisted(manifest, thread, message, marker, deadline):
+    url = manifest['api']['self_url']
+    if url != f"http://127.0.0.1:{manifest['api']['port']}":
+        return False
+    page = request_json(url + '/api/agents/codex/transcripts?limit=10', deadline, max_body_bytes=2*1024*1024)
+    rows = page.get('transcripts')
+    if page.get('agent_id') != 'codex' or type(rows) is not list or len(rows) > 10:
+        return False
+    turn_id = f'discord:{thread}:{message}'
+    exact = [row for row in rows if type(row) is dict and row.get('turn_id') == turn_id]
+    if len(exact) != 1:
+        return False
+    row = exact[0]
+    return (row.get('channel_id') == thread and row.get('provider') == 'codex'
+            and all(type(row.get(field)) is str and marker in row[field]
+                    for field in ('user_message', 'assistant_message')))
+
+
+def completion_check_mark(row):
+    reactions = row.get('reactions')
+    return type(reactions) is list and any(
+        type(reaction) is dict and type(reaction.get('count')) is int and reaction['count'] > 0
+        and type(reaction.get('emoji')) is dict and 'id' in reaction['emoji']
+        and reaction['emoji']['id'] is None and reaction['emoji'].get('name') == '✅'
+        for reaction in reactions)
+
+
+def codex_response_ids(assertions, rows, bot, thread, message, marker):
+    return list(dict.fromkeys(
+        response_id for row in rows
+        if row.get('channel_id') == thread and type(row.get('author')) is dict
+        and row['author'].get('bot') is True and row['author'].get('id') == bot
+        and marker in (assertions.author_relay_body(row, bot) or '')
+        and int(response_id := snowflake(row.get('id'))) > int(message)))
+
+
 def run(base, instance_id, provider, timeout, *, identity_request=None, rest_factory=None, busy_wake=False):
     if provider not in ('claude','codex','agy') or type(timeout) not in (int,float) or not math.isfinite(timeout) or not 0<timeout<=600:
         return {'status':'UNEVALUABLE(identity)','transmissions':0}
@@ -223,10 +260,14 @@ def run(base, instance_id, provider, timeout, *, identity_request=None, rest_fac
     profile_name = AGY_ACP_PROFILE if provider == "agy" else "tui-live"
     if manifest["profile"]["name"] != profile_name:
         return {"status": "UNEVALUABLE(identity)", "transmissions": 0}
-    deadline = min(deadline,time.monotonic()+min(MAX_OBSERVE_SECONDS,observation_seconds(manifest)))
+    if provider == 'codex' and 'codex_login' not in manifest:
+        return {'status':'UNEVALUABLE(codex_login)','provider':'codex','transmissions':0}
+    deadline = min(deadline,time.monotonic()+min(MAX_OBSERVE_SECONDS,observation_seconds(manifest, provider)))
     summary = {'status':'UNEVALUABLE(admission)','input_source':'allowed_bot','human_input_coverage':False,
                'instance_id':instance_id,'nonce':admitted.run['nonce'],'head':manifest['head'],
                'authors':manifest['profile']['bots'],'transmissions':0,'transmission_attempts':0}
+    if provider == "codex":
+        summary["provider"] = provider
     if provider == "agy":
         try:
             return run_agy(admitted, deadline, rest_factory or discord_rest.Client, summary)
@@ -252,41 +293,56 @@ def run(base, instance_id, provider, timeout, *, identity_request=None, rest_fac
             second = 'ADK_WAKE_'+uuid.uuid4().hex
             while time.monotonic()<deadline:
                 witness = witness or admission_witness(Path(manifest['root']),provider,parent,thread,message,manifest['profile']['bots']['driver'])
-                for row in client.messages(thread,message):window.add(row)
-                try:
-                    assertions.provider_text_present(window,needle=marker,author_id=manifest['profile']['bots'][provider])
-                    if witness and busy_wake:
-                        if wake is None:
-                            current = admit(base, instance_id, deadline, request=identity_request)
-                            if current.run != admitted.run or not active_request(witness, marker):
-                                return summary
-                            summary.update(transmission_attempts=3, api_started_ms=time.time_ns()//1000000)
-                            wake = inject_wake(manifest, provider, thread, second, deadline)
-                            summary.update(transmissions=3, api_input_id=wake)
-                        times = handoffs(manifest, thread, {str(message), wake})
-                        if 'handoffs_ms' not in summary:
-                            if not active_request(witness, marker):
-                                return summary
-                            if len(times) != 2:
-                                time.sleep(min(1.0,max(0,deadline-time.monotonic())))
-                                continue
-                            if times[wake] < summary['api_started_ms']:
-                                return summary
-                            summary.update(handoffs_ms=times, owner_front_held=0)
-                        assertions.provider_text_present(window,needle=second,author_id=manifest['profile']['bots'][provider])
-                    if witness:
-                        summary.update(status='OBSERVED',admission=witness,
-                            response_ids=[str(row['id']) for row in window.messages
-                                          if str(row.get('author',{}).get('id'))==manifest['profile']['bots'][provider]
-                                          and marker in (row.get('content') or '')])
-                        return summary
-                except assertions.AssertionError:pass
+                rows = client.messages(thread, message)
+                if provider == 'codex' and not busy_wake:
+                    responses = codex_response_ids(assertions, rows, manifest['profile']['bots'][provider],
+                                                   thread, message, marker)
+                    if witness and responses:
+                        try:
+                            complete = (completion_check_mark(client.message(thread, message))
+                                        and codex_transcript_persisted(manifest, thread, message, marker, deadline))
+                        except (InstanceError, OSError, ValueError, TypeError, AttributeError, RecursionError):
+                            complete = False
+                        if complete and time.monotonic() < deadline:
+                            summary.update(status='OBSERVED', admission=witness, response_ids=responses,
+                                           completion_mark='✅', transcript_persisted=True)
+                            return summary
+                else:
+                    for row in rows:window.add(row)
+                    try:
+                        assertions.provider_text_present(window,needle=marker,author_id=manifest['profile']['bots'][provider])
+                        if witness and busy_wake:
+                            if wake is None:
+                                current = admit(base, instance_id, deadline, request=identity_request)
+                                if current.run != admitted.run or not active_request(witness, marker):
+                                    return summary
+                                summary.update(transmission_attempts=3, api_started_ms=time.time_ns()//1000000)
+                                wake = inject_wake(manifest, provider, thread, second, deadline)
+                                summary.update(transmissions=3, api_input_id=wake)
+                            times = handoffs(manifest, thread, {str(message), wake})
+                            if 'handoffs_ms' not in summary:
+                                if not active_request(witness, marker):
+                                    return summary
+                                if len(times) != 2:
+                                    time.sleep(min(1.0,max(0,deadline-time.monotonic())))
+                                    continue
+                                if times[wake] < summary['api_started_ms']:
+                                    return summary
+                                summary.update(handoffs_ms=times, owner_front_held=0)
+                            assertions.provider_text_present(window,needle=second,author_id=manifest['profile']['bots'][provider])
+                        if witness:
+                            summary.update(status='OBSERVED',admission=witness,
+                                response_ids=[str(row['id']) for row in window.messages
+                                              if str(row.get('author',{}).get('id'))==manifest['profile']['bots'][provider]
+                                              and marker in (row.get('content') or '')])
+                            return summary
+                    except assertions.AssertionError:pass
                 time.sleep(min(1.0,max(0,deadline-time.monotonic())))
-    except (InstanceError,OSError,ValueError,TypeError,KeyError,http.client.HTTPException):
+    except (InstanceError,OSError,ValueError,TypeError,KeyError,AttributeError,http.client.HTTPException):
         summary.update(status='UNEVALUABLE(observation)',transmissions=None)
     finally:
-        if 'claude_login' in manifest:
-            try:summary['log_capture'] = preserve_instance_log(manifest)
+        if f'{provider}_login' in manifest:
+            try:summary['log_capture'] = preserve_instance_log(manifest, provider)
             except (InstanceError, OSError, ValueError, TypeError):
                 summary['log_capture'] = {'status': 'REFUSED'}
     # No DELETE/archive: public threads auto-archive without broader bot permissions.

@@ -7714,7 +7714,7 @@
   },
   {
     "category": "agents",
-    "description": "Store a Decision request an agent asks its operator: a question with two to five options. The request is stored once per idempotency key within the agent and its logical channel; the same key, body and capability answers the same request (created=false), another body or capability gets 409 idempotency_conflict. Only the SHA-256 of the requester capability is stored. The answer is 202 with the stored publication state. A new request starts pending (no journal). A replay can report posting (in progress or outcome unknown), disabled (starter confirmed), or post_failed (definite rejection). When present, forum_id, forum_thread_id and forum_message_id are string IDs and publication_error is the rejection reason. This route currently stores the request without dispatching a Discord post. Option labels and keys must be distinct and may not read as a bare number; recommendation_percent is given for every option (summing to 100) or for none. The body cannot name a category, forum, operator or result. Only a non-browser process on this host or a holder of the server auth_token as Bearer may call it; any other caller gets 403 caller_not_allowed.",
+    "description": "Store an agent's Decision request and post it to the Decision forum of the target channel's category, with one button per option. The answer is 201 once the post is confirmed, 202 while it is stored but not yet confirmed (the server keeps reconciling the same post and never creates a second one), and 502 when Discord definitely refused it. publication is pending before the attempt, posting during it or while its outcome is unknown, disabled once the starter is confirmed, or post_failed; forum_id, forum_thread_id, forum_message_id and publication_error are optional. The owner's first valid choice (button, number or option name) is stored and delivered to the requesting agent's current session once; any other owner message in the thread is delivered as an opinion. Asking again under the same idempotency key with the same body and capability returns the same request with created false. Only the SHA-256 of the capability is stored. Option labels and keys must be distinct and may not read as a bare number; recommendation_percent is given for every option (summing to 100) or for none. The body cannot name a category, forum, operator or result. 400 invalid fields, decision_owner_required; 403 caller_not_allowed; 409 idempotency_conflict; 422 decision_post_too_long; 503 decision_store_unavailable. Only a non-browser process on this host or a holder of the server auth_token as Bearer may call it.",
     "error_example": {
       "request": {
         "body": {
@@ -7758,12 +7758,15 @@
       },
       "response": {
         "created": true,
+        "forum_id": "example-id-19d-04",
+        "forum_message_id": "example-id-19d-05",
+        "forum_thread_id": "example-id-19d-05",
         "ok": true,
-        "publication": "pending",
+        "publication": "disabled",
         "request_id": "00000000-0000-4000-8000-000000000002"
       },
       "scenario": "happy",
-      "status": 202
+      "status": 201
     },
     "method": "POST",
     "params": {
@@ -7826,7 +7829,7 @@
   },
   {
     "category": "agents",
-    "description": "Read a stored Decision request as its requester: its agent, channels, ref, title, context and options. The publication fields are the same as in POST /api/decisions: pending before the journal, posting during the attempt or while its outcome is unknown, disabled for a confirmed starter, or post_failed on definite rejection. Optional fields are forum_id, forum_thread_id, forum_message_id and publication_error. The caller must present the capability the request was asked under; without it, with another requester's, or for an id nobody asked, the answer is 403 not_request_owner and carries nothing of the request. The capability and its hash are never returned. 400 invalid_request_id, 503 decision_store_unavailable. Only a non-browser process on this host or a holder of the server auth_token as Bearer may call it.",
+    "description": "Read a Decision request as its requester: agent, channels, ref, title, context, options, the publication fields of POST /api/decisions, and what happened since. lifecycle is open, selecting or closed. selected_option is the one-based number of the choice and delivery its input state; opinions lists each admitted opinion's state without its text. closed_at, conclusion, moderated_at and moderation_error describe the close and whether the thread was archived and locked. The caller must present the capability the request was asked under; without it, with another requester's, or for an id nobody asked, the answer is 403 not_request_owner and carries nothing of the request. The capability and its hash are never returned. 400 invalid_request_id, 503 decision_store_unavailable. Only a non-browser process on this host or a holder of the server auth_token as Bearer may call it.",
     "error_example": {
       "request": {
         "path": {
@@ -7851,10 +7854,21 @@
       },
       "response": {
         "agent_id": "family-counsel",
+        "closed_at": null,
+        "conclusion": null,
         "context": "검증은 끝났고 트래픽이 낮습니다.",
         "created_at": "2026-11-25T04:00:00Z",
+        "delivery": null,
+        "delivery_detail": null,
+        "forum_id": "example-id-19d-04",
+        "forum_message_id": "example-id-19d-05",
+        "forum_thread_id": "example-id-19d-05",
+        "lifecycle": "open",
         "logical_channel_id": "example-id-19d-03",
+        "moderated_at": null,
+        "moderation_error": null,
         "ok": true,
+        "opinions": [],
         "options": [
           {
             "detail": "지금 배포",
@@ -7869,9 +7883,11 @@
             "recommendation_percent": 30
           }
         ],
-        "publication": "pending",
+        "publication": "disabled",
         "ref": "deploy-window",
         "request_id": "00000000-0000-4000-8000-000000000002",
+        "selected_at": null,
+        "selected_option": null,
         "target_channel_id": "example-id-19d-03",
         "title": "오늘 배포할까요?"
       },
@@ -7894,6 +7910,140 @@
       }
     },
     "path": "/api/decisions/{id}"
+  },
+  {
+    "category": "agents",
+    "description": "Post the requester's text in the Decision thread and mention the owner. It never changes the request: an open request still takes a choice and a closed one stays closed, archived and locked. 202 with created true when stored for posting, 200 with created false when the same key already carried the same text, 409 idempotency_conflict when the key carried another text, 409 decision_not_published before the post is confirmed, 422 for an empty or too long body. A post whose outcome is unknown is looked up and never posted again. The caller must present the capability the request was asked under, otherwise 403 not_request_owner. 400 invalid_request_id, 503 decision_store_unavailable. Only a non-browser process on this host or a holder of the server auth_token as Bearer may call it.",
+    "error_example": {
+      "request": {
+        "header": {
+          "X-AgentDesk-Decision-Owner": "<64 hex>"
+        },
+        "path": {
+          "id": "00000000-0000-4000-8000-000000000002"
+        },
+        "body": {
+          "body": "내일 오전에 배포합니다."
+        }
+      },
+      "response": {
+        "error": "not_request_owner",
+        "ok": false
+      },
+      "scenario": "error",
+      "status": 403
+    },
+    "example": {
+      "request": {
+        "header": {
+          "X-AgentDesk-Decision-Owner": "<64 hex>"
+        },
+        "path": {
+          "id": "00000000-0000-4000-8000-000000000002"
+        },
+        "body": {
+          "body": "내일 오전에 배포합니다."
+        }
+      },
+      "response": {
+        "created": true,
+        "ok": true
+      },
+      "scenario": "happy",
+      "status": 202
+    },
+    "method": "POST",
+    "params": {
+      "X-AgentDesk-Decision-Owner": {
+        "description": "The capability this request was asked under",
+        "location": "header",
+        "required": true,
+        "type": "string"
+      },
+      "body": {
+        "description": "The text to post",
+        "location": "body",
+        "required": true,
+        "type": "string"
+      },
+      "id": {
+        "description": "Request id (UUID) the ask answered",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      },
+      "idempotency_key": {
+        "description": "Stable key of this reply; defaults to a hash of the text",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      }
+    },
+    "path": "/api/decisions/{id}/reply"
+  },
+  {
+    "category": "agents",
+    "description": "Conclude the Decision request: from this answer on no choice or opinion is admitted and no stored input starts, then the conclusion is posted and the thread is archived and locked. 202 with created true when this call closed it, 200 with created false when it was already closed with the same conclusion, 409 decision_already_closed when it was concluded otherwise, 422 for an empty or too long body. An input already being written to the session is settled by its own evidence, not undone. The caller must present the capability the request was asked under, otherwise 403 not_request_owner. 400 invalid_request_id, 503 decision_store_unavailable. Only a non-browser process on this host or a holder of the server auth_token as Bearer may call it.",
+    "error_example": {
+      "request": {
+        "header": {
+          "X-AgentDesk-Decision-Owner": "<64 hex>"
+        },
+        "path": {
+          "id": "00000000-0000-4000-8000-000000000002"
+        },
+        "body": {
+          "body": "내일 오전에 배포합니다."
+        }
+      },
+      "response": {
+        "error": "decision_already_closed",
+        "ok": false
+      },
+      "scenario": "error",
+      "status": 409
+    },
+    "example": {
+      "request": {
+        "header": {
+          "X-AgentDesk-Decision-Owner": "<64 hex>"
+        },
+        "path": {
+          "id": "00000000-0000-4000-8000-000000000002"
+        },
+        "body": {
+          "body": "내일 오전에 배포합니다."
+        }
+      },
+      "response": {
+        "created": true,
+        "ok": true
+      },
+      "scenario": "happy",
+      "status": 202
+    },
+    "method": "POST",
+    "params": {
+      "X-AgentDesk-Decision-Owner": {
+        "description": "The capability this request was asked under",
+        "location": "header",
+        "required": true,
+        "type": "string"
+      },
+      "body": {
+        "description": "The conclusion to post",
+        "location": "body",
+        "required": true,
+        "type": "string"
+      },
+      "id": {
+        "description": "Request id (UUID) the ask answered",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/decisions/{id}/close"
   },
   {
     "category": "agents",

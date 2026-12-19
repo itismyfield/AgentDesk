@@ -1,7 +1,8 @@
 //! Human input entry: start a turn when the mailbox is idle, otherwise queue
 //! the input on the channel mailbox with the reason it could not start.
 
-pub(crate) mod decision_target;
+mod decision_ports;
+mod decision_target;
 pub(in crate::services) mod inject;
 #[cfg(all(test, unix))]
 mod inject_codex_tests;
