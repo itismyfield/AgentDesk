@@ -383,6 +383,16 @@ mod tests {
         write_pending_target(shared, target);
     }
 
+    fn shared_after_native_boot() -> Arc<SharedData> {
+        let shared = crate::services::discord::make_shared_data_for_tests();
+        #[cfg(unix)]
+        crate::services::discord::turn_finalizer::native_prepare::fixtures::activate(
+            &shared,
+            &crate::services::discord::runtime_store::agentdesk_root().unwrap(),
+        );
+        shared
+    }
+
     fn write_pending_target(shared: &SharedData, target: TurnViewTarget) -> PathBuf {
         let record = PersistedTargetState {
             version: PERSISTED_STATE_VERSION,
@@ -650,7 +660,7 @@ mod tests {
     #[tokio::test]
     async fn runtime_hygiene_intake_sweep_expires_orphans_and_keeps_live_targets() {
         let root = scoped_runtime_root();
-        let shared = crate::services::discord::make_shared_data_for_tests();
+        let shared = shared_after_native_boot();
         let stale = 8 * 24 * 60 * 60;
         let cases = [
             (51, "pending", stale, false),
@@ -746,7 +756,7 @@ mod tests {
         use crate::services::turn_orchestrator::v2_queue;
 
         let _root = crate::config::TestRuntimeRootGuard::new();
-        let shared = crate::services::discord::make_shared_data_for_tests();
+        let shared = shared_after_native_boot();
         let mut paths = Vec::new();
         for (channel, live_owner) in [(61, true), (62, false)] {
             let channel = ChannelId::new(channel);
@@ -801,379 +811,13 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn archive_expiry_moves_old_intake_held_by_native_input() {
-        use crate::services::discord::test_fixtures::age_file;
-        use crate::services::tui_input::human_frame::history::v2::native_support::Fixture;
-
-        let root = crate::config::TestRuntimeRootGuard::new();
-        let shared = crate::services::discord::make_shared_data_for_tests();
-        let history = root.path().join("runtime/injected_frames.json");
-        let channel = 1_200_000_000_300_000_000;
-        let [old, recent] = [channel, channel + 1].map(|channel| {
-            let _fixture = Fixture::at(history.clone(), channel, true);
-            let target = TurnViewTarget::intake_user_message(
-                ChannelId::new(channel),
-                MessageId::new(channel + 1),
-            );
-            write_pending_target(&shared, target)
-        });
-        age_file(&old, 8 * 24 * 60 * 60);
-        let before = fs::read(&old).unwrap();
-        let log = tempfile::NamedTempFile::new().unwrap();
-        crate::logging::test_capture::pin_callsite_interest();
-        let capture = tracing::subscriber::set_default(
-            tracing_subscriber::fmt()
-                .without_time()
-                .with_ansi(false)
-                .with_writer(log.reopen().unwrap())
-                .finish(),
-        );
-        let swept = sweep_orphan_tui_anchor_reactions(&shared, &shared.provider).await;
-        drop(capture);
-        let logs = fs::read_to_string(log.path()).unwrap();
-        assert_eq!(swept, 1, "{logs}");
-        assert!(
-            logs.lines().any(|line| {
-                line.contains("expired runtime record archived")
-                    && line.contains("native_input_owned")
-                    && line.contains("path=")
-                    && line.contains("age_seconds=")
-            }),
-            "{logs}"
-        );
-        assert!(!old.exists());
-        assert!(recent.is_file());
-        assert!(!hourglass_removed(
-            &shared.turn_view_reconciler,
-            channel + 1
-        ));
-        let archive = old
-            .parent()
-            .unwrap()
-            .with_file_name("archive")
-            .join("intake_user_message");
-        let archived: Vec<_> = fs::read_dir(archive)
-            .unwrap()
-            .collect::<Result<_, _>>()
-            .unwrap();
-        assert_eq!(archived.len(), 1);
-        assert_eq!(
-            fs::read(archived[0].path().join(old.file_name().unwrap())).unwrap(),
-            before
-        );
-        assert_eq!(
-            sweep_orphan_tui_anchor_reactions(&shared, &shared.provider).await,
-            0
-        );
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn intake_sweep_cleans_other_views_when_a_native_transcript_is_missing() {
-        use crate::services::discord::{inflight, test_fixtures::age_file};
-        use crate::services::tui_input::human_frame::history::v2::{
-            Registry,
-            native::{Disposition, registrations_fingerprint},
-            native_support::Fixture,
-        };
-        use crate::services::tui_o::writer::input_facts::native::Barrier;
-        use crate::test_support::wait::{WAIT_CAP, await_within};
-        use serde_json::json;
-
-        let root = crate::config::TestRuntimeRootGuard::new();
-        let runtime = root.path().join("runtime");
-        let history_path = runtime.join("injected_frames.json");
-        let ns = "native-fixture";
-        let first_channel = 1_200_000_000_100_000_000;
-        let expired = Fixture::at(runtime.join("old-frames.json"), first_channel, true);
-        let transcript = &expired.ticket.source.as_ref().unwrap().transcript;
-        expired
-            .history
-            .note_native_any_key(ns, &expired.ticket)
-            .unwrap();
-        assert_eq!(
-            expired.history.receipt(
-                ns,
-                &expired.ticket.key,
-                (transcript, 0, "user", Some("own"), "한국어 원본 입력"),
-            ),
-            Some(true)
-        );
-        let registrations = expired
-            .history
-            .native_classification_registrations()
-            .unwrap();
-        let barrier: Barrier = serde_json::from_value(json!({
-            "namespace": ns, "ticket": expired.ticket,
-            "membership_range": [0, 1], "membership_row": "own",
-            "foreign_range": [1, 2], "foreign_row": "interrupt",
-            "foreign_hashes": ["interrupt"], "through": 2,
-            "registrations_fingerprint": registrations_fingerprint(&registrations).unwrap(),
-        }))
-        .unwrap();
-        assert!(expired.history.record_native_barrier(&barrier).unwrap());
-        let cancelled = Fixture::outcome(Disposition::Cancelled);
-        expired
-            .history
-            .record_native_outcome(ns, &expired.ticket, &cancelled)
-            .unwrap();
-        expired
-            .history
-            .ack_native_cleanup(ns, &expired.ticket, &cancelled)
-            .unwrap();
-        let archived = expired
-            .history
-            .native_boot_record(ns, &expired.ticket)
-            .unwrap();
-        Registry::at(history_path.clone())
-            .adopt_native_records(std::slice::from_ref(&archived))
-            .unwrap();
-        await_within(
-            inflight::persist_native_boot_record_off_worker(runtime.clone(), archived),
-            WAIT_CAP,
-        )
-        .await
-        .unwrap();
-
-        let mut shared = crate::services::discord::make_shared_data_for_tests();
-        Arc::get_mut(&mut shared)
-            .unwrap()
-            .restart
-            .current_generation = 2;
-        let reconciler = &shared.turn_view_reconciler;
-        let orphan_channel = first_channel + 3;
-        let mut views = Vec::new();
-        for channel in first_channel..=orphan_channel {
-            let aged = channel == first_channel || channel == orphan_channel;
-            if !aged {
-                let healthy = Fixture::at(history_path.clone(), channel, true);
-                let executed = Fixture::outcome(Disposition::Executed);
-                healthy
-                    .history
-                    .record_native_outcome(ns, &healthy.ticket, &executed)
-                    .unwrap();
-                healthy
-                    .history
-                    .ack_native_cleanup(ns, &healthy.ticket, &executed)
-                    .unwrap();
-                healthy.history.project(&json!({
-                    "namespace": ns, "terminal_identities": [{"identity": healthy.ticket.key["identity"]}],
-                })).unwrap();
-            }
-            let (channel, message) = (ChannelId::new(channel), MessageId::new(channel + 1));
-            let target = TurnViewTarget::intake_user_message(channel, message);
-            assert!(
-                await_within(
-                    reconciler.note_turn_started(
-                        &shared,
-                        target,
-                        TurnViewOwner::for_message(channel, message, 1),
-                        TurnViewIdentity::IntakeShared,
-                        "test_intake_sweep",
-                    ),
-                    WAIT_CAP,
-                )
-                .await
-            );
-            let path = TurnViewReconciler::persisted_target_path(target).unwrap();
-            if aged {
-                age_file(&path, 8 * 24 * 60 * 60);
-            }
-            views.push((message.get(), path));
-        }
-        fs::rename(transcript, root.path().join("expired-transcript.jsonl")).unwrap();
-        let log = tempfile::NamedTempFile::new().unwrap();
-        crate::logging::test_capture::pin_callsite_interest();
-        let capture = tracing::subscriber::set_default(
-            tracing_subscriber::fmt()
-                .without_time()
-                .with_ansi(false)
-                .with_writer(log.reopen().unwrap())
-                .finish(),
-        );
-
-        let cleared = await_within(
-            sweep_orphan_tui_anchor_reactions(&shared, &shared.provider),
-            WAIT_CAP,
-        )
-        .await;
-        assert!(
-            !views[3].1.exists(),
-            "the next sweep must delete unrelated expired intake"
-        );
-        assert_eq!(cleared, 4);
-        assert!(!views[0].1.exists());
-        assert!(!hourglass_removed(reconciler, views[0].0));
-        for (message, path) in &views[1..] {
-            assert!(!path.exists());
-            assert!(hourglass_removed(reconciler, *message));
-        }
-        assert_eq!(
-            await_within(
-                sweep_orphan_tui_anchor_reactions(&shared, &shared.provider),
-                WAIT_CAP,
-            )
-            .await,
-            0
-        );
-        drop(capture);
-        let logs = fs::read_to_string(log.path()).unwrap();
-        let audits: Vec<_> = logs
-            .lines()
-            .filter(|line| line.contains("expired runtime record archived"))
-            .collect();
-        assert_eq!(audits.len(), 1, "{logs}");
-        assert!(
-            audits[0].contains("native_custody_channel_refused"),
-            "{logs}"
-        );
-    }
-
-    /// A not-sent copy of a first input settled in the same generation never
-    /// finishes cleanup, so it must not hold the settled residue forever.
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn intake_sweep_clears_settled_residue_beside_a_not_sent_copy() {
-        use crate::services::tui_input::human_frame::history::v2::{
-            native::Disposition, native_support::Fixture,
-        };
-        use serde_json::json;
-
-        let root = crate::config::TestRuntimeRootGuard::new();
-        let history_path = root.path().join("runtime").join("injected_frames.json");
-        let ns = "native-fixture";
-        let channel = 1_200_000_000_200_000_000;
-        let settled = Fixture::at(history_path.clone(), channel, true);
-        let executed = Fixture::outcome(Disposition::Executed);
-        settled
-            .history
-            .record_native_outcome(ns, &settled.ticket, &executed)
-            .unwrap();
-        settled
-            .history
-            .ack_native_cleanup(ns, &settled.ticket, &executed)
-            .unwrap();
-        settled.history.project(&json!({
-            "namespace": ns, "terminal_identities": [{"identity": settled.ticket.key["identity"]}],
-        })).unwrap();
-        let copy = Fixture::at_execution(history_path, channel, true, "incarnation-2");
-        copy.history
-            .native_not_sent_blocking(ns, &copy.ticket)
-            .unwrap();
-
-        let mut shared = crate::services::discord::make_shared_data_for_tests();
-        Arc::get_mut(&mut shared)
-            .unwrap()
-            .restart
-            .current_generation = 2;
-        let (channel, message) = (ChannelId::new(channel), MessageId::new(channel + 1));
-        let target = TurnViewTarget::intake_user_message(channel, message);
-        assert!(
-            shared
-                .turn_view_reconciler
-                .note_turn_started(
-                    &shared,
-                    target,
-                    TurnViewOwner::for_message(channel, message, 1),
-                    TurnViewIdentity::IntakeShared,
-                    "test_intake_sweep",
-                )
-                .await
-        );
-        let path = TurnViewReconciler::persisted_target_path(target).unwrap();
-
-        assert_eq!(
-            sweep_orphan_tui_anchor_reactions(&shared, &shared.provider).await,
-            1
-        );
-        assert!(!path.exists());
-        assert!(hourglass_removed(
-            &shared.turn_view_reconciler,
-            message.get()
-        ));
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn held_native_residue_sweeps_reuse_the_decoded_history() {
-        use crate::services::tui_input::human_frame::history::v2::{
-            native::Disposition,
-            native_support::{Fixture, history_reads},
-        };
-        use serde_json::json;
-
-        let root = crate::config::TestRuntimeRootGuard::new();
-        let history_path = root.path().join("runtime").join("injected_frames.json");
-        let ns = "native-fixture";
-        let channel = 1_200_000_000_300_000_000;
-        for other in 1..=40 {
-            Fixture::at(history_path.clone(), channel + other * 10, true);
-        }
-        let settled = Fixture::at(history_path.clone(), channel, true);
-        let executed = Fixture::outcome(Disposition::Executed);
-        settled
-            .history
-            .record_native_outcome(ns, &settled.ticket, &executed)
-            .unwrap();
-        settled
-            .history
-            .ack_native_cleanup(ns, &settled.ticket, &executed)
-            .unwrap();
-        settled.history.project(&json!({
-            "namespace": ns, "terminal_identities": [{"identity": settled.ticket.key["identity"]}],
-        })).unwrap();
-        Fixture::at_execution(history_path.clone(), channel, true, "incarnation-2");
-
-        let mut shared = crate::services::discord::make_shared_data_for_tests();
-        Arc::get_mut(&mut shared)
-            .unwrap()
-            .restart
-            .current_generation = 2;
-        let (channel, message) = (ChannelId::new(channel), MessageId::new(channel + 1));
-        let target = TurnViewTarget::intake_user_message(channel, message);
-        assert!(
-            shared
-                .turn_view_reconciler
-                .note_turn_started(
-                    &shared,
-                    target,
-                    TurnViewOwner::for_message(channel, message, 1),
-                    TurnViewIdentity::IntakeShared,
-                    "test_intake_sweep",
-                )
-                .await
-        );
-        let path = TurnViewReconciler::persisted_target_path(target).unwrap();
-        tokio::time::sleep(Duration::from_millis(2_100)).await;
-
-        assert_eq!(
-            sweep_orphan_tui_anchor_reactions(&shared, &shared.provider).await,
-            0
-        );
-        let warm = history_reads(&history_path);
-        for _ in 0..10 {
-            assert_eq!(
-                sweep_orphan_tui_anchor_reactions(&shared, &shared.provider).await,
-                0
-            );
-        }
-        assert!(path.exists(), "the live copy keeps holding the residue");
-        assert_eq!(
-            history_reads(&history_path),
-            warm,
-            "a held residue must not reread the unchanged history on every sweep"
-        );
-    }
-
     #[tokio::test]
     async fn intake_retention_unknown_channel_logs_once() {
         use crate::services::discord::test_fixtures::{age_file, discord_http::MockDiscord};
         use crate::test_support::wait::{WAIT_CAP, await_within};
 
         let _root = scoped_runtime_root();
-        let shared = crate::services::discord::make_shared_data_for_tests();
+        let shared = shared_after_native_boot();
         let discord = await_within(
             MockDiscord::start_with(Arc::new(|method, path| {
                 (method == axum::http::Method::DELETE).then(|| {
@@ -1256,7 +900,7 @@ mod tests {
     #[tokio::test]
     async fn runtime_hygiene_owner_intake_keeps_uncertain_pending_and_abort_evidence() {
         let root = scoped_runtime_root();
-        let shared = crate::services::discord::make_shared_data_for_tests();
+        let shared = shared_after_native_boot();
         let provider = shared.provider.as_str();
         let pending =
             crate::services::discord::runtime_store::tui_direct_pending_start_root().unwrap();

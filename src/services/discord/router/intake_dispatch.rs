@@ -150,11 +150,6 @@ pub(crate) enum IntakeAdmission {
     Blocked {
         reason: IntakeBlockedReason,
     },
-    /// A Codex takeover turn still runs on Legacy; the input waits queued for turn mode, with its
-    /// attachments made portable or the reason they could not be.
-    DeferredTurnMode(
-        Result<crate::services::cluster::attachment_transfer::uploads::PendingUploads, String>,
-    ),
 }
 
 #[cfg(all(any(test, feature = "test-support"), unix))]
@@ -247,8 +242,7 @@ pub(crate) async fn finish_nonlocal_attachment_admission(
     attachment::mark_forwarded_recv(&admission, &submission);
     let waits = matches!(
         admission,
-        IntakeAdmission::DeferredTurnMode(_)
-            | IntakeAdmission::DeferredWriterBoot(_)
+        IntakeAdmission::DeferredWriterBoot(_)
             | IntakeAdmission::Transient(..)
             | IntakeAdmission::WriterBlocked { .. }
     );
@@ -273,7 +267,6 @@ fn admission_waits_for_custody(admission: &IntakeAdmission) -> bool {
     matches!(
         admission,
         IntakeAdmission::ReplayDeferred(_)
-            | IntakeAdmission::DeferredTurnMode(_)
             | IntakeAdmission::DeferredWriterBoot(_)
             | IntakeAdmission::Transient(..)
             | IntakeAdmission::WriterBlocked { .. }
@@ -338,17 +331,6 @@ async fn finish_admission(
                     return Err(format!("open-route input {} awaits owner admission", ids.1).into());
                 }
             }
-        }
-        IntakeAdmission::DeferredTurnMode(prepared) => {
-            let why = match prepared {
-                Ok(uploads) => {
-                    submission.preloaded_uploads.extend(uploads);
-                    submission.attachments.clear();
-                    "Codex turn mode is awaited".to_string()
-                }
-                Err(detail) => format!("Codex turn mode is awaited; attachments: {detail}"),
-            };
-            hold_in_custody(deps, submission, why).await?;
         }
         IntakeAdmission::ReplayDeferred(defer) => {
             if defer == replay_admission::ReplayDefer::LookupFailed {
@@ -532,50 +514,6 @@ async fn enqueue_live_submission(
     Some(outcome)
 }
 
-/// A turn-mode wait whose Legacy turn ended unseen here (a restart or a clear took its completion)
-/// confirms by the check boot and completion run; an unfinished Legacy turn keeps it waiting.
-async fn confirm_awaited_codex_turn(provider: &ProviderKind, channel: u64) {
-    use super::super::tui_direct_pending_start::turn_retirement::codex;
-    let turn = crate::services::tui_o::cutover::codex_turn_awaited(channel);
-    let Some(turn) = turn.filter(|_| *provider == ProviderKind::Codex) else {
-        return;
-    };
-    match tokio::task::spawn_blocking(move || codex::confirm_current(channel, &turn)).await {
-        Ok(codex::Confirmation::Confirmed) => {
-            super::super::turn_presence::supervisor::register(provider, &[channel]);
-        }
-        Ok(codex::Confirmation::Retry(detail)) => {
-            tracing::info!(
-                channel,
-                detail,
-                "[tui_o] Codex turn mode waits; input stays queued"
-            );
-        }
-        Ok(codex::Confirmation::Unselected) | Err(_) => {}
-    }
-}
-
-/// The held-front read for an awaited turn mode: the confirmation check boot and completion run,
-/// so the first look after Legacy's turn is gone confirms and wakes the owner once.
-#[cfg(unix)]
-pub(crate) fn turn_mode_watch(
-    channel: u64,
-) -> Option<crate::services::discord::queue_io::input_owner::held_watch::ScreenProbe> {
-    use super::super::tui_direct_pending_start::turn_retirement::codex;
-    use crate::services::claude_tui::busy_inject::Screen;
-    let turn = crate::services::tui_o::cutover::codex_turn_awaited(channel)?;
-    Some(Box::new(move || {
-        match codex::confirm_current(channel, &turn) {
-            codex::Confirmation::Confirmed => {
-                super::super::turn_presence::supervisor::register(&ProviderKind::Codex, &[channel]);
-                Screen::Ready
-            }
-            codex::Confirmation::Unselected => Screen::Ready,
-            codex::Confirmation::Retry(_) => Screen::Unknown,
-        }
-    }))
-}
-
 fn log_nonlocal_admission(admission: &IntakeAdmission, channel_id: &str, user_msg_id: &str) {
     match admission {
         IntakeAdmission::Forwarded {
@@ -619,11 +557,6 @@ fn log_nonlocal_admission(admission: &IntakeAdmission, channel_id: &str, user_ms
             channel_id,
             user_msg_id,
             "[intake_dispatch] queued until writer readiness"
-        ),
-        IntakeAdmission::DeferredTurnMode(_) => tracing::info!(
-            channel_id,
-            user_msg_id,
-            "[intake_dispatch] queued until Codex turn mode is confirmed"
         ),
         IntakeAdmission::Local(_) | IntakeAdmission::Transient(..) => {}
     }

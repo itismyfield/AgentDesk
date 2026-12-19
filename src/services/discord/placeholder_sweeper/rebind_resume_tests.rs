@@ -58,8 +58,8 @@ fn start_behind_row(
             if inflight::inflight_state_file_exists(&ProviderKind::Claude, channel) {
                 let _ = looked.send(false);
                 return Err(Failure::veto(NoKey::new(
-                    Cause::StartWaiting,
-                    "start_target_unready",
+                    Cause::BootstrapWaiting,
+                    "herdr_bootstrap_waits",
                 )));
             }
             let claim = claim_turn(&mailbox, front.1.message_id, &front).await?;

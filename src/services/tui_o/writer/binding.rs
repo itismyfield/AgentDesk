@@ -84,7 +84,7 @@ pub struct BindingEvent {
 }
 
 impl BindingEvent {
-    pub(super) fn resolved_source<'a>(
+    pub fn resolved_source<'a>(
         &'a self,
         events: &'a [BindingEvent],
     ) -> Result<Option<(&'a SourceId, u64)>, &'static str> {
@@ -134,11 +134,7 @@ pub trait BindingEvents: Send + Sync + 'static {
     }
     #[cfg(unix)]
     fn native_bindings(&self, channel: u64) -> Result<Arc<NativeBindings>, String> {
-        Ok(Arc::new(NativeBindings::new(
-            channel,
-            self.binding_events_since(channel, 0)?,
-            None,
-        )))
+        NativeBindings::from_log(channel, self.binding_events_since(channel, 0)?)
     }
     #[cfg(unix)]
     fn verify_native_origin(
@@ -156,7 +152,7 @@ pub trait BindingEvents: Send + Sync + 'static {
             _ => None,
         };
         if event.channel_id != channel
-            || event.provider != ShadowProvider::Claude
+            || event.provider == ShadowProvider::Antigravity
             || event.tmux_session != session
             || event.execution_nonce != nonce
             || seq == 0
@@ -249,15 +245,11 @@ impl BindingEvents for BindingLog {
 
     #[cfg(unix)]
     fn native_bindings(&self, channel: u64) -> Result<Arc<NativeBindings>, String> {
-        let index = Self::native_cached(channel)?;
+        let index = Self::claude_cached(channel)?;
         if index.foreign.is_none() {
             return Ok(index);
         }
-        Ok(Arc::new(NativeBindings::new(
-            channel,
-            self.binding_events_since(channel, 0)?,
-            None,
-        )))
+        NativeBindings::from_log(channel, self.binding_events_since(channel, 0)?)
     }
 
     fn subscribe(&self, channel: u64) -> watch::Receiver<u64> {
@@ -267,7 +259,7 @@ impl BindingEvents for BindingLog {
 
 #[cfg(unix)]
 impl BindingLog {
-    fn native_cached(channel: u64) -> Result<Arc<NativeBindings>, String> {
+    fn claude_cached(channel: u64) -> Result<Arc<NativeBindings>, String> {
         p5::project_binding_history(channel, |history| {
             static REVISION: AtomicU64 = AtomicU64::new(0);
             let (mut events, mut foreign) = (Vec::new(), None);
@@ -350,10 +342,13 @@ impl BindingEvents for ChannelBindingLog {
 
     #[cfg(unix)]
     fn native_bindings(&self, channel: u64) -> Result<Arc<NativeBindings>, String> {
-        if self.provider != ShadowProvider::Claude || channel != self.channel {
-            return Err("native bindings requested outside the Claude channel".into());
+        if channel != self.channel || self.provider == ShadowProvider::Antigravity {
+            return Err("native bindings requested outside the owning channel".into());
         }
-        let index = BindingLog::native_cached(channel)?;
+        if self.provider == ShadowProvider::Codex {
+            return NativeBindings::from_log(channel, self.binding_events_since(channel, 0)?);
+        }
+        let index = BindingLog::claude_cached(channel)?;
         if let Some((seq, actual, provider)) = &index.foreign {
             return Err(format!(
                 "binding event {seq} names channel {actual} {provider:?}"
@@ -494,10 +489,24 @@ pub struct NativeBindings {
 
 #[cfg(unix)]
 impl NativeBindings {
+    fn from_log(channel: u64, events: Vec<BindingEvent>) -> Result<Arc<Self>, String> {
+        let provider = events.first().map(|event| event.provider);
+        if let Some(event) = events.iter().find(|event| {
+            event.channel_id != channel
+                || Some(event.provider) != provider
+                || event.provider == ShadowProvider::Antigravity
+        }) {
+            return Err(format!("foreign native binding event {}", event.seq));
+        }
+        let index = Self::new(channel, events, None);
+        if index.at.len() != index.events.len() {
+            return Err("native binding sequence is ambiguous".into());
+        }
+        Ok(Arc::new(index))
+    }
+
     fn new(channel: u64, events: Vec<BindingEvent>, version: Option<u64>) -> Self {
-        let own = |event: &BindingEvent| {
-            event.channel_id == channel && event.provider == ShadowProvider::Claude
-        };
+        let own = |event: &BindingEvent| event.channel_id == channel;
         let (mut at, mut resolved, mut resolutions) = (
             HashMap::new(),
             HashMap::new(),
@@ -561,8 +570,7 @@ impl NativeBindings {
                     .targeted
                     .entry(event.tmux_session.clone())
                     .or_default()
-                    .entry(event.execution_nonce.clone())
-                    .or_insert(index);
+                    .insert(event.execution_nonce.clone(), index);
             }
         }
         Self {

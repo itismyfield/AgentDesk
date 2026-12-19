@@ -10,7 +10,7 @@ pub(super) async fn run_publishing<P, L, A, B>(
     bindings: Arc<B>,
     (mut stop, resumed): (watch::Receiver<bool>, watch::Sender<bool>),
     (unsettled, owing): (Unsettled, Owing),
-    (utc, readers, producer_absent, _native): (
+    (utc, readers, producer_absent, native): (
         Option<chrono::DateTime<chrono::Utc>>,
         Option<ReaderConfig>,
         bool,
@@ -28,11 +28,17 @@ where
     B: BindingEvents,
 {
     let mut writer = writer.with_repost_stop(stop.clone());
-    let deriver = fresh_resume::configured_writer_deriver(&mut writer, provider);
+    let mut deriver = fresh_resume::configured_writer_deriver(&mut writer, provider);
+    #[cfg(unix)]
+    let native_notices = native.as_ref().map(native_input::NativePort::notice_lookup);
+    #[cfg(not(unix))]
+    let native_notices = None;
+    deriver.native_notices(native_notices.clone());
+    writer.native_notices = native_notices;
     let mut sources = Sources::new(writer.channel(), provider, Arc::clone(&bindings))
         .with_suspension(writer.suspension.clone())
         .with_producer_absent(producer_absent)
-        .with_native_inputs(_native.is_some());
+        .with_native_inputs(native.is_some());
     if let Some(readers) = readers {
         sources = sources.with_readers(readers);
     }
@@ -159,11 +165,11 @@ where
         #[cfg(unix)]
         let before_sources = actor.sources.native_state();
         #[cfg(unix)]
-        let native = _native.as_ref().map(|port| (port, before_sources));
+        let native_work = native.as_ref().map(|port| (port, before_sources));
         #[cfg(not(unix))]
-        let native = None;
+        let native_work = None;
         let (needs_work, _offer) =
-            tick.needs_work(actor.writer.store(), provider, can_skip, native);
+            tick.needs_work(actor.writer.store(), provider, can_skip, native_work);
         if !needs_work {
             let serial = actor.writer.store().ledger().next_serial();
             actor.repost_if_ready().await;
@@ -241,7 +247,7 @@ where
                 }
             }
         }
-        actor.prepare_notices(&fresh).await;
+        actor.prepare_notices(&fresh, native.as_ref()).await;
         actor.observe_waiting(false);
         let drain = actor.writer.boot.first_drain();
         let serial_before = drain
@@ -304,14 +310,14 @@ where
             let (source_revision, _) = actor.sources.native_state();
             if _offer.permits(source_revision != before_sources.0)
                 && !actor.writer.is_stopped()
-                && let Some(port) = &_native
+                && let Some(port) = &native
             {
                 let retry = tick.retry_input(_offer, source_revision, actor.writer.store());
                 actor.sources.offer_native_since(port, retry).await;
                 tick.native_observed(source_revision);
             }
         }
-        actor.prepare_notices(&fresh).await;
+        actor.prepare_notices(&fresh, native.as_ref()).await;
         if !card_staged {
             actor.edit_tool_cards().await;
         }

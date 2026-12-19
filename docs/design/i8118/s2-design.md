@@ -607,7 +607,7 @@ E32~E64 — 동의·관계·명령
 | E32 | origin_admission.rs:19 | 남김. thread 인자가 있는 경로는 기존 prepared admission |
 | E33 | herdr_consent/admission.rs:31–49 | 바꿈. 현재/다음 실행을 동일 사실로 판정, fresh child proof |
 | E34 | herdr_consent.rs:31 | 바꿈. 확인된 부모 user-default endpoint |
-| E35 | intake_dispatch.rs:587,617,896 | 바꿈(공통). child custody checkpoint |
+| E35 | [intake L587](https://github.com/itismyfield/AgentDesk/blob/b52e052e24e13781569050ec940eb35b9496ed54/src/services/discord/router/intake_dispatch.rs#L587) · [intake L617](https://github.com/itismyfield/AgentDesk/blob/b52e052e24e13781569050ec940eb35b9496ed54/src/services/discord/router/intake_dispatch.rs#L617) · [intake L896](https://github.com/itismyfield/AgentDesk/blob/b52e052e24e13781569050ec940eb35b9496ed54/src/services/discord/router/intake_dispatch.rs#L896) | 바꿈(공통). child custody checkpoint |
 | E36 | busy_inject.rs:86–92 | 남김. 보수적 제외와 owner/큐 drain 유지 |
 | E37 | busy_inject.rs:103–109 | 바꿈, 조회 연결만. provider를 구별하는 next 판정 |
 | E38 | busy_retry.rs:251,269 | 남김. 받은 queue/owner 계약 유지 |

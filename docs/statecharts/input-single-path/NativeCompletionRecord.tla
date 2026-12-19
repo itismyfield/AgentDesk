@@ -37,7 +37,9 @@ WatcherMayComplete == \/ WatcherScenario /\ (~Primary \/ Mode = "NoWatcherWorkGa
                       \/ ~RowHasId /\ WatcherReads /\ Mode # "GateAll"
 Expected == IF EmptyBody THEN "EmptyResponse" ELSE "Delivered"
 
-Init == /\ outcome = "None" /\ row = TRUE /\ cleared = FALSE
+JournalOnly == Mode = "Fixed" /\ Scenario \in {"Empty", "ForeignInputSource"}
+
+Init == /\ outcome = "None" /\ row = ~JournalOnly /\ cleared = FALSE
         /\ stage = "Pending" /\ ended = FALSE /\ recorded = FALSE
         /\ rows = 0 /\ scope = "None" /\ sched = "None" /\ schedWrites = 0
         /\ afterClear = FALSE /\ deleted = FALSE /\ acked = FALSE
@@ -74,9 +76,8 @@ WatcherCompleteWork == /\ WatcherMayComplete /\ booted /\ outcome = "Executed" /
                                       nativeWork, registry, selector,
                          inputView, residueListed>>
 
-\* Live and boot share one rule: the current matching row, never a stale capture.
-RowAvailable == row \/ (Mode = "CapturedFallback" /\ cleared)
-Eligible == Primary /\ outcome = "Executed" /\ RowAvailable /\ Mode # "NoRecord"
+ExecutionAvailable == JournalOnly \/ row \/ (Mode = "CapturedFallback" /\ cleared)
+Eligible == Primary /\ outcome = "Executed" /\ ExecutionAvailable /\ Mode # "NoRecord"
             /\ ~(Mode = "SecondRegistryRead" /\ registry = "Held")
 SessionMapReady == ~crashed
 WritesText == Eligible /\ Readable /\ WriteOk /\ ~EmptyBody
@@ -92,7 +93,7 @@ CompletesWork == Eligible /\ Readable /\ ~EmptyBody /\ DispatchTurn
 Residue == Scenario \in {"IntakeResidue", "UnreadableIntakeResidue", "HeldIntakeResidue",
                        "NotSentCopyIntakeResidue"}
 ExactInput == Primary /\ Readable /\ Scenario # "ForeignInputSource"
-MarksInputDone == ExactInput /\ outcome = "Executed" /\ row /\ ~cleared
+MarksInputDone == ExactInput /\ outcome = "Executed" /\ ExecutionAvailable /\ ~cleared
                   /\ Mode # "NoInputReaction" /\ ~Residue
 
 Record == /\ booted /\ outcome # "None" /\ stage = "Pending" /\ ~acked

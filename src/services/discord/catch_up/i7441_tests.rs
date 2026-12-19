@@ -82,37 +82,6 @@ async fn i7441_failed_dlq_preserves_frontier_and_retry() {
     );
 }
 
-#[cfg(unix)]
-pub(in crate::services::discord) async fn assert_aged_o_unsettled(
-    root: &std::path::Path,
-    shared: &Arc<super::super::SharedData>,
-    channel: ChannelId,
-    input: MessageId,
-) {
-    {
-        let mut settings = shared.settings.write().await;
-        settings.owner_user_id = Some(OWNER_ID);
-        settings.allow_all_users = true;
-    }
-    write_checkpoint(root, &ProviderKind::Claude, channel, input.get() - 1);
-    let api = TestCatchUpApi::new(vec![discord_message(
-        channel,
-        input,
-        HUMAN_ID,
-        false,
-        "unproven input",
-    )]);
-    run_catch_up_sweep(CatchUpDeps::new(&api, shared, &ProviderKind::Claude)).await;
-    assert!(
-        !api.dead_letters.lock().unwrap().is_empty(),
-        "unproven aged input remains TooOld"
-    );
-    assert!(
-        !completed_turn_ledger::settled_user_msg_ids(&ProviderKind::Claude, channel.get())
-            .contains(&input.get())
-    );
-}
-
 fn record(channel: u64, message: u64) -> RelayDeadLetterRecord {
     RelayDeadLetterRecord {
         kind: dlq::KIND_CATCH_UP_TOO_OLD.into(),

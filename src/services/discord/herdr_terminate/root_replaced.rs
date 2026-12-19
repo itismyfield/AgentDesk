@@ -334,9 +334,7 @@ async fn quiet(
             return Err("actor or dispatch is active".into());
         }
     }
-    if super::super::inflight::load_inflight_state_read_only_result(provider, channel.get())?
-        .is_some()
-    {
+    if super::super::inflight::legacy_channel_state_result(provider, channel.get())?.is_some() {
         return Err("inflight execution exists".into());
     }
     if dedupe::herdr_claim_admission(logical, true).is_ok() {

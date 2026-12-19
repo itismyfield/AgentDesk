@@ -142,8 +142,6 @@ fn keyless(entry: Entry, registered_at: Option<NonZeroU64>) -> Digested<Passive>
             entry: Some(entry),
             retired_at: None,
         },
-        #[cfg(unix)]
-        digest: None,
         registered_at,
     }
 }
