@@ -7,11 +7,27 @@ use crate::services::tui_o::cutover::{
 };
 use crate::services::tui_o::writer::progress;
 
-pub(super) fn attach(body: &mut Value, detailed: bool) {
+fn row(provider: &str, channel: u64, hold_reason: Option<&str>) -> Value {
+    let pending = progress::read(channel).unwrap_or_default().notice_pending;
+    json!({
+        "provider": provider,
+        "channel_id": channel.to_string(),
+        "accepts": hold_reason.is_none(),
+        "hold_reason": hold_reason,
+        "notice_pending_count": pending.count,
+        "notice_pending_oldest_age_secs": pending.oldest_since.map(|since| since.elapsed().as_secs()),
+    })
+}
+
+pub(super) fn attach(
+    body: &mut Value,
+    detailed: bool,
+    _agy_readiness: Option<&dyn Fn(u64) -> Result<(), &'static str>>,
+) {
     if !detailed {
         return;
     }
-    body["tui_o_writer_readiness"] = cutover::boot_ownership()
+    let rows = cutover::boot_ownership()
         .into_iter()
         .filter_map(|(channel, kind, candidate)| {
             let provider = match kind? {
@@ -20,22 +36,12 @@ pub(super) fn attach(body: &mut Value, detailed: bool) {
                 _ => return None,
             };
             let route = intake_route::route(provider, channel);
-            let accepts = route == IntakeRoute::Gateway;
             let reason = match route {
                 IntakeRoute::Gateway => None,
                 IntakeRoute::Hold(reason) => Some(reason),
                 IntakeRoute::Unselected => Some("channel is not owned by O".into()),
             };
-            let pending = progress::read(channel).unwrap_or_default().notice_pending;
-            let oldest_age_secs = pending.oldest_since.map(|since| since.elapsed().as_secs());
-            let mut row = json!({
-                "provider": provider,
-                "channel_id": channel.to_string(),
-                "accepts": accepts,
-                "hold_reason": reason,
-                "notice_pending_count": pending.count,
-                "notice_pending_oldest_age_secs": oldest_age_secs,
-            });
+            let mut row = row(provider, channel, reason.as_deref());
             if provider == "claude"
                 && let Some(reason) =
                     candidate.and_then(|candidate| candidate.late_adoption_reason())
@@ -44,8 +50,21 @@ pub(super) fn attach(body: &mut Value, detailed: bool) {
             }
             Some(row)
         })
-        .collect::<Vec<_>>()
-        .into();
+        .collect::<Vec<_>>();
+    #[cfg(unix)]
+    let mut rows = rows;
+    #[cfg(unix)]
+    cutover::with_boot_channels(|boot| {
+        if let Some(boot) = boot {
+            rows.extend(boot.agy_channels().iter().map(|&channel| {
+                let ready = _agy_readiness
+                    .ok_or("Discord registry is unavailable")
+                    .and_then(|readiness| readiness(channel));
+                row("antigravity", channel, ready.err())
+            }));
+        }
+    });
+    body["tui_o_writer_readiness"] = rows.into();
 }
 
 #[cfg(test)]
@@ -63,7 +82,7 @@ mod tests {
         let mut body = json!({});
         // Both the ready and unready answers must come through the existing admission guard.
         let probe = intake_route::test_probe::answer_with(|channel| channel == 805601);
-        attach(&mut body, true);
+        attach(&mut body, true, None);
         drop((probe, boot));
         let rows = body["tui_o_writer_readiness"].as_array().unwrap();
         assert_eq!(rows.len(), 2);
@@ -87,12 +106,224 @@ mod tests {
     fn writer_readiness_omits_unconfigured_channels_and_public_projection() {
         let boot = test_override::force_channels(&[]);
         let mut body = json!({});
-        attach(&mut body, true);
+        attach(&mut body, true, None);
         assert_eq!(body["tui_o_writer_readiness"], json!([]));
         let mut public = json!({});
-        attach(&mut public, false);
+        attach(&mut public, false, None);
         assert!(public.get("tui_o_writer_readiness").is_none());
         drop(boot);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn writer_readiness_projects_acp_admission_in_detail_only() {
+        use super::super::{
+            db_deadline_tests::resource_regression_tests::rerun_alone, tests::health_body,
+        };
+        use crate::services::agy_acp::relay::steering_tests;
+        use crate::services::discord::{
+            health::{HealthRegistry, test_support::gateway_ready_for_tests},
+            make_shared_data_for_tests_with_storage,
+        };
+        use crate::services::provider::ProviderKind;
+        use crate::services::tui_o::{
+            channel_policy::{Adoption, BootChannels},
+            ownership,
+            writer::agy_delivery::record_custody_scan,
+        };
+        use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+        use std::sync::{Arc, atomic::Ordering};
+
+        if rerun_alone(concat!(
+            module_path!(),
+            "::writer_readiness_projects_acp_admission_in_detail_only"
+        )) {
+            return;
+        }
+        let root = crate::config::TestRuntimeRootGuard::new();
+        let fixture = root.path().join("health-fixture.yaml");
+        let _config = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+            "AGENTDESK_CONFIG",
+            &fixture,
+        );
+        let _acp = steering_tests::enable();
+        let (claude, codex, agy) = (829_701u64, 829_702u64, 829_703u64);
+        let provider = ProviderKind::Antigravity;
+        let _hosts = crate::config::session_hosts::force_for_test(
+            Some("health-fixture"),
+            &[(agy, "health-fixture")],
+        )
+        .with_mode(crate::config::session_hosts::EndpointMode::UserDefault);
+        let config = serde_json::from_value(json!({
+            "server": {},
+            "agents": [{
+                "id": "health-fixture",
+                "name": "Health fixture",
+                "channels": {
+                    "claude": {"id": claude.to_string(), "runtime": "tui"},
+                    "codex": {"id": codex.to_string(), "runtime": "tui"},
+                    "antigravity": {"id": agy.to_string(), "runtime": "tui"}
+                }
+            }],
+            "tui_o": {"writer": {"channels": [claude, codex, agy], "all_tui": false}}
+        }))
+        .unwrap();
+        std::fs::write(&fixture, serde_yaml::to_string(&config).unwrap()).unwrap();
+        let boot = BootChannels::validate(&config).unwrap();
+        assert!(boot.agy_target(agy).is_some());
+        let _boot = test_override::force_boot(boot.adopted(Adoption::Committed));
+        let _probe = intake_route::test_probe::answer_with(move |channel| channel == claude);
+        let gate = ownership::gate(provider.as_str());
+        gate.acquired();
+
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let pool = PgPoolOptions::new()
+                    .min_connections(0)
+                    .acquire_timeout(std::time::Duration::from_millis(100))
+                    .connect_lazy_with(PgConnectOptions::new().socket(root.path()));
+                let mut failures = Vec::new();
+                for (case, owners, accepts) in [
+                    ("initial_scan", Some(&[(Some(agy), true)][..]), false),
+                    ("ready", Some(&[(Some(agy), true)][..]), true),
+                    (
+                        "owner_not_first",
+                        Some(&[(Some(agy + 1), false), (Some(agy), true)][..]),
+                        true,
+                    ),
+                    ("live_match_empty_allowed", Some(&[(None, true)][..]), true),
+                    ("deadline_exceeded", Some(&[(Some(agy), true)][..]), false),
+                    (
+                        "gateway_without_context",
+                        Some(&[(Some(agy), true)][..]),
+                        false,
+                    ),
+                    (
+                        "standby_with_peer_gateway",
+                        Some(&[(Some(agy + 1), true), (Some(agy), true)][..]),
+                        false,
+                    ),
+                    (
+                        "dual_gateway_ambiguous_gate",
+                        Some(&[(Some(agy + 1), true), (Some(agy), true)][..]),
+                        false,
+                    ),
+                    ("no_pool", Some(&[(Some(agy), true)][..]), false),
+                    ("reconciling", Some(&[(Some(agy), false)][..]), false),
+                    ("restart_pending", Some(&[(Some(agy), true)][..]), false),
+                    ("shutting_down", Some(&[(Some(agy), true)][..]), false),
+                    ("missing", Some(&[][..]), false),
+                    (
+                        "ambiguous",
+                        Some(&[(Some(agy), true), (Some(agy), true)][..]),
+                        false,
+                    ),
+                    ("unbound", Some(&[(None, true)][..]), false),
+                    ("standalone", None, false),
+                    ("lost_epoch", Some(&[(Some(agy), true)][..]), false),
+                ] {
+                    if case == "ready" {
+                        record_custody_scan(root.path(), [agy]);
+                    }
+                    if case == "lost_epoch" {
+                        gate.lost();
+                    }
+                    let mut gateways = Vec::new();
+                    let registry = if let Some(owners) = owners {
+                        let registry = Arc::new(HealthRegistry::new());
+                        for &(channel, reconciled) in owners {
+                            let mut shared = make_shared_data_for_tests_with_storage(
+                                (case != "no_pool").then(|| pool.clone()),
+                            );
+                            Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
+                            shared.settings.write().await.allowed_channel_ids =
+                                channel.into_iter().collect();
+                            shared
+                                .restart
+                                .reconcile_done
+                                .store(reconciled, Ordering::Release);
+                            shared
+                                .restart
+                                .restart_pending
+                                .store(case == "restart_pending", Ordering::Release);
+                            shared
+                                .restart
+                                .shutting_down
+                                .store(case == "shutting_down", Ordering::Release);
+                            let name = provider.as_str().to_owned();
+                            if (case == "owner_not_first" && channel != Some(agy))
+                                || (case == "standby_with_peer_gateway" && channel == Some(agy))
+                            {
+                                registry.register_standby(name, shared).await;
+                            } else {
+                                if !matches!(case, "gateway_without_context" | "unbound") {
+                                    gateways.push(
+                                        gateway_ready_for_tests(&shared, &[channel.unwrap_or(agy)])
+                                            .await,
+                                    );
+                                }
+                                registry.register(name, shared).await;
+                            }
+                        }
+                        Some(registry)
+                    } else {
+                        None
+                    };
+                    let detail = if case == "deadline_exceeded" {
+                        use super::super::{db_deadline_tests, response};
+                        let state =
+                            db_deadline_tests::state(&pool, registry.clone(), Default::default());
+                        let response = response::registry_response(
+                            &state,
+                            registry.as_deref().unwrap(),
+                            true,
+                            tokio::time::Instant::now(),
+                            async { response::RegistrySnapshot::Injected(json!({})) },
+                        )
+                        .await;
+                        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                            .await
+                            .unwrap();
+                        serde_json::from_slice(&body).unwrap()
+                    } else {
+                        health_body("/health/detail", registry.clone()).await
+                    };
+                    let rows = detail["tui_o_writer_readiness"].as_array().unwrap();
+                    assert_eq!(rows.len(), 3, "{case}: {rows:?}");
+                    assert_eq!(
+                        rows[0],
+                        json!({"provider": "claude", "channel_id": claude.to_string(),
+                            "accepts": true, "hold_reason": null, "notice_pending_count": 0,
+                            "notice_pending_oldest_age_secs": null}),
+                        "{case}"
+                    );
+                    assert_eq!(rows[1]["provider"], "codex", "{case}");
+                    assert_eq!(rows[1]["channel_id"], codex.to_string(), "{case}");
+                    assert_eq!(rows[1]["accepts"], false, "{case}");
+                    let row = &rows[2];
+                    assert_eq!(row["provider"], "antigravity", "{case}");
+                    assert_eq!(row["channel_id"], agy.to_string(), "{case}");
+
+                    assert_eq!(row["notice_pending_count"], 0, "{case}");
+                    assert_eq!(row["notice_pending_oldest_age_secs"], Value::Null, "{case}");
+                    let reason = &row["hold_reason"];
+                    let valid_reason = if accepts {
+                        reason == &Value::Null
+                    } else {
+                        reason.as_str().is_some_and(|value| !value.is_empty())
+                    };
+                    if row["accepts"] != accepts || !valid_reason {
+                        failures.push(format!("{case}: expected accepts={accepts}, got {row}"));
+                    }
+
+                    let public = health_body("/health", registry).await;
+                    assert!(public.get("tui_o_writer_readiness").is_none(), "{case}");
+                }
+                assert!(failures.is_empty(), "{}", failures.join("\n"));
+            });
     }
 
     #[cfg(unix)]
@@ -155,18 +386,18 @@ mod tests {
         }
 
         let mut detail = json!({});
-        attach(&mut detail, true);
+        attach(&mut detail, true, None);
         assert_eq!(
             detail["tui_o_writer_readiness"][0]["adoption_reason"],
             "no unique transcript bound since the floor"
         );
         let mut public = json!({});
-        attach(&mut public, false);
+        attach(&mut public, false, None);
         assert!(public.get("tui_o_writer_readiness").is_none());
 
         {
             let _replacement = test_override::force_candidates(&channels);
-            attach(&mut detail, true);
+            attach(&mut detail, true, None);
             assert!(
                 detail["tui_o_writer_readiness"][0]
                     .get("adoption_reason")
@@ -174,7 +405,7 @@ mod tests {
             );
         }
         assert!(candidate.confirm_store_for_test());
-        attach(&mut detail, true);
+        attach(&mut detail, true, None);
         assert!(
             detail["tui_o_writer_readiness"][0]
                 .get("adoption_reason")
