@@ -156,6 +156,8 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
             .route("/decision", post(decision_api::decide))
             .route("/decisions", post(decisions::ask))
             .route("/decisions/{id}", get(decisions::show))
+            .route("/decisions/{id}/reply", post(decisions::reply))
+            .route("/decisions/{id}/close", post(decisions::close))
             .route("/agents/{id}/prompt-audit", get(prompt_audit::prompt))
             .route("/agents/{id}/anchors", get(prompt_audit::anchors))
             .route(

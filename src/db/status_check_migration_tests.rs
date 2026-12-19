@@ -863,6 +863,21 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
                 "validated_constraint:public.provider_session_system_prompts:provider_session_system_prompts_provider_check",
             ],
         ),
+        (
+            245,
+            &[
+                "column:decision_publications.button_handles",
+                "column:decision_publications.scan_cursor",
+                "column:decision_requests.conclusion",
+                "column:decision_input_events.source_message_id",
+                "index:idx_decision_input_events_request",
+                "column:decision_followups.outbox_id",
+            ],
+        ),
+        (
+            246,
+            &["validated_constraint:public.message_outbox:message_outbox_transport_state_check"],
+        ),
     ];
     for &(version, objects) in expected {
         if version != kakao_index_checks.0 {

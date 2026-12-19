@@ -1175,6 +1175,16 @@
       "path": "migrations/postgres/0244_agy_session_prompt.sql",
       "sha256": "3547a967c95f87d7e19a065258090c8317cea6b2ebde5b7d4fb749e5de97bec7",
       "version": 244
+    },
+    {
+      "path": "migrations/postgres/0245_decision_discussion.sql",
+      "sha256": "1cec72a1eec6ba466aae9d571fd0e0c156166b9f5474e2487d24df8f7421afc4",
+      "version": 245
+    },
+    {
+      "path": "migrations/postgres/0246_outbox_decision_followup_transport.sql",
+      "sha256": "c94eddffc111e33d02afce30fd39edf319562d8cd7495a7c049cca79f23fa811",
+      "version": 246
     }
   ],
   "version": 1

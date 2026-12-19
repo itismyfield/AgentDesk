@@ -315,18 +315,6 @@ pub mod home_runtime {
     pub use crate::services::tui_o::writer::host::{ManagedWriterHandle, WriterStopped};
 }
 
-/// Dormant Decision input contracts: an approved event's single delivery, its boot recovery and
-/// its byte-keeping plans. The service that approves events calls them; no request reaches them.
-pub mod decision_input {
-    pub use crate::services::claude_tui::input::plan_preserved_submit as claude_preserved_plan;
-    pub use crate::services::codex_tui::input::owned_preserved_plan as codex_preserved_plan;
-    pub use crate::services::discord::decision_drain::recover_boot;
-    pub use crate::services::discord::health::decision_target::{
-        FirstAttempt, Normalized, Normalizer, deliver_once,
-    };
-    pub use crate::services::tui_input::human_frame::{PreservedFrame, preserved_decision_body};
-}
-
 /// Dormant iMessage reply contracts for admission and claim/ACK integration.
 pub mod imsg_reply {
     pub use crate::db::imsg_reply::{
