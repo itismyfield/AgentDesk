@@ -361,6 +361,13 @@ class DriverTests(unittest.TestCase):
                 for refused in (foreign, "987654"):
                     with self.assertRaises(driver.InstanceError):
                         clients[0].send_prompt(refused, "forbidden")
+                if case in ("ok", "tmux"):
+                    with mock.patch.object(driver, "admit", return_value=admitted):
+                        thread_result = driver.run(self.fixture.base, self.root.name, "claude", 2,
+                                                   input_target="thread", rest_factory=self.client)
+                    self.assertEqual((thread_result["input_target"], thread_result["status"], thread_result["thread_id"],
+                                      thread_result["response_ids"]), ("thread", "OBSERVED", "900008", [response]))
+                    self.assertNotIn("herdr_launch_log", thread_result)
 
     def test_run_uses_manifest_observation_window_and_shorter_caller_limit(self):
         from types import SimpleNamespace
