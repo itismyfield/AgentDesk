@@ -183,6 +183,10 @@ struct Fixture {
 
 impl Fixture {
     fn with_root(tag: &str, root: TestRuntimeRootGuard) -> Self {
+        Self::with_parent(tag, root, None)
+    }
+
+    fn with_parent(tag: &str, root: TestRuntimeRootGuard, parent: Option<u64>) -> Self {
         let help = "--dangerously-bypass-hook-trust --no-daemon";
         let endpoint_lock = crate::services::claude_tui::hook_server::ENDPOINT_TEST_LOCK
             .lock()
@@ -211,11 +215,20 @@ impl Fixture {
             "http://127.0.0.1:9".into(),
         );
         let ingress = Ingress::new();
-        let rt = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .enable_all()
-            .build()
-            .unwrap();
+        let rig = Arc::new(HerdrRig::start());
+        let mut builder = tokio::runtime::Builder::new_multi_thread();
+        if let Some(parent) = parent {
+            let rig = rig.clone();
+            thread_local! {
+                static CHILD_SCOPE: std::cell::RefCell<Option<Box<dyn std::any::Any>>> = const { std::cell::RefCell::new(None) };
+            }
+            builder
+                .on_thread_start(move || {
+                    CHILD_SCOPE.set(Some(Box::new(followup::child_scope(parent, &rig))));
+                })
+                .on_thread_stop(|| CHILD_SCOPE.set(None));
+        }
+        let rt = builder.worker_threads(2).enable_all().build().unwrap();
         let owner = HostedOwner {
             provider: "codex".into(),
             discord_token_hash: TOKEN.into(),
@@ -247,7 +260,7 @@ impl Fixture {
             db: Some(db),
             pool,
             owner,
-            rig: Arc::new(HerdrRig::start()),
+            rig,
             cwd: cwd.path().canonicalize().unwrap(),
             home,
             started: AtomicBool::new(false),

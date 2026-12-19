@@ -415,7 +415,7 @@ gpt-5.4 xhigh · /tmp",
     Ok(())
 }
 
-pub(super) fn child_scope(parent: u64, rig: &HerdrRig) -> impl Sized {
+pub(super) fn child_scope(parent: u64, rig: &HerdrRig) -> impl Sized + 'static {
     use crate::services::agent_protocol::RuntimeHandoffKind::CodexTui;
     use session_host::surface_policy::{Relation, force_relation_for_test};
     let config = serde_json::from_value(json!({
@@ -441,7 +441,7 @@ fn codex_bound_child_replaces_changed_options_in_parent_workspace_pg() {
     use crate::db::dispatched_sessions::hosted_execution::test_support;
     use session_host::{HostPresence, HostSessionRef, test_support::InjectedPresenceGuard};
     let parent = 8118570;
-    let mut fx = Fixture::admitted("child-options");
+    let mut fx = Fixture::with_parent("child-options", TestRuntimeRootGuard::new(), Some(parent));
     fx.owner.runtime_root = fx._root.path().display().to_string();
     let (_config, _home, _live) = fx.model_selection_env(Some(true));
     let _presence =
