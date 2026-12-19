@@ -352,6 +352,13 @@ async fn completed_idle_row_releases_front_after_terminal_delivery_pg() {
     completed_idle_row_releases_front(7_807_706, true, Some("herdr")).await;
     completed_idle_row_releases_front(7_807_707, true, Some("tmux")).await;
     completed_idle_row_releases_front(7_807_708, true, Some("tmux-drain")).await;
+
+    let fx = Fixture::new(7_807_709, false, true, Some("delivered")).await;
+    let (mut malformed, _) = completed_row(&fx, "delivered");
+    malformed.tmux_execution_nonce = Some(String::new());
+    inflight::save_inflight_state(&malformed).unwrap();
+    fx.pass().await;
+    assert_eq!(fx.row().unwrap().user_msg_id, malformed.user_msg_id);
 }
 
 #[cfg(unix)]

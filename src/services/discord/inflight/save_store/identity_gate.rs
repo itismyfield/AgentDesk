@@ -209,12 +209,22 @@ fn save_inflight_state_identity_gated_in_root<T: GuardedStampTarget>(
         );
         return GuardedSaveOutcome::AuthorityPinned;
     }
-    match crate::services::discord::inflight::store::persist_under_lock_with_snapshot(
+    let result = crate::services::discord::inflight::store::persist_under_lock_with_snapshot(
         root,
         &path,
         &updated,
         "src/services/discord/inflight/save_store/identity_gate.rs:save_inflight_state_identity_gated_in_root",
-    ) {
+    );
+    finish_guarded_stamp(target, result, expected, caller)
+}
+
+fn finish_guarded_stamp(
+    target: impl GuardedStampTarget,
+    result: Result<Option<InflightTurnState>, String>,
+    expected: &InflightTurnIdentity,
+    caller: &'static str,
+) -> GuardedSaveOutcome {
+    match result {
         Ok(Some(persisted)) => {
             target.adopt_persisted(persisted);
             GuardedSaveOutcome::Saved
@@ -222,12 +232,12 @@ fn save_inflight_state_identity_gated_in_root<T: GuardedStampTarget>(
         Ok(None) => GuardedSaveOutcome::AuthorityPinned,
         Err(error) => {
             tracing::warn!(
-                provider = %provider.as_str(),
-                channel_id = state.channel_id,
-                caller = caller,
+                provider = %target.local_state().provider,
+                channel_id = target.local_state().channel_id,
+                caller,
                 snapshot_identity = ?expected,
                 error = %error,
-                "inflight identity-refresh save failed; leaving durable row untouched"
+                "guarded inflight save failed, leaving durable row untouched"
             );
             GuardedSaveOutcome::IoError
         }

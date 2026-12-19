@@ -613,12 +613,11 @@ pub(in crate::services::discord::inflight) fn stamp_runtime_handoff_if_matches_i
     {
         let row = candidate.to_mut();
         row.tmux_execution_nonce = on_disk.tmux_execution_nonce.clone();
-        if row.session_id.is_none() {
-            row.session_id.clone_from(&on_disk.session_id);
-        }
-        if row.output_path.is_none() {
-            row.output_path.clone_from(&on_disk.output_path);
-        }
+        row.session_id = row.session_id.take().or_else(|| on_disk.session_id.clone());
+        row.output_path = row
+            .output_path
+            .take()
+            .or_else(|| on_disk.output_path.clone());
         row.runtime_kind = row.runtime_kind.or(on_disk.runtime_kind);
     }
     if !host_locator::runtime_binding_admitted(&on_disk, &candidate) {
@@ -664,14 +663,9 @@ pub(in crate::services::discord::inflight) fn stamp_runtime_handoff_if_matches_i
         watcher_owns_live_relay,
         relay_owner_kind
     );
-    let persist = || {
-        persist_under_lock_with_snapshot(
-            root,
-            &path,
-            &on_disk,
-            "src/services/discord/inflight.rs:stamp_runtime_handoff_if_matches_identity_in_root",
-        )
-    };
+    const CODE_LOCATION: &str =
+        "src/services/discord/inflight.rs:stamp_runtime_handoff_if_matches_identity_in_root";
+    let persist = || persist_under_lock_with_snapshot(root, &path, &on_disk, CODE_LOCATION);
     let result = match (
         unbound,
         on_disk.tmux_execution_nonce.as_deref(),
@@ -690,23 +684,7 @@ pub(in crate::services::discord::inflight) fn stamp_runtime_handoff_if_matches_i
         }
         _ => persist(),
     };
-    match result {
-        Ok(Some(persisted)) => {
-            state.adopt_persisted(persisted);
-            GuardedSaveOutcome::Saved
-        }
-        Ok(None) => GuardedSaveOutcome::AuthorityPinned,
-        Err(error) => {
-            tracing::warn!(
-                provider = %provider.as_str(),
-                channel_id = requested.channel_id,
-                caller,
-                error = %error,
-                "runtime-handoff stamp failed; leaving durable row untouched"
-            );
-            GuardedSaveOutcome::IoError
-        }
-    }
+    finish_guarded_stamp(state, result, expected, caller)
 }
 
 #[cfg(test)]
@@ -926,7 +904,16 @@ mod tests {
         ready.output_path.clone_from(&pin.output_path);
         ready.input_fifo_path = None;
         ready.last_offset = 512;
-        for field in ["session", "path", "pane", "nonce", "host", "owner"] {
+        for field in [
+            "session",
+            "path",
+            "pane",
+            "nonce",
+            "host",
+            "generation",
+            "kind",
+            "owner",
+        ] {
             let mut wrong = ready.clone();
             match field {
                 "session" => wrong.session_id = Some("other".into()),
@@ -934,6 +921,8 @@ mod tests {
                 "pane" => wrong.tmux_session_name = Some("other-pane".into()),
                 "nonce" => wrong.tmux_execution_nonce = Some("different".into()),
                 "host" => wrong.hosted_execution_nonce = Some(nonce.clone()),
+                "generation" => wrong.born_generation += 1,
+                "kind" => wrong.runtime_kind = Some(RuntimeHandoffKind::CodexTui),
                 _ => wrong.watcher_owner_channel_id = Some(channel + 2),
             }
             assert_eq!(
@@ -951,6 +940,10 @@ mod tests {
         assert_eq!(ready.save_generation, saved.save_generation);
         assert_eq!(ready.tmux_execution_nonce, saved.tmux_execution_nonce);
         assert_eq!(ready.session_id, saved.session_id);
+        assert_eq!(
+            save_inflight_state_if_identity_unchanged_in_root(&root, &owner, "test::stale_owner"),
+            GuardedSaveOutcome::AuthorityPinned
+        );
         assert_eq!(
             save_inflight_state_if_identity_unchanged_in_root(
                 &root,
