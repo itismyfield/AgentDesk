@@ -406,6 +406,7 @@ mod greeting {
 
         let env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
         let (root, env) = binding_context::tests::fixture_after_shared_test_env_lock();
+        crate::services::discord::prompt_builder::runtime_guide::template_fixtures::install_prompt_templates(root.path());
         let host_id = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
             "AGENTDESK_INSTANCE_ID",
             "test".as_ref(),
