@@ -107,13 +107,20 @@ enum Label<'a> {
     Marked(&'a str),
 }
 
+fn valid_nonce(nonce: &str) -> bool {
+    nonce.len() == 32
+        && nonce
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+pub(crate) fn other_launch_marker(logical_key: &str, label: &str) -> bool {
+    label.rsplit_once('#').is_some_and(|(owner, nonce)| {
+        !owner.is_empty() && owner != logical_key && valid_nonce(nonce)
+    })
+}
+
 fn label_of<'a>(logical_key: &str, label: &'a str, token: Option<&'a str>) -> Option<Label<'a>> {
-    let valid_nonce = |nonce: &str| {
-        nonce.len() == 32
-            && nonce
-                .bytes()
-                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-    };
     if label == logical_key {
         return Some(
             token
