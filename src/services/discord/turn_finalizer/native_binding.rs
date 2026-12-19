@@ -128,8 +128,9 @@ fn bind_tmux_row(
     use crate::services::agent_protocol::RuntimeHandoffKind;
     use crate::services::discord::inflight::{self, GuardedSaveOutcome, InflightTurnIdentity};
 
-    let row = inflight::load_inflight_state_read_only_result(&ProviderKind::Claude, event.channel_id)?
-        .ok_or("native tmux row missing")?;
+    let row =
+        inflight::load_inflight_state_read_only_result(&ProviderKind::Claude, event.channel_id)?
+            .ok_or("native tmux row missing")?;
     if row.provider != "claude"
         || row.channel_id != event.channel_id
         || row.effective_finalizer_turn_id() != episode.user_message_id
@@ -150,8 +151,8 @@ fn bind_tmux_row(
             && row.session_id.as_deref() == Some(session)
             && row.output_path.as_deref() == Some(path)
             && row.runtime_kind == Some(RuntimeHandoffKind::ClaudeTui))
-            .then_some(())
-            .ok_or_else(|| "native tmux row execution changed".into());
+        .then_some(())
+        .ok_or_else(|| "native tmux row execution changed".into());
     }
     let mut next = row.clone();
     next.tmux_execution_nonce = Some(event.execution_nonce.clone());
