@@ -13,11 +13,59 @@ STAMP = re.compile(r'post-deploy-smoke(?:-turns)?-(\d{8}T\d{6}Z-\d+)')
 RESULT = re.compile(r'relay (E-5[01]) cell=(\S+) result=(\S+)')
 SKIP_REASON_DISCORD_ID = re.compile(
     r'(?P<prefix>'
-    r'\bpending_queue:[^:;\r\n)]*?/(?=[0-9]+\.json(?=[:;,\s)]|$))'
+    r'\bpending_queue:[^;\r\n)]*?[/\\](?=[0-9]+\.json(?=[:;,\s)]|$))'
     r'|\bmailbox [^:\s]+:'
     r'|(?P<callback>\bpending_discord_callback_msg_id=)'
     r')(?P<id>[0-9]+)\b'
 )
+
+OPERATOR_HOME = re.compile(
+    r'(?:(file://)/?|(?<![\w./-]))(?:/mnt/[a-z]/Users/|/(?:Users|home)/|[A-Z]:[\\/]+Users[\\/]+)'
+    r'[^/\\"\'<>\r\n]+?(?=[/\\"\'<>\r\n]|$)',
+    re.I,
+)
+BOT_HASH_DIR = re.compile(r'(?<![\w.-])discord_[0-9a-f]{16}(?![\w.-])', re.I)
+
+
+def replay_redactor(hosts):
+    host_aliases = {host: f'replay-node-{i}' for i, host in enumerate(sorted(hosts), 1)}
+    names = '|'.join(re.escape(host) for host in sorted(hosts, key=lambda host: (-len(host), host)))
+    host_pattern = re.compile(r'(?<![A-Za-z0-9_])(?:' + names + r')(?![A-Za-z0-9_])')
+    bot_aliases = {}
+
+    def redact_text(value):
+        value = host_pattern.sub(lambda match: host_aliases[match[0]], value)
+        value = OPERATOR_HOME.sub(lambda match: (match[1] or '') + '$HOME', value)
+        return BOT_HASH_DIR.sub(
+            lambda match: bot_aliases.setdefault(match[0].lower(), f'discord-bot-{len(bot_aliases) + 1}'),
+            value,
+        )
+
+    return redact_text
+
+
+def redact_replay(value, redact_text):
+    if isinstance(value, dict):
+        redacted = {}
+        for key, item in value.items():
+            if key == 'counts':
+                counts = {}
+                for count_key, total in item.items():
+                    host, sep, rest = count_key.partition('/')
+                    counts[redact_text(host) + sep + rest] = total
+                item = counts
+            elif isinstance(item, str) and (
+                key in ('deploy_host', 'actual_runtime_host', 'host', 'path', 'evidence_path', 'report_path', 'skip_reason')
+                or key == 'reported_path' and ('/' in item or '\\' in item)
+            ):
+                item = redact_text(item)
+            elif isinstance(item, (dict, list)):
+                item = redact_replay(item, redact_text)
+            redacted[key] = item
+        return redacted
+    if isinstance(value, list):
+        return [redact_replay(item, redact_text) for item in value]
+    return value
 
 
 def digest(path):
@@ -193,7 +241,8 @@ def build(root, manifest):
     for row in rows:
         augment(row, reports, root)
     redact_skip_reasons(rows)
-    return dict(schema_version=1, cutoff_kst=cutoff_time.astimezone(KST).isoformat(), inventory=inventories, report_inventory=report_witness, time_basis='smoke_run_start_stamp_utc_rendered_kst', counts=count(rows), no_smoke_timestamp_recent_mtime=no_smoke, records=rows)
+    data = dict(schema_version=1, cutoff_kst=cutoff_time.astimezone(KST).isoformat(), inventory=inventories, report_inventory=report_witness, time_basis='smoke_run_start_stamp_utc_rendered_kst', counts=count(rows), no_smoke_timestamp_recent_mtime=no_smoke, records=rows)
+    return redact_replay(data, replay_redactor(hosts))
 
 
 def render(data):

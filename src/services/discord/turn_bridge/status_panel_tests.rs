@@ -292,7 +292,7 @@ fn wip_warning_inflight_state(
 // NOT edit it — that would alias the newer turn's live panel.
 #[test]
 fn completion_edit_skips_when_newer_turn_owns_this_panel() {
-    let panel = MessageId::new(1510319194921504931);
+    let panel = MessageId::new(1513026206897000000);
 
     assert!(
         status_panel_completion_edit_aliases_newer_turn(
@@ -421,8 +421,6 @@ async fn refresh_sequence_keeps_wip_warning(worktree: &Path) {
 // durable-singleton commit failure must NOT be reported as a completion
 // failure: the watcher tail reads that `false` as "recover this panel" and
 // hands it to `status_panel_orphan_store::drain()`, which `delete_message`s it.
-// The 2026-07-24 operator repro lost two live panels this way
-// (`panel_message_id=1530266420234031306` / `…449355210913`).
 //
 // The inflight row here has already moved on to the NEXT turn's panel and no
 // durable singleton was ever written, so `commit_if_owned_or_current` genuinely
@@ -578,8 +576,8 @@ async fn ledger_commit_failure_does_not_delete_a_completed_panel_4891() {
     let provider = ProviderKind::Claude;
     let channel_id = ChannelId::new(4_891_101);
     let user_msg_id = 4_891_102;
-    let panel = MessageId::new(1_530_266_420_234_031_306);
-    let next_turn_panel = MessageId::new(1_530_266_449_355_210_913);
+    let panel = MessageId::new(1_546_054_800_000_000_000);
+    let next_turn_panel = MessageId::new(1_549_073_333_334_000_000);
 
     // The NEXT turn already re-bound the on-disk row onto its own panel, and the
     // durable singleton was never written for either id → the ledger commit for

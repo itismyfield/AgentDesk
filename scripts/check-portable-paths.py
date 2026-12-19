@@ -35,7 +35,7 @@ SKILL_RULES = (
 )
 SKILL_PATTERNS = tuple((label, re.compile(pattern, re.IGNORECASE)) for label, pattern in SKILL_RULES)
 
-TREES = ("src", "crates", "scripts", "dashboard", "policies", "routines")
+TREES = ("src", "crates", "scripts", "dashboard", "policies", "routines", "docs/e2e-continuous")
 SINGLE_FILES = ("Makefile", "agentdesk.example.yaml")
 BINARY_SUFFIXES = frozenset((".gif", ".ico", ".jpg", ".jpeg", ".png", ".woff", ".woff2", ".ttf", ".webp"))
 USER_HOME = re.compile(r"(?:file://|(?<![\w./-]))(?:/(?:Users|home)/|/?[A-Z]:[\\/]+Users[\\/]+|/mnt/[a-z]/Users/)([\w][\w.-]*)", re.I)
@@ -125,8 +125,11 @@ def portable_rules(path: str, line: str, fixture: bool) -> set[str]:
         if path == "src/server/routes/domains/admin.rs" and match[0].lower() == "/" + "home/kpi-trends":
             continue
         hits.add("private-home")
-    host_context = HOST_CONTEXT.search(line) or NETWORK_DEFAULT.search(line)
+    replay_artifact = path.startswith("docs/e2e-continuous/s0-replay.")
+    host_context = replay_artifact or HOST_CONTEXT.search(line) or NETWORK_DEFAULT.search(line)
     aliases = HOST_ALIAS.finditer(line) if host_context else ()
+    if replay_artifact and re.search(r"(?<![\w.-])discord_[a-f0-9]{16}(?![\w.-])", line, re.I):
+        hits.add("private-bot-hash-dir")
     if any(not fixture or match[0].lower() not in FIXTURE_HOST_NAMES for match in aliases):
         hits.add("private-host")
     if "vault" in lower and VAULT_LAYOUT.search(line) and VAULT_FALLBACK.search(line):
@@ -136,7 +139,7 @@ def portable_rules(path: str, line: str, fixture: bool) -> set[str]:
         if not legacy_migration and not regression and not rule_definition:
             hits.add("private-vault-fallback")
     network_line = line.replace(f'"{PUBLIC_CATALOG}"', '""') if path in CATALOG_REFERENCES else line
-    default = any(pattern.search(network_line) for pattern in (HOST_CONTEXT, NETWORK_DEFAULT))
+    default = replay_artifact or any(pattern.search(network_line) for pattern in (HOST_CONTEXT, NETWORK_DEFAULT))
     if "://" in network_line or default:
         for match in NETWORK_HOST.finditer(network_line):
             host = match["host"] or match["default"]

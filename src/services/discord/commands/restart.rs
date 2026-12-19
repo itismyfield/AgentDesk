@@ -433,7 +433,7 @@ mod host_guard_tests {
         let shared = shared_on(&pool).await;
         let (provider, http) = (ProviderKind::Claude, Arc::new(serenity::Http::new("")));
         for (n, case) in Case::ALL.into_iter().enumerate() {
-            let channel = serenity::ChannelId::new(1_479_671_302_387_071_000 + n as u64);
+            let channel = serenity::ChannelId::new(1_479_671_303_089_000_000 + n as u64);
             let channel_name = format!("p4c2-restart-{n}");
             let name = provider.build_tmux_session_name(&channel_name);
             map_channel(&shared, channel, &channel_name).await;
@@ -500,7 +500,7 @@ mod host_guard_tests {
         // A legacy row the guard admits, on a configured channel with admission stopped.
         use crate::services::discord::host_teardown_gate::test_support::Stored;
         use crate::services::herdr_admission::{Admission, force_for_test};
-        let channel = serenity::ChannelId::new(1_479_671_302_387_071_900);
+        let channel = serenity::ChannelId::new(1_479_671_303_173_000_000);
         let name = provider.build_tmux_session_name("p9b1-restart");
         map_channel(&shared, channel, "p9b1-restart").await;
         Case::Stored(Stored::Legacy)

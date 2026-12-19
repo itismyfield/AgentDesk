@@ -1808,7 +1808,7 @@ async fn nameless_force_kill_refused_by_its_inflight_name_writes_nothing_pg() {
     {
         let tmux = TmuxEnv::install(condition);
         let channel =
-            poise::serenity_prelude::ChannelId::new(1_479_671_301_387_065_100 + round as u64);
+            poise::serenity_prelude::ChannelId::new(1_479_671_300_169_000_000 + round as u64);
         let name = format!("AgentDesk-claude-backfill-{round}");
         let key = host::channel_key(&shared, &name);
         host::seed(&pool, &key, &name, channel.get(), host::Stored::Hosted).await;
@@ -1889,7 +1889,7 @@ fn resume_refuses_a_session_whose_teardown_the_runtime_keeps_pg() {
             for taken in [false, true] {
                 host::allow_channels(&shared, if taken { &[] } else { &[1] }).await;
                 let name = format!("AgentDesk-claude-resume-verdict-{round}-{taken}");
-                let channel = 1_479_671_301_387_067_000 + round as u64 * 10 + u64::from(taken);
+                let channel = 1_479_671_300_503_000_000 + round as u64 * 10 + u64::from(taken);
                 let channel = poise::serenity_prelude::ChannelId::new(channel);
                 let key = host::channel_key(&shared, &name);
                 let sql =
@@ -1947,7 +1947,7 @@ fn resume_refuses_a_session_whose_teardown_the_runtime_keeps_pg() {
         let tmux = TmuxEnv::install(LiveServer);
         host::allow_channels(&shared, &[]).await;
         let name = "AgentDesk-claude-resume-verdict-herdr";
-        let channel = poise::serenity_prelude::ChannelId::new(1_479_671_301_387_067_900);
+        let channel = poise::serenity_prelude::ChannelId::new(1_479_671_300_586_000_000);
         let key = host::channel_key(&shared, name);
         let sql = "INSERT INTO sessions (session_key, provider, status, cwd, claude_session_id,
                                          raw_provider_session_id, last_heartbeat)
@@ -2080,7 +2080,7 @@ fn resume_refuses_a_session_whose_runtime_runs_another_session_pg() {
                 .enumerate()
             {
                 let name = format!("AgentDesk-claude-resume-ab-{round}-{index}");
-                let channel = 1_479_671_301_387_069_000 + (round * 10 + index) as u64;
+                let channel = 1_479_671_300_670_000_000 + (round * 10 + index) as u64;
                 let channel = poise::serenity_prelude::ChannelId::new(channel);
                 let key = format!("{host_name}:{name}");
                 let sql =
@@ -2141,7 +2141,7 @@ async fn force_kill_of_a_channelless_row_leaves_a_runtime_holding_its_name_pg() 
         let sql = "INSERT INTO sessions (session_key, provider, status, last_heartbeat)
                    VALUES ($1, 'claude', 'turn_active', NOW())";
         exec(&pool, sql, &[Some(key.as_str())]).await;
-        let channel = 1_479_671_301_387_071_000 + round as u64;
+        let channel = 1_479_671_300_753_000_000 + round as u64;
         let channel = poise::serenity_prelude::ChannelId::new(channel);
         host::running_session(&shared, &pool, channel, &name, true, Some(&name)).await;
         let before = untouched(&pool, &shared, channel, &name, &[]).await;

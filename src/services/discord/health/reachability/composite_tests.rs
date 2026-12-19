@@ -448,7 +448,7 @@ fn an_abandoned_ledger_past_its_ttl_expires_out_of_the_health_judgment() {
         true,
         &composed,
         "claude",
-        1_519_100_943_889_727_641,
+        1_521_906_533_334_000_000,
         &mut degraded_reasons,
         &mut expired,
         &mut status,
@@ -464,7 +464,7 @@ fn an_abandoned_ledger_past_its_ttl_expires_out_of_the_health_judgment() {
     );
     assert_eq!(
         expired,
-        vec!["relay_verdict_expired_claude_1519100943889727641".to_string()],
+        vec!["relay_verdict_expired_claude_1521906533334000000".to_string()],
         "expiry must stay observable under its own name"
     );
 }

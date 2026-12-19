@@ -846,7 +846,7 @@ mod host_guard_tests {
         let shared = shared_on(&pool).await;
         let provider = ProviderKind::Claude;
         for (n, case) in Case::ALL.into_iter().enumerate() {
-            let channel = 1_479_671_302_387_063_000 + n as u64;
+            let channel = 1_479_671_302_756_000_000 + n as u64;
             let name = provider.build_tmux_session_name(&format!("p4c2-passthrough-{n}"));
             case.seed(&pool, &channel_key(&shared, &name), &name, channel)
                 .await;
@@ -878,7 +878,7 @@ mod host_guard_tests {
                 assert_eq!(probes, Vec::<String>::new(), "{case:?}: no tmux probe");
             }
         }
-        let remote_channel = 1_479_671_302_387_063_999;
+        let remote_channel = 1_479_671_302_839_000_000;
         let _remote = crate::config::session_hosts::force_for_test(
             Some(&local),
             &[(remote_channel, "remote-node")],

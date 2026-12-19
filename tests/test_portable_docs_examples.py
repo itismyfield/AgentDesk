@@ -1,21 +1,94 @@
+import ast
 import hashlib
+import os
 import re
+import subprocess
+import sys
+import time
 import unittest
 from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
 DISCORD_ID = re.compile(r"(?<![0-9])[0-9]{17,20}(?![0-9])")
-SEPARATED_DISCORD_ID = re.compile(r"(?<![0-9_])[0-9](?:_?[0-9]){16,19}(?![0-9_])")
+SEPARATED_DISCORD_ID = re.compile(r"(?<![0-9])(?<![0-9]_)[0-9](?:_?[0-9]){16,19}(?![0-9]|_[0-9])")
 FORBIDDEN_STARTER_DISCORD_ID_SHA256 = "af5c0ed8868f0b41f4f806c7ce4963b2a8a81875334d6a0762131ff754cc2bcf"
 SPECIFIC_USER_HOME = re.compile(
     r"/Users/(?!REPLACE_ME\b|user\b|me\b|example\b)[A-Za-z0-9._-]+"
 )
 
 
+def live_declarations():
+    declarations = {
+        "scripts/dev_instance/driver_admission.py": {"OPERATING_BOT_IDS"},
+        "scripts/dev_instance/profile.py": {"TEST_ANTIGRAVITY_APP_ID"},
+        "scripts/e2e/tui_relay/assertions.py": {"OUR_BOT_ID", "PROVIDER_BOT_IDS"},
+        "scripts/e2e/tui_relay/known_gap.py": {"BOT_ID", "SETUP_BOT_ID"},
+    }
+    locations = set()
+    for path, names in declarations.items():
+        if not (ROOT / path).is_file():
+            continue
+        for statement in ast.parse((ROOT / path).read_text(encoding="utf-8")).body:
+            if isinstance(statement, ast.Assign) and any(
+                isinstance(target, ast.Name) and target.id in names for target in statement.targets
+            ):
+                for node in ast.walk(statement.value):
+                    if isinstance(node, ast.Constant) and isinstance(node.value, str) and DISCORD_ID.fullmatch(node.value):
+                        locations.add((path, node.lineno, node.value))
+    for path, name in (
+        ("src/services/codex_tui/canary.rs", "CANARY_CHANNEL"),
+        ("src/services/slo/mod.rs", "FALLBACK_ALERT_CHANNEL"),
+    ):
+        if not (ROOT / path).is_file():
+            continue
+        constant = re.compile(rf'pub const {name}: (?:u64|&str) = "?([0-9_]+)"?;')
+        for number, line in enumerate((ROOT / path).read_text(encoding="utf-8").splitlines(), 1):
+            if value := constant.match(line):
+                locations.add((path, number, value[1].replace("_", "")))
+    return locations
+
+
 class PortableDocsExamplesTests(unittest.TestCase):
     def read(self, relative_path: str) -> str:
         return (ROOT / relative_path).read_text(encoding="utf-8")
+
+    def test_offline_discord_examples_and_published_replay_are_anonymous(self):
+        allowed = live_declarations()
+        live_ids = {value for _, _, value in allowed}
+        known = {FORBIDDEN_STARTER_DISCORD_ID_SHA256}
+        if digest_file := os.environ.get("AGENTDESK_TEST_CHANNEL_ID_HASHES"):
+            known.update(Path(digest_file).read_text(encoding="ascii").splitlines())
+        horizon = time.time() * 1000 + 7 * 86_400_000
+        search = subprocess.run(
+            ["git", "grep", "-InzE", "[0-9](_?[0-9]){16,19}", "--", "."],
+            cwd=ROOT, stdout=subprocess.PIPE, check=False,
+        )
+        self.assertIn(search.returncode, (0, 1))
+        hits = set()
+        for match in search.stdout.split(b"\n"):
+            if not match:
+                continue
+            path, number, content = match.decode("utf-8", "replace").split("\0", 2)
+            values = set(DISCORD_ID.findall(content))
+            values.update(value.replace("_", "") for value in SEPARATED_DISCORD_ID.findall(content))
+            for value in values:
+                if (path, int(number), value) in allowed:
+                    continue
+                era = (int(value) >> 22) + 1_420_070_400_000
+                if (value in live_ids or hashlib.sha256(value.encode()).hexdigest() in known
+                        or ("000000" not in value and "discord-id-ok" not in content
+                            and 1_704_067_200_000 <= era <= horizon)):
+                    hits.add(f"{path}:{number}")
+        replay = subprocess.run(
+            [sys.executable, "scripts/check-portable-paths.py", "docs/e2e-continuous/s0-replay.json",
+             "docs/e2e-continuous/s0-replay.md"],
+            cwd=ROOT, capture_output=True, text=True,
+        )
+        if replay.returncode:
+            hits.update(line.split(": ", 1)[0] for line in replay.stderr.splitlines())
+            self.assertTrue(replay.stderr.strip(), "S0 replay scan failed")
+        self.assertFalse(hits, "\n".join(sorted(hits)))
 
     def test_starter_example_config_uses_portable_placeholders(self):
         path = "agentdesk.example.yaml"
@@ -124,7 +197,7 @@ class PortableDocsExamplesTests(unittest.TestCase):
         # The long-label probe uses repeated digits to exercise byte limits.
         discord_ids.difference_update({"1" * 20, "2" * 20})
         self.assertTrue(
-            discord_ids == {"1234567890123456789"},
+            discord_ids == {"1255500000250000000"},
             "the session naming probe must use the synthetic Discord ID throughout",
         )
 

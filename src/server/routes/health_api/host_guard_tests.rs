@@ -70,7 +70,7 @@ async fn stale_mailbox_repair_defers_before_the_tmux_probe_unless_the_row_is_leg
         .iter()
         .map(|stored| (*stored, HostPresence::ProbeFailed));
     for (n, (stored, presence)) in legacy.into_iter().chain(refused).enumerate() {
-        let channel = ChannelId::new(1_479_671_301_387_059_900 + n as u64);
+        let channel = ChannelId::new(1_479_671_299_585_000_000 + n as u64);
         let name = format!("AgentDesk-claude-p4a-repair-{n}");
         let _probe = InjectedPresenceGuard::set(HostSessionRef::tmux(&name), presence);
         let key = channel_key(&shared, &name);
@@ -124,7 +124,7 @@ async fn stale_mailbox_repair_refuses_while_the_owner_queue_holds_input_pg() {
     let context = QueuePersistenceContext::new(&ProviderKind::Claude, token, None);
     let cases = [(1, 0, false), (0, 1, false), (0, 0, false), (1, 0, true)];
     for (n, (v2_items, v1_items, attempted)) in cases.into_iter().enumerate() {
-        let channel = ChannelId::new(1_479_671_301_387_061_000 + n as u64);
+        let channel = ChannelId::new(1_479_671_299_835_000_000 + n as u64);
         let handle = mailboxes.handle(channel);
         let mut owner_file = None;
         if v2_items > 0 {

@@ -67,7 +67,7 @@ mod idle_relay_drift_host_guard_tests {
                 take_pending_emission_count(&name)
             }
         };
-        let channel_of = |n: usize| 1_479_671_301_387_063_000 + n as u64;
+        let channel_of = |n: usize| 1_479_671_300_002_000_000 + n as u64;
         for (n, case) in Case::ALL.into_iter().enumerate() {
             let name = format!("AgentDesk-claude-p4c1-drift-{n}");
             let key = channel_key(&shared, &name);

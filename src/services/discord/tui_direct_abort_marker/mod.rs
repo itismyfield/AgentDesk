@@ -1731,7 +1731,7 @@ mod tests {
     fn deferred_claim_zero_id_tombstone_before_marker_does_not_cover_real_id_marker() {
         let _root = test_root();
         let mut marker =
-            deferred_real_id_marker_with_offset(100, 1_523_971_968_775_487_621, 10_000, 200);
+            deferred_real_id_marker_with_offset(100, 1_536_999_200_000_000_000, 10_000, 200);
 
         record_commit_tombstone_at_with_offsets(
             9_999,
@@ -1762,7 +1762,7 @@ mod tests {
     fn deferred_claim_zero_id_tombstone_after_restart_uses_persisted_boundary() {
         let _root = test_root();
         let marker =
-            deferred_real_id_marker_with_offset(100, 1_523_971_968_775_487_623, 10_000, 200);
+            deferred_real_id_marker_with_offset(100, 1_536_999_200_000_000_002, 10_000, 200);
         record(&marker).unwrap();
 
         let loaded = load_for_channel("claude", 100)

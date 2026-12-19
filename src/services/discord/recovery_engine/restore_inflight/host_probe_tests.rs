@@ -51,7 +51,7 @@ async fn absent_namespace_socket_boot_recovery_admits_input_once_pg() {
     let pool = db.connect_and_migrate().await;
     let shared = shared_on(&pool).await;
     let provider = ProviderKind::Claude;
-    let channel = ChannelId::new(1_479_671_301_776_700_001);
+    let channel = ChannelId::new(1_479_671_302_422_000_000);
     let name = "fixture-absent-socket";
     let key = channel_key(&shared, name);
     seed(&pool, &key, name, channel.get(), Stored::Legacy).await;
@@ -194,7 +194,7 @@ async fn runtime_kind_skip_warns_and_notifies_once_pg() {
     let pool = db.connect_and_migrate().await;
     let shared = shared_on(&pool).await;
     let provider = ProviderKind::Claude;
-    let channel = 1_479_671_301_387_151_000;
+    let channel = 1_479_671_301_170_000_000;
     let discord = o_cut_recorder::start(channel).await;
     let log = tempfile::NamedTempFile::new().unwrap();
     crate::logging::test_capture::pin_callsite_interest();
@@ -381,7 +381,7 @@ async fn restart_recovers_existing_turn_when_host_appears_on_recheck_pg() {
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let shared = shared_on(&pool).await;
-    let channel = ChannelId::new(1_479_671_301_776_700_090);
+    let channel = ChannelId::new(1_479_671_302_505_000_000);
     let provider = ProviderKind::Codex;
     shared.settings.write().await.provider = provider.clone();
     let channel_name = "boot-host-recheck-cdx";
