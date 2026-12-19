@@ -49,6 +49,9 @@ fn idle_workspace_sweep_closes_only_inactive_owned_workspaces() {
         ("agent-status", 361, 361, "working", false),
         ("agent-process", 361, 361, "idle", true),
         ("foreign", 361, 361, "idle", false),
+        ("child-only", 361, 361, "idle", false),
+        ("shared", 361, 361, "idle", false),
+        ("shared-child", 361, 361, "idle", false),
     ]
     .into_iter()
     .enumerate()
@@ -93,9 +96,17 @@ fn idle_workspace_sweep_closes_only_inactive_owned_workspaces() {
             "expired-token" => json!({"adk_launch": format!("{:032x}", index + 100)}),
             _ => Value::Null,
         };
-        workspaces.push(json!({"workspace_id": id, "label": label, "pane_count": 1,
-            "tab_count": 1, "tokens": tokens}));
-        panes.push(json!({"pane_id": id, "workspace_id": id, "tab_id": id, "revision": 1, "agent_status": status}));
+        let workspace = if id == "shared-child" {
+            "shared"
+        } else {
+            let count = if id == "shared" { 2 } else { 1 };
+            workspaces.push(
+                json!({"workspace_id": id, "label": label, "pane_count": count,
+                "tab_count": count, "tokens": tokens}),
+            );
+            id
+        };
+        panes.push(json!({"pane_id": id, "workspace_id": workspace, "tab_id": id, "revision": 1, "agent_status": status}));
         let foreground = if foreground {
             json!([{"pid": 11, "name": "codex"}])
         } else {
@@ -108,6 +119,8 @@ fn idle_workspace_sweep_closes_only_inactive_owned_workspaces() {
 
     let workspaces = Arc::new(Mutex::new(workspaces));
     let server_workspaces = workspaces.clone();
+    let with_tabs = Arc::new(AtomicBool::new(false));
+    let complete = with_tabs.clone();
     let server = serve(Box::new(move |request, _| {
         let mut workspaces = server_workspaces.lock().unwrap();
         match request["method"].as_str().unwrap() {
@@ -120,7 +133,18 @@ fn idle_workspace_sweep_closes_only_inactive_owned_workspaces() {
                             .any(|workspace| workspace["workspace_id"] == pane["workspace_id"])
                     })
                     .collect();
-                json!({"type": "session_snapshot", "snapshot": {"version": "0.9.5", "protocol": 22, "workspaces": *workspaces, "panes": present}})
+                let mut snapshot = json!({"version": "0.9.5", "protocol": 22, "workspaces": *workspaces, "panes": present});
+                if complete.load(Ordering::SeqCst) {
+                    snapshot["tabs"] = Value::Array(present.iter().map(|pane| {
+                        let label = match pane["tab_id"].as_str().unwrap() {
+                            "child-only" => format!("AgentDesk-codex-child#{:032x}", 201),
+                            "shared-child" => format!("AgentDesk-codex-child#{:032x}", 202),
+                            _ => "1".into(),
+                        };
+                        json!({"workspace_id": pane["workspace_id"], "tab_id": pane["tab_id"], "label": label, "pane_count": 1})
+                    }).collect());
+                }
+                json!({"type": "session_snapshot", "snapshot": snapshot})
             }
             "pane.process_info" => {
                 processes[request["params"]["pane_id"].as_str().unwrap()].clone()
@@ -154,14 +178,19 @@ fn idle_workspace_sweep_closes_only_inactive_owned_workspaces() {
         idle_for: Duration::from_secs(360 * 60),
         witness: &witness,
     };
+    with_tabs.store(true, Ordering::SeqCst);
     host.sweep_idle_workspaces(&sweep);
     assert_eq!(
         workspaces.lock().unwrap().len(),
-        10,
+        12,
         "dispatch protects the channel"
     );
 
     sweep.dispatch_in_flight = false;
+    with_tabs.store(false, Ordering::SeqCst);
+    host.sweep_idle_workspaces(&sweep);
+    let incomplete = workspaces.lock().unwrap().len();
+    with_tabs.store(true, Ordering::SeqCst);
     host.sweep_idle_workspaces(&sweep);
     let workspaces = workspaces.lock().unwrap();
     let remaining: Vec<_> = workspaces
@@ -178,9 +207,12 @@ fn idle_workspace_sweep_closes_only_inactive_owned_workspaces() {
             "current-token",
             "agent-status",
             "agent-process",
-            "foreign"
+            "foreign",
+            "child-only",
+            "shared"
         ]
     );
+    assert_eq!(incomplete, 12, "missing tabs must prevent closure");
 }
 
 /// Each serving pid has its own start, so a replaced server never reads as the old one.
