@@ -503,9 +503,11 @@ pub(super) fn guarded_modal(pane: &str, composer: Option<usize>) -> bool {
 }
 
 pub(super) fn owned_overlay(plain: &str) -> bool {
-    pane_has_action_hint(plain, BLOCKING_ACTION_HINTS)
-        || completion_popup(plain)
-        || overlay(plain.lines())
+    non_completion_overlay(plain) || completion_popup(plain)
+}
+
+pub(super) fn non_completion_overlay(plain: &str) -> bool {
+    pane_has_action_hint(plain, BLOCKING_ACTION_HINTS) || overlay(plain.lines())
 }
 
 fn overlay<'a>(rows: impl DoubleEndedIterator<Item = &'a str>) -> bool {
