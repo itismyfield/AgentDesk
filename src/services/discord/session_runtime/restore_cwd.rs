@@ -308,9 +308,9 @@ pub(super) async fn correct_session_cwd_to_tmux(
     channel_id: u64,
     tmux_cwd: &str,
     deadline: Option<Instant>,
-) {
+) -> bool {
     let Some(pool) = pg_pool else {
-        return;
+        return false;
     };
     let Some(session_keys) = cwd_keys(
         pool,
@@ -322,16 +322,17 @@ pub(super) async fn correct_session_cwd_to_tmux(
     )
     .await
     else {
-        return;
+        return false;
     };
     for session_key in session_keys {
         if finish_cwd_update(deadline, sqlx::query(
             "UPDATE sessions SET cwd = $1, channel_id = $2
              WHERE session_key = $3 AND (channel_id = $2 OR channel_id IS NULL) AND hosted_execution IS NULL",
         ).bind(tmux_cwd).bind(channel_id.to_string()).bind(&session_key).execute(pool)).await {
-            break;
+            return true;
         }
     }
+    false
 }
 
 #[derive(Default)]

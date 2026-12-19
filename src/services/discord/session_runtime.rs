@@ -243,7 +243,7 @@ pub async fn auto_restore_session_force(
                         tmux_cwd.as_deref().is_some_and(session_path_is_usable),
                     ) {
                         let correction = Span::current("restore_pg_reconcile");
-                        correct_session_cwd_to_tmux(
+                        let stored = correct_session_cwd_to_tmux(
                             shared.pg_pool.as_ref(),
                             &shared.token_hash,
                             &provider,
@@ -253,8 +253,8 @@ pub async fn auto_restore_session_force(
                             deadline,
                         )
                         .await;
-                        correction.finish("completed");
-                        db_cwd = Some(path);
+                        correction.finish(if stored { "completed" } else { "not_applied" });
+                        if stored { db_cwd = Some(path); }
                     }
                 }
             }
