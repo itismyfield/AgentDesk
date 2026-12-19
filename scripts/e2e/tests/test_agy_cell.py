@@ -143,11 +143,13 @@ class E65Verdict(unittest.TestCase):
     def test_unregistered_mailbox_lease_reads_idle_and_other_conflicts_stay_unreadable(self):
         url = MANIFEST["api"]["self_url"] + "/api/turn-lease/antigravity/" + CHANNEL
         for body, idle in ((b'{"error":"mailbox is not registered"}', True), (b'{"error":"mailbox actor did not answer"}', False)):
-            error = urllib.error.HTTPError(url, 409, "Conflict", {}, io.BytesIO(body))
-            opener = contextlib.nullcontext(mock.Mock(open=mock.Mock(side_effect=error)))
+            errors = [urllib.error.HTTPError(url, 409, "Conflict", {}, io.BytesIO(body)) for _ in range(2)]
+            opener = contextlib.nullcontext(mock.Mock(open=mock.Mock(side_effect=errors)))
             with self.subTest(idle=idle), mock.patch.object(scenario.identity, "_transport", return_value=opener):
                 if idle:
                     self.assertIsNone(scenario.local_json(url, float("inf")))
+                    with self.assertRaises(InstanceError):
+                        scenario.local_json(url, float("inf"), registered=True)
                 else:
                     self.assertRaises(InstanceError, scenario.local_json, url, float("inf"))
 
@@ -672,13 +674,15 @@ class AgyRotation(CellFixture):
         self.assertEqual(read_json(self.state / "status.json", {})["agy"]["live_24h"], 0)
 
     def test_acp_cell_runs_e66_alone_and_publishes_functional_evidence_apart_from_usage(self):
+        stop = {"key": "E-66/stop_command", "complete": True, "status": "PASS"}
+        self.reply({**REPORT, "transmissions": 6, "assertions": [*REPORT["assertions"], stop]})
         self.tick(100)
         call = self.calls()[0]
         self.assertEqual(call["argv"][:4], ["--scenario", "E-66", "--cell", "agy-acp"])
         self.assertEqual(json.loads(call["lease"])["key"], channel_lock.resource_key(self.runner["resource"]))
         value = self.latest()
         row = value["occurrences"][0]
-        self.assertEqual((row["functional_status"], row["transmissions"], row["request_time"]["requests"]), ("PASS", 3, 1))
+        self.assertEqual((row["functional_status"], row["transmissions"], row["request_time"]["requests"]), ("PASS", 6, 1))
         self.assertEqual((value["usage_complete"], value["result"], value["instance_id"]), (False, "UNEVALUABLE", "i1"))
         agy = read_json(self.state / "status.json", {})["agy"]
         self.assertEqual((agy["live_24h"], agy["functional_24h"], agy["attempts_24h"]), (1, {"PASS": 1}, {"scheduled": 1}))
@@ -694,6 +698,9 @@ class AgyRotation(CellFixture):
             self.runner_path.write_text(json.dumps(self.runner))
             self.tick(100 + 43200 * (index + 1))
             self.assertEqual(self.latest()["occurrences"][0]["functional_status"], "UNEVALUABLE", index)
+        self.reply({**REPORT, "status": "FAIL", "assertions": [*REPORT["assertions"], {**stop, "status": "FAIL"}]})
+        self.tick(100 + 43200 * 4)
+        self.assertEqual(self.latest()["occurrences"][0]["functional_status"], "FAIL")
 
     def test_single_input_holder_and_fail_closed_idle_after_a_holder_dies(self):
         single = self.runner["resource"]
