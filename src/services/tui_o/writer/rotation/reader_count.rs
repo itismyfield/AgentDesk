@@ -20,14 +20,14 @@ impl<B: BindingEvents> Sources<B> {
         &mut self,
         writer: &mut ChannelWriter<P, L, A>,
     ) {
-        let (mut raw, mut count) = (0, 0);
+        if !self.replacement_current() {
+            return;
+        }
+        let (mut raw, mut count, mut stalled) = (0, 0, Vec::new());
         let (claude, now) = (self.provider == ShadowProvider::Claude, SystemTime::now());
-        let current = self.replacement_current();
-        let mut stalled = Vec::new();
         for reader in self.readers.iter_mut().filter(|reader| reader.reading()) {
             raw += 1;
-            if !current
-                || !replaced(&self.rotation, reader)
+            if !replaced(&self.rotation, reader)
                 || reader.pending.is_some()
                 || reader.drain_to.is_some()
                 || !reader
