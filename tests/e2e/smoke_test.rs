@@ -1129,6 +1129,67 @@ mod fake_discord {
         .await;
     }
 
+    async fn completed_agy_turn() -> Scenario {
+        let t = Scenario::start_for(
+            "antigravity",
+            "new-thread",
+            json!({"prompt9824":{"answer":"answer9824"}}),
+        )
+        .await;
+        let input = t.send("prompt9824");
+        t.visible("answer9824").await;
+        t.until("agy turn released", || {
+            t.agy_journal(&input)
+                .is_some_and(|state| state["ended"] == "Complete")
+        })
+        .await;
+        t
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_agy_clear_twice_after_completed_turn_pg() {
+        await_within(
+            async {
+                let t = completed_agy_turn().await;
+                for token in ["fixture-agy-clear", "fixture-agy-clear-again"] {
+                    let reply = t.agy_slash("clear", token).await;
+                    assert_eq!(
+                        reply, "세션을 초기화했어요.\n대기 메시지 0건을 비웠어요.",
+                        "{token}"
+                    );
+                }
+                t.assert_inputs(&["prompt9824"]);
+            },
+            WAIT_CAP,
+        )
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_agy_idle_stop_never_claims_a_turn_continues_pg() {
+        use std::fs;
+        use std::os::unix::fs::PermissionsExt;
+
+        await_within(
+            async {
+                let t = completed_agy_turn().await;
+                let clear = t.agy_slash("clear", "fixture-agy-clear").await;
+                assert!(clear.starts_with("세션을 초기화했어요."), "{clear}");
+                let idle = t.agy_slash("stop", "fixture-agy-idle-stop").await;
+                assert!(!idle.contains("턴은 계속 진행돼요"), "{idle}");
+
+                let dir = t.agy_delivery_dir();
+                let permissions = fs::metadata(&dir).unwrap().permissions();
+                fs::set_permissions(&dir, fs::Permissions::from_mode(0o300)).unwrap();
+                let held = t.agy_slash("stop", "fixture-agy-unverified-stop").await;
+                fs::set_permissions(dir, permissions).unwrap();
+                assert!(!held.contains("턴은 계속 진행돼요"), "{held}");
+            },
+            WAIT_CAP,
+        )
+        .await;
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn fake_discord_agy_active_clear_accepts_next_input_and_reports_idle_stop_pg() {
         await_within(
@@ -1143,27 +1204,16 @@ mod fake_discord {
                     }),
                 )
                 .await;
-                let journal = |event: &Value| {
-                    let file = t
-                        .root
-                        .path()
-                        .join("o_store")
-                        .join(event["d"]["channel_id"].as_str().unwrap())
-                        .join("agy-delivery")
-                        .join(format!("{}.json", event["d"]["id"].as_str().unwrap()));
-                    std::fs::read(file)
-                        .ok()
-                        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-                };
                 let first = t.send("first9802");
                 t.until("active stoppable tool", || {
                     t.evidence.join("stoppable9802").is_file()
                 })
                 .await;
-                t.agy_slash(1, "중지하고 있어요...").await;
+                let stop = t.agy_slash("stop", "fixture-agy-first-stop").await;
+                assert!(stop.starts_with("중지하고 있어요..."), "{stop}");
                 t.visible("Antigravity 실행 실패").await;
                 t.until("cancelled turn released", || {
-                    journal(&first).is_some_and(|state| {
+                    t.agy_journal(&first).is_some_and(|state| {
                         state["ended"] == "Complete" && state["recorded"]["terminal"] == "Failed"
                     })
                 })
@@ -1173,14 +1223,16 @@ mod fake_discord {
                     t.evidence.join("clearable9802").is_file()
                 })
                 .await;
-                t.agy_slash(2, "세션을 초기화했어요.").await;
+                let clear = t.agy_slash("clear", "fixture-agy-clear").await;
+                assert!(clear.starts_with("세션을 초기화했어요."), "{clear}");
                 t.until("cleared turn has no open custody", || {
-                    journal(&second).is_some_and(|state| {
+                    t.agy_journal(&second).is_some_and(|state| {
                         matches!(state["ended"].as_str(), Some("Cleared" | "Complete"))
                     })
                 })
                 .await;
-                t.agy_slash(3, "중지할 활성 턴이 없어요.").await;
+                let idle = t.agy_slash("stop", "fixture-agy-idle-stop").await;
+                assert!(idle.starts_with("중지할 활성 턴이 없어요."), "{idle}");
                 t.send("after9802");
                 t.visible("accepted9802").await;
                 t.assert_inputs(&["first9802", "second9802", "after9802"]);

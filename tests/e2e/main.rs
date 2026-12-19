@@ -724,17 +724,28 @@ mod scenario {
             event
         }
 
-        pub(crate) async fn agy_slash(&self, step: u8, expected: &str) {
+        pub(crate) fn agy_delivery_dir(&self) -> PathBuf {
+            self.root
+                .path()
+                .join("o_store")
+                .join(self.channel.to_string())
+                .join("agy-delivery")
+        }
+
+        pub(crate) fn agy_journal(&self, event: &Value) -> Option<Value> {
+            let name = format!("{}.json", event["d"]["id"].as_str().unwrap());
+            serde_json::from_slice(&fs::read(self.agy_delivery_dir().join(name)).ok()?).ok()
+        }
+
+        pub(crate) async fn agy_slash(&self, command: &str, token: &'static str) -> String {
             assert_eq!(self.provider, "antigravity");
             assert_eq!(self.channel, CHANNEL_ID);
-            let (token, command, command_id) = match step {
-                1 => ("fixture-agy-first-stop", "stop", 98021),
-                2 => ("fixture-agy-clear", "clear", 98022),
-                3 => ("fixture-agy-idle-stop", "stop", 98021),
-                _ => panic!("unexpected agy slash step"),
+            let command_id = match command {
+                "stop" => 98021,
+                "clear" => 98022,
+                _ => panic!("unexpected agy slash command"),
             };
-            let now = chrono::Utc::now().timestamp_millis() as u64;
-            let interaction = ((now - 1_420_070_400_000) << 22) | u64::from(step);
+            let interaction = self.mock.message_id();
             let replaced = self.mock.agy_slash.lock().unwrap().insert(
                 token,
                 discord_mock::SlashExchange {
@@ -760,8 +771,7 @@ mod scenario {
                 .unwrap();
             let reply = || self.mock.agy_slash.lock().unwrap()[token].reply.clone();
             self.until("agy slash reply", || reply().is_some()).await;
-            let reply = reply().unwrap();
-            assert!(reply.starts_with(expected), "slash step {step}: {reply:?}");
+            reply().unwrap()
         }
 
         pub(crate) async fn start(name: &str, script: Value) -> Self {

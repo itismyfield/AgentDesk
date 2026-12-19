@@ -476,12 +476,20 @@ mod retired_selector {
             };
             let http = Arc::new(poise::serenity_prelude::Http::new(""));
             let command = super::super::super::clear_audit::ClearCommand::Text;
-            let reply = command.run(&http, &data.shared, &data.provider, seeded.channel, actor).await.unwrap().reply();
+            let reply = command
+                .run(&http, &data.shared, &data.provider, seeded.channel, actor)
+                .await
+                .unwrap()
+                .reply();
 
-            assert_eq!(
-                reply,
-                "대화는 초기화했어요.\n대기 메시지 0건을 비웠어요.\n이전 Herdr 실행은 정리하지 못했어요. Herdr execution is admitted"
+            assert!(
+                reply.starts_with(
+                    "대화는 초기화했어요.\n대기 메시지 0건을 비웠어요.\n이전 Herdr 실행"
+                ),
+                "{reply}"
             );
+            assert!(!reply.contains("Herdr execution is admitted"), "{reply}");
+            assert!(reply.contains("/clear"), "{reply}");
             seeded.assert_ends(&[]);
             let rows: Vec<(String, String, String, serde_json::Value)> = sqlx::query_as(
                 "SELECT entity_type, entity_id, actor, detail
