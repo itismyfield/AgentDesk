@@ -878,9 +878,7 @@ fn candidate_boot_keeps_custody_without_accepting_unconfirmed_activation() {
         .to_string()
         .into_bytes();
         let first = || {
-            ActivationRoot::activate(&root, runtime, namespace, || {
-                settlement_boot::legacy_quiescent(&root, runtime, namespace)
-            })
+            ActivationRoot::activate_with(&root, runtime, namespace, settlement_boot::adopt_legacy)
         };
         std::fs::write(&queue_path, b"not a queue").unwrap();
         assert!(matches!(first(), Err(StoreError::Reservation(_))));
@@ -888,13 +886,8 @@ fn candidate_boot_keeps_custody_without_accepting_unconfirmed_activation() {
         assert!(!active_dir.join("activation").exists());
         std::fs::write(&queue_path, &original).unwrap();
         let read_busy = || {
-            ActivationRoot::activate(&root, runtime, namespace, || {
-                crate::services::turn_orchestrator::native_settlement::boot::legacy_queue_quiescent(
-                    &root,
-                    runtime,
-                    namespace,
-                    |_| true,
-                )
+            ActivationRoot::activate_with(&root, runtime, namespace, |active| {
+                active.adopt_legacy_queues(|_| true, |_| None)
             })
         };
         assert!(matches!(read_busy(), Err(StoreError::Unconfirmed(_))));
@@ -1027,8 +1020,6 @@ fn a_released_closed_episode_left_by_the_previous_build_does_not_hold_activation
         .history
         .note_native_any_key(namespace, ticket)
         .unwrap();
-    let quiescent = || settlement_boot::legacy_quiescent(&root, &runtime, namespace);
-    assert!(quiescent().is_err());
     let source = ticket.source.as_ref().unwrap();
     let episode = ticket.owning_episode.as_ref().unwrap();
     let proof = serde_json::json!({
@@ -1045,7 +1036,15 @@ fn a_released_closed_episode_left_by_the_previous_build_does_not_hold_activation
         .history
         .ack_closed_episode_for_tests(namespace, ticket, proof)
         .unwrap();
-    quiescent().unwrap();
+    let active =
+        crate::services::turn_orchestrator::native_settlement::boot::ActivationRoot::activate_with(
+            &root,
+            &runtime,
+            namespace,
+            settlement_boot::adopt_legacy,
+        )
+        .unwrap();
+    assert!(active.protected_channels().unwrap().is_empty());
 }
 
 #[tokio::test]

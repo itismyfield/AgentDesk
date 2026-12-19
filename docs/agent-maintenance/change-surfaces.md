@@ -2494,5 +2494,6 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/tui_prompt_dedupe/binding_events.rs`
 - `src/services/tui_prompt_dedupe/runtime_binding/codex_cursor.rs`
 - `src/services/turn_orchestrator.rs`
+- `src/services/turn_orchestrator/native_settlement/phase.rs`
 - `src/services/turn_orchestrator/queued_head/v2/source_admission.rs`
 <!-- END GENERATED: GIANT PATHS -->

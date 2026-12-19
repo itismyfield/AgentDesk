@@ -159,10 +159,10 @@ stateDiagram-v2
     [*] --> b0
     b0 --> b1: Root and stop evidence
     b0 --> b3: Unproven ownership or live writer
-    b1 --> b2: Manifest absent, legacy obligations verified zero
-    b1 --> b3: Pending legacy work, corrupt or orphan state
+    b1 --> b2: Transfer verified active input and retire unmatched records
+    b1 --> b3: Unreadable evidence, corrupt or orphan state
     b1 --> b4: Valid activation skips the legacy scan
-    b2 --> b5: Confirm durable activation
+    b2 --> b5: Publish first snapshots and manifest together
     b4 --> b5: Confirm manifest and reopen matching durable snapshot
     b2 --> b3: Flush unconfirmed
     b4 --> b3: Wrong lineage or unconfirmed flush

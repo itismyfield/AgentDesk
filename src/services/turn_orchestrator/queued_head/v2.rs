@@ -225,6 +225,12 @@ impl Owner {
     }
 
     pub fn adopt(path: PathBuf, namespace: String) -> Result<Self, String> {
+        let owner = Self::restore(path, namespace)?;
+        owner.project_slots();
+        Ok(owner)
+    }
+
+    pub(crate) fn restore(path: PathBuf, namespace: String) -> Result<Self, String> {
         let bytes = match std::fs::read_to_string(&path) {
             Ok(bytes) => Some(bytes),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
@@ -303,7 +309,6 @@ impl Owner {
             };
         }
         owner.commit(restored)?;
-        owner.project_slots();
         Ok(owner)
     }
 
