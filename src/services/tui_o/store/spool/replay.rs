@@ -446,21 +446,24 @@ impl ChannelStore {
                 .any(|init| init.source_id == *source && init.delivery_start > 0)
     }
 
-    pub(in crate::services::tui_o) fn settled_replay_complete(
+    pub(in crate::services::tui_o) fn settled_retired_capture(
         &self,
         source: &SourceId,
         scope: ReplayScope,
-    ) -> bool {
-        self.ledger.violation().is_none()
-            && self.ledger.unresolved().is_none()
-            && self.sources.get(&source_key(source)).is_some_and(|spool| {
-                spool.replay_proof(&self.ledger).is_some_and(|proof| {
-                    proof.scope() == scope
-                        && proof.captured_through == spool.cursor.captured_through
-                        && proof.open_holes.is_empty()
-                        && spool.usable(proof, scope).unwrap_or(false)
-                })
-            })
+    ) -> Option<bool> {
+        let spool = self.sources.get(&source_key(source))?;
+        if !spool.cursor.retired
+            || self.ledger.violation().is_some()
+            || self.ledger.unresolved().is_some()
+        {
+            return None;
+        }
+        let proof = spool.replay_proof(&self.ledger)?;
+        (proof.scope() == scope
+            && proof.captured_through == spool.cursor.captured_through
+            && proof.open_holes.is_empty()
+            && spool.usable(proof, scope).ok()?)
+        .then_some(proof.captured_any)
     }
 
     pub(in crate::services::tui_o) fn backfill_replay(
@@ -468,7 +471,6 @@ impl ChannelStore {
         source: &SourceId,
         scope: ReplayScope,
         holes: &[Range<u64>],
-        captured_any: bool,
     ) -> Result<(), StoreError> {
         self.mutate(|store| {
             if store.ledger.violation().is_some() || store.ledger.unresolved().is_some() {
@@ -486,7 +488,7 @@ impl ChannelStore {
             if (extend
                 || (spool.settled_replay.is_none()
                     && store.ledger.settled_replay(source).is_none()))
-                && let Some(proof) = spool.certify(scope, holes, captured_any, None)?
+                && let Some(proof) = spool.certify(scope, holes, true, None)?
             {
                 write_cursor(
                     &store.dir,

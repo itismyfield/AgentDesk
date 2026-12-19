@@ -213,14 +213,19 @@ fn replacement_health_reuses_the_committed_checkpoint_without_history_reads() {
     executions(&harness, &bindings, &ids, |seq| {
         ("tmux", format!("execution-{seq}"))
     });
-    let (mut sources, (mut writer, _, counts), _) =
+    let (mut sources, (mut writer, health, counts), _) =
         restarted(&harness, Arc::new(CurrentOnly(bindings.clone())));
     assert_eq!(counts.lock().unwrap().last(), Some(&1));
 
     let last = ids.last().unwrap();
     bindings.commit(hop(LAST_HOP + 1, last, last));
     sources.tend(&mut writer).unwrap();
-    assert_eq!(counts.lock().unwrap().last(), Some(&ids.len()));
+    let alarmed = active(&health).contains(&format!("tui_o:too_many_readers:{CHANNEL}"));
+    assert_eq!(
+        (counts.lock().unwrap().last().copied(), alarmed),
+        (Some(ids.len()), true),
+        "reader health must include every open reader until the checkpoint catches up"
+    );
     replacement_projection_preserves_full_checkpoint_proof(&ids[0], &ids[1]);
     replacement_projection_at_reported_history_size();
 }
