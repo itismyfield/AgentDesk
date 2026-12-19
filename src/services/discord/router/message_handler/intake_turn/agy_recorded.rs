@@ -437,6 +437,7 @@ impl Handoff {
         let attempted = std::time::Instant::now();
         let plan = produce_recorded(
             ApprovedTurn {
+                heartbeat_interval: Duration::from_secs(30),
                 handoff: match &mut entry {
                     Start::Discord => None,
                     Start::Headless(tx) => tx.take(),
@@ -753,6 +754,18 @@ mod tests {
         let path = delivery_dir.join(format!("{original}.json"));
         let journal: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let steering_person = crate::services::discord::health::turn_deliver::HumanInputRequest {
+            channel_id: channel,
+            provider: provider.clone(),
+            text: "admitted person steering".into(),
+            author_id: user.get(),
+            source: "imessage".into(),
+            metadata: Some(json!({"human_input":{"origin_id":"steering-fixture"}})),
+            channel_name_hint: None,
+        };
+        let (person_message, _) = crate::services::discord::queue_io::input_owner::origin::InputOrigin::imessage_identity(
+            channel.get(), Some("imessage"), steering_person.metadata.as_ref(),
+        ).unwrap();
         await_within(async {
         let child = payload_tests::acp_child(execution, answered);
         let running = tokio::spawn(relay.run(child));
@@ -770,6 +783,30 @@ mod tests {
         if let Some(id) = bot {
             let _seat = steering_tests::seat(&mut controller, &relay_dir, &header, turn, gateway).await;
             Box::pin(payload_tests::steer_bot(&shared, channel, id)).await;
+            use crate::services::discord::health::HealthRegistry;
+            use crate::services::imsg_reply::{agy_input::{ADMITTED_DELIVERY, Admitted, WriterSelection}, ReplyObligation};
+            use crate::services::tui_o::store::agy_spool::ImessageSource;
+            assert!(HealthRegistry::offer_recorded_human_steering(&shared, &steering_person).await.is_none());
+            let admitted = Admitted::new(
+                WriterSelection {
+                    root: root.path().to_owned(),
+                    destination: channel.get(),
+                    logical_channel: channel.get(),
+                    generation: NonZeroU64::MIN,
+                },
+                ImessageSource::from_guid("steering-fixture").unwrap(),
+                "steering-fixture".into(),
+                user.get(),
+                ReplyObligation::new(pool.clone(), "steering-fixture"),
+            );
+            ADMITTED_DELIVERY.scope(admitted, async {
+                for _ in 0..2 {
+                    assert!(matches!(HealthRegistry::offer_recorded_human_steering(&shared, &steering_person).await,
+                        Some(crate::domain::human_input::HumanInputDelivery::Injected { turn_id: Some(id) })
+                            if id == crate::db::turns::discord_turn_id(channel.get(), person_message)));
+                }
+            }).await;
+
         }
         let cause = controller.intent(json!({"kind":"complete_fixture"})).await.unwrap().start;
         if let Err(error) = controller.accept(send(
@@ -781,6 +818,7 @@ mod tests {
         running.await.unwrap().unwrap();
         if let Some(id) = bot {
             steering_tests::assert_steered(&relay_dir, &header, turn, id);
+            steering_tests::assert_steered(&relay_dir, &header, turn, person_message);
         }
     }, WAIT_CAP).await;
 
@@ -823,7 +861,10 @@ mod tests {
                 std::future::ready(Some(sink.clone())),
                 &leases,
                 &projection,
-                |channel| inflight::removal::observe_recorded_recovery_turn(&shared, channel),
+                (
+                    |channel| inflight::removal::observe_recorded_recovery_turn(&shared, channel),
+                    |channel| shared.has_active_recorded_mailbox(channel),
+                ),
                 |destination| {
                     let transition =
                         crate::services::discord::session_transition::UnplacedLease::try_acquire(
@@ -924,7 +965,7 @@ mod tests {
     .await
     .unwrap();
         assert_eq!(saved, ("idle".into(), None));
-        if let Some(id) = bot {
+        for id in bot.into_iter().flat_map(|id| [id, person_message]) {
             use crate::db::turns::{discord_turn_id, find_origin_receipt};
             let origin = discord_turn_id(channel.get(), id);
             let receipt = find_origin_receipt(&pool, &origin, "", &[channel.to_string()])

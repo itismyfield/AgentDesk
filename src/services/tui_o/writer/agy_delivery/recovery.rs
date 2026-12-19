@@ -10,7 +10,7 @@ use crate::services::provider::CancelToken;
 use crate::services::session_host::HostRecovery;
 use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::store::StoreError;
-use crate::services::tui_o::store::agy_delivery::{Stage, TurnKey, survey};
+use crate::services::tui_o::store::agy_delivery::{Journal, Stage, TurnKey, survey};
 use crate::services::tui_o::writer::DeliveryLease;
 
 static CUSTODY_SCANNED: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Default::default);
@@ -54,9 +54,8 @@ pub(super) fn execution_complete(
     };
     let mut found = false;
     for state in states {
-        if state.ended != Some(Stage::Complete)
-            || !state.cards_settled()
-            || state.restore_plan().is_err()
+        if !state.is_terminal()
+            || (state.ended == Some(Stage::Complete) && state.restore_plan().is_err())
         {
             return false;
         }
@@ -104,10 +103,10 @@ pub async fn recover_custody(
             .as_ref()
             .filter(|live| live.execution_nonce == execution)
         else {
-            settled &= state.ended == Some(Stage::Complete) && state.cards_settled();
+            settled &= state.is_terminal();
             continue;
         };
-        if state.ended == Some(Stage::Complete) && state.cards_settled() {
+        if state.is_terminal() {
             continue;
         }
         let mut plan = None;
@@ -224,7 +223,7 @@ pub struct Unfinished {
 pub fn unfinished(root: &Path, channel: u64) -> Result<Vec<Unfinished>, StoreError> {
     Ok(survey(root, channel)?
         .into_iter()
-        .filter(|state| state.ended != Some(Stage::Complete) || !state.cards_settled())
+        .filter(|state| !state.is_terminal())
         .filter_map(|state| {
             let execution = state.live.as_ref()?.execution_nonce;
             Some(Unfinished {
@@ -234,6 +233,89 @@ pub fn unfinished(root: &Path, channel: u64) -> Result<Vec<Unfinished>, StoreErr
             })
         })
         .collect())
+}
+
+pub fn has_clear_work(root: &Path, channel: u64) -> Result<bool, StoreError> {
+    Ok(survey(root, channel)?
+        .iter()
+        .any(|state| state.live.is_some() && (!state.is_terminal() || state.cleared())))
+}
+
+pub(super) fn cleared_turns(
+    root: &Path,
+    channel: u64,
+) -> Result<Vec<(TurnLease, Uuid)>, StoreError> {
+    Ok(survey(root, channel)?
+        .into_iter()
+        .filter(|state| state.cleared())
+        .filter_map(|state| Some((state.lease(), state.live.as_ref()?.execution_nonce)))
+        .collect())
+}
+
+pub(super) fn close_turn(
+    root: &Path,
+    gate: &OwnershipGate,
+    epoch: u64,
+    turn: Unfinished,
+    only_unsealed: bool,
+) -> Result<bool, StoreError> {
+    gate.admit(|current| {
+        (current == epoch).then(|| {
+            let closed = Journal::close_cleared(root, turn.lease, turn.execution, only_unsealed)?;
+            if closed {
+                crate::services::tui_o::alarm::AlarmRouter::for_process(None, None)
+                    .clear_agy_post(turn.lease.key, None);
+            }
+            Ok(closed)
+        })
+    })
+    .flatten()
+    .ok_or_else(|| StoreError::Rejected("agy clear authority changed".into()))?
+}
+
+pub(super) struct LockRetry {
+    release: tokio::sync::watch::Receiver<()>,
+    deadline: tokio::time::Instant,
+}
+
+impl LockRetry {
+    pub(super) fn new() -> Self {
+        Self {
+            release: crate::services::tui_o::store::agy_delivery::journal_release(),
+            deadline: tokio::time::Instant::now() + std::time::Duration::from_millis(200),
+        }
+    }
+
+    pub(super) async fn wait(&mut self, error: &StoreError) -> bool {
+        if !matches!(error, StoreError::Io(io) if io.kind() == std::io::ErrorKind::WouldBlock)
+            || tokio::time::Instant::now() >= self.deadline
+        {
+            return false;
+        }
+        let _ = tokio::time::timeout_at(self.deadline, self.release.changed()).await;
+        true
+    }
+}
+
+pub async fn close_for_clear(
+    root: &Path,
+    gate: &OwnershipGate,
+    epoch: u64,
+    channel: u64,
+    expected_exec: Uuid,
+) -> Result<(), StoreError> {
+    for turn in unfinished(root, channel)?
+        .into_iter()
+        .filter(|turn| turn.execution == expected_exec)
+    {
+        let mut retry = LockRetry::new();
+        while let Err(error) = close_turn(root, gate, epoch, turn, false) {
+            if !retry.wait(&error).await {
+                return Err(error);
+            }
+        }
+    }
+    Ok(())
 }
 
 pub fn custody_open(channel: u64) -> bool {
@@ -271,11 +353,7 @@ pub(super) fn seal_unbound(
 pub(super) fn sealed_plans(root: &Path, channel: u64) -> Result<Vec<Plan>, StoreError> {
     survey(root, channel)?
         .into_iter()
-        .filter(|state| {
-            state.live.is_some()
-                && state.sealed()
-                && (state.ended != Some(Stage::Complete) || !state.cards_settled())
-        })
+        .filter(|state| state.live.is_some() && state.sealed() && (!state.is_terminal()))
         .map(|state| state.restore_plan())
         .collect()
 }
@@ -321,7 +399,18 @@ pub async fn finish_recorded(
     for _ in 0..plan.body.len().saturating_mul(2).saturating_add(8) {
         match replay.advance(port, delivery, projection).await {
             Ok(Progress::More) => {}
-            Ok(Progress::Complete) => return Ok(true),
+            Ok(Progress::Complete) => {
+                super::clear_post_alarm(port, plan.key, None);
+                return Ok(true);
+            }
+            Ok(Progress::UnconfirmedPost(incident)) => {
+                tracing::warn!(
+                    channel = plan.key.destination.get(),
+                    ?incident,
+                    "agy terminal POST held"
+                );
+                return Ok(false);
+            }
             Ok(Progress::Held(reason)) => {
                 tracing::warn!(channel=plan.key.destination.get(), %reason, "agy terminal delivery held");
                 return Ok(false);

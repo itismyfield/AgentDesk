@@ -3,13 +3,90 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 
-use super::{AlarmRouter, READER_RETENTION_GRACE, locked};
+use super::{
+    AGY_POST, AlarmNotification, AlarmRouter, NotificationAttempt, READER_RETENTION_GRACE,
+    UnconfirmedPost, locked,
+};
 use crate::services::tui_o::store::STORE_DIR_NAME;
+use crate::services::tui_o::store::agy_delivery::TurnKey;
 use crate::services::tui_o::writer::{
     AlarmSink, RetainedReader, RetainedReaderReason, WriterAlarm, rotation::MAX_READERS,
 };
 
 impl AlarmRouter {
+    pub(crate) fn agy_post(&self, key: TurnKey, post: &UnconfirmedPost) {
+        let channel = key.destination.get();
+        let turn_id = crate::db::turns::discord_turn_id(channel, key.id.get());
+        let incident = format!("agy:{turn_id}:{}", post.serial);
+        locked(&self.health.agy_posts)
+            .entry((channel, key.nonce))
+            .or_default()
+            .insert(post.serial);
+        let alarm = if post.ambiguous {
+            WriterAlarm::Ambiguous {
+                serial: post.serial,
+            }
+        } else {
+            WriterAlarm::Unresolved {
+                serial: post.serial,
+                reason: post.reason.into(),
+            }
+        };
+        if self.health.latch(&incident) {
+            tracing::warn!(channel, %incident, is_card = post.is_card, ?alarm, "agy output POST held");
+            crate::services::observability::emit_agent_quality_event(
+                crate::services::observability::AgentQualityEvent {
+                    source_event_id: Some(turn_id),
+                    correlation_id: Some(incident.clone()),
+                    agent_id: None,
+                    provider: Some("antigravity".into()),
+                    channel_id: Some(channel.to_string()),
+                    card_id: None,
+                    dispatch_id: None,
+                    event_type: AGY_POST.into(),
+                    payload: serde_json::json!({
+                        "serial": post.serial, "is_card": post.is_card,
+                        "ambiguous": post.ambiguous, "reason": post.reason,
+                    }),
+                },
+            );
+        }
+        let (Some(alert_channel), Some(notifier)) = (self.alert_channel, &self.notifier) else {
+            return;
+        };
+        if alert_channel == channel {
+            return;
+        }
+        if let Some(attempt) = NotificationAttempt::begin(self.health.clone(), incident.clone()) {
+            let kind = if post.is_card {
+                "tool card"
+            } else {
+                "body/footer"
+            };
+            notifier.notify(alert_channel, AlarmNotification {
+                channel,
+                kind: AGY_POST,
+                incident: Some(incident.clone()),
+                text: format!("[tui_o] agy {kind} delivery on channel {channel} needs operator confirmation ({incident}, {}): {alarm:?}. The original POST will not be resent.", post.reason),
+            }, attempt);
+        }
+    }
+
+    pub(crate) fn clear_agy_post(&self, key: TurnKey, serial: Option<u64>) {
+        let mut posts = locked(&self.health.agy_posts);
+        let identity = (key.destination.get(), key.nonce);
+        if let Some(serial) = serial {
+            if let Some(active) = posts.get_mut(&identity) {
+                active.remove(&serial);
+                if active.is_empty() {
+                    posts.remove(&identity);
+                }
+            }
+        } else {
+            posts.remove(&identity);
+        }
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub fn provider_conflict_for_test(&self, channel: u64, runtime_root: &Path) {
         self.provider_conflict(channel, runtime_root);
