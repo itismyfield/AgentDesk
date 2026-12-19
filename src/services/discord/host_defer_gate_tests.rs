@@ -20,7 +20,7 @@ async fn the_promote_gate_holds_only_what_the_host_guard_keeps_pg() {
     let shared = shared_on(&pool).await;
     let provider = ProviderKind::Claude;
     let gate = crate::services::discord::router::hosted_tui_promote_readiness_blocked;
-    let channel_of = |n: usize| ChannelId::new(1_479_671_301_387_061_000 + n as u64);
+    let channel_of = |n: usize| ChannelId::new(1_479_671_299_835_000_000 + n as u64);
     for (n, case) in Case::ALL.into_iter().enumerate() {
         let channel = channel_of(n);
         let channel_name = format!("p4c1-promote-{n}");
@@ -56,7 +56,7 @@ async fn the_promote_gate_reads_the_channel_row_under_another_name_pg() {
         Stored::Missing,
     ];
     for (n, stored) in cases.into_iter().enumerate() {
-        let channel = ChannelId::new(1_479_671_301_387_062_000 + n as u64);
+        let channel = ChannelId::new(1_479_671_299_918_000_000 + n as u64);
         map_channel(&shared, channel, &format!("p4c1-renamed-{n}")).await;
         let old = provider.build_tmux_session_name(&format!("p4c1-old-{n}"));
         let key = channel_key(&shared, &old);
@@ -90,7 +90,7 @@ async fn the_promote_gate_leaves_a_herdr_channel_to_its_turn_host_pg() {
     let shared = shared_on(&pool).await;
     let provider = ProviderKind::Claude;
     let gate = crate::services::discord::router::hosted_tui_promote_readiness_blocked;
-    let channel_of = |n: u64| ChannelId::new(1_479_671_301_387_063_000 + n);
+    let channel_of = |n: u64| ChannelId::new(1_479_671_300_002_000_000 + n);
     let configured: Vec<_> = (0..6).map(|n| (channel_of(n).get(), "mac-mini")).collect();
     let _hosts = crate::config::session_hosts::force_for_test(Some("mac-mini"), &configured);
     // (state, configured, channel session, held)
@@ -159,7 +159,7 @@ async fn the_promote_gate_reads_the_channel_row_with_no_channel_name_pg() {
     let (shared, _registry) = with_second_bot(&pool, "p4c1f-second-bot").await;
     let provider = ProviderKind::Claude;
     let gate = crate::services::discord::router::hosted_tui_promote_readiness_blocked;
-    let channel_of = |n: usize| ChannelId::new(1_479_671_301_387_065_000 + n as u64);
+    let channel_of = |n: usize| ChannelId::new(1_479_671_300_085_000_000 + n as u64);
     let own = shared.token_hash.clone();
     for (n, case) in Nameless::ALL.into_iter().enumerate() {
         let channel = channel_of(n);
@@ -273,7 +273,7 @@ async fn the_promote_gate_starts_only_the_turn_that_moves_this_node_s_claude_bac
         ),
     ];
     for (n, (case, state, node, by, readable, held)) in cases.into_iter().enumerate() {
-        let channel = ChannelId::new(1_479_671_301_387_066_000 + n as u64);
+        let channel = ChannelId::new(1_479_671_300_419_000_000 + n as u64);
         let channel_name = format!("i7503-return-{n}");
         map_channel(&shared, channel, &channel_name).await;
         let name = provider.build_tmux_session_name(&channel_name);

@@ -22,11 +22,12 @@ sys.path.insert(0, str(REPO))
 from scripts.dev_instance import discord_rest, manifest, lease as pool_lease  # noqa: E402
 from scripts.dev_instance.driver_admission import Admission, IdentityRefused  # noqa: E402
 from scripts.dev_instance.files import InstanceError  # noqa: E402
+from scripts.dev_instance.profile import TEST_ANTIGRAVITY_APP_ID
 from scripts.e2e.agy_cell import __main__ as cell_cli, driver, instance, judge, scenario  # noqa: E402
 from scripts.e2e.continuous import __main__ as continuous_cli, budget, channel_lock, publication, release_host, runner, summary  # noqa: E402
 from scripts.e2e.continuous.store import read_json, write_json  # noqa: E402
 
-BOT, ANNOUNCE, CHANNEL, HEAD = "1573471163663785994", "900006", "900004", "a" * 40
+BOT, ANNOUNCE, CHANNEL, HEAD = TEST_ANTIGRAVITY_APP_ID, "900006", "900004", "a" * 40
 FOOTER = "-# ⏱️ 3s"
 MANIFEST = {"instance_id": "inst", "head": HEAD, "root": "/nonexistent-agy-root",
             "api": {"self_url": "http://127.0.0.1:18791"},
@@ -657,13 +658,15 @@ class AgyRotation(CellFixture):
         self.assertEqual(read_json(self.state / "status.json", {})["agy"]["live_24h"], 0)
 
     def test_acp_cell_runs_e66_alone_and_publishes_functional_evidence_apart_from_usage(self):
+        stop = {"key": "E-66/stop_command", "complete": True, "status": "PASS"}
+        self.reply({**REPORT, "transmissions": 6, "assertions": [*REPORT["assertions"], stop]})
         self.tick(100)
         call = self.calls()[0]
         self.assertEqual(call["argv"][:4], ["--scenario", "E-66", "--cell", "agy-acp"])
         self.assertEqual(json.loads(call["lease"])["key"], channel_lock.resource_key(self.runner["resource"]))
         value = self.latest()
         row = value["occurrences"][0]
-        self.assertEqual((row["functional_status"], row["transmissions"], row["request_time"]["requests"]), ("PASS", 3, 1))
+        self.assertEqual((row["functional_status"], row["transmissions"], row["request_time"]["requests"]), ("PASS", 6, 1))
         self.assertEqual((value["usage_complete"], value["result"], value["instance_id"]), (False, "UNEVALUABLE", "i1"))
         agy = read_json(self.state / "status.json", {})["agy"]
         self.assertEqual((agy["live_24h"], agy["functional_24h"], agy["attempts_24h"]), (1, {"PASS": 1}, {"scheduled": 1}))
@@ -679,6 +682,9 @@ class AgyRotation(CellFixture):
             self.runner_path.write_text(json.dumps(self.runner))
             self.tick(100 + 43200 * (index + 1))
             self.assertEqual(self.latest()["occurrences"][0]["functional_status"], "UNEVALUABLE", index)
+        self.reply({**REPORT, "status": "FAIL", "assertions": [*REPORT["assertions"], {**stop, "status": "FAIL"}]})
+        self.tick(100 + 43200 * 4)
+        self.assertEqual(self.latest()["occurrences"][0]["functional_status"], "FAIL")
 
     def test_single_input_holder_and_fail_closed_idle_after_a_holder_dies(self):
         single = self.runner["resource"]

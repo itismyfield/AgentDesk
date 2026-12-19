@@ -274,7 +274,7 @@ impl IntakeRig {
             .await
             .unwrap();
         let mut original: PendingQueueItem = serde_json::from_value(json!({"author_id":7,
-            "message_id":1_479_671_302_387_076_000u64+id,"channel_id":id,
+            "message_id":1_479_671_303_590_000_000u64+id,"channel_id":id,
             "queued_generation":1,"text":PROMPT}))
         .unwrap();
         if bot == ProviderKind::Codex {

@@ -254,7 +254,7 @@ async fn diagnostic_reports_show_herdr_presence_pg() {
         .into_iter()
         .enumerate()
     {
-        let channel = ChannelId::new(1_479_671_302_387_081_000 + n as u64);
+        let channel = ChannelId::new(1_479_671_303_760_000_000 + n as u64);
         let channel_name = format!("i8128-report-{n}");
         let name = provider.build_tmux_session_name(&channel_name);
         map_channel(&shared, channel, &channel_name).await;
@@ -294,7 +294,7 @@ async fn status_never_probes_tmux_by_name_without_a_stored_execution_pg() {
     let shared = shared_on(&pool).await;
     shared.settings.write().await.owner_user_id = Some(1);
     let provider = ProviderKind::Claude;
-    let channel = ChannelId::new(1_479_671_302_387_087_091);
+    let channel = ChannelId::new(1_479_671_303_930_000_001);
     let channel_name = "status-no-execution";
     map_channel(&shared, channel, channel_name).await;
     tmux.live(&provider.build_tmux_session_name(channel_name));
@@ -385,7 +385,7 @@ async fn status_prefers_stored_pane_cwd_and_falls_back_on_pane_get_failure_pg() 
     let _root = crate::config::TestRuntimeRootGuard::new();
     let tmux = ScriptedTmux::install();
     let (db, pool) = postgres().await;
-    let channel = ChannelId::new(1_479_671_302_387_081_002);
+    let channel = ChannelId::new(1_479_671_303_760_000_002);
     let rig = Arc::new(HerdrRig::start());
     let _registry = rig.registry_on_this_thread();
     let (data, context) = stored_status_data(&pool, channel, &rig).await;
@@ -514,7 +514,7 @@ async fn status_defers_before_stored_pane_cwd_failure_pg() {
     use std::sync::{Arc, OnceLock};
     let _root = crate::config::TestRuntimeRootGuard::new();
     let (db, pool) = postgres().await;
-    let channel = ChannelId::new(1_479_671_302_387_081_003);
+    let channel = ChannelId::new(1_479_671_303_760_000_003);
     let rig = Arc::new(HerdrRig::start());
     let _registry = rig.registry_on_this_thread();
     let (data, _context) = stored_status_data(&pool, channel, &rig).await;

@@ -33,7 +33,7 @@ use crate::db::dispatched_sessions::hosted_execution::test_support::{
 use crate::services::session_host::{HostKindMarker, read_host_kind_marker};
 use crate::services::session_host::{RestoreUnverified, ServerWitness};
 
-const CHANNEL: &str = "1479671301387059300";
+const CHANNEL: &str = "1479671299170000000";
 const SESSION_KEY: &str = "claude/discord_0123456789abcdef/test-node:AgentDesk-claude-hosted";
 
 fn endpoint() -> HerdrLaunchEndpoint {

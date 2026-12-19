@@ -397,7 +397,7 @@ async fn canonical_identity_promotes_unique_operational_legacy_row_among_stale_s
         return;
     };
     let pool = test_db.migrate().await;
-    let channel_id = "1480015244062490888";
+    let channel_id = "1480595161500000004";
     let live_key = "claude/discord_0123456789abcdef/mac-book:AgentDesk-claude-live-survivor";
     let stale_key = "claude/discord_0123456789abcdef/mac-mini:AgentDesk-claude-live-survivor";
     sqlx::query(
@@ -454,8 +454,8 @@ async fn canonical_identity_locator_collision_never_reassigns_channel_pg() {
     let pool = test_db.migrate().await;
     let colliding_key =
         "claude/discord_0123456789abcdef/same-host:AgentDesk-claude-sanitized-or-truncated";
-    let first_channel_id = "1479671301387059210";
-    let second_channel_id = "1479671301387059211";
+    let first_channel_id = "1479671299100000009";
+    let second_channel_id = "1479671299100000010";
 
     upsert_hook_session_with_identity_pg(
         &pool,
@@ -499,7 +499,7 @@ async fn canonical_identity_resolver_requires_convergent_exact_alias_and_canonic
     let canonical_key = "claude/discord_0123456789abcdef/host-a:AgentDesk-claude-canonical-owner";
     let conflicting_key =
         "claude/discord_fedcba9876543210/host-b:AgentDesk-claude-conflicting-owner";
-    let channel_id = "1479671301387059201";
+    let channel_id = "1479671299100000000";
 
     upsert_hook_session_with_identity_pg(
         &pool,
@@ -554,7 +554,7 @@ async fn canonical_identity_alias_delete_targets_primary_pg() {
     let pool = test_db.migrate().await;
     let primary_key = "claude/discord_0123456789abcdef/host-a:AgentDesk-claude-delete-primary";
     let alias_key = "claude/discord_0123456789abcdef/host-b:AgentDesk-claude-delete-primary";
-    let channel_id = "1479671301387059216";
+    let channel_id = "1479671299100000015";
 
     upsert_hook_session_with_identity_pg(
         &pool,
@@ -607,7 +607,7 @@ async fn canonical_identity_ambiguous_mutations_fail_closed_without_row_change_p
     let pool = test_db.migrate().await;
     let locator = "claude/discord_0123456789abcdef/host-a:AgentDesk-claude-ambiguous-write";
     let alias_owner_key = "claude/discord_0123456789abcdef/host-b:AgentDesk-claude-ambiguous-owner";
-    let channel_id = "1479671301387059217";
+    let channel_id = "1479671299100000016";
 
     upsert_hook_session_with_identity_pg(
         &pool,
@@ -685,7 +685,7 @@ async fn canonical_identity_manual_rebind_provider_mismatch_fails_closed_pg() {
     let pool = test_db.migrate().await;
     let primary_key = "claude/discord_0123456789abcdef/host-a:AgentDesk-claude-rebind-owner";
     let alias_key = "claude/discord_0123456789abcdef/host-b:AgentDesk-claude-rebind-owner";
-    let channel_id = "1479671301387059213";
+    let channel_id = "1479671299100000012";
 
     upsert_hook_session_with_identity_pg(
         &pool,
@@ -732,7 +732,7 @@ async fn canonical_identity_namespace_trigger_blocks_old_primary_on_alias_pg() {
     let pool = test_db.migrate().await;
     let primary_key = "claude/discord_0123456789abcdef/host-a:AgentDesk-claude-trigger-primary";
     let alias_key = "claude/discord_0123456789abcdef/host-b:AgentDesk-claude-trigger-primary";
-    let channel_id = "1479671301387059209";
+    let channel_id = "1479671299100000008";
 
     upsert_hook_session_with_identity_pg(
         &pool,
@@ -843,7 +843,7 @@ async fn canonical_identity_namespace_primary_alias_race_has_one_owner_pg() {
     let pool = test_db.migrate().await;
     let owner_key = "claude/discord_0123456789abcdef/host-a:AgentDesk-claude-race-owner";
     let racing_key = "claude/discord_0123456789abcdef/host-b:AgentDesk-claude-race-key";
-    let channel_id = "1479671301387059212";
+    let channel_id = "1479671299100000011";
     let owner_id: i64 = sqlx::query_scalar(
         "INSERT INTO sessions (session_key, provider, status, channel_id)
          VALUES ($1, 'claude', 'idle', $2) RETURNING id",
@@ -908,8 +908,8 @@ async fn canonical_identity_provider_token_thread_and_scheduled_dimensions_pg() 
         return;
     };
     let pool = test_db.migrate().await;
-    let parent_id = "1479671301387059203";
-    let thread_id = "1479671301387059204";
+    let parent_id = "1479671299100000002";
+    let thread_id = "1479671299100000003";
     let same_name = "AgentDesk-claude-name-collision";
     let first_key = format!("claude/discord_0123456789abcdef/host-a:{same_name}");
     let thread_key = format!("claude/discord_0123456789abcdef/host-b:{same_name}");
@@ -1294,7 +1294,7 @@ async fn observe(pool: &PgPool, key: &str) -> HostedObservation {
 }
 
 fn owner_other() -> HostedOwner {
-    owner("1479671301387059999")
+    owner("1479671299752000000")
 }
 
 pub(crate) async fn raw_of(pool: &PgPool, key: &str) -> Option<Value> {
@@ -1311,7 +1311,7 @@ async fn hosted_execution_cas_writes_only_the_observed_value_and_nonce_pg() {
     use HostedTransitionError as E;
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    let channel = "1479671301387059400";
+    let channel = "1479671299260000000";
     let key = "claude/discord_0123456789abcdef/host-a:AgentDesk-claude-cas";
     seed_canonical(&pool, key, channel).await;
     let owner = owner(channel);

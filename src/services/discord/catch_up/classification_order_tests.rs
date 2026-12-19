@@ -28,9 +28,9 @@ use crate::services::turn_orchestrator::{
 };
 
 const CURRENT_BOT_ID: u64 = 9_001;
-const INFO_BOT_ID: u64 = 1_481_522_187_197_218_816;
-const ANNOUNCE_BOT_ID: u64 = 1_481_522_187_197_218_817;
-const NOTIFY_BOT_ID: u64 = 1_481_522_187_197_218_818;
+const INFO_BOT_ID: u64 = 1_481_946_848_290_000_000;
+const ANNOUNCE_BOT_ID: u64 = 1_481_946_848_290_000_001;
+const NOTIFY_BOT_ID: u64 = 1_481_946_848_290_000_002;
 const HUMAN_ID: u64 = 9_002;
 const UNAUTHORIZED_HUMAN_ID: u64 = 9_003;
 /// Owner distinct from every author sent here: satisfies the owner requirement
@@ -39,7 +39,7 @@ const OWNER_ID: u64 = 9_006;
 
 fn view(author_id: u64, author_is_bot: bool, age_secs: i64, text: &str) -> CatchUpMessageView {
     CatchUpMessageView {
-        message_id: 1_504_813_049_431_724_053,
+        message_id: 1_509_118_344_830_000_000,
         author_id,
         author_is_bot,
         deferred_human_rejection: Default::default(),

@@ -6,11 +6,11 @@ cells: [agy-acp, agy-headless]
 isolation: required
 notes: |
   scripts/e2e/agy_cell 전용 명세다. 상시 runner가 12시간 due로 시험 instance(기본 agy-acp, agy-headless 호환)에서 돌린다.
-  agy-headless는 Test-Announce 평문 입력, agy-acp는 프로필 human_user 명의의 /turn/deliver 사람 입력(Antigravity writer 준비 확인 뒤)이며
+  agy-headless는 Test-Announce 평문 입력, agy-acp의 프롬프트는 프로필 human_user 명의의 /turn/deliver 사람 입력(Antigravity writer 준비 확인 뒤)이며
   본문은 Test-Antigravity 귀속, agy-acp는 턴마다 agy-delivery 완료 기록을 증거로 요구한다. 판정은 scripts/e2e/agy_cell/judge.py.
-  단언 키는 E-66/T1·E-66/L·E-66/T2·E-66/scenario이며, runner config의 required_assertions가 모두 요구한다.
+  agy-acp는 T2 뒤 별도 활성 턴에 Test-Announce의 !stop을 보내 취소·메일박스 idle·후속 짧은 턴 완료를 E-66/stop_command로 판정한다.
   pending 항목은 아직 판정이 없어 단언 키를 내지 않는다(그 항목의 PASS를 만들지 않는다).
-pending: [stop_command, input_while_busy, restart_resume]
+pending: [input_while_busy, restart_resume]
 admission_s: 120
 preflight_s: 30
 judge_s: 30
@@ -30,4 +30,13 @@ turns:
     kind: short
     prompt: "도구 없이 이 문자열만 답해: AGY66-{run}-T2"
     marker: "AGY66-{run}-T2"
+    timeout_s: 60
+  - name: stop_command
+    kind: stop_command
+    prompt: "도구 없이 1부터 2000까지 번호와 번호의 제곱을 한 줄씩 출력해. 시작 표시는 STOP-{run}."
+    timeout_s: 60
+  - name: stop_followup
+    kind: short
+    prompt: "도구 없이 이 문자열만 답해: AGY66-{run}-AFTER-STOP"
+    marker: "AGY66-{run}-AFTER-STOP"
     timeout_s: 60

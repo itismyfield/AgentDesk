@@ -16,7 +16,7 @@ from scripts.dev_instance.files import InstanceError
 from scripts.dev_instance.manifest import (
     API_PORTS, PG_PORTS, allocate_port, child_environment, prepare, read_json, validate,
 )
-from scripts.dev_instance.profile import Unevaluable, require_preconditions, validate_profile
+from scripts.dev_instance.profile import TEST_ANTIGRAVITY_APP_ID, Unevaluable, require_preconditions, validate_profile
 
 
 REPOSITORY = Path(__file__).resolve().parents[1]
@@ -44,7 +44,7 @@ def profile():
 
 def agy_profile():
     value = profile()
-    value.update(name="agy-headless", bots={"antigravity": "1573471163663785994", "driver": "900003"}, channels=["900004"])
+    value.update(name="agy-headless", bots={"antigravity": TEST_ANTIGRAVITY_APP_ID, "driver": "900003"}, channels=["900004"])
     value["features"]["env"]["ADK_BUSY_INJECT_DISCORD_CHANNELS"] = ["900004"]
     return value
 

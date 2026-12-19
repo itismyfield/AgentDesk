@@ -27,7 +27,7 @@ mod http_start;
 #[path = "provider_dispatch_herdr_missing_input_tests.rs"]
 mod missing_input;
 
-const MESSAGE: u64 = 1_570_000_811_403_001_001;
+const MESSAGE: u64 = 1_663_777_600_000_000_000;
 const INPUT: &str = "join the running Herdr turn now";
 const THREAD_PARENT_NAME: &str = "thread-http-parent";
 

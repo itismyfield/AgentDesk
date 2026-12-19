@@ -51,7 +51,7 @@ fn count_line(report: &ClearReport) -> String {
 async fn clear_reply_counts_each_waiting_source_once() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let shared = make_shared_data_for_tests();
-    let channel = ChannelId::new(1_479_671_305_341_700_000);
+    let channel = ChannelId::new(1_479_671_305_176_000_000);
     seed_session(&shared, channel).await;
     let id = |n: u64| MessageId::new(channel.get() + n);
     let start = crate::services::discord::mailbox_try_start_turn;
@@ -271,7 +271,7 @@ async fn clear_reply_never_counts_the_running_turns_absorbed_source() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let shared = make_shared_data_for_tests();
     for (n, waiting) in [(0u64, 0usize), (1, 1)] {
-        let channel = ChannelId::new(1_479_671_305_341_700_200 + n);
+        let channel = ChannelId::new(1_479_671_305_259_000_000 + n);
         seed_session(&shared, channel).await;
         let id = |k: u64| MessageId::new(channel.get() + 10 + k);
         let mailbox = shared.mailbox(channel);

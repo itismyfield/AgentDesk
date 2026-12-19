@@ -853,8 +853,8 @@ mod catch_up_recovery_tests {
     #[test]
     fn retry_checkpoint_overrides_live_cursor_for_recent_scan_retry() {
         assert_eq!(
-            catch_up_fetch_mode_for_scan(Some(1504812094456070999), Some(1504812094456070000)),
-            CatchUpFetchMode::After(1504812094456070000)
+            catch_up_fetch_mode_for_scan(Some(1508467034483000000), Some(1505210482759000000)),
+            CatchUpFetchMode::After(1505210482759000000)
         );
     }
 
@@ -863,7 +863,7 @@ mod catch_up_recovery_tests {
         let root = scoped_runtime_root();
         let provider = ProviderKind::Codex;
         let channel_id = ChannelId::new(990000000000000101);
-        write_last_message_checkpoint(root.path(), &provider, channel_id, 1504812094456070174);
+        write_last_message_checkpoint(root.path(), &provider, channel_id, 1506513103449000000);
 
         let dir = root
             .path()
@@ -900,7 +900,7 @@ mod catch_up_recovery_tests {
         for has_checkpoint in [false, true] {
             let mut candidates = BTreeMap::new();
             let expected_path = has_checkpoint.then(|| path.clone());
-            let expected_checkpoint = has_checkpoint.then_some(1504812094456070174);
+            let expected_checkpoint = has_checkpoint.then_some(1506513103449000000);
             if has_checkpoint {
                 candidates.insert(
                     channel_id.get(),
@@ -1010,10 +1010,10 @@ mod catch_up_recovery_tests {
     #[test]
     fn restart_gap_notice_from_allowed_bot_is_never_recollected() {
         // Historical notices from allowed bots remain terminal at every age.
-        let notice_bot_id = 1481522187197218816;
+        let notice_bot_id = 1481946848290000000;
         let notice_text = "⚠️ 재시작 공백으로 1건이 5분 초과로 미처리되었습니다. 필요하면 다시 보내주세요:\n• `42`: 예전 요청".to_string();
         let mut view = CatchUpMessageView {
-            message_id: 1504813049431724099,
+            message_id: 1509769655180000000,
             author_id: notice_bot_id,
             author_is_bot: true,
             deferred_human_rejection: Default::default(),
@@ -1054,7 +1054,7 @@ mod catch_up_recovery_tests {
         // A human message that merely mentions the marker mid-text still
         // recovers — the guard is prefix + bot-author scoped.
         let human = CatchUpMessageView {
-            message_id: 1504813049431724100,
+            message_id: 1509769655180000001,
             author_id: 990000000000000102,
             author_is_bot: false,
             deferred_human_rejection: Default::default(),
@@ -1073,7 +1073,7 @@ mod catch_up_recovery_tests {
         // traffic even without the DISPATCH:/monitor marker.
         let announce_id = 7777;
         let view = CatchUpMessageView {
-            message_id: 1504813049431724054,
+            message_id: 1509118344830000001,
             author_id: announce_id,
             author_is_bot: true,
             deferred_human_rejection: Default::default(),
@@ -1151,7 +1151,7 @@ mod catch_up_recovery_tests {
         shared.catch_up_retry_pending.insert(
             channel_id,
             CatchUpRetryState {
-                checkpoint: 1504812094456070200,
+                checkpoint: 1507164413794000000,
                 fetch_failures: 2,
                 deferred_rearms: 0,
                 armed_at: older_armed_at,
@@ -1162,7 +1162,7 @@ mod catch_up_recovery_tests {
         let retry_checkpoints = HashMap::from([(
             channel_id,
             CatchUpRetryState {
-                checkpoint: 1504812094456070300,
+                checkpoint: 1507815724138000000,
                 fetch_failures: 1,
                 deferred_rearms: 0,
                 armed_at: newer_armed_at,
@@ -1184,7 +1184,7 @@ mod catch_up_recovery_tests {
             other => panic!("expected pending retry to be consumed for scan, got {other:?}"),
         };
         assert!(!shared.catch_up_retry_pending.contains_key(&channel_id));
-        assert_eq!(merged.checkpoint, 1504812094456070200);
+        assert_eq!(merged.checkpoint, 1507164413794000000);
         assert_eq!(merged.fetch_failures, 2);
         assert_eq!(merged.armed_at, older_armed_at);
     }
@@ -1463,7 +1463,7 @@ mod catch_up_recovery_tests {
             let shared = super::super::make_shared_data_for_tests();
             let provider = ProviderKind::Claude;
             let channel_id = ChannelId::new(990000000000000101);
-            let checkpoint = 1504812094456070130;
+            let checkpoint = 1505861793104000000;
             write_last_message_checkpoint(root.path(), &provider, channel_id, checkpoint);
             let armed_at = Instant::now()
                 .checked_sub(Duration::from_secs(20))
@@ -1503,7 +1503,7 @@ mod catch_up_recovery_tests {
     fn deferred_rearm_gives_up_after_bounded_attempts_and_preserves_arm_time() {
         let shared = super::super::make_shared_data_for_tests();
         let channel_id = ChannelId::new(990000000000000101);
-        let checkpoint = 1504812094456070130;
+        let checkpoint = 1505861793104000000;
         let armed_at = Instant::now();
 
         // At the cap, the original arm remains held but cannot trigger a retry.
