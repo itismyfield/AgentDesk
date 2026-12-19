@@ -320,7 +320,6 @@ impl ChannelSettlement {
                     debt.capture = None;
                 }
                 if claim.step == TerminalReceipt
-                    && claim.capture.row.is_none()
                     && claim.outcome.disposition == Disposition::Executed
                 {
                     let primary = claim
@@ -394,7 +393,6 @@ impl ChannelSettlement {
         let attr = input.attribution.as_ref().ok_or(Refusal::EffectMismatch)?;
         let primary = attr.owning_episode.is_some();
         if let Some(episode) = &attr.owning_episode
-            && capture.row.is_none()
             && outcome.disposition == Disposition::Executed
         {
             let mut members = vec![attr];
