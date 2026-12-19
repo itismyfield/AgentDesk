@@ -1027,6 +1027,59 @@ fn fixture_local(f: &Fixture) -> Option<delivery_evidence::LocalEvidence> {
 
 #[cfg(test)]
 #[tokio::test]
+async fn i9743_readback_accepts_trimmed_split_without_post_confirmation() {
+    let root = tempfile::tempdir().unwrap();
+    let _root = crate::config::set_agentdesk_root_for_test(root.path());
+    let body = format!("{}\n\n  - {}", "a".repeat(1980), "b".repeat(30));
+    let f = Fixture::new(974301, ProviderKind::Claude, &[&body]).await;
+    let plan = f.plan();
+    assert_eq!(plan.pieces.len(), 2);
+    for message in f.port.messages.lock().unwrap().iter_mut() {
+        message.content = message.content.trim().to_owned();
+    }
+    let deadline = Instant::now() + std::time::Duration::from_secs(10);
+    assert!(
+        episode(&f.root, None, &*f.port, &plan, deadline)
+            .await
+            .is_some()
+    );
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn i9743_silent_turn_does_not_publish_no_reply_after_six_newlines() {
+    let root = tempfile::tempdir().unwrap();
+    let _root = crate::config::set_agentdesk_root_for_test(root.path());
+    let mut leaked = Vec::new();
+    for (channel, provider) in [
+        (974303, ProviderKind::Claude),
+        (974304, ProviderKind::Codex),
+    ] {
+        let f = Fixture::new_scoped(
+            channel,
+            provider,
+            &["\n\n\n\n\n\nNO_REPLY"],
+            0,
+            None,
+            None,
+            (0, false, false, PostEvidence::Trimmed),
+        )
+        .await;
+        if f.port
+            .messages
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|m| m.content == "NO_REPLY")
+        {
+            leaked.push(channel);
+        }
+    }
+    assert!(leaked.is_empty(), "{leaked:?}");
+}
+
+#[cfg(test)]
+#[tokio::test]
 async fn i8529_trimmed_post_response_confirms_split_pieces() {
     let root = tempfile::tempdir().unwrap();
     let _root = crate::config::set_agentdesk_root_for_test(root.path());
