@@ -122,13 +122,11 @@ pub mod services {
     pub(crate) use adk_runtime::services::session_host;
     pub(crate) use adk_runtime::services::settings;
     pub(crate) use adk_runtime::services::stream_json_cli;
-    pub(crate) use adk_runtime::services::task_completion_v1;
     pub(crate) use adk_runtime::services::termination_audit;
     pub(crate) use adk_runtime::services::tmux_common;
     pub(crate) use adk_runtime::services::tmux_diagnostics;
     pub(crate) use adk_runtime::services::tui_input;
     pub(crate) use adk_runtime::services::tui_o;
-    pub(crate) use adk_runtime::services::tui_prompt_control;
     pub(crate) use adk_runtime::services::tui_prompt_dedupe;
     pub(crate) use adk_runtime::services::tui_turn_state;
 
