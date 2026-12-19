@@ -71,7 +71,44 @@ class Turn:
         return bodies
 
 
+@dataclass
+class StopTurn(Turn):
+    proof: dict = None
+    log_id: str = None
+    phase: str = "pending"
+    attempted: bool = False
+    command_id: str = None
+    settled: bool = False
+    consumed: bool = False
+    quiet_since: float = None
+    failed_footer: str = None
+
+    def confirmed(self):
+        return (self.consumed and self.phase == "cancelled" and self.acp == "Failed"
+                and self.settled and self.idle_at is not None and self.failed_footer is not None
+                and self.done_at is None)
+
+    def terminal(self):
+        return (not self.timed_out and self.confirmed() and self.quiet_since is not None
+                and self.observed_until >= self.quiet_since + LATE_WINDOW_S)
+
+    def reasons(self):
+        return [name for name, missing in (
+            ("stop_not_sent", not self.attempted),
+            ("stop_send_unconfirmed", self.attempted and self.command_id is None),
+            ("stop_command_not_consumed", not self.consumed),
+            ("stop_not_cancelled", self.phase != "cancelled" or self.acp != "Failed"),
+            ("lease_not_released", self.idle_at is None),
+            ("stop_not_settled", not self.settled),
+            ("failed_footer_unobserved", self.failed_footer is None),
+            ("unexpected_completion_footer", self.done_at is not None or isinstance(self.acp, dict)),
+            ("timeout", self.timed_out),
+        ) if missing]
+
+
 def judge_turn(turn, last):
+    if isinstance(turn, StopTurn):
+        return turn.reasons()
     reasons = []
     if turn.timed_out:
         reasons.append("timeout")
@@ -119,13 +156,24 @@ def verdict(turns, health_nonce_before, health_nonce_after):
     """Combine the T1 → L → T2 turns into one E-65 result."""
     reasons = {}
     for index, (name, turn) in enumerate(turns):
-        found = judge_turn(turn, last=index == len(turns) - 1)
+        found = judge_turn(turn, last=name == "T2" or index == len(turns) - 1)
         if found:
             reasons[name] = found
+    for index, (name, turn) in enumerate(turns):
+        if not isinstance(turn, StopTurn):
+            continue
+        if index + 1 >= len(turns) or turns[index + 1][0] != "stop_followup" or not turns[index + 1][1].lease_turn:
+            reasons.setdefault(name, []).append("followup_not_started")
+        else:
+            followup = turns[index + 1][1]
+            if ("stop_followup" in reasons or not followup.terminal() or not followup.lease_turn.get("turn_nonce")
+                    or any(prior.lease_turn and prior.lease_turn.get("turn_nonce") == followup.lease_turn["turn_nonce"]
+                           for _, prior in turns[:index + 1])):
+                reasons.setdefault(name, []).append("followup_not_completed")
     nonces = [turn.lease_turn.get("turn_nonce") for _, turn in turns if turn.lease_turn]
     if len(nonces) != len(turns) or len(set(nonces)) != len(nonces):
         reasons.setdefault("scenario", []).append("turn_ids_not_distinct")
-    sessions = {turn.session for _, turn in turns}
+    sessions = {turn.session for name, turn in turns if name in ("T1", "L", "T2")}
     if None in sessions or len(sessions) != 1:
         reasons.setdefault("scenario", []).append("conversation_not_continued")
     if health_nonce_before is None or health_nonce_before != health_nonce_after:
