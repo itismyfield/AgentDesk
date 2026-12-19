@@ -9,8 +9,6 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 
 use chrono::{DateTime, Utc};
-#[cfg(all(test, unix))]
-use serde_json::Value;
 
 pub use crate::services::agent_protocol::claude_record::FirstRecord;
 use crate::services::claude_tui::hook_server::HookEventKind;
@@ -36,19 +34,6 @@ pub(crate) struct ClaudeHookSource {
 }
 
 impl ClaudeHookSource {
-    /// Reads parent fields only, so a subagent's `agent_transcript_path` never names the pane source.
-    #[cfg(all(test, unix))]
-    pub(crate) fn from_payload(payload: &Value) -> Option<Self> {
-        let field = |key: &str| payload.get(key).and_then(Value::as_str);
-        Some(Self {
-            event: field("hook_event_name")?.to_string(),
-            session_id: field("session_id")?.to_string(),
-            transcript_path: PathBuf::from(field("transcript_path")?),
-            start_source: field("source").map(str::to_string),
-            published_at: None,
-        })
-    }
-
     /// `transcript_path` is the payload's path, already spelled under the pane's projects root.
     pub(crate) fn from_signal(
         session_id: &str,
@@ -461,7 +446,7 @@ mod tests {
     use std::collections::HashSet;
     use std::time::{Duration, SystemTime};
 
-    use serde_json::json;
+    use serde_json::{Value, json};
 
     use super::*;
 
@@ -483,10 +468,20 @@ mod tests {
         std::fs::write(path, body).unwrap();
     }
 
+    fn hook_from_payload(payload: &Value) -> ClaudeHookSource {
+        let event = payload["hook_event_name"].as_str().unwrap();
+        let signal = HookSignal::from_payload(event, payload);
+        ClaudeHookSource::from_signal(
+            payload["session_id"].as_str().unwrap(),
+            &signal,
+            signal.transcript_path.as_deref().unwrap().into(),
+        )
+    }
+
     fn hook(event: &str, session: &str, path: &Path, source: Option<&str>) -> ClaudeHookSource {
         let payload = json!({"hook_event_name": event, "session_id": session,
             "transcript_path": path, "source": source});
-        ClaudeHookSource::from_payload(&payload).unwrap()
+        hook_from_payload(&payload)
     }
 
     /// Judges `hook` with the last source bound and the earlier ones left, at no known time.
@@ -637,7 +632,7 @@ mod tests {
                     write(&path, captured.map_or(&first_row(&session), |line| line));
                 }
                 payload["transcript_path"] = json!(path);
-                let parsed = ClaudeHookSource::from_payload(&payload).unwrap();
+                let parsed = hook_from_payload(&payload);
                 got.push(kind(&feed(&root, &mut history, &parsed)));
                 hooks.push((event, parsed));
             }

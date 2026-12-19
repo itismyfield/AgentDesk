@@ -815,6 +815,10 @@ class LandingRequiredCI(unittest.TestCase):
             script.write_text(
                 "import sys\nfrom pathlib import Path\n"
                 "assert Path(sys.argv[4], '.git').is_file()\n"
+                "artifact = Path(sys.argv[sys.argv.index('--artifact-dir') + 1])\n"
+                "artifact.mkdir(parents=True, exist_ok=True)\n"
+                "with (artifact / 'manifest.json').open('x') as result:\n"
+                "    result.write('{}')\n"
                 "Path(sys.argv[4], 'FEATURES.md').write_text('regenerated\\n')\n"
             )
             from tests.test_ci_script_checks_registry import runner_root, run_runner
@@ -828,6 +832,7 @@ class LandingRequiredCI(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(list(runner_temp.iterdir()), [])
                 self.assertNotIn(str(runner_temp), git(["git", "worktree", "list", "--porcelain"]))
+            self.assertTrue(any((repo / "target/landing-regen").rglob("manifest.json")))
 
 
 if __name__ == "__main__":
