@@ -1040,6 +1040,8 @@ async fn gateway_snapshot_first_lease_uses_prepared_boot_config_pg() {
             .args(["--exact", &qualified, "--nocapture"])
             .env(CHILD, "1")
             .env("AGENTDESK_ROOT_DIR", root.path())
+            .env("HOME", root.path())
+            .env("CODEX_HOME", root.path().join(".codex"))
             .env_remove("AGENTDESK_CONFIG")
             .output()
             .unwrap();
