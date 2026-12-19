@@ -71,8 +71,7 @@ impl<B: BindingEvents> Sources<B> {
             .replay_scope(source.0, deriver.replay_projection(), Some(store))
             .filter(|_| !deriver.requires_source_history(source.0));
         if let Some(scope) = scope
-            && store.cursor(source.0).is_some_and(|cursor| cursor.retired)
-            && let Some(captured) = store.settled_replay_capture(source.0, scope)
+            && let Some(captured) = store.settled_retired_capture(source.0, scope)
         {
             self.finish_source(store, deriver, owed, source.0, bindings)?;
             return Ok(captured);

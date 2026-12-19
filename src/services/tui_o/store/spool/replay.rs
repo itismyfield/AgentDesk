@@ -446,15 +446,15 @@ impl ChannelStore {
                 .any(|init| init.source_id == *source && init.delivery_start > 0)
     }
 
-    pub(in crate::services::tui_o) fn settled_replay_capture(
+    pub(in crate::services::tui_o) fn settled_retired_capture(
         &self,
         source: &SourceId,
         scope: ReplayScope,
     ) -> Option<bool> {
-        if self.ledger.violation().is_some() || self.ledger.unresolved().is_some() {
+        let spool = self.sources.get(&source_key(source))?;
+        if !spool.cursor.retired || self.ledger.violation().is_some() || self.ledger.unresolved().is_some() {
             return None;
         }
-        let spool = self.sources.get(&source_key(source))?;
         let proof = spool.replay_proof(&self.ledger)?;
         (proof.scope() == scope
             && proof.captured_through == spool.cursor.captured_through
