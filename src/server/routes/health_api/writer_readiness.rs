@@ -140,7 +140,12 @@ mod tests {
         )) {
             return;
         }
-        let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+        let root = crate::config::TestRuntimeRootGuard::new();
+        let fixture = root.path().join("health-fixture.yaml");
+        let _config = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+            "AGENTDESK_CONFIG",
+            &fixture,
+        );
         let _acp = steering_tests::enable();
         let (claude, codex, agy) = (829_701u64, 829_702u64, 829_703u64);
         let provider = ProviderKind::Antigravity;
@@ -163,12 +168,7 @@ mod tests {
             "tui_o": {"writer": {"channels": [claude, codex, agy], "all_tui": false}}
         }))
         .unwrap();
-        let fixture = root.path().join("health-fixture.yaml");
         std::fs::write(&fixture, serde_yaml::to_string(&config).unwrap()).unwrap();
-        let _config = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-            "AGENTDESK_CONFIG",
-            &fixture,
-        );
         let boot = BootChannels::validate(&config).unwrap();
         assert!(boot.agy_target(agy).is_some());
         let _boot = test_override::force_boot(boot.adopted(Adoption::Committed));
