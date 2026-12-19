@@ -664,3 +664,74 @@ async fn restart_replay_host_orders_many_sources_without_repeated_link_scans() {
         );
     }
 }
+
+#[tokio::test]
+async fn same_binding_survives_two_writer_restarts_without_new_sources() {
+    let mut observations = Vec::new();
+    for (provider, kind, name) in [
+        (ShadowProvider::Claude, ClaudeTui, "claude"),
+        (ShadowProvider::Codex, CodexTui, "codex"),
+    ] {
+        let _selected = test_override::force_candidates(&[(CHANNEL, kind)]);
+        let (harness, _, source) = switched_over(b"");
+        let runtime = harness._runtime.path();
+        let line = p5_event(CHANNEL, name, p5::BindingTarget::Source(source.clone()));
+        p5_log(runtime, CHANNEL, &line);
+        harness.gate.acquired();
+        for restart in 0..=2 {
+            p5::set_test_root(Some(runtime));
+            p5::forget_channel_for_tests(CHANNEL);
+            boot::capture();
+            let io = TestIo::over(&harness);
+            let mut handles =
+                start_managed(provider, true, cutover::boot_ownership(), || HostParts {
+                    io: Arc::clone(&io),
+                    runtime_root: Some(root(&harness)),
+                    gate: Arc::clone(&harness.gate),
+                    readiness: Arc::new(Readiness::default()),
+                });
+            assert_eq!(handles.len(), 1);
+            let drained = poll_within(
+                async || {
+                    boot::events()
+                        .iter()
+                        .any(|event| {
+                            event.channel == CHANNEL
+                                && event.stage == "first_drain"
+                                && event.status == "ok"
+                        })
+                        .then_some(())
+                        .ok_or_else(|| format!("{name} boot: {:?}", io.alarms.halted()))
+                },
+                WAIT_CAP,
+                "first drain after restart",
+            )
+            .await;
+            await_within(handles.pop().unwrap().stop_and_join(), WAIT_CAP)
+                .await
+                .unwrap();
+            p5::set_test_root(None);
+            drained.unwrap();
+            let count = boot::events()
+                .into_iter()
+                .find(|event| {
+                    event.channel == CHANNEL
+                        && event.stage == "resume_replay"
+                        && event.status == "ok"
+                })
+                .unwrap()
+                .details
+                .resume_replay
+                .unwrap()
+                .sources;
+            let keys: Vec<_> = harness
+                .channel()
+                .cursors()
+                .map(|c| source_key(&c.source))
+                .collect();
+            eprintln!("provider={name} restart={restart} sources={count} keys={keys:?}");
+            observations.push((count, keys == [source_key(&source)]));
+        }
+    }
+    assert_eq!(observations, [(1, true); 6]);
+}
