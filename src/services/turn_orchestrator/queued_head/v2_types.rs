@@ -302,6 +302,7 @@ pub enum StartFailureKind {
     EndpointNotLocal,
     ExecutorNotWired,
     HostedHerdrUnconfigured,
+    ThreadSessionMissing,
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct StartFailureDetail {
