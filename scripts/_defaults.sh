@@ -1062,73 +1062,7 @@ wait_for_http_service_health() {
   return 1
 }
 
-health_turn_snapshot() {
-  local port="$1"
-  local health_json
-  # Use /api/health/detail (auth-aware via _curl_health_auth_args) so that
-  # global_active / global_finalizing are present even when restart_pending
-  # is armed — public_health_json strips the counters from the redacted
-  # /api/health body (#1447 review iteration 4 P2). We also drop `-f` so the
-  # 503 body served while restart_pending is armed remains observable.
-  health_json=$(curl -s --max-time 3 -H "$(_health_origin_header "$port")" \
-    "http://${ADK_DEFAULT_LOOPBACK}:${port}/api/health/detail" 2>/dev/null) || return 1
-  [ -n "$health_json" ] || return 1
-
-  if _health_json_has_jq; then
-    # Require global_active and global_finalizing to be PRESENT (not just
-    # non-zero). If the body is missing them — for instance because we hit
-    # the auth shim or a redacted endpoint — fail closed instead of letting
-    # AGENTDESK_SKIP_TURN_DRAIN=0 callers incorrectly conclude "no turns".
-    if ! printf '%s\n' "$health_json" | jq -e '
-      (has("global_active")) and (has("global_finalizing"))
-    ' >/dev/null 2>&1; then
-      return 1
-    fi
-    printf '%s\n' "$health_json" | jq -r '
-      def provider_active:
-        [(.providers // [])[] | (.active_turns // 0)] | add // 0;
-      def mailbox_active:
-        [(.mailboxes // [])[] | select(
-          (.has_cancel_token == true)
-          or (.inflight_state_present == true)
-          or (.relay_health.bridge_inflight_present == true)
-          or (.relay_health.mailbox_has_cancel_token == true)
-          or (.relay_stall_state == "active_foreground_stream")
-        )] | length;
-      [
-        (.global_active // 0),
-        (.global_finalizing // 0),
-        (.queue_depth // 0),
-        (if (provider_active + mailbox_active) > 0 then 1 else 0 end)
-      ] | @tsv
-    ' 2>/dev/null | tr '\t' ' '
-    return
-  fi
-
-  # jq-less fallback: require the field markers to be present in the body,
-  # otherwise return 1 so callers do not silently default to "0 active".
-  if ! printf '%s' "$health_json" | grep -Eq '"global_active"[[:space:]]*:[[:space:]]*[0-9]'; then
-    return 1
-  fi
-  if ! printf '%s' "$health_json" | grep -Eq '"global_finalizing"[[:space:]]*:[[:space:]]*[0-9]'; then
-    return 1
-  fi
-  local active finalizing queue_depth runtime_active
-  active=$(printf '%s' "$health_json" | grep -Eo '"global_active"[[:space:]]*:[[:space:]]*[0-9]*' | head -1 | cut -d: -f2 | tr -d '[:space:]')
-  finalizing=$(printf '%s' "$health_json" | grep -Eo '"global_finalizing"[[:space:]]*:[[:space:]]*[0-9]*' | head -1 | cut -d: -f2 | tr -d '[:space:]')
-  queue_depth=$(printf '%s' "$health_json" | grep -Eo '"queue_depth"[[:space:]]*:[[:space:]]*[0-9]*' | head -1 | cut -d: -f2 | tr -d '[:space:]')
-  runtime_active=0
-  if printf '%s' "$health_json" | grep -Eq '"active_turns"[[:space:]]*:[[:space:]]*[1-9][0-9]*|"has_cancel_token"[[:space:]]*:[[:space:]]*true|"inflight_state_present"[[:space:]]*:[[:space:]]*true|"bridge_inflight_present"[[:space:]]*:[[:space:]]*true|"mailbox_has_cancel_token"[[:space:]]*:[[:space:]]*true|"relay_stall_state"[[:space:]]*:[[:space:]]*"active_foreground_stream"'; then
-    runtime_active=1
-  fi
-  echo "${active:-0} ${finalizing:-0} ${queue_depth:-0} ${runtime_active:-0}"
-}
-
 assert_restart_helpers_loaded() {
-  # Preflight contract for scripts that source _defaults.sh expecting the
-  # restart-drain helpers. Returns non-zero (so callers can `if !` and exit 1)
-  # instead of letting a missing function silently `command not found`. See
-  # #1447: silent fail of agentdesk-restart when these helpers were absent.
   # Public entry points only. Internal marker/CAS helpers are deliberately not
   # listed: this contract is checked against a possibly older
   # mirror of this file (restart_agentdesk.sh sources the release workspace copy),
@@ -1137,17 +1071,15 @@ assert_restart_helpers_loaded() {
   local missing=()
   local fn
   for fn in \
-    request_restart_drain_mode_or_fail \
+    request_restart_handoff_or_fail \
     wait_for_restart_persistence_or_fail \
-    wait_for_live_turns_to_drain_or_fail \
-    clear_restart_drain_mode; do
+    clear_restart_handoff; do
     if ! declare -F "$fn" >/dev/null 2>&1; then
       missing+=("$fn")
     fi
   done
   if [ "${#missing[@]}" -gt 0 ]; then
     echo "✗ [gate] required restart helper(s) missing from _defaults.sh: ${missing[*]}" >&2
-    echo "  Refusing restart to avoid bypassing live-turn drain protection (#1447)." >&2
     return 1
   fi
   return 0
@@ -1627,13 +1559,13 @@ _restart_persistence_proof_exists() {
   _restart_persistence_proof_class "$RESTART_MARKER_ROOT" "$expected_nonce" >/dev/null 2>&1
 }
 
-clear_restart_drain_mode() {
+clear_restart_handoff() {
   local runtime_root="$1"
   local nonce="${2:-${AGENTDESK_RESTART_REQUEST_NONCE:-}}"
   local root
   local rc=0
   if [ -z "$runtime_root" ]; then
-    echo "✗ [gate] runtime root is required to clear restart drain mode" >&2
+    echo "✗ [gate] runtime root is required to clear restart handoff" >&2
     return 1
   fi
   if ! _restart_nonce_is_path_safe "$nonce"; then
@@ -1652,6 +1584,8 @@ clear_restart_drain_mode() {
   _restart_dispose_marker_by_own_nonce "$root" "$nonce" || rc=1
   return "$rc"
 }
+
+clear_restart_drain_mode() { clear_restart_handoff "$@"; }
 
 _health_origin_header() {
   # Local maintenance requests use a genuine loopback socket and an Origin
@@ -1812,88 +1746,11 @@ wait_for_restart_persistence_or_fail() {
     waited=$((waited + 1))
   done
 
-  clear_restart_drain_mode "$runtime_root" "$expected_nonce" || true
+  clear_restart_handoff "$runtime_root" "$expected_nonce" || true
   echo "✗ [gate] ${scope} restart persistence was not acknowledged within ${max_wait}s" >&2
   echo "  Cleared restart_pending and refused bootout: the in-flight delivery frontier is not durable." >&2
   printf '  restart persistence marker_root=%q nonce=%s\n%s\n' "$root" "$expected_nonce" \
     "${proof_class:-  last proof observation: unavailable (no completed check or diagnostic helper failed)}" >&2 || true
-  return 1
-}
-
-_foreign_active_turns_or_empty() {
-  # Prints one session_key per line for sessions whose status is
-  # turn_active/turn_busy/active AND whose channel_id is NOT in the
-  # exempt list. Used to block restart_pending from triggering a
-  # dcserver bounce that would wipe an unrelated channel's inflight
-  # anchor (2026-05-26 adk-cdx incident). Best-effort: returns empty on
-  # API failure so this is purely an additive guard, never blocks a
-  # legitimate restart when the API is unreachable.
-  local port="$1"
-  local exempt_csv="$2"
-  local origin
-  origin="$(_health_origin_header "$port")"
-  curl -fsS --max-time 5 -H "$origin" "http://${ADK_DEFAULT_LOOPBACK}:${port}/api/sessions?restart_gate=1" 2>/dev/null \
-    | python3 -c '
-import json, os, subprocess, sys
-try:
-    data = json.loads(sys.stdin.read())
-except Exception:
-    sys.exit(0)
-items = data.get("sessions") if isinstance(data, dict) else data
-exempt = {c.strip() for c in os.environ.get("EXEMPT_CSV", "").split(",") if c.strip()}
-tmux_sessions = None
-tmux_probed = False
-for s in items or []:
-    status = str(s.get("status", "")).lower()
-    if status not in {"turn_active", "turn_busy", "active"}:
-        continue
-    key = str(s.get("session_key") or "")
-    chan = str(s.get("channel_id") or s.get("channelId") or "")
-    if chan in exempt:
-        continue
-    if any(cid and cid in key for cid in exempt):
-        continue
-    # Only API-confirmed local tmux rows may be disproven by a local snapshot.
-    owner = s.get("owner")
-    if s.get("restart_gate_local_tmux") is True and isinstance(owner, dict) and owner.get("is_local") is True:
-        if not tmux_probed:
-            tmux_probed = True
-            try:
-                probe_env = {k: v for k, v in os.environ.items() if k not in {"TMUX", "TMUX_PANE"}}
-                probe = subprocess.run(["tmux", "-u", "list-sessions", "-F", "#{session_name}"],
-                                       capture_output=True, text=True, timeout=5, env=probe_env)
-                if probe.returncode == 0:
-                    tmux_sessions = set(probe.stdout.splitlines())
-            except (OSError, UnicodeError, subprocess.TimeoutExpired):
-                pass
-        name = key.rpartition(":")[2] if ":" in key else ""
-        if name and tmux_sessions is not None and name not in tmux_sessions:
-            continue
-    print(key or chan or "<unknown>")
-' 2>/dev/null \
-    || true
-}
-
-guard_no_foreign_active_turns_or_warn() {
-  # Returns 0 (allow restart) when no foreign live turns are detected OR
-  # when AGENTDESK_RESTART_ALLOW_FOREIGN_TURNS=1 is set. Returns 1 (refuse)
-  # only when foreign live turns exist AND the operator did not opt-in to
-  # override. Logs the busy sessions to stderr in either case so the
-  # incident is observable in deploy logs.
-  local port="$1"
-  local exempt_csv="${2:-}"
-  local busy
-  busy="$(EXEMPT_CSV="$exempt_csv" _foreign_active_turns_or_empty "$port" "$exempt_csv")"
-  if [ -z "$busy" ]; then
-    return 0
-  fi
-  echo "⚠ [gate] live turn(s) outside exempt channels (exempt=[${exempt_csv:-none}]):" >&2
-  printf '    - %s\n' $busy >&2
-  if [ "${AGENTDESK_RESTART_ALLOW_FOREIGN_TURNS:-0}" = "1" ]; then
-    echo "▸ [gate] AGENTDESK_RESTART_ALLOW_FOREIGN_TURNS=1 set — proceeding anyway" >&2
-    return 0
-  fi
-  echo "✗ [gate] refusing restart_pending — set AGENTDESK_RESTART_ALLOW_FOREIGN_TURNS=1 to override" >&2
   return 1
 }
 
@@ -1914,13 +1771,12 @@ wait_for_desktop_handoffs_to_close() {
 # AGENTDESK_RESTART_PERSISTENCE_NOT_REQUIRED=1 is never written here; deploy-release
 # skips its durability gate when either that input or this function's result is 1.
 # shellcheck disable=SC2034
-request_restart_drain_mode_or_fail() {
+request_restart_handoff_or_fail() {
   local scope="$1"
   local label="$2"
   local port="$3"
   local runtime_root="$4"
   local source="${5:-agentdesk-restart}"
-  local exempt_csv="${6:-${AGENTDESK_RESTART_EXEMPT_CHANNELS:-}}"
   local ack_wait="${AGENTDESK_RESTART_DRAIN_ACK_WAIT:-20}"
   local waited=0
   local root
@@ -1933,29 +1789,17 @@ request_restart_drain_mode_or_fail() {
 
   AGENTDESK_RESTART_REQUEST_NONCE=""
   AGENTDESK_RESTART_DRAIN_PERSISTENCE_NOT_REQUIRED=0
-  # Honest sentinel for exits before a terminal drain observation. Protocol
-  # verdicts are assigned only at the sites that prove them.
-  AGENTDESK_RESTART_DRAIN_VERDICT="not evaluated: no terminal drain verdict reached"
+  AGENTDESK_RESTART_DRAIN_VERDICT="not evaluated: no terminal handoff verdict reached"
   export AGENTDESK_RESTART_DRAIN_VERDICT
 
   if [ -z "$runtime_root" ]; then
-    echo "✗ [gate] ${scope} runtime root is required for restart drain mode" >&2
+    echo "✗ [gate] ${scope} runtime root is required for restart handoff" >&2
     return 1
   fi
   _set_restart_marker_root "$runtime_root" || return 1
   root="$RESTART_MARKER_ROOT"
   local report_origin
   report_origin="${AGENTDESK_RESTART_REPORT_ORIGIN-$(_restart_report_origin "$root")}"
-
-  # 2026-05-26 adk-cdx incident: block restart_pending when any non-exempt
-  # channel has a live turn. Without this, destructive E2E that restart
-  # release dcserver from a bot-driven channel orphans the bot's own
-  # in-flight response. Callers (e.g. e2e wrappers) pass their E2E
-  # channels via `exempt_csv` or AGENTDESK_RESTART_EXEMPT_CHANNELS so the
-  # E2E scenarios themselves still work.
-  if ! guard_no_foreign_active_turns_or_warn "$port" "$exempt_csv"; then
-    return 1
-  fi
 
   mkdir -p "$root" || {
     echo "✗ [gate] failed to create ${scope} runtime root: $root" >&2
@@ -2045,7 +1889,7 @@ request_restart_drain_mode_or_fail() {
     # waiting: disappearance alone is not attributable to this request's nonce.
     if [ "$consumption_observed" -eq 0 ] \
       && consumed_root="$(_restart_marker_consumed_root "$root")"; then
-      echo "▸ [gate] ${scope} restart drain marker consumed at ${consumed_root}; waiting for request-specific persistence"
+      echo "▸ [gate] ${scope} restart handoff marker consumed at ${consumed_root}; waiting for request-specific persistence"
       consumption_observed=1
     fi
     sleep 1
@@ -2071,33 +1915,15 @@ request_restart_drain_mode_or_fail() {
 
   job_state=$(_launchd_job_state "$label")
   if [ "$job_state" = "not running" ]; then
-    # #1447 review iter 4 P2: leaving the marker on disk causes the next
-    # cold boot to enter drain mode, observe zero turns, delete the marker,
-    # and call exit(0) — flapping under KeepAlive. The service is not
-    # running, so there is nothing to drain; dispose only this request's marker
-    # through the nonce CAS so a newer actor's canonical lease survives.
     _restart_dispose_marker_by_own_nonce "$root" "$nonce" || true
     AGENTDESK_RESTART_REQUEST_NONCE="$nonce"
     AGENTDESK_RESTART_DRAIN_PERSISTENCE_NOT_REQUIRED=1
     AGENTDESK_RESTART_DRAIN_VERDICT="not evaluated: launchd job is not running"
-    echo "▸ [gate] ${scope} launchd job is not running; cleared restart drain marker (no in-flight turns to drain)"
+    echo "▸ [gate] ${scope} launchd job is not running; cleared this restart request"
     return 0
   fi
-  # Drain condition removed: a stuck/hung turn that never drains must not
-  # permanently block a deploy. #4735 durable restart relay reattaches turns
-  # after restart (silent reattach + inflight rebind), so an unacknowledged
-  # drain is no longer fatal — clear the marker and proceed. The only cost is a
-  # possible mid-stream truncation in the SIGTERM window. Set
-  # AGENTDESK_RESTART_STRICT_DRAIN=1 to restore the classic refuse-on-timeout
-  # behaviour when chunk-level stream integrity is required.
-  if [ "${AGENTDESK_RESTART_STRICT_DRAIN:-0}" = "1" ]; then
-    echo "✗ [gate] ${scope} restart drain mode was not acknowledged within ${ack_wait}s" >&2
-    echo "  Refusing restart (AGENTDESK_RESTART_STRICT_DRAIN=1)." >&2
-    clear_restart_drain_mode "$runtime_root" "$nonce" || true
-    return 1
-  fi
-  echo "⚠ [gate] ${scope} restart drain mode not acknowledged within ${ack_wait}s — proceeding anyway (drain condition removed; durable relay reattaches turns)" >&2
-  clear_restart_drain_mode "$runtime_root" "$nonce" || true
+  echo "⚠ [gate] ${scope} restart handoff not acknowledged within ${ack_wait}s; cancelling this request (manual restart continues; deploy checks durability separately)" >&2
+  clear_restart_handoff "$runtime_root" "$nonce" || true
   AGENTDESK_RESTART_REQUEST_NONCE="$nonce"
   # deploy-release has a request-specific phase-2 durability gate. Do not let
   # this phase-1 timeout disable its own downstream authority. The restart skill
@@ -2107,123 +1933,7 @@ request_restart_drain_mode_or_fail() {
   else
     AGENTDESK_RESTART_DRAIN_PERSISTENCE_NOT_REQUIRED=1
   fi
-  AGENTDESK_RESTART_DRAIN_VERDICT="not evaluated: restart drain acknowledgement timed out"
-  return 0
-}
-
-wait_for_live_turns_to_drain_or_fail() {
-  local scope="$1"
-  local label="$2"
-  local port="$3"
-  local max_wait="${4:-120}"
-  local poll_secs="${5:-2}"
-  # Turns themselves are preserved across restart via silent reattach (#43e3cacc);
-  # this flag only skips the drain wait, at the cost of possibly truncating a
-  # mid-stream Discord response during the SIGTERM window.
-  #
-  # #899: default is `1` (bypass). #1686: skip=1 now exits immediately after
-  # a single snapshot instead of running the full max_wait timer — the prior
-  # behaviour wasted the entire timeout on every self-hosted promote because
-  # the operator agent's own turn is always live (it's the parent of the
-  # deploy script). Set `AGENTDESK_SKIP_TURN_DRAIN=0` to force the classic
-  # drain-wait when chunk-level integrity matters (external host, scheduled
-  # maintenance window, post-incident strict mode).
-  local skip_drain="${AGENTDESK_SKIP_TURN_DRAIN:-1}"
-  local waited=0
-  local active=0 finalizing=0 queue_depth=0 runtime_active=0 live_turns=0 job_state=""
-
-  if ! read -r active finalizing queue_depth runtime_active <<EOF
-$(health_turn_snapshot "$port")
-EOF
-  then
-    job_state=$(_launchd_job_state "$label")
-    if [ "$job_state" = "not running" ]; then
-      echo "▸ [gate] ${scope} launchd job already not running — skipping live-turn drain check"
-      return 0
-    fi
-    if [ "$skip_drain" = "1" ]; then
-      echo "⚠ [gate] Unable to read ${scope} health on :${port} (launchd state: ${job_state:-unknown}) — proceeding due to AGENTDESK_SKIP_TURN_DRAIN=1"
-      return 0
-    fi
-    echo "✗ [gate] Unable to confirm ${scope} turn drain on :${port} (launchd state: ${job_state:-unknown})"
-    echo "  Refusing restart to avoid truncating mid-stream output."
-    echo "  You opted into strict drain via AGENTDESK_SKIP_TURN_DRAIN=0;"
-    echo "  remove that override (default=1) if a brief stream hiccup is acceptable."
-    return 1
-  fi
-
-  live_turns=$(( active + finalizing ))
-
-  # #1686: self-hosted promote topology — when the deploy script is the
-  # detached child of an operator agent's turn, that turn will never drain
-  # during this run because IT is the deploy parent. Subtract one from the
-  # live count so the strict path doesn't deadlock against itself, and so
-  # the bypass path can report a meaningful "0 effective live" snapshot.
-  local self_hosted_self_turn=0
-  if [ "${AGENTDESK_DEPLOY_DETACHED_CHILD:-0}" = "1" ] && [ -n "${AGENTDESK_REPORT_CHANNEL_ID:-}" ]; then
-    self_hosted_self_turn=1
-  fi
-  local effective_live=$(( live_turns - self_hosted_self_turn ))
-  if [ "$effective_live" -lt 0 ]; then
-    effective_live=0
-  fi
-  if [ "$effective_live" -eq 0 ] && [ "$live_turns" -eq 0 ] && [ "${runtime_active:-0}" -gt 0 ]; then
-    effective_live="${runtime_active:-0}"
-  fi
-
-  if [ "$effective_live" -eq 0 ]; then
-    if [ "$live_turns" -gt 0 ]; then
-      echo "▸ [gate] ${scope} has ${live_turns} live turn(s) all attributable to the operator's own deploy turn — safe to restart (queued=${queue_depth})"
-    elif [ "${queue_depth:-0}" -gt 0 ]; then
-      echo "▸ [gate] ${scope} has ${queue_depth} queued intervention(s) only — safe to restart"
-    else
-      echo "▸ [gate] ${scope} has no active/finalizing turns"
-    fi
-    return 0
-  fi
-
-  # #1686: skip=1 → single snapshot, no wait loop. The earlier implementation
-  # waited the full max_wait before warning + proceeding, which wasted 120s
-  # per self-hosted promote (the operator turn never drains in-process).
-  if [ "$skip_drain" = "1" ]; then
-    echo "⚠ [gate] ${scope} has ${effective_live} active/finalizing/runtime-evidence turn(s) (live=${live_turns}, runtime=${runtime_active:-0}, self=${self_hosted_self_turn}, queued=${queue_depth}) — proceeding due to AGENTDESK_SKIP_TURN_DRAIN=1; silent reattach will preserve turn state"
-    return 0
-  fi
-
-  echo "▸ [gate] Waiting for ${scope} active/finalizing turns to drain (${effective_live} live, runtime=${runtime_active:-0}, self=${self_hosted_self_turn}; queued=${queue_depth})..."
-  while [ "$effective_live" -gt 0 ] && [ "$waited" -lt "$max_wait" ]; do
-    sleep "$poll_secs"
-    waited=$(( waited + poll_secs ))
-    if ! read -r active finalizing queue_depth runtime_active <<EOF
-$(health_turn_snapshot "$port")
-EOF
-    then
-      job_state=$(_launchd_job_state "$label")
-      echo "✗ [gate] Lost ${scope} health during drain wait after ${waited}s (launchd state: ${job_state:-unknown})"
-      echo "  Refusing restart to avoid truncating mid-stream output."
-      echo "  You opted into strict drain via AGENTDESK_SKIP_TURN_DRAIN=0;"
-      echo "  remove that override (default=1) if a brief stream hiccup is acceptable."
-      return 1
-    fi
-    live_turns=$(( active + finalizing ))
-    effective_live=$(( live_turns - self_hosted_self_turn ))
-    if [ "$effective_live" -lt 0 ]; then
-      effective_live=0
-    fi
-    if [ "$effective_live" -eq 0 ] && [ "$live_turns" -eq 0 ] && [ "${runtime_active:-0}" -gt 0 ]; then
-      effective_live="${runtime_active:-0}"
-    fi
-  done
-
-  if [ "$effective_live" -gt 0 ]; then
-    echo "✗ [gate] ${scope} still has ${effective_live} active/finalizing/runtime-evidence turn(s) after ${max_wait}s (live=${live_turns}, runtime=${runtime_active:-0}, self=${self_hosted_self_turn}, queued=${queue_depth})"
-    echo "  Refusing restart to avoid truncating mid-stream output."
-    echo "  You opted into strict drain via AGENTDESK_SKIP_TURN_DRAIN=0;"
-    echo "  retry after work finishes or remove that override (default=1) when a brief stream hiccup is acceptable."
-    return 1
-  fi
-
-  echo "✓ [gate] ${scope} active/finalizing turns drained (${waited}s, queued=${queue_depth})"
+  AGENTDESK_RESTART_DRAIN_VERDICT="not evaluated: restart handoff acknowledgement timed out"
   return 0
 }
 

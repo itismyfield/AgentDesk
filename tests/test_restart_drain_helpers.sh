@@ -6,7 +6,6 @@
 # Smoke test for #1447 — agentdesk-restart silent-fail regression.
 #
 # Verifies:
-#   1. scripts/_defaults.sh defines all required restart-drain helpers.
 #   2. assert_restart_helpers_loaded returns 0 when helpers are present.
 #   3. assert_restart_helpers_loaded returns 1 when a helper is missing.
 #   4. A representative caller pattern (`if ! helper_call; then exit 1; fi`)
@@ -62,10 +61,9 @@ echo "== Test 1: _defaults.sh defines required helpers =="
 
 if [ "${RESTART_S3B_ONLY:-0}" != "1" ]; then
 for fn in \
-  request_restart_drain_mode_or_fail \
+  request_restart_handoff_or_fail \
   wait_for_restart_persistence_or_fail \
-  wait_for_live_turns_to_drain_or_fail \
-  clear_restart_drain_mode \
+  clear_restart_handoff \
   assert_restart_helpers_loaded; do
   if declare -F "$fn" >/dev/null 2>&1; then
     pass "function defined: $fn"
@@ -98,7 +96,7 @@ set +e
   set -e
   # shellcheck source=/dev/null
   . "$DEFAULTS_SH"
-  unset -f request_restart_drain_mode_or_fail
+  unset -f request_restart_handoff_or_fail
   assert_restart_helpers_loaded >/dev/null 2>&1
 )
 rc=$?
@@ -123,7 +121,7 @@ echo "== Test 4b: caller exits 1 when helper is undefined (command not found) ==
 set +e
 bash -c '
   set -euo pipefail
-  if ! request_restart_drain_mode_or_fail dev label 0 /tmp src 2>/dev/null; then
+  if ! request_restart_handoff_or_fail dev label 0 /tmp src 2>/dev/null; then
     exit 1
   fi
   exit 0
@@ -138,7 +136,7 @@ set +e
 bash -c '
   set -euo pipefail
   . "'"$DEFAULTS_SH"'"
-  unset -f wait_for_live_turns_to_drain_or_fail
+  unset -f wait_for_restart_persistence_or_fail
   if ! assert_restart_helpers_loaded 2>/dev/null; then
     exit 1
   fi
@@ -249,7 +247,7 @@ BG_PID=$!
 set +e
 PATH="$TMP_FIXTURE_DIR/bin_fail:$PATH" \
   AGENTDESK_RESTART_DRAIN_ACK_WAIT=1 \
-  request_restart_drain_mode_or_fail \
+  request_restart_handoff_or_fail \
     "test" "test.label" 0 "$TMP_RUNTIME" "deploy-release" \
     >"$TMP_FIXTURE_DIR/consumed-only.out" 2>&1
 rc=$?
@@ -258,78 +256,10 @@ wait "$BG_PID" 2>/dev/null || true
 unset -f _launchd_job_state
 assert_eq "consumption-only deploy phase 1 remains permissive" "0" "$rc"
 assert_eq "consumption alone reaches timeout, not acknowledgement" \
-  "not evaluated: restart drain acknowledgement timed out" \
+  "not evaluated: restart handoff acknowledgement timed out" \
   "${AGENTDESK_RESTART_DRAIN_VERDICT:-missing}"
 assert_eq "consumption-only deploy still requires phase 2" "0" \
   "${AGENTDESK_RESTART_DRAIN_PERSISTENCE_NOT_REQUIRED:-missing}"
-
-echo "== Test 5c: health_turn_snapshot fails closed when counters absent =="
-# Regression for #1447 review iteration 4 P2: previously a redacted body
-# (no global_active / global_finalizing) silently defaulted to "0 active",
-# which let strict-drain callers (AGENTDESK_SKIP_TURN_DRAIN=0) bypass the
-# wait. Now health_turn_snapshot must return non-zero so the caller fails
-# closed and refuses to restart.
-mkdir -p "$TMP_FIXTURE_DIR/bin_redacted"
-cat >"$TMP_FIXTURE_DIR/bin_redacted/curl" <<'EOF'
-#!/usr/bin/env bash
-# Mimic the public_health_json shape: status/version present, no counters.
-printf '%s' '{"status":"unhealthy","version":"x","db":true,"dashboard":false}'
-EOF
-chmod +x "$TMP_FIXTURE_DIR/bin_redacted/curl"
-set +e
-PATH="$TMP_FIXTURE_DIR/bin_redacted:$PATH" health_turn_snapshot 0 >/dev/null 2>&1
-rc=$?
-set -e
-assert_eq "snapshot returns 1 when global_active is absent" "1" "$rc"
-
-echo "== Test 5d: snapshot returns counters when present (auth-aware) =="
-mkdir -p "$TMP_FIXTURE_DIR/bin_full"
-cat >"$TMP_FIXTURE_DIR/bin_full/curl" <<'EOF'
-#!/usr/bin/env bash
-# The local maintenance origin must include the listener's exact port.
-saw_origin=0
-for arg in "$@"; do
-  case "$arg" in
-    'Origin: http://127.0.0.1:8791') saw_origin=1 ;;
-  esac
-done
-if [ "$saw_origin" != "1" ]; then
-  echo "MISSING_ORIGIN_HEADER" >&2
-  exit 33
-fi
-printf '%s' '{"global_active":2,"global_finalizing":1,"queue_depth":3}'
-EOF
-chmod +x "$TMP_FIXTURE_DIR/bin_full/curl"
-set +e
-out=$(PATH="$TMP_FIXTURE_DIR/bin_full:$PATH" health_turn_snapshot 8791 2>/dev/null)
-rc=$?
-set -e
-assert_eq "snapshot returns 0 with counters present + Origin sent" "0" "$rc"
-assert_eq "snapshot prints 'active finalizing queue_depth runtime_active'" "2 1 3 0" "$out"
-
-echo "== Test 5e: provider-active evidence blocks queued-only restart classification =="
-mkdir -p "$TMP_FIXTURE_DIR/bin_provider_active"
-cat >"$TMP_FIXTURE_DIR/bin_provider_active/curl" <<'EOF'
-#!/usr/bin/env bash
-printf '%s' '{"global_active":0,"global_finalizing":0,"queue_depth":1,"providers":[{"name":"claude","active_turns":1,"queue_depth":1}],"mailboxes":[{"relay_stall_state":"active_foreground_stream","relay_health":{"bridge_inflight_present":true},"watcher_attached":true}]}'
-EOF
-chmod +x "$TMP_FIXTURE_DIR/bin_provider_active/curl"
-set +e
-out=$(PATH="$TMP_FIXTURE_DIR/bin_provider_active:$PATH" health_turn_snapshot 0 2>/dev/null)
-rc=$?
-set -e
-assert_eq "snapshot detects runtime active evidence even when global_active is zero" "0" "$rc"
-assert_eq "snapshot prints runtime_active=1 for provider/mailbox evidence" "0 0 1 1" "$out"
-_launchd_job_state() { echo "running"; }
-set +e
-PATH="$TMP_FIXTURE_DIR/bin_provider_active:$PATH" \
-  AGENTDESK_SKIP_TURN_DRAIN=0 \
-  wait_for_live_turns_to_drain_or_fail "release" "test.label" 0 0 1 \
-  >/dev/null 2>&1
-rc=$?
-set -e
-unset -f _launchd_job_state
-assert_eq "strict drain refuses provider-active foreground evidence with queued work" "1" "$rc"
 
 echo "== Test 5f: request helper clears marker if launchd job is stopped =="
 # Regression for #1447 review iteration 4 P2: previously the not-running
@@ -347,7 +277,7 @@ _launchd_job_state() { echo "not running"; }
 set +e
 PATH="$TMP_FIXTURE_DIR/bin_unreach:$PATH" \
   AGENTDESK_RESTART_DRAIN_ACK_WAIT=2 \
-  request_restart_drain_mode_or_fail "test" "stopped.label" 0 "$TMP_RUNTIME2" "smoke-test" \
+  request_restart_handoff_or_fail "test" "stopped.label" 0 "$TMP_RUNTIME2" "smoke-test" \
   >/dev/null 2>&1
 rc=$?
 set -e
@@ -415,7 +345,7 @@ else
   fail "persistence timeout clears restart marker"
 fi
 
-echo "== Test 6: clear_restart_drain_mode publishes cancellation before marker removal =="
+echo "== Test 6: clear_restart_handoff publishes cancellation before marker removal =="
 printf 'nonce=handoff-order\n' >"$TMPDIR_TEST/restart_pending"
 # shellcheck source=/dev/null
 . "$DEFAULTS_SH"
@@ -427,7 +357,7 @@ mv() {
   fi
   command mv "$@"
 }
-clear_restart_drain_mode "$TMPDIR_TEST" handoff-order >/dev/null 2>&1 || true
+clear_restart_handoff "$TMPDIR_TEST" handoff-order >/dev/null 2>&1 || true
 unset -f mv
 if [ ! -e "$TMPDIR_TEST/restart_pending" ]; then
   pass "marker removed"
@@ -440,85 +370,6 @@ if [ "$marker_remove_saw_cancel" = "1" ] \
 else
   fail "cancellation nonce published before marker removal"
 fi
-
-echo "== Test 7: #1686 — wait_for_live_turns_to_drain_or_fail self-hosted/skip semantics =="
-# 7a: skip=1 returns immediately with an active antigravity turn.
-mkdir -p "$TMP_FIXTURE_DIR/bin_skip1"
-cat >"$TMP_FIXTURE_DIR/bin_skip1/curl" <<'EOF'
-#!/usr/bin/env bash
-printf '%s' '{"global_active":1,"global_finalizing":0,"queue_depth":0,"mailboxes":[{"channel_id":555,"has_cancel_token":true,"provider":"antigravity"}]}'
-EOF
-chmod +x "$TMP_FIXTURE_DIR/bin_skip1/curl"
-_launchd_job_state() { echo "running"; }
-rc=0
-(
-  sleep() { exit 99; }
-  PATH="$TMP_FIXTURE_DIR/bin_skip1:$PATH" \
-    AGENTDESK_SKIP_TURN_DRAIN=1 \
-    wait_for_live_turns_to_drain_or_fail "release" "test.label" 0 30 2
-) >/dev/null 2>&1 || rc=$?
-unset -f _launchd_job_state
-assert_eq "skip=1 returns 0 without waiting for an active antigravity turn" "0" "$rc"
-
-# 7b: self-hosted detached child with exactly 1 live turn (the operator's
-# own deploy turn) → effective_live=0, returns 0 even under skip=0 strict.
-mkdir -p "$TMP_FIXTURE_DIR/bin_self1"
-cat >"$TMP_FIXTURE_DIR/bin_self1/curl" <<'EOF'
-#!/usr/bin/env bash
-printf '%s' '{"global_active":1,"global_finalizing":0,"queue_depth":0}'
-EOF
-chmod +x "$TMP_FIXTURE_DIR/bin_self1/curl"
-_launchd_job_state() { echo "running"; }
-set +e
-PATH="$TMP_FIXTURE_DIR/bin_self1:$PATH" \
-  AGENTDESK_SKIP_TURN_DRAIN=0 \
-  AGENTDESK_DEPLOY_DETACHED_CHILD=1 \
-  AGENTDESK_REPORT_CHANNEL_ID=99999999999999 \
-  wait_for_live_turns_to_drain_or_fail "release" "test.label" 0 5 1 \
-  >/dev/null 2>&1
-rc=$?
-set -e
-unset -f _launchd_job_state
-assert_eq "skip=0 + self-hosted self-turn = treated as drained" "0" "$rc"
-
-rc=0
-drain_output=$(
-  _launchd_job_state() { echo "running"; }
-  curl() {
-    printf 'curl' >&3
-    printf '%s' '{"global_active":2,"global_finalizing":0,"queue_depth":0}'
-  }
-  sleep() { printf ' sleep %s ' "$*" >&3; }
-  AGENTDESK_SKIP_TURN_DRAIN=0 AGENTDESK_DEPLOY_DETACHED_CHILD=1 \
-    AGENTDESK_REPORT_CHANNEL_ID=99999999999999 \
-    wait_for_live_turns_to_drain_or_fail "release" "test.label" 0 4 1 \
-    3>"$TMP_FIXTURE_DIR/drain.trace" 2>&1
-) || rc=$?
-drain_trace=$(<"$TMP_FIXTURE_DIR/drain.trace")
-if [[ "$rc" == 1 && "$drain_trace" == "curl sleep 1 curl sleep 1 curl sleep 1 curl sleep 1 curl" \
-  && "$drain_output" == *"still has 1 active/finalizing/runtime-evidence turn(s) after 4s"* ]]; then
-  pass "7c strict drain times out after four polls with one non-self turn"
-else
-  fail "7c strict drain: rc=$rc trace=$drain_trace output=$drain_output"
-fi
-
-# 7d: skip=1 + no live turns → returns 0 with normal "no active/finalizing" path.
-mkdir -p "$TMP_FIXTURE_DIR/bin_zero"
-cat >"$TMP_FIXTURE_DIR/bin_zero/curl" <<'EOF'
-#!/usr/bin/env bash
-printf '%s' '{"global_active":0,"global_finalizing":0,"queue_depth":0}'
-EOF
-chmod +x "$TMP_FIXTURE_DIR/bin_zero/curl"
-_launchd_job_state() { echo "running"; }
-set +e
-PATH="$TMP_FIXTURE_DIR/bin_zero:$PATH" \
-  AGENTDESK_SKIP_TURN_DRAIN=1 \
-  wait_for_live_turns_to_drain_or_fail "release" "test.label" 0 5 1 \
-  >/dev/null 2>&1
-rc=$?
-set -e
-unset -f _launchd_job_state
-assert_eq "skip=1 + zero live turns returns 0" "0" "$rc"
 
 # 7n: release staging/packaging copies only _defaults.sh + queue-stability-batch.sh
 # (no scripts/lib/), so sourcing a lone _defaults.sh under set -e must succeed.
@@ -615,11 +466,10 @@ fi
 # stop the request rather than releasing a second actor into the same root.
 run_rc bash -c '
   . "$1"
-  guard_no_foreign_active_turns_or_warn() { return 0; }
   _launchd_job_state() { echo "not running"; }
   _restart_reclaim_terminal_witnessed_marker() { return 1; }
   AGENTDESK_RESTART_DRAIN_ACK_WAIT=0 \
-    request_restart_drain_mode_or_fail test test.label 0 "$2" src
+    request_restart_handoff_or_fail test test.label 0 "$2" src
 ' bash "$DEFAULTS_SH" "$CANONICAL_ROOT" >"$TMP_D/reclaim-fatal.out" 2>&1
 assert_eq "terminal-witness reclaim failure remains fatal" "1" "$RUN_RC"
 
@@ -627,7 +477,6 @@ assert_eq "terminal-witness reclaim failure remains fatal" "1" "$RUN_RC"
 # The cold carve-out makes the fresh request deterministic and side-effect free.
 run_rc bash -c '
   . "$1"
-  guard_no_foreign_active_turns_or_warn() { return 0; }
   _launchd_job_state() { echo "not running"; }
   _restart_nonce_entropy() { printf entropy; }
   date() {
@@ -643,7 +492,7 @@ run_rc bash -c '
   unset RANDOM
   RANDOM=0
   AGENTDESK_RESTART_DRAIN_ACK_WAIT=0 \
-    request_restart_drain_mode_or_fail test test.label 0 "$root" src
+    request_restart_handoff_or_fail test test.label 0 "$root" src
 ' bash "$DEFAULTS_SH" "$CANONICAL_ROOT" >"$TMP_D/reclaim-request.out" 2>&1
 assert_eq "request path invokes terminal-witness reclaim" "0" "$RUN_RC"
 
@@ -720,12 +569,11 @@ cat >"$S1_TMP/bin_health/curl" <<'EOF'
 printf '%s' '{"providers":[{"name":"a","restart_pending":true}]}'
 EOF
 chmod +x "$S1_TMP/bin_health/curl"
-guard_no_foreign_active_turns_or_warn() { return 0; }
 _launchd_job_state() { echo "running"; }
 set +e
 PATH="$S1_TMP/bin_health:$PATH" \
   AGENTDESK_RESTART_DRAIN_ACK_WAIT=1 \
-  request_restart_drain_mode_or_fail \
+  request_restart_handoff_or_fail \
     "test" "test.label" 0 "$S1_TMP/health-root" "deploy-release" \
     >"$S1_TMP/health.out" 2>&1
 rc=$?
@@ -733,7 +581,7 @@ set -e
 unset -f _launchd_job_state
 assert_eq "health-only deploy phase 1 remains permissive" "0" "$rc"
 assert_eq "S4-M21 killer: health alone reaches timeout" \
-  "not evaluated: restart drain acknowledgement timed out" \
+  "not evaluated: restart handoff acknowledgement timed out" \
   "${AGENTDESK_RESTART_DRAIN_VERDICT:-missing}"
 assert_eq "health-only deploy still requires phase 2" "0" \
   "${AGENTDESK_RESTART_DRAIN_PERSISTENCE_NOT_REQUIRED:-missing}"
@@ -747,7 +595,6 @@ fi
 # authority in this S4 slice.
 # shellcheck source=/dev/null
 . "$DEFAULTS_SH"
-guard_no_foreign_active_turns_or_warn() { return 0; }
 mkdir -p "$S1_TMP/nonce-root"
 ( for _ in $(seq 1 50); do
     [ -f "$S1_TMP/nonce-root/restart_pending" ] && break
@@ -761,7 +608,7 @@ S1_BG=$!
 set +e
 PATH="$TMP_FIXTURE_DIR/bin_fail:$PATH" \
   AGENTDESK_RESTART_DRAIN_ACK_WAIT=10 \
-  request_restart_drain_mode_or_fail \
+  request_restart_handoff_or_fail \
     "test" "test.label" 0 "$S1_TMP/nonce-root" "smoke-test" \
     >"$S1_TMP/nonce.out" 2>&1
 rc=$?
@@ -776,7 +623,6 @@ assert_eq "matching nonce artifact is named as acknowledged" \
 # a terminal file.
 # shellcheck source=/dev/null
 . "$DEFAULTS_SH"
-guard_no_foreign_active_turns_or_warn() { return 0; }
 _launchd_job_state() { echo "running"; }
 mkdir -p "$S1_TMP/consumed-root"
 ( for _ in $(seq 1 50); do
@@ -788,7 +634,7 @@ S1_BG=$!
 set +e
 PATH="$TMP_FIXTURE_DIR/bin_fail:$PATH" \
   AGENTDESK_RESTART_DRAIN_ACK_WAIT=2 \
-  request_restart_drain_mode_or_fail \
+  request_restart_handoff_or_fail \
     "test" "test.label" 0 "$S1_TMP/consumed-root" "deploy-release" \
     >"$S1_TMP/consumed.out" 2>&1
 rc=$?
@@ -797,7 +643,7 @@ wait "$S1_BG" 2>/dev/null || true
 unset -f _launchd_job_state
 assert_eq "consumption-only deploy phase 1 remains permissive" "0" "$rc"
 assert_eq "S4-M22 killer: consumption alone reaches timeout" \
-  "not evaluated: restart drain acknowledgement timed out" \
+  "not evaluated: restart handoff acknowledgement timed out" \
   "${AGENTDESK_RESTART_DRAIN_VERDICT:-missing}"
 assert_eq "consumption-only deploy still requires phase 2" "0" \
   "${AGENTDESK_RESTART_DRAIN_PERSISTENCE_NOT_REQUIRED:-missing}"
@@ -812,13 +658,12 @@ fi
 # This is intentionally distinct from an ordinary timeout while launchd runs.
 # shellcheck source=/dev/null
 . "$DEFAULTS_SH"
-guard_no_foreign_active_turns_or_warn() { return 0; }
 _launchd_job_state() { echo "not running"; }
 mkdir -p "$S1_TMP/stopped-root"
 set +e
 PATH="$TMP_FIXTURE_DIR/bin_fail:$PATH" \
   AGENTDESK_RESTART_DRAIN_ACK_WAIT=1 \
-  request_restart_drain_mode_or_fail \
+  request_restart_handoff_or_fail \
     "test" "stopped.label" 0 "$S1_TMP/stopped-root" "smoke-test" \
     >"$S1_TMP/stopped.out" 2>&1
 rc=$?
@@ -833,13 +678,12 @@ unset -f _launchd_job_state
 
 # shellcheck source=/dev/null
 . "$DEFAULTS_SH"
-guard_no_foreign_active_turns_or_warn() { return 0; }
 _launchd_job_state() { echo "running"; }
 mkdir -p "$S1_TMP/timeout-root"
 set +e
 PATH="$TMP_FIXTURE_DIR/bin_fail:$PATH" \
   AGENTDESK_RESTART_DRAIN_ACK_WAIT=1 \
-  request_restart_drain_mode_or_fail \
+  request_restart_handoff_or_fail \
     "test" "running.label" 0 "$S1_TMP/timeout-root" "deploy-release" \
     >"$S1_TMP/timeout.out" 2>&1
 rc=$?
@@ -849,7 +693,7 @@ assert_eq "deploy timeout leaves phase 2 required" "0" \
   "${AGENTDESK_RESTART_DRAIN_PERSISTENCE_NOT_REQUIRED:-missing}"
 timeout_verdict="${AGENTDESK_RESTART_DRAIN_VERDICT:-missing}"
 assert_eq "timeout names why durability was not evaluated" \
-  "not evaluated: restart drain acknowledgement timed out" "$timeout_verdict"
+  "not evaluated: restart handoff acknowledgement timed out" "$timeout_verdict"
 if [ "$stopped_verdict" != "$timeout_verdict" ]; then
   pass "the two skip reasons are distinguishable"
 else
@@ -891,12 +735,11 @@ run_actual_deploy_composition() {
   # value can manufacture this witness.
   # shellcheck source=/dev/null
   . "$DEFAULTS_SH"
-  guard_no_foreign_active_turns_or_warn() { return 0; }
   _launchd_job_state() { echo "running"; }
   set +e
   PATH="$TMP_FIXTURE_DIR/bin_fail:$PATH" \
     AGENTDESK_RESTART_DRAIN_ACK_WAIT=1 \
-    request_restart_drain_mode_or_fail \
+    request_restart_handoff_or_fail \
       "release" "running.label" 0 "$root" "deploy-release" \
       >"$case_dir/phase1.out" 2>&1
   phase1_rc=$?
@@ -916,7 +759,7 @@ run_actual_deploy_composition() {
   (
     # shellcheck source=/dev/null
     . "$DEFAULTS_SH"
-      eval "$(<"$S1_TMP/durability-region.sh")"
+    eval "$(<"$S1_TMP/durability-region.sh")"
   ) >"$out" 2>&1
   rc=$?
   set -e
@@ -946,10 +789,9 @@ compose_operator_gate() {
     fi
     # shellcheck source=/dev/null
     . "$DEFAULTS_SH"
-    guard_no_foreign_active_turns_or_warn() { return 0; }
     _launchd_job_state() { echo "$compose_job_state"; }
     PATH="$TMP_FIXTURE_DIR/bin_fail:$PATH" AGENTDESK_RESTART_DRAIN_ACK_WAIT=1 \
-      request_restart_drain_mode_or_fail \
+      request_restart_handoff_or_fail \
         "release" "running.label" 0 "$case_dir/release" "deploy-release" \
         >"$case_dir/phase1.out" 2>&1 || exit 90
     RESTART_REQUEST_NONCE="${AGENTDESK_RESTART_REQUEST_NONCE:-}"
@@ -967,7 +809,7 @@ compose_operator_gate 1 running
 assert_eq "operator override passes the gate after a deploy drain timeout" "0" "$COMPOSE_RC"
 case "$COMPOSE_OUT" in
   *phase-2-ran*) fail "operator override does not wait for persistence (got: $COMPOSE_OUT)" ;;
-  *'skipped by operator override AGENTDESK_RESTART_PERSISTENCE_NOT_REQUIRED=1 (drain: not evaluated: restart drain acknowledgement timed out)'*)
+  *'skipped by operator override AGENTDESK_RESTART_PERSISTENCE_NOT_REQUIRED=1 (handoff: not evaluated: restart handoff acknowledgement timed out)'*)
     pass "operator override is named with the drain verdict" ;;
   *) fail "operator override is named with the drain verdict (got: $COMPOSE_OUT)" ;;
 esac
@@ -992,7 +834,7 @@ esac
 echo "== Test 5p: a peer leg requests restart only after its runtime has booted =="
 # The production request region runs against a fake runtime on a real port that,
 # like dcserver, reports no provider and acknowledges nothing until it has booted.
-request_begin=$(grep -nx 'AGENTDESK_RESTART_ALLOW_FOREIGN_TURNS=1' "$DEPLOY_SH" | head -1 | cut -d: -f1 || true)
+request_begin=$(grep -nx '_capture_deploy_preexisting_reader_alarms' "$DEPLOY_SH" | head -1 | cut -d: -f1 || true)
 [ -n "$request_begin" ] || fail "restart request region sentinel exists"
 sed -n "${request_begin},$((durability_begin - 1))p" "$DEPLOY_SH" >"$S1_TMP/request-region.sh"
 
@@ -1078,7 +920,6 @@ while IFS="|" read -r row peer boot_after cap ack_wait fake_job_state want_rc wa
   (
     # shellcheck source=/dev/null
     . "$DEFAULTS_SH"
-    guard_no_foreign_active_turns_or_warn() { return 0; }
     _launchd_job_state() { echo "$fake_job_state"; }
     _capture_deploy_preexisting_reader_alarms() { :; }
     export ADK_REL="$dir/release" PLIST_REL="fake.label" REL_PORT="$port"
@@ -1121,12 +962,11 @@ ROWS
 # The restart skill has no phase 2; its timeout keeps the permissive verdict.
 # shellcheck source=/dev/null
 . "$DEFAULTS_SH"
-guard_no_foreign_active_turns_or_warn() { return 0; }
 _launchd_job_state() { echo "running"; }
 mkdir -p "$S1_TMP/skill-timeout-root"
 set +e
 PATH="$TMP_FIXTURE_DIR/bin_fail:$PATH" AGENTDESK_RESTART_DRAIN_ACK_WAIT=1 \
-  request_restart_drain_mode_or_fail \
+  request_restart_handoff_or_fail \
     "test" "running.label" 0 "$S1_TMP/skill-timeout-root" "agentdesk-restart-skill" \
     >"$S1_TMP/skill-timeout.out" 2>&1
 rc=$?
@@ -1147,9 +987,8 @@ run_detached_operator_gate() {
     echo '#!/bin/bash'
     echo 'set -uo pipefail'
     printf '. %q\n' "$DEFAULTS_SH"
-    echo 'guard_no_foreign_active_turns_or_warn() { return 0; }'
     echo '_launchd_job_state() { echo running; }'
-    printf 'PATH=%q:$PATH AGENTDESK_RESTART_DRAIN_ACK_WAIT=1 request_restart_drain_mode_or_fail release running.label 0 %q deploy-release >/dev/null 2>&1 || exit 90\n' \
+    printf 'PATH=%q:$PATH AGENTDESK_RESTART_DRAIN_ACK_WAIT=1 request_restart_handoff_or_fail release running.label 0 %q deploy-release >/dev/null 2>&1 || exit 90\n' \
       "$TMP_FIXTURE_DIR/bin_fail" "$case_dir/release"
     echo 'RESTART_REQUEST_NONCE="${AGENTDESK_RESTART_REQUEST_NONCE:-}"'
     printf 'ADK_REL=%q\n' "$case_dir/release"
@@ -1233,13 +1072,12 @@ if _restart_artifact_nonce_matches \
 else
   fail "deploy cleanup preserves sole legacy index beside same-nonce pending"
 fi
-guard_no_foreign_active_turns_or_warn() { return 0; }
 _launchd_job_state() { echo "not running"; }
 unset RANDOM
 RANDOM=0
 set +e
 AGENTDESK_RESTART_DRAIN_ACK_WAIT=0 \
-  request_restart_drain_mode_or_fail \
+  request_restart_handoff_or_fail \
     test test.label 0 "$legacy_cleanup_root" deploy-release \
     >"$S1_TMP/legacy-cleanup-request.out" 2>&1
 legacy_cleanup_rc=$?
@@ -1262,7 +1100,7 @@ skip_out=$(REGION="$S1_TMP/durability-region.sh" bash -c '
   RESTART_REQUEST_NONCE=""
   AGENTDESK_RESTART_DRAIN_PERSISTENCE_NOT_REQUIRED=1
   AGENTDESK_RESTART_DRAIN_VERDICT="not evaluated: launchd job is not running"
-  clear_restart_drain_mode() { :; }
+  clear_restart_handoff() { :; }
   wait_for_restart_persistence_or_fail() { echo phase-2-ran; }
   eval "$(<"$REGION")"
 ')
@@ -1296,7 +1134,7 @@ run_out=$(REGION="$S1_TMP/durability-region.sh" bash -c '
   RESTART_REQUEST_NONCE="test-nonce"
   AGENTDESK_RESTART_DRAIN_PERSISTENCE_NOT_REQUIRED=0
   AGENTDESK_RESTART_DRAIN_VERDICT="fence-observed:nonce-unattributed"
-  clear_restart_drain_mode() { :; }
+  clear_restart_handoff() { :; }
   _release_runtime_is_serving() { return 0; }
   wait_for_restart_persistence_or_fail() { echo phase-2-ran; }
   eval "$(<"$REGION")"
@@ -1324,7 +1162,7 @@ gate_not_serving() {
     RESTART_REQUEST_NONCE="test-nonce"
     AGENTDESK_RESTART_DRAIN_PERSISTENCE_NOT_REQUIRED=0
     AGENTDESK_RESTART_DRAIN_VERDICT="fence-observed:nonce-unattributed"
-    clear_restart_drain_mode() { :; }
+    clear_restart_handoff() { :; }
     _release_runtime_is_serving() { return 1; }
     _restart_persistence_proof_exists() { return "$PROOF"; }
     wait_for_restart_persistence_or_fail() { echo phase-2-ran; }
@@ -1513,7 +1351,7 @@ unset RANDOM
 RANDOM=0
 _launchd_job_state() { echo "not running"; }
 AGENTDESK_RESTART_DRAIN_ACK_WAIT=0 \
-  request_restart_drain_mode_or_fail test test.label 0 "$S3A_TMP/reuse" src >/dev/null 2>&1
+  request_restart_handoff_or_fail test test.label 0 "$S3A_TMP/reuse" src >/dev/null 2>&1
 if [ ! -e "$S3A_TMP/reuse/restart_persisted.$forced_nonce" ] \
   && [ ! -e "$S3A_TMP/reuse/restart_cancelled.$forced_nonce" ] \
   && [ -e "$S3A_TMP/reuse/restart_persisted.foreign" ]; then
@@ -1534,7 +1372,7 @@ set +e
     _restart_link_canonical_marker_real "$@" || return $?
     exit 97
   }
-  request_restart_drain_mode_or_fail test test.label 0 "$S3A_TMP/post-lease-crash" src >/dev/null 2>&1
+  request_restart_handoff_or_fail test test.label 0 "$S3A_TMP/post-lease-crash" src >/dev/null 2>&1
 )
 post_lease_crash_rc=$?
 set -e
@@ -1568,7 +1406,7 @@ unset RANDOM
 RANDOM=0
 set +e
 AGENTDESK_RESTART_DRAIN_ACK_WAIT=0 \
-  request_restart_drain_mode_or_fail test test.label 0 "$S3A_TMP/same-nonce-race" src \
+  request_restart_handoff_or_fail test test.label 0 "$S3A_TMP/same-nonce-race" src \
   >"$S3A_TMP/same-nonce-race.out" 2>&1
 same_nonce_race_rc=$?
 set -e
@@ -1611,7 +1449,7 @@ unset RANDOM
 RANDOM=0
 set +e
 AGENTDESK_RESTART_DRAIN_ACK_WAIT=0 \
-  request_restart_drain_mode_or_fail test test.label 0 "$S3A_TMP/foreign-canonical-race" src \
+  request_restart_handoff_or_fail test test.label 0 "$S3A_TMP/foreign-canonical-race" src \
   >"$S3A_TMP/foreign-canonical-race.out" 2>&1
 foreign_canonical_race_rc=$?
 set -e
@@ -1651,7 +1489,7 @@ _launchd_job_state() {
   _restart_stage_and_link_marker "$S3A_TMP/not-running-race" actor-B src scope label
   echo "not running"
 }
-request_restart_drain_mode_or_fail test test.label 0 "$S3A_TMP/not-running-race" src >/dev/null 2>&1
+request_restart_handoff_or_fail test test.label 0 "$S3A_TMP/not-running-race" src >/dev/null 2>&1
 unset -f _launchd_job_state date
 [ -n "$real_date" ] && eval "$real_date"
 eval "$real_entropy"
@@ -1681,8 +1519,8 @@ set +e
   _launchd_job_state() { echo "not running"; }
   AGENTDESK_RESTART_DRAIN_ACK_WAIT=1 \
     PATH="$TMP_FIXTURE_DIR/bin_fail:$PATH" \
-    request_restart_drain_mode_or_fail test test.label 0 "$S3A_TMP/no-arg" src >/dev/null 2>&1
-  clear_restart_drain_mode "$S3A_TMP/no-arg" >/dev/null 2>&1
+    request_restart_handoff_or_fail test test.label 0 "$S3A_TMP/no-arg" src >/dev/null 2>&1
+  clear_restart_handoff "$S3A_TMP/no-arg" >/dev/null 2>&1
   printf reached-bootstrap >"$S3A_TMP/no-arg/result"
 )
 no_arg_rc=$?
@@ -1703,13 +1541,12 @@ mkdir -p "$SKILL_FIX/home/.adk/release/workspaces/agentdesk/scripts" \
   "$SKILL_FIX/home/Library/LaunchAgents" "$SKILL_FIX/bin"
 cat >"$SKILL_FIX/home/.adk/release/workspaces/agentdesk/scripts/_defaults.sh" <<'EOF'
 assert_restart_helpers_loaded() { return 0; }
-request_restart_drain_mode_or_fail() {
+request_restart_handoff_or_fail() {
   printf '%s\n' "$4" >"$HOME/request-root"
   AGENTDESK_RESTART_REQUEST_NONCE=skill-nonce
   return 0
 }
-wait_for_live_turns_to_drain_or_fail() { return 0; }
-clear_restart_drain_mode() { return 0; }
+clear_restart_handoff() { return 0; }
 _kickstart_launchd_job_if_needed() { return 0; }
 wait_for_http_service_health() { return 0; }
 EOF
@@ -1733,6 +1570,69 @@ run_rc env -u TMUX -u TMUX_PANE \
 assert_eq "restart skill ignores ambient dual-root variables" "0" "$RUN_RC"
 assert_eq "restart skill passes sole canonical release root" \
   "$SKILL_FIX/home/.adk/release" "$(cat "$SKILL_FIX/home/request-root" 2>/dev/null || true)"
+
+LIVE_FIX="$S3A_TMP/restart-skill-live"
+mkdir -p "$LIVE_FIX/home/Library/LaunchAgents" "$LIVE_FIX/bin"
+: >"$LIVE_FIX/calls"
+cat >"$LIVE_FIX/bin/curl" <<'EOF'
+#!/usr/bin/env bash
+for arg in "$@"; do
+  case "$arg" in
+    *'/api/sessions?restart_gate=1')
+      echo sessions >>"$LIVE_FIX/calls"
+      echo '{"sessions":[{"session_key":"codex/h/n:AgentDesk-codex-live","channel_id":"42","status":"turn_active","owner":{"is_local":true},"restart_gate_local_tmux":false}]}'
+      exit 0 ;;
+    */api/health/detail)
+      echo detail >>"$LIVE_FIX/calls"
+      echo '{"global_active":1,"global_finalizing":0,"queue_depth":0,"providers":[{"name":"codex","restart_pending":true}]}'
+      exit 0 ;;
+    */api/health)
+      echo health >>"$LIVE_FIX/calls"
+      echo '{"status":"healthy","db":true,"server_up":true}'
+      exit 0 ;;
+  esac
+done
+echo unexpected-curl >>"$LIVE_FIX/calls"
+exit 1
+EOF
+cat >"$LIVE_FIX/bin/ln" <<'EOF'
+#!/usr/bin/env bash
+/bin/ln "$@" || exit $?
+root="$HOME/.adk/release"
+if [ "$#" -eq 2 ] && [ "$2" = "$root/restart_pending" ]; then
+  nonce=$(sed -n 's/^nonce=//p' "$2")
+  [ -n "$nonce" ] || exit 1
+  printf 'nonce=%s\n' "$nonce" >"$root/restart_persisted.$nonce"
+  echo persisted >>"$LIVE_FIX/calls"
+fi
+EOF
+cat >"$LIVE_FIX/bin/launchctl" <<'EOF'
+#!/usr/bin/env bash
+case "$1" in
+  bootout) echo bootout >>"$LIVE_FIX/calls"; touch "$LIVE_FIX/unloaded" ;;
+  bootstrap) echo bootstrap >>"$LIVE_FIX/calls"; rm -f "$LIVE_FIX/unloaded" ;;
+  print) [ ! -e "$LIVE_FIX/unloaded" ] || exit 113; echo 'state = running' ;;
+  *) echo unexpected-launchctl >>"$LIVE_FIX/calls"; exit 1 ;;
+esac
+EOF
+cat >"$LIVE_FIX/bin/sleep" <<'EOF'
+#!/usr/bin/env bash
+echo sleep >>"$LIVE_FIX/calls"
+exit 1
+EOF
+chmod +x "$LIVE_FIX/bin/"*
+run_rc env -i HOME="$LIVE_FIX/home" PATH="$LIVE_FIX/bin:$PATH" LIVE_FIX="$LIVE_FIX" \
+  AGENTDESK_REPO_DIR="$REPO_ROOT" \
+  bash "$REPO_ROOT/skills/agentdesk-restart/scripts/restart_agentdesk.sh" release \
+  >"$LIVE_FIX/out" 2>&1
+if [ "$RUN_RC" -eq 0 ] \
+  && [ "$(cat "$LIVE_FIX/calls")" = "$(printf 'persisted\nbootout\nbootstrap\nhealth')" ] \
+  && grep -Fq 'AGENTDESK_RESTART_OK env=release' "$LIVE_FIX/out"; then
+  pass "restart skill proceeds without waiting or refusing when live foreign turn is active"
+else
+  fail "restart skill proceeds without waiting or refusing when live foreign turn is active (rc=$RUN_RC)"
+  cat "$LIVE_FIX/calls" "$LIVE_FIX/out" >&2
+fi
 
 # #8351: launchd still holds the job for a moment after bootout returns, and a
 # bootstrap in that window fails with "5: Input/output error". The skill must
@@ -1799,7 +1699,7 @@ grep -Fq 'REFUSE: do not restart dcserver from an AgentDesk work session' "$SKIL
 
 mkdir -p "$S3A_TMP/cancel"
 _restart_stage_and_link_marker "$S3A_TMP/cancel" cancel-order src scope label
-clear_restart_drain_mode "$S3A_TMP/cancel" cancel-order
+clear_restart_handoff "$S3A_TMP/cancel" cancel-order
 if _restart_artifact_nonce_matches "$S3A_TMP/cancel/restart_cancelled.cancel-order" cancel-order \
   && [ ! -e "$S3A_TMP/cancel/restart_pending" ] \
   && [ ! -e "$S3A_TMP/cancel/restart_pending.cancel-order" ]; then
@@ -2187,7 +2087,7 @@ else
 fi
 rm -f "$root/restart_pending.authority"
 _restart_stage_and_link_marker "$root" cancelled src scope label
-clear_restart_drain_mode "$root" cancelled >/dev/null 2>&1 || true
+clear_restart_handoff "$root" cancelled >/dev/null 2>&1 || true
 [ -e "$root/restart_cancelled.cancelled" ] && pass "A20 cancellation authority is published first" \
   || fail "A20 cancellation authority is published first"
 
@@ -2212,13 +2112,12 @@ root=$(new_sweep_root wiring-on)
 kill_root=$(new_sweep_root wiring-off)
 wiring_log="$S3A_TMP/sweep-wiring.log"
 (
-  guard_no_foreign_active_turns_or_warn() { return 0; }
   _launchd_job_state() { echo "not running"; }
   _restart_sweep_artifacts() { printf '%s\n' "$1" >>"$wiring_log"; }
   AGENTDESK_RESTART_DRAIN_ACK_WAIT=0 \
-    request_restart_drain_mode_or_fail test test.label 0 "$root" src >/dev/null 2>&1
+    request_restart_handoff_or_fail test test.label 0 "$root" src >/dev/null 2>&1
   AGENTDESK_RESTART_DRAIN_ACK_WAIT=0 AGENTDESK_RESTART_SWEEP_ON_DRAIN=0 \
-    request_restart_drain_mode_or_fail test test.label 0 "$kill_root" src >/dev/null 2>&1
+    request_restart_handoff_or_fail test test.label 0 "$kill_root" src >/dev/null 2>&1
 )
 if [ "$(grep -Fxc -- "$root" "$wiring_log" 2>/dev/null || true)" -eq 1 ] \
   && ! grep -Fqx -- "$kill_root" "$wiring_log" 2>/dev/null; then

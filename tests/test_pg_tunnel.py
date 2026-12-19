@@ -556,7 +556,7 @@ class DeploymentWiringTests(unittest.TestCase):
         migration_at = deploy.index(
             'if ! "$STAGED_BINARY" release-migrate-postgres; then', tunnel_at
         )
-        restart_at = deploy.index("request_restart_drain_mode_or_fail", migration_at)
+        restart_at = deploy.index("request_restart_handoff_or_fail", migration_at)
         persistence_at = deploy.index("wait_for_restart_persistence_or_fail", restart_at)
         stop_at = deploy.index('echo "▸ Stopping release..."', persistence_at)
         self.assertLess(stage_at, tunnel_at)
@@ -571,15 +571,15 @@ class DeploymentWiringTests(unittest.TestCase):
             'if ! "$STAGED_BINARY" release-migrate-postgres; then'
         )
         failure_exit_at = deploy.index("    exit 1", migration_at)
-        restart_at = deploy.index("request_restart_drain_mode_or_fail", migration_at)
+        restart_at = deploy.index("request_restart_handoff_or_fail", migration_at)
         stop_at = deploy.index('echo "▸ Stopping release..."', restart_at)
         migration_failure = deploy[migration_at:failure_exit_at]
         self.assertLess(failure_exit_at, restart_at)
         self.assertLess(restart_at, stop_at)
-        self.assertNotIn("request_restart_drain_mode_or_fail", migration_failure)
+        self.assertNotIn("request_restart_handoff_or_fail", migration_failure)
         self.assertNotIn("restart_pending", migration_failure)
         self.assertNotIn("launchctl bootout", migration_failure)
-        self.assertNotIn("clear_restart_drain_mode", migration_failure)
+        self.assertNotIn("clear_restart_handoff", migration_failure)
         self.assertIn("the existing runtime remains active", migration_failure)
 
     def test_database_migration_failure_preserves_live_runtime_without_marker(self):
@@ -614,7 +614,7 @@ class DeploymentWiringTests(unittest.TestCase):
                     "PLIST_REL=com.agentdesk.release\n"
                     "REL_PORT=8791\n"
                     "export EVENT_LOG\n"
-                    "request_restart_drain_mode_or_fail() { "
+                    "request_restart_handoff_or_fail() { "
                     "printf 'restart-request\\n' >> \"$EVENT_LOG\"; }\n"
                     "_prepare_release_migrations() { :; }\n"
                     "launchctl() { printf 'bootout:%s\\n' \"$*\" >> \"$EVENT_LOG\"; }\n"
