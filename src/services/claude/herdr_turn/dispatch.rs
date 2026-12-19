@@ -2,7 +2,6 @@ use super::pending::pending_source;
 use super::*;
 use crate::services::herdr_launch::ChildLaunchPlan;
 
-/// Runs one turn on a blocking thread inside the runtime; every error leaves the pane as it is.
 pub fn execute(
     turn: HerdrTurn<'_>,
     ports: &dyn HerdrTurnPorts,

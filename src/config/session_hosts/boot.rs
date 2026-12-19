@@ -23,7 +23,6 @@ impl EndpointMode {
 pub struct SessionHostsConfig {
     #[serde(default, skip_serializing_if = "HerdrSection::is_empty")]
     pub herdr: HerdrSection,
-    /// Discord channels that keep tmux when a Herdr default is configured.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tmux_channels: Vec<String>,
 }
@@ -41,10 +40,8 @@ pub struct HerdrSection {
     pub endpoints: BTreeMap<String, EndpointConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_endpoint: Option<String>,
-    /// Discord channel id to endpoint key.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub channels: BTreeMap<String, String>,
-    /// Idle cleanup threshold in minutes for workspaces and sessions. Defaults to 360.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idle_workspace_minutes: Option<u64>,
 }
@@ -63,7 +60,6 @@ impl HerdrSection {
 pub struct EndpointConfig {
     #[serde(default, skip_serializing_if = "EndpointMode::is_legacy")]
     pub mode: EndpointMode,
-    /// The `cluster.instance_id` of the only node that may run this endpoint.
     pub execution_node: String,
     #[serde(default)]
     pub socket_path: PathBuf,
@@ -73,7 +69,6 @@ pub struct EndpointConfig {
     pub herdr_session: String,
 }
 
-/// One configured endpoint, named by its config key.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChannelEndpoint {
     pub key: String,
@@ -83,7 +78,6 @@ pub struct ChannelEndpoint {
     pub herdr_session: String,
 }
 
-/// The validated section and this node's id, as the process booted with them.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BootSessionHosts {
     pub(super) config: SessionHostsConfig,
@@ -116,7 +110,6 @@ thread_local! {
     pub(super) static FORCED: std::cell::RefCell<Option<BootSessionHosts>> = const { std::cell::RefCell::new(None) };
 }
 
-/// The boot section, or `None` before install, which configures nothing.
 pub fn with_boot<R>(read: impl FnOnce(Option<&BootSessionHosts>) -> R) -> R {
     #[cfg(any(test, feature = "test-support"))]
     if let Some(forced) = FORCED.with(|forced| forced.borrow().clone()) {
@@ -153,12 +146,10 @@ pub(crate) fn recorded_channel_endpoint(
     })
 }
 
-/// Whether boot config routes this channel to a Herdr endpoint; callers outside the host-policy owners ask this instead of reading the endpoint.
 pub fn has_herdr_endpoint(channel: u64) -> bool {
     with_boot(|boot| boot.is_some_and(|boot| boot.herdr_endpoint(channel).is_some()))
 }
 
-/// Every Herdr-configured channel id as text, for SQL that must leave their rows alone.
 pub(crate) fn configured_channel_ids() -> Vec<String> {
     let ids = |boot: &BootSessionHosts| boot.channels().keys().map(u64::to_string).collect();
     with_boot(|boot| boot.map_or_else(Vec::new, ids))

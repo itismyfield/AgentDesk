@@ -1131,7 +1131,6 @@ fn herdr_incarnation(
     PreparedIncarnation::create(context).map_err(|error| format!("create binding context: {error}"))
 }
 
-/// Written where session cleanup reads `.host_kind`, and only after Pending committed.
 fn record_herdr_host_marker(logical_key: &str) -> Result<(), String> {
     let path = session_host::session_temp_path(logical_key, HOST_KIND_TEMP_EXT);
     std::fs::write(&path, HostKind::Herdr.as_str()).map_err(|error| format!("{path}: {error}"))
