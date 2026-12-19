@@ -328,10 +328,19 @@ pub(in crate::services::discord) fn enqueue_retired_singleton(
     channel_id: u64,
     panel_msg_id: u64,
 ) -> Result<(), PendingBindCheckError> {
-    let root = runtime_store::discord_status_panel_orphans_root().ok_or(PendingBindCheckError::Write)?;
-    upsert_entry_in_root(&root, provider, token_hash, channel_id, StatusPanelOrphanEntry::stranded(panel_msg_id))?;
-    runtime_store::fsync_parent_and_ancestors(&channel_file_path_in_root(&root, provider, token_hash, channel_id))
-        .map_err(|_| PendingBindCheckError::Write)
+    let root =
+        runtime_store::discord_status_panel_orphans_root().ok_or(PendingBindCheckError::Write)?;
+    upsert_entry_in_root(
+        &root,
+        provider,
+        token_hash,
+        channel_id,
+        StatusPanelOrphanEntry::stranded(panel_msg_id),
+    )?;
+    runtime_store::fsync_parent_and_ancestors(&channel_file_path_in_root(
+        &root, provider, token_hash, channel_id,
+    ))
+    .map_err(|_| PendingBindCheckError::Write)
 }
 
 pub(in crate::services::discord) const INTAKE_ANCHOR: &str = "⠋ 계속 처리 중";
@@ -554,11 +563,15 @@ pub fn is_queued(
     is_queued_in_root(&root, provider, token_hash, channel_id, panel_msg_id)
 }
 
-fn terminal_delete_outcome(result: &Result<(), serenity::Error>, native: bool) -> Option<&'static str> {
+fn terminal_delete_outcome(
+    result: &Result<(), serenity::Error>,
+    native: bool,
+) -> Option<&'static str> {
     let Err(error) = result else {
         return Some("committed");
     };
-    let serenity::Error::Http(serenity::http::HttpError::UnsuccessfulRequest(response)) = error else {
+    let serenity::Error::Http(serenity::http::HttpError::UnsuccessfulRequest(response)) = error
+    else {
         return None;
     };
     match (response.status_code.as_u16(), response.error.code) {
@@ -859,7 +872,13 @@ async fn drain_one(
     }
     let delete_result = channel.delete_message(http, message).await;
     let terminal = terminal_delete_outcome(&delete_result, native);
-    emit_orphan_drain_delete(provider, channel_id, panel_msg_id, &delete_result, terminal.unwrap_or("failed"));
+    emit_orphan_drain_delete(
+        provider,
+        channel_id,
+        panel_msg_id,
+        &delete_result,
+        terminal.unwrap_or("failed"),
+    );
     if let Err(err) = delete_result
         && terminal.is_none()
     {

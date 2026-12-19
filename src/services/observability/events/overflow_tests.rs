@@ -147,12 +147,23 @@ fn flush_events_to_disk_rotates_full_target_at_public_boundary() {
     let previous = temp.path().join("events.jsonl.1");
     let _env = crate::config::TestEnvVarGuard::set_path("ADK_OBSERVABILITY_EVENTS_PATH", &path);
     let limit = 64 * 1024 * 1024;
-    std::fs::File::create(&path).unwrap().set_len(limit).unwrap();
-    let batch = [StructuredEvent::new("after_limit", None, None, serde_json::Value::Null)];
+    std::fs::File::create(&path)
+        .unwrap()
+        .set_len(limit)
+        .unwrap();
+    let batch = [StructuredEvent::new(
+        "after_limit",
+        None,
+        None,
+        serde_json::Value::Null,
+    )];
     super::flush_events_to_disk(&batch).unwrap();
     assert_eq!(std::fs::metadata(&previous).unwrap().len(), limit);
     let active = std::fs::read(&path).unwrap();
-    assert_eq!(serde_json::from_slice::<serde_json::Value>(&active).unwrap()["event_type"], "after_limit");
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&active).unwrap()["event_type"],
+        "after_limit"
+    );
 }
 
 #[test]
@@ -171,13 +182,22 @@ fn bounded_jsonl_keeps_whole_rows_and_retries_contended_rotation() {
     let rows = |file: &std::path::Path| -> Vec<Value> {
         let raw = fs::read_to_string(file).unwrap();
         assert!(raw.ends_with('\n'));
-        raw.lines().map(|line| serde_json::from_str(line).unwrap()).collect()
+        raw.lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
     };
     append(&batch[..2]).unwrap();
     assert_eq!(fs::metadata(&path).unwrap().len(), limit);
-    let lock = fs::OpenOptions::new().read(true).write(true).open(path.with_added_extension("lock")).unwrap();
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path.with_added_extension("lock"))
+        .unwrap();
     lock.lock().unwrap();
-    assert_eq!(append(&batch[2..]).unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+    assert_eq!(
+        append(&batch[2..]).unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
     assert!(!previous.exists());
     drop(lock);
 
@@ -185,7 +205,10 @@ fn bounded_jsonl_keeps_whole_rows_and_retries_contended_rotation() {
     append(&batch[2..]).unwrap();
     let saved = rows(&previous);
     assert_eq!(saved.len(), 2);
-    assert_eq!((&saved[0]["event_type"], &saved[1]["event_type"]), (&serde_json::json!("c"), &serde_json::json!("d")));
+    assert_eq!(
+        (&saved[0]["event_type"], &saved[1]["event_type"]),
+        (&serde_json::json!("c"), &serde_json::json!("d"))
+    );
     let current = rows(&path);
     assert_eq!(current.len(), 1);
     assert_eq!(current[0]["event_type"], "_oversized_event");

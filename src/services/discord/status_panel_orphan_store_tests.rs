@@ -604,7 +604,13 @@ fn drain_committed_delete_emits_relay_delete() {
     crate::services::observability::reset_for_tests();
 
     let ok: Result<(), serenity::Error> = Ok(());
-    emit_orphan_drain_delete(&ProviderKind::Codex, 4242, 9001, &ok, terminal_delete_outcome(&ok, false).unwrap());
+    emit_orphan_drain_delete(
+        &ProviderKind::Codex,
+        4242,
+        9001,
+        &ok,
+        terminal_delete_outcome(&ok, false).unwrap(),
+    );
 
     let events = crate::services::observability::events::recent(50);
     let event = events
@@ -871,7 +877,8 @@ async fn archived_thread_delete_drains_once_without_consuming_other_rejections()
         (403, 50013, true, false),
     ] {
         let _root = crate::config::TestRuntimeRootGuard::new();
-        let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[(CHANNEL, ClaudeTui)]);
+        let _boot =
+            crate::services::tui_o::cutover::test_override::force_channels(&[(CHANNEL, ClaudeTui)]);
         let shared = crate::services::discord::make_shared_data_for_tests();
         let provider = ProviderKind::Claude;
         let token = &shared.token_hash;
@@ -883,18 +890,52 @@ async fn archived_thread_delete_drains_once_without_consuming_other_rejections()
         upsert_entry_in_root(&root, &provider, token, CHANNEL, entry).unwrap();
         let discord = MockDiscord::start_with(Arc::new(move |method, path| {
             if method.as_str() == "DELETE" {
-                return Some((status, serde_json::json!({"code": code, "message": "Thread is archived"})));
+                return Some((
+                    status,
+                    serde_json::json!({"code": code, "message": "Thread is archived"}),
+                ));
             }
-            let message = message_json(PANEL, CHANNEL, 42, INTAKE_ANCHOR, "2026-10-02T00:00:00+00:00");
-            Some((200, if path.ends_with("/users/@me") { message["author"].clone() } else { message }))
-        })).await;
-        let deletes = || discord.calls_for(CHANNEL).iter().filter(|call| call.starts_with("DELETE") && call.ends_with(&format!("/messages/{PANEL}"))).count();
+            let message = message_json(
+                PANEL,
+                CHANNEL,
+                42,
+                INTAKE_ANCHOR,
+                "2026-10-02T00:00:00+00:00",
+            );
+            Some((
+                200,
+                if path.ends_with("/users/@me") {
+                    message["author"].clone()
+                } else {
+                    message
+                },
+            ))
+        }))
+        .await;
+        let deletes = || {
+            discord
+                .calls_for(CHANNEL)
+                .iter()
+                .filter(|call| {
+                    call.starts_with("DELETE") && call.ends_with(&format!("/messages/{PANEL}"))
+                })
+                .count()
+        };
         let (count, events) = crate::services::observability::events::test_capture::capture_async(
-            drain(&discord.http, &shared, &provider, token)
-        ).await;
+            drain(&discord.http, &shared, &provider, token),
+        )
+        .await;
         assert_eq!(count, usize::from(cleared));
-        let event = events.iter().find(|event| event.event_type == "relay_delete" && event.payload["message_id"] == PANEL).unwrap();
-        assert_eq!(event.payload["outcome"], if cleared { "thread_archived" } else { "failed" });
+        let event = events
+            .iter()
+            .find(|event| {
+                event.event_type == "relay_delete" && event.payload["message_id"] == PANEL
+            })
+            .unwrap();
+        assert_eq!(
+            event.payload["outcome"],
+            if cleared { "thread_archived" } else { "failed" }
+        );
         assert_eq!(deletes(), 1);
         assert_eq!(is_queued(&provider, token, CHANNEL, PANEL), !cleared);
         assert_eq!(drain(&discord.http, &shared, &provider, token).await, 0);
