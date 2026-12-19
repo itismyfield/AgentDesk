@@ -408,13 +408,14 @@ async fn codex_fresh_thread_uses_tmux_and_own_pending_stays_on_herdr_pg() {
         .await
         .unwrap();
     assert!(
-        fresh == ThreadLaunch::Tmux && matches!(
-            resume,
-            ThreadLaunch::Herdr {
-                kind: HerdrLaunchKind::Fresh,
-                ..
-            }
-        ),
+        fresh == ThreadLaunch::Tmux
+            && matches!(
+                resume,
+                ThreadLaunch::Herdr {
+                    kind: HerdrLaunchKind::Fresh,
+                    ..
+                }
+            ),
         "{fresh:?} {resume:?}"
     );
     assert_eq!(listed[0].session_key(), Some(key));

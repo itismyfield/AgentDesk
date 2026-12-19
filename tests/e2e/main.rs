@@ -112,8 +112,18 @@ mod scenario {
             }
             self.server.take();
             let tmp = self.root.path().join("tmp");
-            if let Some(socket) = tmp.metadata().ok().map(|meta| tmp.join(format!("tmux-{}/default", meta.uid()))).filter(|socket| socket.exists()) {
-                let _ = Command::new("tmux").env_clear().arg("-S").arg(socket).arg("kill-server").status();
+            if let Some(socket) = tmp
+                .metadata()
+                .ok()
+                .map(|meta| tmp.join(format!("tmux-{}/default", meta.uid())))
+                .filter(|socket| socket.exists())
+            {
+                let _ = Command::new("tmux")
+                    .env_clear()
+                    .arg("-S")
+                    .arg(socket)
+                    .arg("kill-server")
+                    .status();
             }
             self.herdr.take();
             self.transport.abort();
@@ -720,7 +730,11 @@ mod scenario {
 
         pub(crate) async fn start_for(kind: &'static str, name: &str, script: Value) -> Self {
             let mut test = Self::configured(name, kind).await;
-            let pane_env = if matches!(name, "new-thread" | "missing-workspace") { "TMUX_PANE" } else { "HERDR_PANE_ID" };
+            let pane_env = if matches!(name, "new-thread" | "missing-workspace") {
+                "TMUX_PANE"
+            } else {
+                "HERDR_PANE_ID"
+            };
             let control = json!({"pane_env":pane_env,"steps":script,"endpoint":test.health_url.strip_suffix("/api/health").unwrap(),
                 "agentdesk":executable().canonicalize().unwrap()});
             fs::write(test.evidence.join("script.json"), control.to_string()).unwrap();

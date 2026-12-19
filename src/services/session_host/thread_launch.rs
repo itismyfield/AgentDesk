@@ -196,7 +196,9 @@ impl<'a> ThreadLaunchFacts<'a> {
         };
         match tmux_presence(&name) {
             HostPresence::ProbeFailed => hold("tmux probe failed"),
-            HostPresence::Missing if self.query == ThreadLaunchQuery::ChildPlan && !has_tmux_selector => {
+            HostPresence::Missing
+                if self.query == ThreadLaunchQuery::ChildPlan && !has_tmux_selector =>
+            {
                 herdr(endpoint, HerdrLaunchKind::ChildFresh)
             }
             HostPresence::Present | HostPresence::Missing => ThreadLaunch::Tmux,
@@ -282,8 +284,8 @@ impl crate::services::turn_host::HerdrTurnPlan {
         ) -> Result<crate::services::herdr_launch::ChildLaunchPlan, String>,
     ) -> Result<Option<crate::services::herdr_launch::ChildLaunchPlan>, String> {
         let read = Ok(self.row.clone());
-        let facts =
-            ThreadLaunchFacts::new(channel, ThreadLaunchQuery::ChildPlan).with_observation(key, &read);
+        let facts = ThreadLaunchFacts::new(channel, ThreadLaunchQuery::ChildPlan)
+            .with_observation(key, &read);
         let parent = match &facts.policy {
             PolicyHost::Herdr {
                 endpoint,
