@@ -563,6 +563,11 @@ fn rehydrate_claude_tui_pane_inner(
     };
     let existing_binding =
         crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(tmux_session_name);
+    if let Some(binding) = &existing_binding
+        && binding.runtime_kind != RuntimeHandoffKind::ClaudeTui
+    {
+        return;
+    }
     let restored = shared
         .tmux_watchers
         .owner_channel_for_tmux_session(tmux_session_name);
@@ -677,23 +682,18 @@ fn rehydrate_claude_tui_pane_inner(
             return;
         }
     }
-    if let Some(binding) = existing_binding {
-        if binding.runtime_kind != RuntimeHandoffKind::ClaudeTui {
-            return;
-        }
-        if Path::new(&binding.output_path).exists() {
-            if !register_unmoved_claude_pane(tmux_session_name, channel_id, binding.clone()) {
-                return;
-            }
-            tracing::info!(
-                tmux_session_name = %tmux_session_name,
-                channel_id,
-                transcript_path = %binding.output_path,
-                last_offset = binding.last_offset,
-                "rehydrated Claude TUI direct relay channel binding"
-            );
-        }
-        return;
+    if let Some(binding) = existing_binding
+        && binding.runtime_kind == RuntimeHandoffKind::ClaudeTui
+        && Path::new(&binding.output_path).exists()
+        && register_unmoved_claude_pane(tmux_session_name, channel_id, binding.clone())
+    {
+        tracing::info!(
+            tmux_session_name = %tmux_session_name,
+            channel_id,
+            transcript_path = %binding.output_path,
+            last_offset = binding.last_offset,
+            "rehydrated Claude TUI direct relay channel binding"
+        );
     }
 }
 
