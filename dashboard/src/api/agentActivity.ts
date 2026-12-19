@@ -51,16 +51,6 @@ export async function getDispatchedSessions(
   }));
 }
 
-export async function assignDispatchedSession(
-  id: string,
-  patch: Partial<DispatchedSession>,
-): Promise<DispatchedSession> {
-  return requestUnchecked(`/api/dispatched-sessions/${id}`, {
-    method: "PATCH",
-    body: JSON.stringify(patch),
-  });
-}
-
 // ── Agent Cron Jobs ──
 
 export interface CronSchedule {
@@ -241,40 +231,3 @@ export async function getDiscordChannelInfo(
   return requestUnchecked(`/api/discord/channels/${channelId}`, { suppressErrorToast: true });
 }
 
-export interface GitHubRepoOption {
-  nameWithOwner: string;
-  updatedAt: string;
-  isPrivate: boolean;
-  viewerPermission?: string;
-}
-
-export interface GitHubReposResponse {
-  viewer_login: string;
-  repos: GitHubRepoOption[];
-}
-
-export function getCachedGitHubRepos(): CachedApiSnapshot<GitHubReposResponse> | null {
-  return readCachedSnapshot<GitHubReposResponse>("/api/github-repos");
-}
-
-export async function getGitHubRepos(opts?: RequestOptions): Promise<GitHubReposResponse> {
-  return requestUnchecked("/api/github-repos", opts);
-}
-
-// ── Cron Jobs (global) ──
-
-export interface CronJobGlobal {
-  id: string;
-  name: string;
-  agentId?: string;
-  enabled: boolean;
-  schedule: CronSchedule;
-  state?: CronJobState;
-  discordChannelId?: string;
-  description_ko?: string;
-}
-
-export async function getCronJobs(): Promise<CronJobGlobal[]> {
-  const data = await requestUnchecked<{ jobs: CronJobGlobal[] }>("/api/cron-jobs");
-  return data.jobs;
-}

@@ -374,7 +374,6 @@ describe("Slice 4 — Settings: live runtime health truth, kit IntegrationSettin
       "GET /api/settings/prompt-manifest-retention": () => ({
         body: { enabled: true, retention_days: 30, restart_required_for_config_changes: true, total_stored_bytes: 1024, layer_count: 4, truncated_count: 0 },
       }),
-      "GET /api/github-repos": () => ({ body: { repos: [], viewer_login: "" } }),
       "GET /api/agents": () => ({ body: { agents: [] } }),
     });
 
