@@ -79,6 +79,20 @@ fn replace(
     })
 }
 
+fn recall_reply(path: &Path) -> String {
+    std::fs::read_to_string(path)
+        .unwrap()
+        .lines()
+        .rev()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find_map(|row| {
+            row["payload"]["last_agent_message"]
+                .as_str()
+                .map(|message| format!("기억한 값은 {message}"))
+        })
+        .unwrap_or_else(|| "답".into())
+}
+
 fn replace_turn(
     fx: &Fixture,
     ports: &Ports<'_>,
@@ -171,17 +185,7 @@ fn replace_turn(
                 fx.session_hook(&context_of(&nonce), &id, &path, source),
                 202
             );
-            let reply = std::fs::read_to_string(&path)
-                .unwrap()
-                .lines()
-                .rev()
-                .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-                .find_map(|row| {
-                    row["payload"]["last_agent_message"]
-                        .as_str()
-                        .map(|message| format!("기억한 값은 {message}"))
-                })
-                .unwrap_or_else(|| "답".into());
+            let reply = recall_reply(&path);
             append(&path, &turn_lines("replacement", &reply));
             rollout = Some(path);
         }
@@ -608,31 +612,72 @@ fn codex_bound_child_replaces_changed_options_in_parent_workspace_pg() {
     );
 }
 
-#[test]
-fn codex_model_and_fast_recall_the_previous_turn_pg() {
-    let results = ["model", "fast"].map(|command| {
-        let (fx, mut writer) = with_writer(command);
-        let (_config, _home, _live) = fx.model_selection_env(Some(true));
-        let shared = replacement_shared(&fx, command);
-        let launcher = Arc::new(Launcher::default());
-        let mut ports = fx.ports(&launcher);
-        ports.boot.shared = Some(&shared);
-        let id = uuid::Uuid::new_v4().to_string();
-        let word = uuid::Uuid::new_v4().to_string();
-        let path = fx.rollout(&id);
-        fx.rig.show_panes(&[PANE]);
-        let (first, messages) = fx.turn(&HostedRecord::Legacy, &ports, || {
-            let nonce = fx.start_provider(&launcher, true).unwrap();
-            assert!(wait_for(&fx.finished, "first prompt", || fx
-                .rig
-                .sends()
-                .len()
-                == 2));
-            assert_eq!(fx.session_start(&context_of(&nonce), &id, &path), 202);
-            append(&path, &turn_lines("original", &word));
-        });
-        assert_eq!(first, Ok(()));
-        assert_eq!(texts(&messages), [word.as_str()]);
+fn compact_and_recall(fx: &Fixture, ports: &Ports<'_>, path: &Path) -> Result<String, String> {
+    use crate::services::claude_tui::input::compact::Outcome;
+    use crate::services::codex_tui::input::compact;
+
+    let bound = fx.record();
+    let HostedRecord::Known(record) = &bound else {
+        panic!("expected a bound pane")
+    };
+    let _registry = fx.rig.registry_on_this_thread();
+    let _admission = open_admission();
+    let target = session_host::herdr_endpoints().target(record).unwrap();
+    let ansi = |text| {
+        let mut view = screen(text);
+        view["read"]["format"] = json!("ansi");
+        view
+    };
+    let staged = "› /compact        summarize conversation to prevent hitting the context limit\n\n› /compact\n\n  gpt-5.4 · Fast off · Context 100% left";
+    fx.rig.answer_sequence(
+        "pane.read",
+        [
+            ansi("› \n\n  gpt-5.4 · Fast off · Context 100% left"),
+            ansi(staged),
+            screen(READY),
+        ],
+    );
+    assert_eq!(
+        compact::send(&target, fx.logical(), &|| fx.record() == bound),
+        Outcome::Sent
+    );
+    append(path, &[json!({"type":"compacted","payload":{}})]);
+    let before = fx.rig.sends().len();
+    let (result, messages) = fx.turn(&fx.record(), ports, || {
+        reply(fx, path, before + 2, "after-compact", &recall_reply(path))
+    });
+    result?;
+    assert_eq!(texts(&messages).len(), 1);
+    Ok(texts(&messages)[0].to_owned())
+}
+
+fn recall_after(command: &str) -> Result<bool, String> {
+    let (fx, mut writer) = with_writer(command);
+    let (_config, _home, _live) = fx.model_selection_env(Some(true));
+    let shared = replacement_shared(&fx, command);
+    let launcher = Arc::new(Launcher::default());
+    let mut ports = fx.ports(&launcher);
+    ports.boot.shared = Some(&shared);
+    let id = uuid::Uuid::new_v4().to_string();
+    let word = uuid::Uuid::new_v4().to_string();
+    let path = fx.rollout(&id);
+    fx.rig.show_panes(&[PANE]);
+    let (first, messages) = fx.turn(&HostedRecord::Legacy, &ports, || {
+        let nonce = fx.start_provider(&launcher, true).unwrap();
+        assert!(wait_for(&fx.finished, "first prompt", || fx
+            .rig
+            .sends()
+            .len()
+            == 2));
+        assert_eq!(fx.session_start(&context_of(&nonce), &id, &path), 202);
+        append(&path, &turn_lines("original", &word));
+    });
+    assert_eq!(first, Ok(()));
+    assert_eq!(texts(&messages), [word.as_str()]);
+    let response = if command == "compact" {
+        fx.rt.block_on(writer.step());
+        compact_and_recall(&fx, &ports, &path)?
+    } else {
         let channel = ChannelId::new(CHANNEL);
         let local =
             crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
@@ -662,8 +707,22 @@ fn codex_model_and_fast_recall_the_previous_turn_pg() {
         assert!(!shared.overrides.session_reset_pending.contains(&channel));
         blocked(&fx, &ports, &fx.record(), "live cursor", 0);
         fx.rt.block_on(writer.step());
-        replace_turn(&fx, &ports, None, Some((&id, &path)))
-            .map(|(_, reply)| reply == format!("기억한 값은 {word}"))
-    });
+        replace_turn(&fx, &ports, None, Some((&id, &path)))?.1
+    };
+    let expected = format!("기억한 값은 {word}");
+    let posts = fx.rt.block_on(writer.step());
+    let answers: Vec<_> = posts.iter().filter(|text| text.contains(&word)).collect();
+    assert_eq!(answers, [&word, &expected], "{command}");
+    Ok(response == expected)
+}
+
+#[test]
+fn codex_model_and_fast_recall_the_previous_turn_pg() {
+    let results = ["model", "fast"].map(recall_after);
     assert_eq!(results, [Ok(true), Ok(true)]);
+}
+
+#[test]
+fn codex_compact_recalls_the_previous_turn_pg() {
+    assert_eq!(recall_after("compact"), Ok(true));
 }
