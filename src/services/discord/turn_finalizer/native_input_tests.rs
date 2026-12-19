@@ -906,7 +906,6 @@ mod native_redesign_red {
         dir: &Path,
         channel: u64,
     ) -> (Fixture, R3Attempt, R3Key, TurnKey) {
-        let transcript = dir.join(format!("correlated-{channel}.jsonl"));
         let rows = [
             json!({"type":"user", "uuid":"own", "sessionId":"native", "message":{"content":FRAME}}),
             json!({"type":"assistant", "uuid":"answer", "sessionId":"native", "apiBlockIndex":0,
@@ -914,6 +913,17 @@ mod native_redesign_red {
                     "content":[{"type":"text", "text":"fixture reply"}]}}),
             json!({"type":"system", "subtype":"turn_duration"}),
         ];
+        bound_input(shared, dir, channel, FRAME, &rows).await
+    }
+
+    pub(super) async fn bound_input(
+        shared: &Arc<SharedData>,
+        dir: &Path,
+        channel: u64,
+        frame: &str,
+        rows: &[Value],
+    ) -> (Fixture, R3Attempt, R3Key, TurnKey) {
+        let transcript = dir.join(format!("correlated-{channel}.jsonl"));
         std::fs::write(
             &transcript,
             rows.iter()
@@ -930,8 +940,16 @@ mod native_redesign_red {
             offset: 0,
             binding_watermark: None,
         };
-        let (id, key) =
-            r3_reserve(shared, channel, "independent-native", &source, true, true).await;
+        let (id, key) = r3_reserve_at(
+            shared,
+            channel,
+            (channel + 1, frame, None),
+            "independent-native",
+            &source,
+            true,
+            true,
+        )
+        .await;
         r3_owners(shared)
             .bind_source_for_tests(channel, &id, source, 1)
             .await
