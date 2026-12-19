@@ -147,12 +147,11 @@ impl DiscordPort for SlowPages {
     }
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_prepared_left_by_a_crash_is_settled_before_the_next_post() {
+fn interrupted_posts(earlier: &str, current: &str) -> Harness {
     let harness = Harness::new();
     harness.gate.acquired();
     let mut channel = harness.channel();
-    for (serial, payload) in [(0, "never sent"), (1, "was sent")] {
+    for (serial, payload) in [(0, earlier), (1, current)] {
         let (unit_key, payload) = (unit(&format!("c{serial}")), payload.to_string());
         let anchor_id = channel.ledger().anchor();
         let prepared = LedgerEntry::Prepared {
@@ -174,6 +173,33 @@ async fn a_prepared_left_by_a_crash_is_settled_before_the_next_post() {
                 .unwrap();
         }
     }
+    harness
+}
+
+#[tokio::test(start_paused = true)]
+async fn i9743_history_recovers_trimmed_piece_after_lost_response() {
+    let harness = interrupted_posts("never sent", "  was sent\n");
+    harness.port.say(BOT, "was sent");
+    let mut writer = harness.writer();
+    writer.settle_open().await.unwrap();
+    assert_eq!(outcome(&mut writer, "c1"), Some(PieceOutcome::Posted(1000)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn i9743_history_cannot_assign_echo_shared_with_an_earlier_piece() {
+    let harness = interrupted_posts("  was sent\n", "was sent");
+    harness.port.say(BOT, "was sent");
+    let mut writer = harness.writer();
+    writer.settle_open().await.unwrap();
+    assert_eq!(
+        outcome(&mut writer, "c1"),
+        Some(PieceOutcome::Ambiguous(vec![1000]))
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_prepared_left_by_a_crash_is_settled_before_the_next_post() {
+    let harness = interrupted_posts("never sent", "was sent");
     harness.port.say(BOT, "was sent");
     let mut writer = harness.writer();
     assert_eq!(writer.deliver(&piece("m1", "next")).await, Step::Done);

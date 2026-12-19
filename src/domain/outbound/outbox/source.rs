@@ -45,6 +45,7 @@ const POLICIES: &[SourcePolicy] = &[
     policy!("stall_watchdog", LOOPBACK),
     policy!("tui_o_alarm", LOOPBACK),
     policy!("adopt_fence_forward_notice", LOOPBACK),
+    policy!("decision_followup", LOOPBACK),
     policy!("agentdesk-cli", CLI),
     policy!("operator", CLI),
     policy!("dashboard", DASHBOARD),
