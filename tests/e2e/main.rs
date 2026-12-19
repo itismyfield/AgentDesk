@@ -267,7 +267,10 @@ mod scenario {
                 config["discord"]["bots"]["provider"]["provider"] = json!(kind);
                 config["agy_acp"] = json!({"enabled":true});
             }
-            if name == "new-thread" {
+            if name == "missing-workspace" {
+                config["agents"][0]["channels"][kind]["workspace"] = json!(r.join("offline"));
+            }
+            if matches!(name, "new-thread" | "missing-workspace") {
                 config["session_hosts"]["herdr"]["channels"] =
                     json!({(CHANNEL_ID.to_string()):"local"});
             } else if name == "thread" {
@@ -612,6 +615,34 @@ mod scenario {
                 t.completed(&event).await;
             }
             t.assert_inputs(&["thread9379"]);
+        }
+
+        pub(crate) async fn refused_thread() {
+            let mut t = Self::start(
+                "missing-workspace",
+                json!({
+                    "refused8118": {"answer":"unexpected8118"},
+                    "next8118": {"answer":"accepted8118"}
+                }),
+            )
+            .await;
+            t.channel = THREAD_ID;
+            let notice = "이 입력은 전달되지 않은 것을 확인해";
+            let refused = t.send("refused8118");
+            t.visible(notice).await;
+            fs::create_dir(t.root.path().join("offline")).unwrap();
+            t.mock.dispatch.send(refused).unwrap();
+            let next = t.send("next8118");
+            t.visible("accepted8118").await;
+            t.completed(&next).await;
+            t.assert_inputs(&["next8118"]);
+            assert!(
+                t.receipts("inputs")
+                    .iter()
+                    .all(|input| !input["prompt"].as_str().unwrap().contains("refused8118"))
+            );
+            assert_eq!(t.count(notice), 1);
+            assert_eq!(t.count("herdr turn refused"), 0);
         }
 
         pub(crate) async fn replay_excerpt() -> Self {

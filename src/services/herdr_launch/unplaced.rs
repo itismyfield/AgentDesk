@@ -327,20 +327,23 @@ async fn resolve(
         let owned = nonce.to_owned();
         let read = on_blocking_thread(&target.host, move |host| {
             let witness = host.unplaced_witness(&endpoint, &owned)?;
-            let panes = if child.is_some() {
+            if child.is_some() {
                 let marker = super::workspace_marker(&key, &owned);
                 let panes = host.child_panes(&endpoint, &marker, &witness)?;
-                if !panes.is_empty() && !matches!(panes.as_slice(), [pane] if pane.label == marker)
-                {
-                    return Err("child tab identity ambiguous".into());
+                if !panes.is_empty() {
+                    if !matches!(panes.as_slice(), [pane] if pane.label == marker) {
+                        return Err("child tab identity ambiguous".into());
+                    }
+                    return Ok((witness, panes, child));
                 }
-                panes
-            } else {
-                host.channel_panes(&endpoint, &key, &witness)?
-            };
-            Ok::<_, String>((witness, panes))
+            }
+            let mut panes = host.channel_panes(&endpoint, &key, &witness)?;
+            if child.is_some() {
+                panes.retain(|pane| matches!(label_of(&key, &pane.label, pane.token.as_deref()), Some(Label::Marked(nonce)) if nonce == owned));
+            }
+            Ok::<_, String>((witness, panes, None))
         });
-        let (witness, panes) = match read.await {
+        let (witness, panes, tab_parent) = match read.await {
             Some(Ok(read)) => read,
             Some(Err(why)) => return Resolution::Held(why),
             None => return Resolution::Held("pane read panicked".into()),
@@ -349,7 +352,7 @@ async fn resolve(
         {
             return Resolution::Held("child endpoint changed during recovery".into());
         }
-        if let (Some(parent), [pane]) = (child, panes.as_slice()) {
+        if let (Some(parent), [pane]) = (tab_parent, panes.as_slice()) {
             match super::checked(
                 target.pool,
                 owner,
@@ -391,13 +394,13 @@ async fn resolve(
                 label,
                 root,
             } => {
-                let parent_pane_id = match child {
+                let parent_pane_id = match tab_parent {
                     None => None,
                     Some(parent) => {
                         match super::parent_execution(target.pool, owner, target.endpoint, parent)
                             .await
                         {
-                            Ok(record) => match record.location {
+                            Ok(record) => match record.and_then(|record| record.location) {
                                 Some(at) => Some(at.pane_id),
                                 None => return Resolution::Held("parent pane missing".into()),
                             },

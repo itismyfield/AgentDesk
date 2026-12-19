@@ -818,7 +818,7 @@ async fn launch_as(
                 if let Some(child) = &child {
                     let Ok(parent) = child.check(&owner, &endpoint) else { return false };
                     let Ok(record) = parent_execution(&pool, &owner, &endpoint, parent).await else { return false };
-                    if parent_bound.as_ref() != Some(&record) { return false; }
+                    if parent_bound != record { return false; }
                 }
                 (match &preparation {None=>true, Some(preparation)=>resume_plan::clear_generation_pg(&pool, &owner).await.ok() == Some(preparation.plan.clear_generation)})
                     && matches!(load_row(&pool, &owner, identity).await, Ok(row)
@@ -1077,21 +1077,23 @@ async fn on_blocking_thread<R: Send + 'static>(
         .ok()
 }
 
+fn canonical(owner: &HostedOwner, kind: SessionIdentityKind) -> HostedLookupKey<'_> {
+    HostedLookupKey::Canonical {
+        provider: &owner.provider,
+        identity: CanonicalSessionIdentity {
+            kind,
+            discord_token_hash: &owner.discord_token_hash,
+            channel_id: &owner.channel_id,
+        },
+    }
+}
+
 async fn load_row(
     pool: &PgPool,
     owner: &HostedOwner,
     kind: SessionIdentityKind,
 ) -> Result<HostedObservation, HerdrLaunchError> {
-    let identity = CanonicalSessionIdentity {
-        kind,
-        discord_token_hash: &owner.discord_token_hash,
-        channel_id: &owner.channel_id,
-    };
-    let key = HostedLookupKey::Canonical {
-        provider: &owner.provider,
-        identity,
-    };
-    match load_hosted_execution_pg(pool, key).await {
+    match load_hosted_execution_pg(pool, canonical(owner, kind)).await {
         HostedLookup::Found(observed) => Ok(observed),
         other => Err(HerdrLaunchError::Row(format!("{other:?}"))),
     }
@@ -1145,16 +1147,15 @@ pub async fn parent_execution(
     owner: &HostedOwner,
     endpoint: &HerdrLaunchEndpoint,
     parent: u64,
-) -> Result<HostedExecution, String> {
+) -> Result<Option<HostedExecution>, String> {
     verify_parent(owner, endpoint, parent)?;
     let mut expected = owner.clone();
     expected.channel_id = parent.to_string();
-    let row = load_row(pool, &expected, CHANNEL_OWNER)
-        .await
-        .map_err(|error| match error {
-            HerdrLaunchError::Row(reason) => reason,
-            _ => "parent observation failed".into(),
-        })?;
+    let row = match load_hosted_execution_pg(pool, canonical(&expected, CHANNEL_OWNER)).await {
+        HostedLookup::Missing => return Ok(None),
+        HostedLookup::Found(row) => row,
+        other => return Err(format!("parent execution: {other:?}")),
+    };
     let key = row
         .session_key()
         .and_then(crate::domain::session_identity::SessionIdentity::parse)
@@ -1177,7 +1178,7 @@ pub async fn parent_execution(
     {
         return Err("parent does not name a Bound pane at this endpoint".into());
     }
-    Ok(record)
+    Ok(Some(record))
 }
 
 async fn checked(
@@ -1187,8 +1188,10 @@ async fn checked(
     host: &Arc<dyn HerdrLaunchHost>,
     parent: u64,
     witness: &ServerWitness,
-) -> Result<(HerdrPlacement, HostedExecution), String> {
-    let record = parent_execution(pool, owner, endpoint, parent).await?;
+) -> Result<(HerdrPlacement, Option<HostedExecution>), String> {
+    let Some(record) = parent_execution(pool, owner, endpoint, parent).await? else {
+        return Ok((HerdrPlacement::Workspace, None));
+    };
     let parent_pane_id = record
         .location
         .as_ref()
@@ -1216,7 +1219,7 @@ async fn checked(
             workspace_id,
             parent,
         },
-        record,
+        Some(record),
     ))
 }
 
@@ -1258,7 +1261,7 @@ async fn for_launch(
         .map_err(HerdrLaunchError::Prepare)?;
     Ok((
         placement,
-        Some((record, witness.clone())),
+        record.map(|record| (record, witness.clone())),
         Some(BindingContext::thread_parent_policy(
             &owner.provider,
             parent,

@@ -1130,6 +1130,11 @@ mod fake_discord {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_herdr_parent_confirmed_refusal_notifies_once_without_retry_pg() {
+        await_within(Scenario::refused_thread(), WAIT_CAP).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn fake_discord_long_korean_input_reaches_provider_intact_pg() {
         await_within(
             async {
