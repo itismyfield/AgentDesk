@@ -36,6 +36,7 @@ const READY: &str = "earlier output\n\n›\n\n  gpt-5.5 xhigh · /fixture/worksp
 /// The launch's Herdr side: E7 off, one created pane, its evidence; it reports each nonce.
 #[derive(Default)]
 struct Launcher {
+    parent: Option<u64>,
     creates: AtomicUsize,
     nonces: Mutex<Vec<String>>,
     /// The next create never reaches the server.
@@ -53,7 +54,25 @@ impl HerdrLaunchHost for Launcher {
         }
     }
 
-    fn create(&self, _request: &HerdrCreateRequest) -> HerdrCreateOutcome {
+    fn parent_workspace(
+        &self,
+        _: &HerdrLaunchEndpoint,
+        parent: &crate::services::herdr_launch::policy::ParentExecutionIdentity,
+        _: &ServerWitness,
+    ) -> Result<String, String> {
+        if parent.pane == "parent-pane" {
+            Ok("parent-workspace".into())
+        } else {
+            Err("unknown parent pane".into())
+        }
+    }
+
+    fn create(&self, request: &HerdrCreateRequest) -> HerdrCreateOutcome {
+        if self.parent.is_some()
+            && !matches!(&request.placement, crate::services::herdr_launch::HerdrPlacement::ParentTab { workspace_id, parent } if workspace_id == "parent-workspace" && parent.pane == "parent-pane")
+        {
+            return HerdrCreateOutcome::NotSent("expected tab in parent workspace".into());
+        }
         self.creates.fetch_add(1, Ordering::SeqCst);
         if self.unsent.swap(false, Ordering::SeqCst) {
             return HerdrCreateOutcome::NotSent("connect refused".into());
@@ -164,6 +183,10 @@ struct Fixture {
 
 impl Fixture {
     fn with_root(tag: &str, root: TestRuntimeRootGuard) -> Self {
+        Self::with_parent(tag, root, None)
+    }
+
+    fn with_parent(tag: &str, root: TestRuntimeRootGuard, parent: Option<u64>) -> Self {
         let help = "--dangerously-bypass-hook-trust --no-daemon";
         let endpoint_lock = crate::services::claude_tui::hook_server::ENDPOINT_TEST_LOCK
             .lock()
@@ -192,11 +215,20 @@ impl Fixture {
             "http://127.0.0.1:9".into(),
         );
         let ingress = Ingress::new();
-        let rt = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .enable_all()
-            .build()
-            .unwrap();
+        let rig = Arc::new(HerdrRig::start());
+        let mut builder = tokio::runtime::Builder::new_multi_thread();
+        if let Some(parent) = parent {
+            let rig = rig.clone();
+            thread_local! {
+                static CHILD_SCOPE: std::cell::RefCell<Option<Box<dyn std::any::Any>>> = const { std::cell::RefCell::new(None) };
+            }
+            builder
+                .on_thread_start(move || {
+                    CHILD_SCOPE.set(Some(Box::new(followup::child_scope(parent, &rig))));
+                })
+                .on_thread_stop(|| CHILD_SCOPE.set(None));
+        }
+        let rt = builder.worker_threads(2).enable_all().build().unwrap();
         let owner = HostedOwner {
             provider: "codex".into(),
             discord_token_hash: TOKEN.into(),
@@ -228,7 +260,7 @@ impl Fixture {
             db: Some(db),
             pool,
             owner,
-            rig: Arc::new(HerdrRig::start()),
+            rig,
             cwd: cwd.path().canonicalize().unwrap(),
             home,
             started: AtomicBool::new(false),
@@ -447,7 +479,21 @@ impl Fixture {
                     Some(pin)
                 } else { None };
                 let _strict = strict_pin.clone().map(|pin| crate::services::tui_o::exact_submission::install(pool.clone(), pin));
-                let result = crate::services::tui_o::exact_submission::dispatch(|| herdr_turn::execute(turn, ports, sender));
+                let child_scope = ports.launcher.parent.map(|parent| followup::child_scope(parent, rig));
+                let child = if child_scope.is_some() && matches!(row, HostedRecord::Legacy) {
+                    let key = format!("codex/{TOKEN}/{NODE}:{}", turn.owner.logical_key);
+                    use crate::db::dispatched_sessions::hosted_execution::{HostedLookup, HostedLookupKey, load_hosted_execution_pg};
+                    let HostedLookup::Found(observed) = rt.block_on(load_hosted_execution_pg(pool, HostedLookupKey::SessionKey(&key))) else {
+                        panic!("missing child session")
+                    };
+                    let plan = crate::services::turn_host::HerdrTurnPlan {
+                        endpoint: turn.endpoint.clone(),
+                        row: Some(observed),
+                        bootstrap: false,
+                    };
+                    plan.codex_child(CHANNEL, Some(&key), &turn.owner).unwrap()
+                } else { None };
+                let result = crate::services::tui_o::exact_submission::dispatch(|| herdr_turn::execute_planned(turn, child, ports, sender));
                 let result = match owner_hook {
                     Some(guard) => guard.finish(result, || "NotSent(\"launch_not_owned\")".into()),
                     None => result,

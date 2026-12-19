@@ -119,8 +119,12 @@ impl GatewayHost {
         )
         .await
         .map_err(|error| format!("shared home read failed: {error}"))?;
-        let fenced =
-            crate::db::o_channel_activation::fenced_activation_rows(pool, &id, &local, prelaunch);
+        let fenced = crate::db::o_channel_activation::fenced_activation_rows(
+            pool,
+            &id,
+            &local,
+            prelaunch.then_some(self.shared.provider.as_str()),
+        );
         let fenced = fenced.await;
         let (hold, rows, queued_bodies) =
             fenced.map_err(|error| format!("activation fence: {error}"))?;
@@ -216,10 +220,12 @@ impl HostIo for GatewayHost {
         }
     }
 
-    fn hosted_scope(&self) -> Option<(&sqlx::PgPool, &str)> {
+    #[cfg(unix)]
+    fn hosted_scope(&self) -> Option<(&sqlx::PgPool, &str, host::MissingEligibility)> {
         (self.shared.provider == ProviderKind::Claude).then_some((
             self.shared.pg_pool.as_ref()?,
             self.shared.token_hash.as_str(),
+            crate::services::turn_host::claude_missing_eligible,
         ))
     }
 

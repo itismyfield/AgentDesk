@@ -291,6 +291,7 @@ pub(super) fn observe(
     if !ports.attach(&turn.owner, &record, &source, &target)? {
         return Err(format!("herdr turn: codex execution {nonce} is not bound"));
     }
+    crate::services::turn_host::seed_child(&context, turn.channel_id, &turn.endpoint);
     #[cfg(unix)]
     if created && let Some(_permit) = clear_end_effect() {
         crate::services::codex_tui::execution_end::herdr::observe_successor(

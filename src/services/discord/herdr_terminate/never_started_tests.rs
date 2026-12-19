@@ -161,6 +161,17 @@ impl HerdrLaunchHost for UnprovenLaunch {
 struct LaunchPorts(Arc<UnprovenLaunch>);
 
 impl HerdrTurnPorts for LaunchPorts {
+    fn child(
+        &self,
+        turn: &crate::services::claude::herdr_turn::HerdrTurn<'_>,
+        nonce: &str,
+    ) -> Result<
+        Option<std::sync::Arc<dyn crate::services::claude::herdr_turn::ChildExecution>>,
+        String,
+    > {
+        crate::services::claude::herdr_turn::child::of(turn, nonce)
+    }
+
     fn launch_host(&self) -> Option<Arc<dyn HerdrLaunchHost>> {
         Some(self.0.clone())
     }

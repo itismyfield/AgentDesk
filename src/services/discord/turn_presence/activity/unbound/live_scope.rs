@@ -7,7 +7,10 @@ pub(super) fn checked_child_parent(
     registration: Option<u64>,
 ) -> Option<u64> {
     use crate::services::session_host::surface_policy::{self, Relation};
-    if !matches!(provider, ProviderKind::Claude | ProviderKind::Codex) {
+    if !matches!(
+        provider,
+        ProviderKind::Claude | ProviderKind::Codex | ProviderKind::Antigravity
+    ) {
         return None;
     }
     let Relation::Child { parent } = surface_policy::relation(channel.get()) else {

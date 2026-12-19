@@ -145,7 +145,8 @@ async fn sample(pool: &sqlx::PgPool, request: &Request) -> Result<Value> {
     let mut activation = vec![json!([rows.open_intake, rows.foreign_sessions])];
     for early in [false, true] {
         let (hold, rows, queued) =
-            fenced_activation_rows(pool, &channel, &request.local, early).await?;
+            fenced_activation_rows(pool, &channel, &request.local, early.then_some("claude"))
+                .await?;
         hold.release().await?;
         activation.push(json!([rows.open_intake, rows.foreign_sessions, queued]));
     }

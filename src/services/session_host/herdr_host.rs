@@ -283,7 +283,7 @@ fn idle_workspace_panes<'a>(
     workspace: &super::herdr::model::HerdrWorkspace,
     request: &super::IdleWorkspaceSweep<'_>,
 ) -> Option<Vec<&'a super::herdr::model::HerdrPane>> {
-    use crate::services::herdr_launch::unplaced::candidate_label;
+    use crate::services::herdr_launch::unplaced::{candidate_label, other_launch_marker};
     use crate::services::herdr_launch::workspace_marker;
 
     let bare = workspace.label == request.logical_key;
@@ -292,6 +292,10 @@ fn idle_workspace_panes<'a>(
         .filter(|_| bare)
         .map(|token| workspace_marker(&workspace.label, token));
     if !candidate_label(request.logical_key, &workspace.label)
+        || snapshot.checked_tabs().ok()?.iter().any(|tab| {
+            tab.workspace_id == workspace.workspace_id
+                && other_launch_marker(request.logical_key, &tab.label)
+        })
         || request.current.iter().any(|(id, label)| {
             label == &workspace.label
                 || marked_label.as_ref() == Some(label)
