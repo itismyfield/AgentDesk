@@ -996,15 +996,19 @@ mod native_redesign_red {
         Ok(true)
     }
 
-    async fn publish(capture: &mut SupplyCapture) -> Result<(), String> {
-        use crate::services::tui_o::{
-            shadow::UnitKind, store::ledger::PieceOutcome, writer::deliver::Step,
-        };
+    pub(super) async fn flush(capture: &mut SupplyCapture) -> Result<(), String> {
+        use crate::services::tui_o::writer::deliver::Step;
         while let Some(piece) = capture.owed.pop_front() {
             if capture.writer.deliver(&piece).await != Step::Done {
                 return Err("native output did not complete".into());
             }
         }
+        Ok(())
+    }
+
+    async fn publish(capture: &mut SupplyCapture) -> Result<(), String> {
+        use crate::services::tui_o::{shadow::UnitKind, store::ledger::PieceOutcome};
+        flush(capture).await?;
         let ledger = capture.writer.store().ledger();
         let posted = (0..ledger.next_serial())
             .filter_map(|serial| ledger.piece(serial))

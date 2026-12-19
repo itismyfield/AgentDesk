@@ -970,7 +970,7 @@ fn on_disk(channel: u64) -> Option<inflight::InflightTurnState> {
 
 #[tokio::test]
 async fn classifier_refusal_closes_primary_and_runs_waiting_input_pg() {
-    use super::native_redesign_red::{bound_input, r3_keyed, r3_poll};
+    use super::native_redesign_red::{bound_input, flush, r3_keyed, r3_poll};
     use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
     use crate::services::discord::turn_completion_events::TurnCompletionEvent;
     use crate::services::discord::turn_view_reconciler::note_intake_turn_started_current;
@@ -983,13 +983,31 @@ async fn classifier_refusal_closes_primary_and_runs_waiting_input_pg() {
     let shared = fixture.shared(1);
     let http = Arc::new(Http::new("test-token"));
     let task = "<task-notification><task-id>status-1</task-id><status>completed</status><summary>Done</summary></task-notification>";
-    for (channel, text, already_ended) in [
-        (1_430_000_000_000_087_481, "한국어 원본 입력", false),
-        (1_430_000_000_000_087_491, task, false),
-        (1_430_000_000_000_087_501, task, true),
+    let human = "한국어 원본 입력";
+    let meta = [
+        json!({"type":"system","subtype":"init","sessionId":"native"}),
+        json!({"type":"permission-mode","sessionId":"native"}),
+        json!({"type":"file-history-snapshot","sessionId":"native"}),
+    ];
+    let mut failures = Vec::new();
+    for (channel, text, scenario, settles) in [
+        (1_430_000_000_000_087_481, human, "human", true),
+        (1_430_000_000_000_087_491, task, "task", true),
+        (1_430_000_000_000_087_501, task, "ended", false),
+        (1_430_000_000_000_087_511, task, "meta", true),
+        (1_430_000_000_000_087_521, human, "implicit", true),
+        (1_430_000_000_000_087_531, task, "missing", false),
+        (1_430_000_000_000_087_541, task, "nested", false),
+        (1_430_000_000_000_087_551, task, "foreign", false),
     ] {
         let _owned = force_channels(&[(channel, ClaudeTui)]);
-        let (input, id, key, turn) = bound_input(&shared, &fixture.root, channel, text, &[]).await;
+        let prefix = if scenario == "meta" {
+            meta.as_slice()
+        } else {
+            &[]
+        };
+        let (input, id, key, turn) =
+            bound_input(&shared, &fixture.root, channel, text, prefix).await;
         r3_keyed(&shared, channel, &id, &key).await;
         let message = MessageId::new(turn.user_msg_id);
         assert!(
@@ -1034,30 +1052,50 @@ async fn classifier_refusal_closes_primary_and_runs_waiting_input_pg() {
                 "refusedUserMessageUuid":target, "uuid":format!("stop-{target}")
             })
         };
+        if scenario == "nested" {
+            let parent = json!({"type":"user","uuid":"parent","sessionId":"native","message":{"role":"user","content":"other input"}});
+            writeln!(log, "{parent}").unwrap();
+        }
         writeln!(log, "{opener}\n{}", refused("foreign")).unwrap();
         r3_poll(&mut capture, &shared).await;
         let wake = TurnCompletionEvent::queue_eligible(turn.channel_id, Some(turn.user_msg_id));
         let mut released =
             || std::iter::from_fn(|| wakes.try_recv().ok()).any(|event| event == wake);
         assert!(!released());
-        if already_ended {
+        if scenario == "ended" {
             let end = json!({"type":"system","subtype":"turn_duration","durationMs":10,"sessionId":"native"});
             writeln!(log, "{end}").unwrap();
         }
-        writeln!(log, "{}", refused(uuid)).unwrap();
+        flush(&mut capture).await.unwrap();
+        assert!(capture.posts.to(channel).is_empty(), "{scenario}");
+        let mut stop = refused(uuid);
+        if matches!(scenario, "implicit" | "missing") {
+            stop.as_object_mut().unwrap().remove("sessionId");
+        } else if scenario == "foreign" {
+            stop["sessionId"] = "foreign".into();
+        }
+        let recorded = std::time::Instant::now();
+        writeln!(log, "{stop}").unwrap();
         r3_poll(&mut capture, &shared).await;
+        flush(&mut capture).await.unwrap();
+        let posts = capture.posts.to(channel);
+        let expected = if settles {
+            vec!["Claude의 응답이 안전 분류기에 의해 중단되었습니다."]
+        } else {
+            Vec::new()
+        };
         let ops = shared.turn_view_reconciler.ops();
         let updates = ops.iter().filter(|op| {
             op.target.channel_id == turn.channel_id && op.target.message_id == message
         });
         assert!(!updates.clone().any(|op| op.emoji == '✅' && op.add));
-        assert_eq!(
-            updates.clone().any(|op| op.emoji == '⏳' && !op.add),
-            !already_ended,
-            "hourglass on {channel}"
-        );
-        assert_eq!(released(), !already_ended, "queue on {channel}");
-        if already_ended {
+        let cleared = updates.clone().any(|op| op.emoji == '⏳' && !op.add);
+        let runnable = released();
+        if (cleared, runnable) != (settles, settles) || posts != expected {
+            failures.push((scenario, cleared, runnable, posts));
+            continue;
+        }
+        if !settles {
             continue;
         }
         let claimed = mailbox
@@ -1067,16 +1105,23 @@ async fn classifier_refusal_closes_primary_and_runs_waiting_input_pg() {
                 if !owner.grant_front(&front)? {
                     return Err("waiting input held".into());
                 }
-                Ok(owner.claim_turn(waiting, &front))
+                let claimed = owner.claim_turn(waiting, &front);
+                assert!(owner.claim_turn(waiting, &front).is_none());
+                Ok(claimed)
             })
             .await
             .unwrap()
             .unwrap();
         assert_eq!(claimed.1.message_id, waiting);
         assert_eq!(claimed.1.text, "waiting original");
+        assert!(
+            recorded.elapsed() <= std::time::Duration::from_secs(30),
+            "{scenario}"
+        );
     }
     drop(shared);
     fixture.close().await;
+    assert!(failures.is_empty(), "{failures:?}");
 }
 
 #[tokio::test]
