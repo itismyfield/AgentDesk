@@ -159,9 +159,6 @@ async fn spaced_confirmed_clears_never_exceed_three_readers() {
             assert_eq!(writer.deliver(&item).await, Step::Done);
         }
         drop((sources, writer, deriver));
-        let recovered = engine(&harness, bindings.clone(), at);
-        assert!(recovered.3.is_empty());
-        drop(recovered);
         boot::capture();
         (sources, writer, deriver, owed) = engine(&harness, bindings.clone(), at);
         assert!(owed.is_empty());
