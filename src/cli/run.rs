@@ -2,10 +2,10 @@ use anyhow::Result;
 
 use super::args::{
     ActivityArgs, AddmcptoolArgs, ApiArgs, CherryMergeArgs, ClaudeHookRelayArgs,
-    CodexHookRelayArgs, CodexTmuxWrapperArgs, Commands, ConfigAction, DcserverArgs, DiagArgs,
-    DiscordSendfileArgs, DiscordSendmessageArgs, DocsArgs, DoctorArgs, DoctorProfileArg,
-    ForceKillArgs, IntakeOutboxAction, IsmcptoolArgs, MonitoringAction, ReportProvider,
-    RestartDcserverArgs, SendArgs, TmuxWrapperArgs,
+    CodexHookRelayArgs, Commands, ConfigAction, DcserverArgs, DiagArgs, DiscordSendfileArgs,
+    DiscordSendmessageArgs, DocsArgs, DoctorArgs, DoctorProfileArg, ForceKillArgs,
+    IntakeOutboxAction, IsmcptoolArgs, MonitoringAction, ReportProvider, RestartDcserverArgs,
+    SendArgs,
 };
 
 fn semantic_event_id(delivery_id: Option<String>) -> Result<String, String> {
@@ -108,8 +108,6 @@ fn command_supports_json(command: &Commands) -> bool {
         | Commands::ReleaseMigratePostgres
         | Commands::Herdr(..)
         | Commands::O(..) => false,
-
-        Commands::TmuxWrapper(_) | Commands::CodexTmuxWrapper(_) => false,
     }
 }
 
@@ -339,76 +337,6 @@ pub(crate) fn execute(
             branch,
             close_issue,
         }) => exit_for_cli(super::direct::cmd_cherry_merge(&branch, close_issue)),
-        Commands::TmuxWrapper(TmuxWrapperArgs {
-            output_file,
-            input_fifo,
-            prompt_file,
-            cwd,
-            input_mode,
-            claude_cmd,
-        }) => {
-            let mode = match input_mode {
-                super::args::InputModeArg::Pipe => crate::services::tmux_wrapper::InputMode::Pipe,
-                #[cfg(unix)]
-                super::args::InputModeArg::Fifo => crate::services::tmux_wrapper::InputMode::Fifo,
-            };
-            crate::services::tmux_wrapper::run(
-                &output_file,
-                &input_fifo,
-                &prompt_file,
-                &cwd,
-                &claude_cmd,
-                mode,
-            );
-            Ok(())
-        }
-        Commands::CodexTmuxWrapper(CodexTmuxWrapperArgs {
-            output_file,
-            input_fifo,
-            prompt_file,
-            codex_bin,
-            codex_model,
-            reasoning_effort,
-            developer_instructions,
-            resume_session_id,
-            fast_mode_state,
-            goals_state,
-            cwd,
-            add_dirs,
-            input_mode,
-            compact_token_limit,
-        }) => {
-            let mode = match input_mode {
-                super::args::InputModeArg::Pipe => crate::services::tmux_wrapper::InputMode::Pipe,
-                #[cfg(unix)]
-                super::args::InputModeArg::Fifo => crate::services::tmux_wrapper::InputMode::Fifo,
-            };
-            let fast_mode_override = fast_mode_state.map(|state| match state {
-                super::args::FastModeStateArg::Enabled => true,
-                super::args::FastModeStateArg::Disabled => false,
-            });
-            let goals_override = goals_state.map(|state| match state {
-                super::args::FeatureStateArg::Enabled => true,
-                super::args::FeatureStateArg::Disabled => false,
-            });
-            crate::services::codex_tmux_wrapper::run(
-                &output_file,
-                &input_fifo,
-                &prompt_file,
-                &cwd,
-                &codex_bin,
-                codex_model.as_deref(),
-                reasoning_effort.as_deref(),
-                developer_instructions.as_deref(),
-                resume_session_id.as_deref(),
-                fast_mode_override,
-                goals_override,
-                mode,
-                compact_token_limit,
-                &add_dirs,
-            );
-            Ok(())
-        }
         Commands::ClaudeHookRelay(ClaudeHookRelayArgs {
             endpoint,
             provider,

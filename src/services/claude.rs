@@ -341,8 +341,7 @@ mod simple_launch_env_tests {
 
     fn simple_command_env() -> std::collections::HashMap<String, Option<String>> {
         let resolution = claude_resolution();
-        let binary =
-            crate::services::claude_command::ClaudeBinary::from_tmux_wrapper_argv("claude");
+        let binary = crate::services::claude_command::ClaudeBinary::from_fixture_path("claude");
         // Route through the chokepoint exactly as the production simple `-p`
         // spawn site does, then let `configure_execute_command_simple` add the
         // site-specific config.

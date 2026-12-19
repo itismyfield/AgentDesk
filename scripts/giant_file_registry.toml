@@ -60,7 +60,6 @@ grandfathered_baseline_paths = [
   "src/services/claude.rs",
   "src/services/claude_tui/input.rs",
   "src/services/codex.rs",
-  "src/services/codex_tmux_wrapper.rs",
   "src/services/codex_tui/input.rs",
   "src/services/codex_tui/rollout_tail.rs",
   # commands/config.rs dropped to 954 prod LoC in #3038 S2 (session-override
@@ -254,13 +253,6 @@ decompose_issue = "#4710"
 
 [[entry]]
 file = "src/services/codex.rs"
-decision = "shrink"
-owner = "server-runtime"
-deadline = "2027-01-31"
-decompose_issue = "#4710"
-
-[[entry]]
-file = "src/services/codex_tmux_wrapper.rs"
 decision = "shrink"
 owner = "server-runtime"
 deadline = "2027-01-31"

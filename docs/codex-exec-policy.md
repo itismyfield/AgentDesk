@@ -11,7 +11,6 @@ hosting. The decision point is whether the path may continue to invoke
 | Runtime kind | Code path | `codex exec --json` policy | Reason |
 | --- | --- | --- | --- |
 | Direct TUI | `execute_streaming_local_tui_tmux` or `codex::herdr_turn::execute` | Disallowed | Hosted panes launch Codex as a TUI and read the rollout, not process stdout. |
-| Standalone wrapper CLI | Explicit `agentdesk codex-tmux-wrapper` invocation | Allowed, not a managed fallback | The standalone command translates JSONL. Managed channel turns no longer spawn it in tmux or pipe mode. |
 | Remote direct | none (dispatcher refuses remote profiles) | Not allowed now | AgentDesk has no remote SSH runtime and must not grow a silent `codex exec --json` implementation without a new policy decision. |
 | Remote tmux | refusal in `execute_command_streaming` | Not allowed now | Remote tmux execution is currently disabled. If it is implemented later, it should choose explicitly between direct TUI hosting and a documented fallback. |
 | Direct headless | `execute_streaming_direct` | Allowed | Non-tmux structured execution that streams `StreamMessage` events from the JSONL contract. Covers both fresh one-shot runs and JSONL session resume (`codex exec resume <session> --json`) — see "Headless resume" below. |
@@ -21,8 +20,8 @@ hosting. The decision point is whether the path may continue to invoke
 
 Direct TUI hosting must not use `codex exec --json`. A managed Codex turn
 uses its selected TUI host or is refused; it does not silently fall back to the
-wrapper. Standalone wrapper invocations and explicit headless turns may still
-use the JSONL contract.
+wrapper. Both wrapper commands and FIFO transport are retired (#8705).
+Explicit headless turns may still use the JSONL contract.
 
 This issue does not migrate launch-option parity (#2173) or typed handoff
 (#2174). Those changes should keep the runtime-kind split intact: TUI hosting
@@ -67,8 +66,7 @@ is fresh or resumed.
 Headless callers (CI agents, batch probes) can produce long-running Codex
 turns. The policy for these:
 
-- Streaming callers (`execute_command_streaming` -> direct headless / wrapper
-  fallback / ProcessBackend) already propagate the dispatch `CancelToken`
+- Streaming callers (`execute_command_streaming` -> direct headless) already propagate the dispatch `CancelToken`
   to the child Codex process and tear it down on cancel.
 - Non-streaming callers MUST use the timeout/cancel-aware
   `execute_command_simple_cancellable_with_options` entrypoint (the only
@@ -107,5 +105,5 @@ Codex execution now emits an info log when a runtime path is selected:
 - `entrypoint`
 
 These fields are intentionally low-cardinality so operators can distinguish
-direct TUI, wrapper fallback, ProcessBackend, remote, and headless execution
+direct TUI and headless execution
 without changing session behavior.
