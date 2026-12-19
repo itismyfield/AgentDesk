@@ -130,6 +130,177 @@ t_s,load1,system_runnable,jvms,java_threads,java_runnable,completed_cfg
 
 </details>
 
+### Foreground compilation at eight jobs (#8701)
+
+**The runner leaves background compilation at the JVM default for every job count.** An experiment added
+`-XX:-BackgroundCompilation` to the fairness precheck and TLC at `--jobs 8` or higher. All 328 configs
+passed on shared WSL2, but the run missed both performance thresholds. Competing workloads prevent
+attributing the difference to the JVM option.
+
+Adoption requires a repeat on the isolated nine-CPU Linux 6.18.64 VM described above. With the same
+shard, sampling rule and time limit, the raw load1 median must be at most **12.00** and throughput
+must reach **37.81 cfg/min**. Reject runs with new timeouts or failures or with missing or duplicate results.
+
+| Metric | Isolated VM with SerialGC | Shared WSL2 with SerialGC and foreground compilation |
+|---|---:|---:|
+| Pre-run load1 | 0.15 | 14.23 |
+| Accepted / total samples | 37/53 | 63/77 |
+| Raw load1 median (× jobs) | 13.65 (1.71×) | 18.10 (2.26×) |
+| Raw load1 maximum (× jobs) | 15.24 (1.91×) | 38.68 (4.84×) |
+| Accepted samples above 12.00 | 35/37 | 63/63 |
+| Median runnable Java threads | 14 | 9 |
+| Samples with more runnable Java threads than JVMs | 36/37 | 39/63 |
+| Elapsed | 520.5 s | 764.3 s |
+| Throughput | 37.81 cfg/min | 25.75 cfg/min |
+| Passed / selected | 327/328 | 328/328 |
+| Longest config, 5 TLC runs each | 300.1 s (timeout) | 293.8 s (pass) |
+| Missing configs | 0 | 0 |
+| Exit code | 1 | 0 |
+
+The longest config in both runs was `input-single-path/I7651RestartBlindRetry.cfg`. It passed within the same
+300 s limit on WSL2. The baseline timeout remains a failure in the earlier record. The new run had zero
+timeouts, failures, duplicate results or pending configs.
+
+The run lasted from 2026-12-19T18:34:40.565Z to 2026-12-19T18:47:24.885Z on x86-64 Linux
+`6.18.33.2-microsoft-standard-WSL2` with 22 online CPUs (0–21), OpenJDK 21.0.13.1 and verified TLC 1.7.4.
+CPU affinity restricted the checker and its children to CPUs 0–8. The host-wide load1 already exceeded
+12.00 before launch. Every accepted sample included 3–47 runnable external threads (median 7),
+including other Python and Rust compiler workloads. The load figures use raw `/proc/loadavg` values.
+
+To reproduce the experiment from the repository root, extract the baseline runner, fairness helper
+and models together. The commands below apply the experimental change only to the temporary copy
+and check the resulting runner against the SHA-256 of the measured script.
+The checked input contains 2,624 sorted configs. Shard 0 contains 328 entries from `selected[0::8]`,
+including the previous timeout at zero-based index 102 (816 overall).
+The SHA-256 of the shard's root-relative paths, each followed by LF, is
+`21c1cef649777525ae26b37bd2cc7e8ba95830ceb8e0d1d4c603c8b910adc9fc`.
+
+```sh
+set -e
+input=34e86b2d2879d716d73082480532cba371ce35ce
+out=$(mktemp -d)
+git archive "$input" docs/statecharts scripts/ci/statecharts_tlc.py scripts/ci/StatechartFairness.java | tar -x -C "$out"
+runner="$out/scripts/ci/statecharts_tlc.py"
+sed -i '/^    root = args.root.resolve()$/i\
+    if args.jobs >= 8:\
+        JVM_THREAD_FLAGS.append("-XX:-BackgroundCompilation")' "$runner"
+printf '%s  %s\n' 5ad1523e6b3005b85f9a2d4b4c79fa4cd7081a62f264bf091a154f299a29f34a "$runner" | sha256sum -c -
+unset TLC_ACTIVE_PROCESSOR_COUNT TLC_JIT_THREADS JAVA_TOOL_OPTIONS JDK_JAVA_OPTIONS _JAVA_OPTIONS JAVA_OPTS
+export TLA2TOOLS="$HOME/.local/share/tla2tools/tla2tools-1.7.4.jar"
+printf '%s  %s\n' 936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88 "$TLA2TOOLS" | sha256sum -c -
+/usr/bin/java -version
+cat /proc/loadavg
+taskset -c 0-8 python3 "$runner" --root "$out/docs/statecharts" \
+  --java /usr/bin/java --jar "$TLA2TOOLS" --jobs 8 --shard-count 8 --shard-index 0 \
+  --timeout 300 --report-json "$out/tlc.json"
+```
+
+The sampler followed the checker every 10 s from launch through exit. All samples at or after 120 s
+with 7–8 live child JVMs qualified (120–740 s inclusive). Two JVMs remained at 750 s and one at 760 s.
+The partial and final JSON reports kept `jobs=8`. The final report listed all 2,624 configs in `selected`
+and exactly the 328 configs from `selected[0::8]` in `results`.
+
+Of 506 distinct child JVMs observed, 505 had readable command lines (431 TLC, 74 fairness).
+All 505 had `-XX:+UseSerialGC -XX:ActiveProcessorCount=1 -XX:CICompilerCount=2` and exactly one
+`-XX:-BackgroundCompilation` before `-cp`. All 431 sampled TLC commands used `-workers 1` and all 74
+fairness commands omitted `-workers`. One JVM's argv was unavailable at 360 s. That sample remains in
+the load statistics.
+
+Runnable Java threads outnumbered JVMs in 39 of 63 samples, including 11 of the 21 samples with at
+most four runnable external threads. C1 and C2 compiler threads accounted for 321 of 562 runnable
+Java thread observations. The isolated repeat should also record runnable and uninterruptible threads
+by name to distinguish compilation work from other sources of load.
+
+<details>
+<summary>All fixed-interval samples (seconds after launch)</summary>
+
+R counts runnable threads and D counts threads in uninterruptible sleep from `/proc/*/task/*/stat`.
+External counts exclude the checker, its JVMs and the sampler. Java thread names use the kernel's truncated
+names. Each entry in the last column gives the runnable count for that name. No Java thread was sampled in D.
+
+```csv
+t_s,load1,system_runnable,jvms,java_threads,java_R,java_D,python_R,python_D,external_R,external_D,completed_cfg,java_R_by_name
+0,14.23,7,0,0,0,0,1,0,3,0,0,
+10,14.21,15,8,131,9,0,0,0,5,0,6,C1 CompilerThre=3|C2 CompilerThre=5|TLCWorkerThread=1
+20,14.18,14,8,173,9,0,0,0,3,0,9,C2 CompilerThre=2|TLCStatePoolRea=1|TLCWorkerThread=6
+30,13.85,14,8,165,8,0,0,0,3,0,11,C1 CompilerThre=1|TLCWorkerThread=3|VM Thread=3|pool-1-thread-1=1
+40,13.88,15,8,140,10,0,0,0,5,0,16,C1 CompilerThre=2|C2 CompilerThre=3|TLCWorkerThread=3|VM Thread=1|java=1
+50,14.34,21,8,137,9,0,0,0,6,0,20,C1 CompilerThre=1|C2 CompilerThre=3|TLCWorkerThread=2|java=2|pool-1-thread-1=1
+60,14.28,16,8,150,7,0,0,0,6,0,26,C1 CompilerThre=1|C2 CompilerThre=3|TLCWorkerThread=1|pool-1-thread-1=2
+70,14.01,10,8,128,9,0,0,0,3,0,33,C1 CompilerThre=1|C2 CompilerThre=3|java=3|pool-1-thread-1=2
+80,13.93,13,8,130,8,0,0,0,4,0,38,C1 CompilerThre=4|C2 CompilerThre=3|java=1
+90,13.48,10,8,127,6,0,0,0,3,0,45,C1 CompilerThre=2|C2 CompilerThre=2|TLCWorkerThread=1|java=1
+100,13.33,14,8,133,13,0,0,0,3,0,53,C1 CompilerThre=5|C2 CompilerThre=2|java=4|pool-1-thread-1=2
+110,13.46,23,8,129,8,0,0,0,14,0,59,C1 CompilerThre=2|C2 CompilerThre=3|java=1|pool-1-thread-1=2
+120,14.82,18,8,111,10,0,0,0,7,0,66,C1 CompilerThre=3|C2 CompilerThre=6|java=1
+130,15.09,16,8,123,6,0,0,0,6,0,74,C1 CompilerThre=1|C2 CompilerThre=2|java=3
+140,15.14,14,8,104,8,0,0,0,3,0,82,C1 CompilerThre=1|C2 CompilerThre=5|java=2
+150,14.89,12,7,132,7,0,0,1,3,0,85,C2 CompilerThre=6|java=1
+160,14.45,12,8,120,11,0,0,0,3,0,95,C1 CompilerThre=3|C2 CompilerThre=3|java=5
+170,14.15,12,8,113,7,0,0,0,3,0,103,C1 CompilerThre=1|C2 CompilerThre=3|java=3
+180,13.81,12,8,138,10,0,0,0,3,0,106,C1 CompilerThre=2|C2 CompilerThre=6|java=1|pool-1-thread-1=1
+190,13.62,13,8,167,8,0,0,0,3,0,106,C1 CompilerThre=1|C2 CompilerThre=2|TLCWorkerThread=4|VM Thread=1
+200,13.14,13,8,133,10,0,0,0,3,0,110,C1 CompilerThre=3|C2 CompilerThre=3|VM Thread=1|java=2|pool-3-thread-1=1
+210,13.36,17,8,115,7,0,0,0,4,0,116,C2 CompilerThre=4|TLCWorkerThread=2|java=1
+220,13.30,16,8,122,8,0,0,0,6,0,118,C2 CompilerThre=5|TLCWorkerThread=1|java=2
+230,13.89,17,8,131,9,0,0,0,8,0,122,C1 CompilerThre=1|C2 CompilerThre=5|TLCWorkerThread=3
+240,19.08,65,8,145,6,0,0,0,47,3,122,C2 CompilerThre=2|TLCWorkerThread=4
+250,28.18,66,8,140,8,0,0,0,45,0,124,C2 CompilerThre=1|TLCWorkerThread=4|java=3
+260,32.91,52,8,135,10,0,0,0,38,0,126,C1 CompilerThre=1|C2 CompilerThre=3|TLCStatePoolRea=1|TLCWorkerThread=3|java=2
+270,35.92,52,8,129,11,0,0,0,34,1,128,C2 CompilerThre=5|TLCStatePoolWri=1|TLCWorkerThread=2|VM Periodic Tas=1|VM Thread=1|java=1
+280,37.83,41,8,134,8,0,0,0,28,0,128,C1 CompilerThre=1|C2 CompilerThre=3|TLCWorkerThread=3|java=1
+290,38.47,38,8,128,10,0,0,0,25,1,130,C1 CompilerThre=1|C2 CompilerThre=4|TLCWorkerThread=2|java=3
+300,38.15,37,8,147,9,0,0,0,25,0,133,C1 CompilerThre=1|C2 CompilerThre=4|TLCWorkerThread=3|java=1
+310,38.68,35,8,137,11,0,0,0,24,2,133,C1 CompilerThre=2|C2 CompilerThre=3|TLCWorkerThread=3|java=2|pool-1-thread-1=1
+320,38.06,35,8,121,10,0,0,0,24,0,136,C1 CompilerThre=2|C2 CompilerThre=3|TLCWorkerThread=2|java=3
+330,37.44,32,8,139,9,0,0,0,17,0,138,C1 CompilerThre=1|C2 CompilerThre=1|TLCWorkerThread=3|java=3|pool-4-thread-1=1
+340,35.75,27,8,123,11,0,0,0,15,0,140,C1 CompilerThre=2|C2 CompilerThre=1|TLCWorkerThread=2|java=5|pool-1-thread-1=1
+350,34.78,28,8,147,9,0,0,0,14,0,143,C2 CompilerThre=5|TLCWorkerThread=3|java=1
+360,33.36,25,8,151,9,0,0,0,14,0,144,C2 CompilerThre=1|Monitor Deflati=1|TLCWorkerThread=4|java=2|pool-1-thread-1=1
+370,33.00,33,8,128,8,0,0,0,18,0,146,C2 CompilerThre=3|TLCWorkerThread=2|java=3
+380,31.98,18,8,132,12,0,0,0,8,0,151,C1 CompilerThre=2|C2 CompilerThre=3|TLCWorkerThread=2|java=4|pool-1-thread-1=1
+390,30.60,23,8,129,9,0,0,0,9,0,156,C2 CompilerThre=6|TLCWorkerThread=2|pool-1-thread-1=1
+400,28.90,23,8,120,10,0,0,0,9,0,159,C1 CompilerThre=2|C2 CompilerThre=2|TLCWorkerThread=2|java=4
+410,28.06,22,8,144,9,0,0,0,8,0,161,C2 CompilerThre=5|TLCWorkerThread=2|pool-1-thread-1=2
+420,26.59,20,8,129,7,0,0,0,8,0,167,C1 CompilerThre=2|C2 CompilerThre=2|TLCWorkerThread=2|java=1
+430,25.27,17,8,121,10,0,0,0,7,0,171,C1 CompilerThre=1|C2 CompilerThre=5|TLCWorkerThread=2|java=2
+440,24.09,15,8,152,9,0,0,0,7,0,174,C1 CompilerThre=1|C2 CompilerThre=5|TLCWorkerThread=1|java=1|pool-1-thread-1=1
+450,22.63,14,8,128,8,0,0,0,7,0,180,C1 CompilerThre=1|C2 CompilerThre=3|TLCWorkerThread=1|java=2|pool-4-thread-1=1
+460,21.44,16,8,118,9,0,0,0,5,0,189,C1 CompilerThre=2|C2 CompilerThre=4|java=2|pool-1-thread-1=1
+470,20.30,14,8,122,7,0,0,0,5,0,199,C1 CompilerThre=2|C2 CompilerThre=5
+480,19.48,12,8,135,6,0,0,0,5,0,204,C1 CompilerThre=1|C2 CompilerThre=2|TLCWorkerThread=2|java=1
+490,18.64,15,8,136,7,0,0,0,7,0,207,C1 CompilerThre=2|C2 CompilerThre=4|TLCWorkerThread=1
+500,18.31,19,8,130,12,0,1,0,8,0,210,C1 CompilerThre=2|C2 CompilerThre=5|TLCWorkerThread=1|java=3|pool-1-thread-1=1
+510,18.01,13,8,136,8,0,0,0,4,0,211,C2 CompilerThre=2|TLCWorkerThread=2|java=3|pool-1-thread-1=1
+520,17.72,16,8,121,9,0,0,0,5,0,213,C1 CompilerThre=1|C2 CompilerThre=4|java=3|pool-1-thread-1=1
+530,17.08,14,8,124,10,0,0,0,3,0,217,C1 CompilerThre=2|C2 CompilerThre=3|TLCWorkerThread=1|java=3|pool-1-thread-1=1
+540,16.30,15,8,119,8,0,0,0,3,0,221,C1 CompilerThre=2|C2 CompilerThre=5|pool-1-thread-1=1
+550,15.57,14,8,111,11,0,0,0,3,0,234,C1 CompilerThre=2|C2 CompilerThre=6|java=2|pool-1-thread-1=1
+560,15.10,15,8,110,4,0,0,0,7,0,238,C1 CompilerThre=1|C2 CompilerThre=2|java=1
+570,15.16,16,8,108,9,0,0,0,7,0,244,C1 CompilerThre=1|C2 CompilerThre=3|java=4|pool-1-thread-1=1
+580,16.00,24,8,113,13,0,0,0,11,0,247,C1 CompilerThre=4|C2 CompilerThre=5|java=4
+590,16.68,21,8,128,10,0,0,0,9,0,248,C1 CompilerThre=1|C2 CompilerThre=4|ForkJoinPool.co=1|java=2|pool-1-thread-1=2
+600,17.35,21,7,91,7,0,0,0,12,0,249,C1 CompilerThre=1|C2 CompilerThre=5|java=1
+610,18.53,23,8,128,12,0,0,0,11,0,251,C1 CompilerThre=2|C2 CompilerThre=5|ForkJoinPool.co=1|java=3|pool-1-thread-1=1
+620,19.47,27,8,116,11,0,0,0,15,1,256,C1 CompilerThre=3|C2 CompilerThre=4|java=4
+630,19.72,16,8,119,10,0,0,0,5,0,265,C1 CompilerThre=2|C2 CompilerThre=6|java=2
+640,19.21,15,8,126,7,0,0,0,4,0,273,C1 CompilerThre=1|C2 CompilerThre=6
+650,18.10,13,8,118,7,0,0,0,4,0,275,C1 CompilerThre=1|C2 CompilerThre=2|java=4
+660,17.65,18,8,112,9,0,0,0,8,0,280,C1 CompilerThre=2|C2 CompilerThre=3|java=3|pool-2-thread-1=1
+670,17.60,15,8,129,10,0,0,0,4,0,284,C1 CompilerThre=1|C2 CompilerThre=6|java=2|pool-1-thread-1=1
+680,16.82,14,8,113,9,0,0,0,4,0,290,C1 CompilerThre=3|C2 CompilerThre=4|TLCWorkerThread=1|java=1
+690,16.00,15,8,126,9,0,0,0,4,0,294,C1 CompilerThre=1|C2 CompilerThre=4|TLCWorkerThread=1|java=3
+700,15.31,14,8,110,9,0,0,0,4,0,297,C1 CompilerThre=1|C2 CompilerThre=5|java=2|pool-2-thread-1=1
+710,14.96,13,8,134,7,0,0,0,4,0,300,C2 CompilerThre=4|VM Thread=1|java=2
+720,14.48,16,8,126,10,0,0,0,4,0,309,C1 CompilerThre=2|C2 CompilerThre=4|VM Periodic Tas=1|java=2|pool-1-thread-1=1
+730,14.71,17,8,144,8,0,0,0,8,0,314,C1 CompilerThre=1|C2 CompilerThre=5|TLCWorkerThread=2
+740,14.67,13,7,128,10,0,0,0,4,0,321,C1 CompilerThre=4|TLCWorkerThread=3|java=2|pool-1-thread-1=1
+750,13.88,7,2,44,2,0,0,0,4,0,326,TLCWorkerThread=1|VM Thread=1
+760,12.83,9,1,22,1,0,0,0,7,0,327,TLCWorkerThread=1
+```
+
+</details>
+
 ## Index
 
 Browse the [index fragments](index.d/) for model areas, code revisions, results, and reports.
