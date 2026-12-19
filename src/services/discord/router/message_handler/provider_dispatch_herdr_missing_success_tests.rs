@@ -221,12 +221,7 @@ fn repaired_front_delivers_once(provider: ProviderKind, entry: Entry) {
                     discord::router::intake_dispatch::after_upload_take(ChannelId::new(CHANNEL))
                         .await
                         .pause();
-                let start = async {
-                    let result =
-                        dispatch::start_idle_for_test(shared, ChannelId::new(CHANNEL), front).await;
-                    eprintln!("MISSING_FRESH_START_RESULT {result:?}");
-                    result
-                };
+                let start = dispatch::start_idle_for_test(shared, ChannelId::new(CHANNEL), front);
                 let recording = async {
                     tokio::time::timeout(LIMIT, entered).await.unwrap().unwrap();
                     let guard = test_rest::install(http);

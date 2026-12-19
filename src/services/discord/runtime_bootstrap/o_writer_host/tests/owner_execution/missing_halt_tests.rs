@@ -936,16 +936,7 @@ async fn scenario(role: &str, wake: Wake) {
                         )
                         .await
                         .unwrap();
-                    assert!(
-                        result.confirmed(),
-                        "{}\n{result:?}\n{}",
-                        result.reply(),
-                        String::from_utf8_lossy(&log.0.lock().unwrap())
-                            .lines()
-                            .filter(|line| line.contains("clear") || line.contains("terminat"))
-                            .collect::<Vec<_>>()
-                            .join("\n")
-                    );
+                    assert!(result.confirmed(), "{}", result.reply());
                     assert!(matches!(
                         intake_route::route("claude", channel),
                         IntakeRoute::Hold(_)

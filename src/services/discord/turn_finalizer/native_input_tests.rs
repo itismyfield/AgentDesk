@@ -1073,11 +1073,7 @@ mod native_redesign_red {
                     "/clear",
                 )
                 .await
-                .map(|report| {
-                    (report.confirmed() && report.discarded_count() == Some(0))
-                        .then_some(())
-                        .ok_or_else(|| format!("{report:?}"))
-                })
+                .map(|report| report.confirmed() && report.discarded_count() == Some(0))
             })
         };
         let independent = poll_within(
@@ -1097,10 +1093,7 @@ mod native_redesign_red {
         for peer in peers {
             assert_eq!(await_within(peer, WAIT_CAP).await.unwrap(), Ok(true));
         }
-        assert_eq!(
-            await_within(clear, WAIT_CAP).await.unwrap().unwrap(),
-            Ok(())
-        );
+        assert!(await_within(clear, WAIT_CAP).await.unwrap().unwrap());
         assert_eq!(await_within(follow, WAIT_CAP).await.unwrap(), Ok(true));
         assert!(independent.is_ok(), "{independent:?}");
         assert!(
@@ -1521,13 +1514,6 @@ mod native_redesign_red {
 
     #[tokio::test]
     async fn r3_not_sent_sibling_never_contests_the_absorbed_attempt_across_restart_pg() {
-        if let Ok(filter) = std::env::var("RUST_LOG") {
-            let _ = tracing_subscriber::fmt()
-                .with_env_filter(filter)
-                .with_test_writer()
-                .with_ansi(false)
-                .try_init();
-        }
         use crate::services::claude_tui::owner_input;
         use crate::services::turn_orchestrator::native_settlement::{
             AttemptPhase, Disposition, Provenance, ReceiptKind,
@@ -1863,13 +1849,6 @@ mod native_redesign_red {
         let revision = {
             let store = right_owner.lock().await;
             let state = store.settlement();
-            eprintln!(
-                "DIAG r3 absorbed={:#?}\nDIAG r3 sibling={:#?}\nDIAG r3 effects={:?} revision={}",
-                state.attempt(&right).map(|a| &a.phase),
-                state.attempt(&not_sent).map(|a| &a.phase),
-                state.pending_effects().collect::<Vec<_>>(),
-                state.revision()
-            );
             assert!(matches!(
                 state.attempt(&not_sent).unwrap().phase,
                 AttemptPhase::NotSent { .. }
