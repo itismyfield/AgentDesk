@@ -528,7 +528,7 @@ async fn managed_busy_row(
             .ok_or_else(|| Failure::before_key("discord_unavailable"))?;
         start_wait::checked_context(shared, (id, &http), mailbox, front).await?;
     }
-    if can_join(shared, id, context).await {
+    if can_join(shared, id, context, front).await {
         let wanted = if origin == InputOrigin::Decision {
             crate::services::discord::adk_session::turn_session_key(shared, id, provider).await
         } else {
@@ -702,9 +702,13 @@ fn busy_transition(
         .map_err(|_| Failure::veto(NoKey::new(Cause::SessionSwitch, "session_transition_busy")))
 }
 
-async fn can_join(shared: &Shared, channel: ChannelId, context: &Value) -> bool {
+async fn can_join(shared: &Shared, channel: ChannelId, context: &Value, front: &Front) -> bool {
     let kind = InputOrigin::from_context(Some(context));
-    !kind.requires_restart_boundary()
+    let text = front.1.text.as_str();
+    let frame_keeps_text = kind != InputOrigin::Decision
+        || crate::utils::format::normalize_line_separators(text) == text;
+    frame_keeps_text
+        && !kind.requires_restart_boundary()
         && !owes_own_receipt(context)
         && super::super::headless_turn::can_reuse_owner_pane(shared, channel, context).await
 }
@@ -1317,7 +1321,7 @@ async fn start_granted_front(shared: Shared, channel: ChannelId, front: Front) -
             }
         }
         Some(context) if !matches!(origin, InputOrigin::RestartSeed | InputOrigin::Discord) => {
-            let join = can_join(&shared, channel, context).await;
+            let join = can_join(&shared, channel, context, &front).await;
             start_waits(&shared, channel, context, join).await
         }
         _ => Wait::Go,

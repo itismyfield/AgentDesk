@@ -7,6 +7,7 @@ use super::{
 use crate::domain::human_input::{HumanInputDelivery, HumanInputError};
 
 use super::super::ThreadTurnRuntime;
+use super::super::thread_turn::ThreadHost;
 
 impl HealthRegistry {
     /// Captures delivery state before admission; only awaiting the returned future can deliver.
@@ -97,11 +98,19 @@ impl HealthRegistry {
         } else {
             match thread {
                 Some(thread) => {
-                    thread
-                        .check_live()
-                        .await
-                        .map_err(|detail| HumanInputError::RuntimeUnavailable(detail.to_owned()))?
-                        == crate::services::session_host::HostKind::Herdr
+                    let unavailable =
+                        |detail: &str| HumanInputError::RuntimeUnavailable(detail.to_owned());
+                    let starts_cold = request.source == crate::db::decisions::SOURCE;
+                    match thread.host().await.map_err(unavailable)? {
+                        ThreadHost::Live(kind) => {
+                            kind == crate::services::session_host::HostKind::Herdr
+                        }
+                        ThreadHost::Cold { channel_name } if starts_cold => {
+                            request.channel_name_hint = Some(channel_name);
+                            false
+                        }
+                        ThreadHost::Cold { .. } => return Err(unavailable("thread_cold")),
+                    }
                 }
                 None => {
                     super::preflight::host(&shared, &request.provider, request.channel_id).await?
