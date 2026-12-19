@@ -1477,9 +1477,12 @@ mod tests {
                                 write_spawn_nonce(&name).unwrap();
                                 tui.output_path = path.display().to_string();
                                 tui.session_id = Some(name.clone());
+                                dedupe::register_tmux_channel(&name, channel);
+                                dedupe::register_tmux_runtime_binding(&name, tui);
+                            } else {
+                                dedupe::register_tmux_runtime_binding(&name, tui);
+                                dedupe::register_tmux_channel(&name, channel);
                             }
-                            dedupe::register_tmux_channel(&name, channel);
-                            dedupe::register_tmux_runtime_binding(&name, tui);
                             let owner = ChannelId::new(channel);
                             shared
                                 .tmux_watchers

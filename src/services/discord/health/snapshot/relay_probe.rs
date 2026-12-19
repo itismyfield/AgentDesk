@@ -10,8 +10,6 @@
 //! entry COUNT and `unobserved_for_secs`, never at emptiness. There is no such
 //! reader in this repo yet — #5947 tracks adding one or removing the field.
 
-use std::path::Path;
-
 use poise::serenity_prelude::ChannelId;
 use tokio::time::{Instant, timeout_at};
 
@@ -94,14 +92,15 @@ impl ChannelRelayVerdict {
                     Ok(false)
                 )
             });
-        let owner_unrecorded = locally_idle
-            && !session.attached
-            && session.tmux_session.is_none()
-            && entry
+        let no_owner = || {
+            entry
                 .shared
                 .tmux_watchers
                 .authoritative_session_bindings(channel)
-                .is_empty();
+                .is_empty()
+        };
+        let owner_unrecorded =
+            locally_idle && !session.attached && session.tmux_session.is_none() && no_owner();
         let executor_witness = if owner_unrecorded {
             ExecutorWitness::Absent
         } else {
@@ -130,15 +129,26 @@ impl ChannelRelayVerdict {
         });
         let legacy = observes_legacy_relay(channel, provider_kind, owner_unrecorded, || {
             use crate::services::discord::inflight::PersistedHostLocator;
-            use crate::services::session_host::{HostKind, HostKindMarker, read_host_kind_marker};
+            use crate::services::session_host::{
+                HostKind, HostKindMarker, marker_is_tmux, read_host_kind_marker,
+            };
 
             session.watcher_attached
                 || session.inflight.as_ref().is_some_and(|row| {
                     !row.terminal_delivery_completed()
-                        && matches!(
-                            &row.host_locator,
-                            Some(PersistedHostLocator::Known(locator)) if locator.host_kind == HostKind::Tmux
-                        )
+                        && row.hosted_execution_nonce.is_none()
+                        && !row.runtime_kind_unknown_on_disk
+                        && match &row.host_locator {
+                            Some(PersistedHostLocator::Known(locator)) => {
+                                locator.host_kind == HostKind::Tmux
+                            }
+                            Some(PersistedHostLocator::Unknown(_)) => false,
+                            None => row.tmux_session_name.as_deref().is_some_and(|name| {
+                                !name.trim().is_empty()
+                                    && !name.contains(['/', ':', '.'])
+                                    && marker_is_tmux(&read_host_kind_marker(name))
+                            }),
+                        }
                 })
                 || (!owner_unrecorded
                     && entry
@@ -175,7 +185,8 @@ impl ChannelRelayVerdict {
                 session,
                 deadline,
             )
-            .await;
+            .await
+            && (!owner_unrecorded || no_owner());
         let governs =
             operational_relay && !matches!(provider_kind, Some(ProviderKind::Antigravity));
         if idle {
@@ -244,13 +255,14 @@ async fn idle_relay_evidence(
         IdleOutputEvidence::Unproved => return false,
         IdleOutputEvidence::Covered(source) => source,
     };
-    let Some((provider, path)) = provider.cloned().zip(session.watcher_output_path.clone()) else {
+    let Some(provider) = provider.cloned() else {
         return false;
     };
     if Instant::now() >= deadline {
         return false;
     }
-    let check = move || source.confirms_inactive(&provider, Path::new(&path));
+    let path = session.watcher_output_path.clone();
+    let check = move || source.confirms_inactive(&provider, path.as_deref());
     matches!(
         timeout_at(deadline, tokio::task::spawn_blocking(check)).await,
         Ok(Ok(true))

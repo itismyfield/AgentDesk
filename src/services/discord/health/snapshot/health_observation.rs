@@ -93,11 +93,19 @@ pub(super) async fn first_reads(
     providers: &[ProviderEntry],
     deadline: Instant,
 ) -> Vec<Observations> {
-    join_all(providers.iter().map(|entry| {
+    join_all(providers.iter().map(|entry| async move {
         let shared = entry.shared.as_ref();
-        shared
+        let inflight = shared.remaining_restart_work(discord::shared_state::RestartWork::Inflight);
+        let mut reads = shared
             .mailboxes
-            .try_snapshot_all_for_health(Vec::new(), deadline)
+            .try_snapshot_all_for_health(inflight, deadline)
+            .await;
+        for (channel, observation) in &mut reads {
+            if matches!(observation, Err(MailboxObservationFailure::Missing)) {
+                *observation = Ok(ChannelMailboxSnapshot::no_actor(*channel));
+            }
+        }
+        reads
     }))
     .await
 }
@@ -222,24 +230,11 @@ pub(super) async fn channel_entries<'s>(
             unanswered,
         } = second;
         #[cfg(unix)]
-        let finalizer_clear =
-            unanswered.is_empty()
-                && pending_finalizer
-                    .as_ref()
-                    .is_some_and(|pending| !pending.contains(&channel))
-                && !entry
-                    .shared
-                    .turn_finalizer
-                    .guarded_finish_residues()
-                    .contains_key(&channel)
-                && entry.shared.restart.native_channel_owners.get().is_none_or(
-                    |owners| match owners.opened(channel.get()) {
-                        Some(owner) => owner
-                            .try_lock()
-                            .is_ok_and(|store| !store.settlement().native_retry_pending()),
-                        None => !owners.knows(channel.get()),
-                    },
-                );
+        let finalizer_clear = unanswered.is_empty()
+            && pending_finalizer
+                .as_ref()
+                .is_some_and(|pending| !pending.contains(&channel))
+            && entry.shared.relay_settlement_clear(channel);
         for read in unanswered {
             read_failures.push(MailboxReadFailure::new(&entry.name, channel, read));
         }

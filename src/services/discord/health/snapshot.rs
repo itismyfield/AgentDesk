@@ -1139,6 +1139,39 @@ mod tests {
     }
 
     #[cfg(unix)]
+    async fn retire_mirror(
+        root: &std::path::Path,
+        shared: Arc<crate::services::discord::SharedData>,
+        provider: ProviderKind,
+        channel: ChannelId,
+        name: String,
+    ) -> String {
+        use crate::services::discord::host_defer_gate::TmuxMirrorEpoch;
+        use crate::services::discord::turn_presence::activity::tests::BindingRoot;
+        use crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session;
+
+        let root = root.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let _bindings = BindingRoot::enter(&root);
+            let binding = runtime_binding_for_tmux_session(&name).unwrap();
+            crate::logging::tests::capture_logs_with_default_filter(|| {
+                let _ = TmuxMirrorEpoch::capture(&name)
+                    .unwrap()
+                    .evict_confirmed_orphan(
+                        &shared,
+                        &provider,
+                        &name,
+                        Some(&binding),
+                        (Some(channel.get()), channel.get()),
+                        Some(channel),
+                    );
+            })
+        })
+        .await
+        .unwrap()
+    }
+
+    #[cfg(unix)]
     #[test]
     fn retired_relay_abstains_only_without_input_delivery_or_finalizer_work() {
         use crate::services::discord::host_defer_gate::TmuxMirrorEpoch;
@@ -1246,19 +1279,16 @@ mod tests {
                 relay_last_offset: None,
             };
             check_relay(&registry, channel, "claude", true).await;
-            dedupe::register_tmux_runtime_binding(&name, binding.clone());
+            dedupe::register_tmux_runtime_binding(&name, binding);
             dedupe::register_tmux_channel(&name, channel.get());
-            TmuxMirrorEpoch::capture(&name)
-                .unwrap()
-                .evict_confirmed_orphan(
-                    &shared,
-                    &provider,
-                    &name,
-                    Some(&binding),
-                    (Some(channel.get()), channel.get()),
-                    Some(channel),
-                )
-                .unwrap();
+            retire_mirror(
+                root.path(),
+                shared.clone(),
+                provider.clone(),
+                channel,
+                name.clone(),
+            )
+            .await;
             assert!(
                 shared
                     .tmux_watchers
@@ -1474,7 +1504,6 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn retired_output_needs_full_delivery_and_the_same_completed_source_to_abstain() {
-        use crate::services::discord::host_defer_gate::TmuxMirrorEpoch;
         use crate::services::discord::outbound::delivery_record::{
             self, DeliveredCommit, ExactJsonlSourceIdentity,
         };
@@ -1491,10 +1520,12 @@ mod tests {
         for case in [
             "gap",
             "stale-frontier",
+            "other-session",
             "wrong-generation",
             "rotated",
             "corrupt",
             "delivered",
+            "after-observation",
             "codex",
         ] {
             let (provider, runtime_kind, body) = if case == "codex" {
@@ -1521,7 +1552,15 @@ mod tests {
             let name = format!("retired-{case}-{channel}");
             let transcript = root.path().join(format!("{name}.jsonl"));
             record_tmux_host_marker(&name);
-            let generation = observe_old_relay(&provider, channel, &name, &transcript, body);
+            let observed = if case == "after-observation" {
+                body.split_inclusive('\n').next().unwrap()
+            } else {
+                body
+            };
+            let generation = observe_old_relay(&provider, channel, &name, &transcript, observed);
+            if observed != body {
+                write_old(&transcript, body);
+            }
             let end = body.len() as u64;
             dedupe::register_tmux_channel(&name, channel.get());
             dedupe::register_tmux_runtime_binding(
@@ -1541,7 +1580,6 @@ mod tests {
                     .tmux_watchers
                     .restore_owner_channel_for_tmux_session(&name, channel)
             );
-            let binding = dedupe::runtime_binding_for_tmux_session(&name).unwrap();
             if case == "stale-frontier" {
                 delivery_record::write_delivered_frontier(
                     &provider,
@@ -1557,7 +1595,7 @@ mod tests {
                 )
                 .unwrap();
             } else {
-                let receipt = ExactJsonlSourceIdentity {
+                let mut receipt = ExactJsonlSourceIdentity {
                     provider: provider.as_str().into(),
                     tmux_session_name: name.clone(),
                     turn_nonce: "delivered-turn".into(),
@@ -1566,7 +1604,12 @@ mod tests {
                     offset_authority_channel_id: channel.get(),
                     delivery_channel_id: channel.get(),
                 };
-                delivery_record::record_historical_pinned_delivery(&receipt, 27).unwrap();
+                if case == "other-session" {
+                    receipt.tmux_session_name = format!("{name}-other");
+                    delivery_record::record_current_pinned_delivery(&receipt, 27).unwrap();
+                } else {
+                    delivery_record::record_historical_pinned_delivery(&receipt, 27).unwrap();
+                }
             }
             match case {
                 "wrong-generation" => {
@@ -1584,19 +1627,15 @@ mod tests {
                 }
                 _ => {}
             }
-            let logs = crate::logging::tests::capture_logs_with_default_filter(|| {
-                let _ = TmuxMirrorEpoch::capture(&name)
-                    .unwrap()
-                    .evict_confirmed_orphan(
-                        &shared,
-                        &provider,
-                        &name,
-                        Some(&binding),
-                        (Some(channel.get()), channel.get()),
-                        Some(channel),
-                    );
-            });
-            let settled = matches!(case, "delivered" | "codex");
+            let logs = retire_mirror(
+                root.path(),
+                shared.clone(),
+                provider.clone(),
+                channel,
+                name.clone(),
+            )
+            .await;
+            let settled = matches!(case, "delivered" | "after-observation" | "codex");
             let owner = shared.tmux_watchers.owner_channel_for_tmux_session(&name);
             let public = build_public_health_snapshot(&registry).await;
             let detail = build_health_snapshot(&registry).await;
@@ -1623,7 +1662,13 @@ mod tests {
                     .reachability;
                 assert_eq!(report.reason, Some("transcript_unresolved"));
                 assert!(report.health_polarity_abstained);
-                write_spawn_nonce(&name).unwrap();
+                if case == "after-observation" {
+                    let archived = transcript.with_extension("archived");
+                    std::fs::rename(&transcript, &archived).unwrap();
+                    std::os::unix::fs::symlink(archived, &transcript).unwrap();
+                } else {
+                    write_spawn_nonce(&name).unwrap();
+                }
                 check_relay(&registry, channel, provider.as_str(), true).await;
             }
         }

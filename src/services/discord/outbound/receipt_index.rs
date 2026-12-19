@@ -137,6 +137,31 @@ pub enum CoverageProvenance {
 }
 
 impl ReceiptIndexRead {
+    pub fn settles_transcript(
+        self,
+        provider: &ProviderKind,
+        name: &str,
+        generation: i64,
+        eof: u64,
+    ) -> bool {
+        if eof == 0 {
+            return self.no_pending_delivery();
+        }
+        let Self::Ready(mut index) = self else {
+            return false;
+        };
+        index.frontier = index.frontier.filter(|prefix| {
+            prefix.end <= eof
+                && !index.receipt_ranges.keys().any(|key| {
+                    key.generation_mtime_ns == generation
+                        && (&key.provider != provider || key.tmux_session_name != name)
+                })
+        });
+        generation > 0
+            && !index.delivery_claimed
+            && index.covers(provider, name, generation, (0, eof))
+    }
+
     pub fn no_pending_delivery(&self) -> bool {
         match self {
             Self::Ready(index) => !index.delivery_claimed,
