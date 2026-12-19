@@ -494,7 +494,8 @@ RecoverThread == /\ restarts2 = 2 /\ restarts2' = 1
                  /\ judged' = IF exec = "Bound" THEN "Herdr" ELSE "None"
                  /\ UNCHANGED <<vars, w2vars, relationState, exec, made, tabs, tmuxs, inq,
                                 submits, oready, late, epoch, idle, slot, unsent, receipt>>
-ReplayHeld == [][restarts2 = 2 => UNCHANGED <<inq, submits, receipt, tabs, tmuxs>>]_allvars
+ReplayHeld == /\ (restarts2 = 2 ~> restarts2 = 1)
+              /\ [][restarts2 = 2 => UNCHANGED <<inq, submits, receipt, tabs, tmuxs>>]_allvars
 SeedBeforeInput == restarts2 = 1 /\ exec = "Bound" => judged = "Herdr"
 
 PlacementS2 == Launch \/ OrdinaryReady \/ GateRefused \/ ReadRecovers \/ ReadRefused \/ Create

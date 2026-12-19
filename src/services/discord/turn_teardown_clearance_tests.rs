@@ -58,6 +58,8 @@ async fn a_turn_is_cleared_only_by_the_row_its_writer_posted_pg() {
         .await
         .unwrap();
     assert!(direct.create_permit().is_none());
+    use crate::services::session_host::{SessionPresence, host_decision::force_presence_for_test};
+    force_presence_for_test(name, SessionPresence::Present);
     for parent in [parent, CHANNEL + 2] {
         let relation = force_relation_for_test(CHANNEL, Relation::Child { parent });
         let turn = for_turn(
@@ -71,7 +73,7 @@ async fn a_turn_is_cleared_only_by_the_row_its_writer_posted_pg() {
         .unwrap();
         let permit = turn
             .create_permit()
-            .expect("a legacy child keeps tmux with fresh disabled");
+            .expect("a live tmux child keeps its execution");
         assert_eq!(permit.verify(Some(CHANNEL), ProviderKind::Claude), Ok(()));
         assert!(permit.verify(Some(parent), ProviderKind::Claude).is_err());
         assert!(permit.verify(Some(CHANNEL), ProviderKind::Codex).is_err());
