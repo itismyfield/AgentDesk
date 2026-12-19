@@ -1,5 +1,6 @@
 //! Explicit termination of one Herdr execution, by the operator route, a user clear or an HTTP
 //! force cancel, and the close of an execution no row records.
+mod authority;
 pub mod http_force;
 mod idle_cleanup;
 mod never_started;
@@ -644,6 +645,15 @@ async fn terminate_with_scope(
         .is_some_and(|e| e.captured_dispatch && captured != e.dispatch.as_ref())
     {
         return Err(Refused("captured turn runs another dispatch".into()));
+    }
+    if let crate::services::session_host::thread_host::PolicyHost::Herdr {
+        via_parent: Some(parent),
+        ..
+    } = crate::services::session_host::thread_host::parent_policy(channel.get())
+    {
+        authority::check_child_clear(&shared.token_hash, pool, &row, parent)
+            .await
+            .map_err(Refused)?;
     }
     let retired = record.state == HostedState::Retired;
     enum CloseTarget {

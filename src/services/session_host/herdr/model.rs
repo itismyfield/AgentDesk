@@ -288,6 +288,13 @@ pub enum HerdrRequest {
         label: String,
         focus: bool,
     },
+    #[serde(rename = "tab.create")]
+    TabCreate {
+        workspace_id: String,
+        cwd: String,
+        label: String,
+        focus: bool,
+    },
     #[serde(rename = "workspace.report_metadata")]
     WorkspaceReportMetadata {
         workspace_id: String,
@@ -344,6 +351,93 @@ pub struct HerdrSnapshot {
     /// Absent in a reply that omits it; a reader that needs labels treats that as incomplete.
     #[serde(default)]
     pub workspaces: Option<Vec<HerdrWorkspace>>,
+    #[serde(default)]
+    pub tabs: Option<Vec<HerdrTab>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct HerdrTab {
+    pub workspace_id: String,
+    pub tab_id: String,
+    pub label: String,
+    pub pane_count: u32,
+}
+
+#[cfg(unix)]
+impl HerdrSnapshot {
+    pub(crate) fn checked_tabs(&self) -> Result<&[HerdrTab], String> {
+        use std::collections::{HashMap, HashSet};
+        let invalid = "incomplete Herdr tab snapshot";
+        let tabs = self.tabs.as_deref().ok_or(invalid)?;
+        let mut ids = HashSet::new();
+        let mut panes = HashMap::new();
+        for pane in &self.panes {
+            if pane.pane_id.trim().is_empty() || !ids.insert(&pane.pane_id) {
+                return Err(invalid.into());
+            }
+            *panes
+                .entry((&pane.workspace_id, &pane.tab_id))
+                .or_insert(0usize) += 1;
+        }
+        let mut counts = HashMap::new();
+        for tab in tabs {
+            if tab.tab_id.trim().is_empty()
+                || panes.remove(&(&tab.workspace_id, &tab.tab_id)) != Some(tab.pane_count as usize)
+            {
+                return Err(invalid.into());
+            }
+            let count = counts.entry(&tab.workspace_id).or_insert((0usize, 0usize));
+            count.0 += 1;
+            count.1 += tab.pane_count as usize;
+        }
+        for workspace in self.workspaces.as_deref().ok_or(invalid)? {
+            if workspace.workspace_id.trim().is_empty()
+                || counts.remove(&workspace.workspace_id)
+                    != Some((workspace.tab_count as usize, workspace.pane_count as usize))
+            {
+                return Err(invalid.into());
+            }
+        }
+        if !panes.is_empty() || !counts.is_empty() {
+            return Err(invalid.into());
+        }
+        Ok(tabs)
+    }
+
+    pub(crate) fn exact_tab(&self, marker: &str) -> Result<Option<&HerdrPane>, String> {
+        let mut matching = self
+            .checked_tabs()?
+            .iter()
+            .filter(|tab| tab.label == marker);
+        let Some(tab) = matching.next() else {
+            return Ok(None);
+        };
+        if tab.pane_count != 1 || matching.next().is_some() {
+            return Err("ambiguous Herdr tab marker".into());
+        }
+        Ok(self
+            .panes
+            .iter()
+            .find(|pane| pane.workspace_id == tab.workspace_id && pane.tab_id == tab.tab_id))
+    }
+
+    pub(crate) fn child_close_safe(&self, pane: &str, marker: &str, parent: &str) -> bool {
+        let Ok(Some(child)) = self.exact_tab(marker) else {
+            return false;
+        };
+        child.pane_id == pane
+            && pane != parent
+            && self.panes.iter().any(|p| {
+                p.pane_id == parent
+                    && p.workspace_id == child.workspace_id
+                    && p.tab_id != child.tab_id
+            })
+            && self.workspaces.as_ref().is_some_and(|workspaces| {
+                workspaces.iter().any(|workspace| {
+                    workspace.workspace_id == child.workspace_id && workspace.tab_count >= 2
+                })
+            })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -408,6 +502,10 @@ pub enum HerdrResult {
         read: HerdrRead,
     },
     WorkspaceCreated {
+        root_pane: HerdrPane,
+    },
+    TabCreated {
+        tab: HerdrTab,
         root_pane: HerdrPane,
     },
     WorkspaceInfo {

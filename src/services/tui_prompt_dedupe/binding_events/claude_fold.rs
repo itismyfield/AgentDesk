@@ -27,9 +27,27 @@ use crate::services::claude_tui::source_verify::{Left, SourceHistory, Visit};
 const THREAD_WRITER_POLICY: &str = "claude_thread_writer:";
 
 impl BindingContext {
-    #[cfg(unix)]
     pub(crate) fn claude_thread_writer_policy(parent: u64) -> String {
-        format!("{THREAD_WRITER_POLICY}{parent}")
+        Self::thread_parent_policy("claude", parent)
+    }
+    pub(crate) fn thread_parent_policy(provider: &str, parent: u64) -> String {
+        format!("{provider}_thread_writer:{parent}")
+    }
+    pub fn codex_herdr_source(&self) -> bool {
+        self.provider == "codex" && (self.source_policy.is_none() || self.thread_parent().is_some())
+    }
+
+    pub(crate) fn thread_parent(&self) -> Option<u64> {
+        if self.provider == "codex" && matches!(self.launch_mode.as_str(), "fresh" | "resume") {
+            return self
+                .source_policy
+                .as_deref()?
+                .strip_prefix("codex_thread_writer:")?
+                .parse()
+                .ok()
+                .filter(|parent| *parent != 0 && self.channel_id.is_some_and(|id| id != *parent));
+        }
+        self.claude_thread_writer_parent()
     }
 
     pub(crate) fn claude_thread_writer_parent(&self) -> Option<u64> {

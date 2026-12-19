@@ -959,6 +959,7 @@ mod login_admission_tests {
         HostedExecution, HostedOwner, HostedRecord, HostedState,
     };
     use crate::db::dispatched_sessions::hosted_execution::{HostedLocation, SourceRef};
+    use crate::services::claude::herdr_turn::dispatch::execute;
     use crate::services::claude::herdr_turn::*;
     use crate::services::claude_tui::hook_server::HookEvent;
     use crate::services::herdr_launch::{HerdrLaunchEndpoint, HerdrLaunchHost};
@@ -991,6 +992,15 @@ mod login_admission_tests {
         environment::set_metadata_program_for_tests(home.join("metadata-probe"));
         struct Ports(std::sync::atomic::AtomicUsize);
         impl HerdrTurnPorts for Ports {
+            fn child(
+                &self,
+                turn: &crate::services::claude::herdr_turn::HerdrTurn<'_>,
+                nonce: &str,
+            ) -> Result<Option<Arc<dyn crate::services::claude::herdr_turn::ChildExecution>>, String>
+            {
+                crate::services::claude::herdr_turn::child::of(turn, nonce)
+            }
+
             fn owner_port(&self) -> crate::services::herdr_launch::OwnerPort {
                 crate::services::discord::HERDR_OWNER_PORT
             }

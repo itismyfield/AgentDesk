@@ -200,6 +200,7 @@ impl crate::services::session_host::herdr::contract::HerdrTransport for PaneSnap
                     protocol: HERDR_PROTOCOL,
                     version: "0.9.3".into(),
                     workspaces: None,
+                    tabs: None,
                     panes: vec![pane],
                 },
             },

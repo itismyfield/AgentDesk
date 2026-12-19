@@ -19,6 +19,7 @@ use std::sync::Arc;
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
+use crate::services::session_host::thread_host::herdr_parent;
 use sqlx::PgPool;
 use tokio::runtime::Handle;
 
@@ -138,6 +139,21 @@ pub fn execute(
     ports: &dyn CodexHerdrPorts,
     sender: Sender<StreamMessage>,
 ) -> Result<(), String> {
+    execute_planned(turn, None, ports, sender)
+}
+
+pub fn execute_planned(
+    turn: CodexHerdrTurn<'_>,
+    child: Option<crate::services::herdr_launch::ChildLaunchPlan>,
+    ports: &dyn CodexHerdrPorts,
+    sender: Sender<StreamMessage>,
+) -> Result<(), String> {
+    if let Some(plan) = &child {
+        plan.check(&turn.owner, &turn.endpoint)?;
+        if !plan.admits(turn.row.unwrap_or(&HostedRecord::Legacy)) {
+            return Err("child predecessor changed".into());
+        }
+    }
     let runtime = Handle::try_current().map_err(|error| format!("herdr turn: {error}"))?;
     let _launching = clear_epoch::Launching::enter(&turn.owner)?;
     #[cfg(unix)]
@@ -177,7 +193,7 @@ pub fn execute(
                     attempt.finish_spawn();
                     return followup(&turn, &target, record, plan, sender);
                 };
-                let nonce = fresh_launch(&turn, &runtime, ports, settings, Some(previous))?;
+                let nonce = fresh_launch(&turn, &runtime, ports, settings, Some(previous), None)?;
                 let previous_nonce = record.execution_nonce.clone();
                 (nonce, Lineage::Replaced { previous_nonce })
             }
@@ -191,7 +207,7 @@ pub fn execute(
                 return Err("herdr turn: unreadable hosted record".into());
             }
             _ => (
-                fresh_launch(&turn, &runtime, ports, settings, None)?,
+                fresh_launch(&turn, &runtime, ports, settings, None, child)?,
                 Lineage::Created,
             ),
         };
@@ -240,6 +256,7 @@ fn launch_of(
     let (native, resume_start) = resume.unzip();
     Ok((
         HerdrLaunch {
+            child: None,
             endpoint: Some(turn.endpoint.clone()),
             owner: turn.owner.clone(),
             channel_id: Some(turn.channel_id),
@@ -260,7 +277,11 @@ fn fresh_launch(
     ports: &dyn CodexHerdrPorts,
     settings: TurnSettings<'_>,
     previous: Option<replacement::Replacement<'_>>,
+    child: Option<crate::services::herdr_launch::ChildLaunchPlan>,
 ) -> Result<String, String> {
+    if herdr_parent(turn.channel_id)?.is_some() && child.is_none() {
+        return Err("child launch requires parent authority".into());
+    }
     let launchable = codex_herdr_launch_admissible()
         .map_err(|refused| format!("codex herdr launch refused: {refused:?}"))?;
     let host = ports.launch_host().ok_or("herdr turn: no launch host")?;
@@ -295,6 +316,9 @@ fn fresh_launch(
         && matches!(record.state, HostedState::Retired | HostedState::Pending)
         && let Some((observed, operator)) = load_operator_resume(turn, runtime)?
     {
+        if child.is_some() {
+            return Err("operator resume cannot create a fresh child".into());
+        }
         use crate::db::dispatched_sessions::hosted_execution::resume_plan::Preparation;
         use crate::services::herdr_launch::{ResumePreparation, launch_with_preparation};
         let root = home.join("sessions");
@@ -322,6 +346,7 @@ fn fresh_launch(
             },
         };
         let launch = HerdrLaunch {
+            child: None,
             endpoint: Some(turn.endpoint.clone()),
             owner: turn.owner.clone(),
             channel_id: Some(turn.channel_id),
@@ -339,7 +364,8 @@ fn fresh_launch(
             Some(preparation),
         )));
     }
-    let (launch, fallback) = launch_of(turn, Some(&home), ports, ports.owner_port())?;
+    let (mut launch, fallback) = launch_of(turn, Some(&home), ports, ports.owner_port())?;
+    launch.child = child;
     let _lease = previous
         .map(|previous| replacement::retire(turn, runtime, ports, previous))
         .transpose()?;
@@ -424,6 +450,34 @@ fn pane_command(
     Ok(command)
 }
 
+#[cfg(unix)]
+fn retired_child(
+    turn: &CodexHerdrTurn<'_>,
+    runtime: &Handle,
+    nonce: &str,
+) -> Result<Option<crate::services::herdr_launch::ChildLaunchPlan>, String> {
+    if herdr_parent(turn.channel_id)?.is_none() {
+        return Ok(None);
+    }
+    let HostedLookup::Found(row) = runtime.block_on(load(turn.pool, &turn.owner)) else {
+        return Err("child retirement unavailable".into());
+    };
+    if !matches!(&row.record, HostedRecord::Known(retired) if retired.state == HostedState::Retired && retired.execution_nonce == nonce && retired.owner == turn.owner)
+    {
+        return Err("child retirement changed".into());
+    }
+    let plan = crate::services::turn_host::HerdrTurnPlan {
+        endpoint: turn.endpoint.clone(),
+        row: Some(row),
+        bootstrap: turn.bootstrap,
+    };
+    plan.codex_child(
+        turn.channel_id,
+        plan.row.as_ref().and_then(|row| row.session_key()),
+        &turn.owner,
+    )
+}
+
 /// A Pending execution whose first prompt never reached its composer: no hook of it is logged and
 /// no hold is left. A pane without evidence is only probed again, never created.
 fn pending_launch(
@@ -451,7 +505,13 @@ fn pending_launch(
         };
         let lease = ports.unplaced_lease(&turn.owner);
         return match unplaced::resolve_for_turn(runtime, lease, target)? {
-            Resolution::Retired => fresh_launch(turn, runtime, ports, settings, None),
+            Resolution::Retired => {
+                #[cfg(unix)]
+                let child = retired_child(turn, runtime, nonce)?;
+                #[cfg(not(unix))]
+                let child = None;
+                fresh_launch(turn, runtime, ports, settings, None, child)
+            }
             _ => Ok(nonce.clone()),
         };
     }

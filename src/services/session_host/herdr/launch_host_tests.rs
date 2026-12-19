@@ -337,7 +337,10 @@ fn answer(
     if result.is_null() {
         return;
     }
-    let body = json!({"id": request["id"], "result": result});
+    let body = match result.get("error") {
+        Some(error) => json!({"id": request["id"], "error": error}),
+        None => json!({"id": request["id"], "result": result}),
+    };
     let _ = writer.write_all(format!("{body}\n").as_bytes());
     let _ = writer.shutdown(Shutdown::Write);
     let mut rest = Vec::new();
@@ -449,6 +452,7 @@ fn verified_request(
     let endpoint = launch_endpoint(server);
     let reading = host.restore_resume(&endpoint);
     HerdrCreateRequest {
+        placement: crate::services::herdr_launch::HerdrPlacement::Workspace,
         endpoint,
         label: "AgentDesk-claude-x".into(),
         nonce: "0123456789abcdef0123456789abcdef".into(),
@@ -981,6 +985,7 @@ fn test_instance_socket_launch_records_owned_pair_before_input_and_fences_foreig
         ));
         assert_eq!(server.methods(), before, "unjournaled workspace issued RPC");
         let request = HerdrCreateRequest {
+            placement: crate::services::herdr_launch::HerdrPlacement::Workspace,
             endpoint: endpoint.clone(),
             label: label.clone(),
             nonce: "0123456789abcdef0123456789abcdef".into(),
@@ -1191,6 +1196,7 @@ fn test_instance_socket_launch_records_owned_pair_before_input_and_fences_foreig
         let endpoint = instance_launch(&server);
         let witness = host.restore_resume(&endpoint).admitted_witness().unwrap();
         let request = HerdrCreateRequest {
+            placement: crate::services::herdr_launch::HerdrPlacement::Workspace,
             endpoint,
             label,
             nonce: "0123456789abcdef0123456789abcdef".into(),

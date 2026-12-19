@@ -12,11 +12,13 @@ use std::{
 
 pub struct PlacedPendingTarget {
     target: HerdrTarget,
+    parent_pane: Option<String>,
     record: HostedExecution,
 }
 
 pub struct PlacedPendingClose {
     target: HerdrTarget,
+    parent_pane: Option<String>,
     witness: ServerWitness,
     path: PathBuf,
     evidence: CloseEvidence,
@@ -44,6 +46,21 @@ struct CloseEvidence {
     root: ProcessStamp,
 }
 
+impl HerdrTarget {
+    pub fn check_child_close(&self, parent_pane_id: &str) -> Result<(), String> {
+        let gate = &self.0;
+        let witness = gate
+            .restore_witness(Mutation::Terminate)
+            .map_err(|why| format!("{why:?}"))?;
+        let snapshot = residue::snapshot_on(gate.transport.as_ref(), &witness, &gate.next_id)?;
+        let marker = workspace_marker(&gate.logical_key, &gate.nonce);
+        if !snapshot.child_close_safe(&gate.pane, &marker, parent_pane_id) {
+            return Err("child close not proven in shared workspace".into());
+        }
+        Ok(())
+    }
+}
+
 impl PlacedPendingTarget {
     pub(crate) fn new(
         endpoint: HerdrEndpoint,
@@ -60,6 +77,7 @@ impl PlacedPendingTarget {
         Some(Self {
             target: HerdrTarget::from_location(endpoint, transport, stored, evidence)?,
             record: stored.clone(),
+            parent_pane: None,
         })
     }
 
@@ -71,6 +89,39 @@ impl PlacedPendingTarget {
     ) -> Self {
         self.target = self.target.with_reads(restore, os);
         self
+    }
+
+    pub fn with_parent(mut self, parent: &HostedExecution) -> Result<Self, String> {
+        let child = &self.record;
+        let at = parent
+            .location
+            .as_ref()
+            .ok_or("parent location unavailable")?;
+        let mut expected = child.location.clone().ok_or("child location unavailable")?;
+        expected.pane_id.clone_from(&at.pane_id);
+        let context = crate::services::tui_prompt_dedupe::binding_context::execution_context(
+            &child.owner.provider,
+            &child.execution_nonce,
+        )?;
+        if parent.state != HostedState::Bound
+            || parent.expected.is_none()
+            || child.owner.provider != parent.owner.provider
+            || child.owner.owner_node != parent.owner.owner_node
+            || child.owner.discord_token_hash != parent.owner.discord_token_hash
+            || child.owner.runtime_root != parent.owner.runtime_root
+            || context
+                .claude_thread_writer_parent()
+                .map(|id| id.to_string())
+                .as_ref()
+                != Some(&parent.owner.channel_id)
+            || context.channel_id.map(|id| id.to_string()).as_ref() != Some(&child.owner.channel_id)
+            || context.tmux_session != child.owner.logical_key
+            || expected != *at
+        {
+            return Err("child close parent mismatch".into());
+        }
+        self.parent_pane = Some(at.pane_id.clone());
+        Ok(self)
     }
 
     pub fn fence(&self) -> Result<TerminationFence, HerdrGateRefusal> {
@@ -129,7 +180,8 @@ impl PlacedPendingTarget {
         {
             return Err("placed Pending close evidence changed".into());
         }
-        let Some((root, started)) = gate.placed_shell(&witness)? else {
+        let Some((root, started)) = gate.placed_shell(&witness, self.parent_pane.as_deref())?
+        else {
             return match prior {
                 Some(old)
                     if pane_probe::recorded_process(gate.os.as_ref(), &old.root)
@@ -152,6 +204,7 @@ impl PlacedPendingTarget {
         };
         Ok(Observation::Pending(Box::new(PlacedPendingClose {
             target: self.target.clone(),
+            parent_pane: self.parent_pane.clone(),
             witness,
             path,
             evidence,
@@ -183,7 +236,7 @@ impl PlacedPendingClose {
             return Err(HerdrGateRefusal::PaneUnverified { transient: false });
         }
         let shell = gate
-            .placed_shell(&witness)
+            .placed_shell(&witness, self.parent_pane.as_deref())
             .map_err(|_| HerdrGateRefusal::PaneUnverified { transient: false })?;
         if !shell.is_some_and(|(root, _)| root == self.evidence.root) {
             return Err(HerdrGateRefusal::RootReplaced);
@@ -229,6 +282,7 @@ impl PaneGate {
     fn placed_shell(
         &self,
         witness: &ServerWitness,
+        parent: Option<&str>,
     ) -> Result<Option<(ProcessStamp, SystemTime)>, String> {
         let snapshot = residue::snapshot_on(self.transport.as_ref(), witness, &self.next_id)?;
         let marker = workspace_marker(&self.logical_key, &self.nonce);
@@ -237,15 +291,22 @@ impl PaneGate {
                 || (workspace.label == self.logical_key
                     && workspace.launch_token() == Some(self.nonce.as_str()))
         };
-        if !snapshot.panes.iter().any(|pane| pane.pane_id == self.pane)
+        let absent = !snapshot.panes.iter().any(|pane| pane.pane_id == self.pane);
+        if let Some(parent) = parent {
+            if absent && snapshot.exact_tab(&marker)?.is_none() {
+                return Ok(None);
+            }
+            if !snapshot.child_close_safe(&self.pane, &marker, parent) {
+                return Err("placed child no longer names one safe tab".into());
+            }
+        } else if absent
             && snapshot
                 .workspaces
                 .as_ref()
                 .is_some_and(|spaces| !spaces.iter().any(owns))
         {
             return Ok(None);
-        }
-        if !residue::single_pane(&snapshot, &self.pane, owns) {
+        } else if !residue::single_pane(&snapshot, &self.pane, owns) {
             return Err("placed Pending workspace no longer names its single pane".into());
         }
         let reads = Reads {

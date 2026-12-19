@@ -553,11 +553,9 @@ fn a_launch_drops_a_saved_level_the_current_model_lacks() {
     });
 }
 
-/// A Codex thread's Bound pane on its Herdr parent's endpoint is not restarted for effort yet: the
-/// capability, the save and the restart refuse with the reason, and the pane stays Bound.
 #[cfg(unix)]
 #[test]
-fn a_bound_codex_thread_under_a_herdr_parent_keeps_its_pane_on_effort_pg() {
+fn a_bound_codex_thread_under_a_herdr_parent_accepts_effort_pg() {
     use crate::db::dispatched_sessions::hosted_execution::{HostedState, test_support};
     use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
     fixture(|_, _, _| {
@@ -587,6 +585,14 @@ fn a_bound_codex_thread_under_a_herdr_parent_keeps_its_pane_on_effort_pg() {
             (at.execution_node, at.endpoint_config_key) =
                 (node.clone(), format!("{node}-endpoint"));
             at.socket_addr = "/adk/herdr/agentdesk.sock".into();
+            let rig = crate::services::session_host::herdr_socket_rig_tests::HerdrRig::start();
+            rig.show_panes(&[&at.pane_id]);
+            let _registry = rig.registry_as_on_this_thread(
+                &node,
+                &at.endpoint_config_key,
+                std::path::Path::new(&at.socket_addr),
+                &at.named_session,
+            );
             sqlx::query(
                 "INSERT INTO sessions (session_key, provider, status, identity_kind,
                                        discord_token_hash, channel_id, hosted_execution)
@@ -611,29 +617,23 @@ fn a_bound_codex_thread_under_a_herdr_parent_keeps_its_pane_on_effort_pg() {
                 .model_overrides
                 .insert(channel, ASTRA.into());
 
-            let not_yet = "아직 /effort 변경을 적용할 수 없습니다";
-            let level = validate_effort_entry(&shared, &codex, channel, "ultra").await;
-            assert!(level.unwrap_err().contains(not_yet));
-            let saved = update_channel_effort(&shared, TOKEN, channel, &codex, "ultra").await;
-            assert!(saved.unwrap_err().to_string().contains(not_yet));
-            let notice = super::super::tui_passthrough::effort_save_notice;
-            let notice = notice(&shared, TOKEN, channel, &codex, "ultra").await;
-            assert!(notice.contains(not_yet), "{notice}");
-            let state: String = sqlx::query_scalar(
-                "SELECT hosted_execution->>'state' FROM sessions WHERE channel_id = $1",
-            )
-            .bind(thread.to_string())
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-            assert_eq!(state, "bound", "the pane is kept");
-            let saved = shared.settings.read().await;
+            let level = validate_effort_entry(&shared, &codex, channel, "ultra")
+                .await
+                .unwrap();
+            assert_eq!(level, "ultra");
             assert!(
-                !saved
+                update_channel_effort(&shared, TOKEN, channel, &codex, level)
+                    .await
+                    .unwrap()
+            );
+            assert!(
+                shared
+                    .settings
+                    .read()
+                    .await
                     .channel_effort_levels
                     .contains_key(&thread.to_string())
             );
-            drop(saved);
             pool.close().await;
             db.drop().await;
         })

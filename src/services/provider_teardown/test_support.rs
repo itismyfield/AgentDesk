@@ -192,13 +192,21 @@ impl SessionTargetEvidenceSource for LegacyRow {
 
 /// A clearance the guard admitted for a found legacy row named `name`.
 pub fn cleared(name: &str) -> TeardownClearance {
+    cleared_for(name, None)
+}
+
+pub fn cleared_for(name: &str, channel: Option<u64>) -> TeardownClearance {
+    use crate::services::provider::ProviderKind;
     let input = SessionTargetInput::SessionKey(format!("claude/hash/mac-mini:{name}"));
     let target = resolve_session_target(input, &LegacyRow(name.to_string()));
     let change = StateChange::Automatic {
         effect: AutomaticEffect::Kill,
         observed: None,
     };
-    TeardownClearance::Cleared(clear_legacy_session(&target, change).expect("legacy row"))
+    TeardownClearance::Cleared(
+        clear_legacy_session(&target, change).expect("legacy row"),
+        super::TmuxCreatePermit::standalone(channel, ProviderKind::Claude),
+    )
 }
 
 /// Every clearance a teardown must refuse for `name`, labelled.
@@ -206,7 +214,7 @@ pub fn refusals(name: &str) -> Vec<(&'static str, Option<TeardownClearance>)> {
     vec![
         (
             "refused",
-            Some(TeardownClearance::Refused("kept".to_string())),
+            Some(TeardownClearance::Refused("kept".to_string(), None)),
         ),
         ("missing clearance", None),
         (

@@ -197,11 +197,27 @@ pub(in crate::services::discord) async fn attach_launched_herdr_source(
     };
     dedupe::register_tmux_channel(logical, channel);
     // A termination that chose this execution publishes and binds nothing of it.
+    let child = matches!(
+        session_host::thread_host::parent_policy(channel),
+        session_host::thread_host::PolicyHost::Herdr {
+            via_parent: Some(_),
+            ..
+        }
+    );
     let published = with_tmux_source_authority(logical, |authority| {
-        !session_host::execution_closing(nonce)
-            && dedupe::register_launched_tmux_runtime_binding_under_source_authority(
-                authority, binding,
+        if session_host::execution_closing(nonce) {
+            return false;
+        }
+        if child {
+            return register_claude_pane_under_source_authority(
+                authority,
+                channel,
+                binding,
+                Record::AwaitFirst,
             )
+            .is_some_and(Persisted::published);
+        }
+        dedupe::register_launched_tmux_runtime_binding_under_source_authority(authority, binding)
     });
     if !published {
         withhold_herdr_execution(logical, Some(nonce));
@@ -213,6 +229,12 @@ pub(in crate::services::discord) async fn attach_launched_herdr_source(
         withhold_herdr_execution(logical, Some(nonce));
         return HerdrSourceAttach::NotPublished;
     };
+    if child {
+        return HerdrSourceAttach::Published {
+            bound: false,
+            agent_agrees: agent.map(|id| id == session_id),
+        };
+    }
     let baseline = nonce_baseline(channel, logical, nonce);
     let bound = if let Some(source) = &baseline {
         let proof = (
