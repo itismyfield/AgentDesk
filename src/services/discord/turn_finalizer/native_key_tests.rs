@@ -17,12 +17,7 @@ enum Order {
     BindFromPendingRead,
 }
 
-async fn key_and_bind(order: Order) {
-    let root = crate::config::TestRuntimeRootGuard::new();
-    let db = TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
-    let f = Fixture::with_pool(root, Some(pool.clone())).await;
-    f.pin().await;
+async fn start_primary(f: &Fixture) -> Arc<CancelToken> {
     let episode = f.ticket.owning_episode.as_ref().unwrap();
     let channel = f.ticket.channel_id;
     let mut row = inflight::InflightTurnState::new(
@@ -43,19 +38,93 @@ async fn key_and_bind(order: Order) {
     );
     row.born_generation = episode.generation;
     row.turn_nonce = Some(episode.turn_nonce.clone());
-    row.hosted_execution_nonce = Some(f.nonce.clone());
-    inflight::save_inflight_state(&row).unwrap();
+    if f.key.attempt.target.host == "herdr" {
+        row.hosted_execution_nonce = Some(f.nonce.clone());
+    }
+    inflight::save_inflight_state_create_new(&row).unwrap();
     let actor = Arc::new(CancelToken::from_persisted_turn_nonce(Some(
         episode.turn_nonce.clone(),
     )));
     f.mailbox()
         .restore_active_turn(
-            actor,
+            actor.clone(),
             poise::serenity_prelude::UserId::new(7),
             episode.user_message_id.into(),
         )
         .await;
     f.shared.restart.global_active.store(1, Ordering::SeqCst);
+    actor
+}
+
+#[tokio::test]
+async fn tmux_cancel_retires_only_the_execution_pinned_before_the_first_key_pg() {
+    use crate::services::discord::turn_finalizer::{
+        TurnKey, native_control::cancel_owned, native_effects::NativeEffectPorts,
+        native_prepare::prepare_channel_input,
+    };
+
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let f = Fixture::for_host(root, Some(pool.clone()), "tmux").await;
+    let actor = start_primary(&f).await;
+    let episode = f.ticket.owning_episode.as_ref().unwrap();
+    let channel = f.ticket.channel_id;
+    let key = TurnKey::new(
+        ChannelId::new(channel),
+        episode.user_message_id,
+        episode.generation,
+    )
+    .with_episode_nonce(actor.turn_nonce());
+    let prepare = || {
+        prepare_channel_input(
+            &f.shared,
+            key,
+            Some(&actor),
+            &f.id.namespace,
+            &f.ticket,
+            &f.owner,
+        )
+    };
+    let marker = session_host::session_temp_path(&f.logical, "spawn_nonce");
+    std::fs::write(&marker, uuid::Uuid::new_v4().simple().to_string()).unwrap();
+    assert!(prepare().await.is_err());
+    std::fs::write(marker, &f.nonce).unwrap();
+    prepare().await.unwrap();
+    f.keyed().await;
+    let current =
+        || inflight::load_inflight_state_read_only_result(&ProviderKind::Claude, channel).unwrap();
+    let row = current().unwrap();
+    let mut foreign = row.clone();
+    foreign.tmux_execution_nonce = Some(uuid::Uuid::new_v4().simple().to_string());
+    assert!(cancel_owned(&f.owner, &f.id, &foreign).await.is_err());
+    let mut moved = row.clone();
+    moved.tmux_session_name = Some("another-pane".into());
+    assert!(cancel_owned(&f.owner, &f.id, &moved).await.is_err());
+    assert!(current().is_some());
+    assert!(f.mailbox().snapshot().await.cancel_token.is_some());
+
+    cancel_owned(&f.owner, &f.id, &row).await.unwrap();
+    let effects = NativeEffectPorts::new(&f.shared);
+    assert!(
+        await_within(effects.drive(&f.owner, &f.id), WAIT_CAP)
+            .await
+            .unwrap()
+    );
+    assert!(current().is_none());
+    assert!(f.mailbox().snapshot().await.cancel_token.is_none());
+    pool.close().await;
+    db.drop().await;
+}
+
+async fn key_and_bind(order: Order) {
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let f = Fixture::for_host(root, Some(pool.clone()), "herdr").await;
+    f.pin().await;
+    start_primary(&f).await;
+    let channel = f.ticket.channel_id;
 
     let staged = if matches!(order, Order::BindFromPendingRead) {
         f.transcript();
