@@ -43,6 +43,36 @@ async fn stored_selectors(pool: &sqlx::PgPool, key: &str) -> (Option<String>, Op
         .expect("read both selectors from the session row")
 }
 
+async fn occupy_session(pool: &sqlx::PgPool, key: &str, nonce: &str, dispatch: &str) {
+    sqlx::query("INSERT INTO task_dispatches (id, status) VALUES ($1, 'dispatched')")
+        .bind(dispatch)
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE sessions SET status = 'turn_active', active_turn_nonce = $2, active_dispatch_id = $3 WHERE session_key = $1")
+        .bind(key).bind(nonce).bind(dispatch).execute(pool).await.unwrap();
+}
+
+async fn occupancy(
+    pool: &sqlx::PgPool,
+    key: &str,
+    dispatch: &str,
+) -> (String, Option<String>, String) {
+    sqlx::query_as("SELECT s.status, s.active_dispatch_id, d.status FROM sessions s, task_dispatches d WHERE s.session_key = $1 AND d.id = $2")
+        .bind(key).bind(dispatch).fetch_one(pool).await.unwrap()
+}
+
+async fn require_atomic_close(pool: &sqlx::PgPool) {
+    sqlx::query(
+        "ALTER TABLE sessions ADD CONSTRAINT fixture_atomic_close CHECK (
+        claude_session_id IS NOT NULL OR active_dispatch_id IS NULL
+    )",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
 /// A channel's managed session: its fake tmux, a live process and a stored provider session.
 struct Managed {
     tmux: String,
@@ -121,18 +151,39 @@ impl Drop for Managed {
     }
 }
 
+pub(super) async fn fresh_after_reset(
+    pool: Option<&sqlx::PgPool>,
+    channel: ChannelId,
+) -> crate::services::discord::prompt_builder::ChannelRecentContextManifestInput {
+    crate::services::discord::load_channel_recent_context(
+        pool,
+        channel,
+        None,
+        false,
+        false,
+        false,
+        crate::services::discord::prompt_builder::DispatchProfile::Full,
+        None,
+        Option::<&()>::None,
+        false,
+    )
+    .await
+    .unwrap()
+}
+
 // Claude and Codex alike: the running turn stops, the queue goes, the tmux session and its
 // process end, and neither memory nor PostgreSQL keeps the session a next launch would resume.
 #[tokio::test]
 async fn a_clear_ends_a_running_tmux_session_and_forgets_its_provider_session_pg() {
     let root = crate::config::TestRuntimeRootGuard::new();
     let (db, pool) = postgres().await;
+    require_atomic_close(&pool).await;
     let shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
     for (n, provider) in [ProviderKind::Claude, ProviderKind::Codex]
         .into_iter()
         .enumerate()
     {
-        let channel = ChannelId::new(1_479_671_305_341_100_000 + n as u64);
+        let channel = ChannelId::new(1_479_671_304_900_000_000 + n as u64);
         let name = format!("adk-clear-end-{n}-{}", uuid::Uuid::new_v4().simple());
         let managed = Managed::start(&shared, &pool, &provider, (channel, &name)).await;
         let raw_session = "raw-provider-session-before-clear";
@@ -148,6 +199,8 @@ async fn a_clear_ends_a_running_tmux_session_and_forgets_its_provider_session_pg
             "{provider:?}: both selectors are present before clear"
         );
         let token = Arc::new(CancelToken::new());
+        let dispatch = format!("k06-clear-{n}");
+        occupy_session(&pool, &managed.key, "prior-turn", &dispatch).await;
         let start = crate::services::discord::mailbox_try_start_turn;
         let turn = MessageId::new(channel.get() + 9);
         assert!(start(&shared, channel, token.clone(), UserId::new(1), turn).await);
@@ -185,7 +238,19 @@ async fn a_clear_ends_a_running_tmux_session_and_forgets_its_provider_session_pg
             );
         }
 
-        let reply = clear(&shared, &provider, channel).await;
+        let http = Arc::new(serenity::Http::new(""));
+        use super::clear_audit::ClearCommand;
+        let command = if n == 0 {
+            ClearCommand::Slash
+        } else {
+            ClearCommand::Text
+        };
+        let report = command
+            .run(&http, &shared, &provider, channel, UserId::new(1))
+            .await
+            .unwrap();
+        assert!(report.confirmed(), "{report:?}");
+        let reply = report.reply();
 
         assert_eq!(reply, cleared(1), "{provider:?}");
         assert!(
@@ -202,6 +267,11 @@ async fn a_clear_ends_a_running_tmux_session_and_forgets_its_provider_session_pg
         assert_eq!(legacy, None, "{provider:?}: legacy selector cleared");
         assert_eq!(raw, None, "{provider:?}: raw selector cleared");
         assert!(managed.ended(), "{provider:?}: the process and tmux end");
+        assert_eq!(
+            occupancy(&pool, &managed.key, &dispatch).await,
+            ("disconnected".into(), None, "dispatched".into())
+        );
+
         assert!(
             clear_end::read(root.path(), channel.get())
                 .unwrap()
@@ -212,25 +282,271 @@ async fn a_clear_ends_a_running_tmux_session_and_forgets_its_provider_session_pg
                 .unwrap()
                 .is_empty()
         );
-        let recent = crate::services::discord::load_channel_recent_context(
-            Some(&pool),
+        let reconnected = db.connect_and_migrate().await;
+        let recent = fresh_after_reset(Some(&reconnected), channel).await;
+        assert_eq!(recent.pair_count, 3, "{provider:?}");
+        assert!(recent.rendered_context.contains("question before clear 3"));
+        assert!(!recent.rendered_context.contains("question before clear 0"));
+        assert!(recent.rendered_context.contains(OLD_SESSION));
+        assert!(!reply.contains(OLD_SESSION));
+        assert_eq!(recent.audit_reason, "cleared;pairs=3;previous_session=true");
+        use crate::db::session_transcripts::{
+            PersistSessionTranscript, fetch_recent_channel_prompt_context, persist_turn_db,
+        };
+        let (_, boundary) = fetch_recent_channel_prompt_context(&reconnected, &channel_key, 0)
+            .await
+            .unwrap();
+        let previous = boundary.unwrap().previous_session.unwrap();
+        assert_eq!(previous.provider, provider.as_str());
+        assert_eq!(previous.session_id, OLD_SESSION);
+        assert!(
+            persist_turn_db(
+                Some(&reconnected),
+                PersistSessionTranscript {
+                    turn_id: &format!("after-clear-{n}"),
+                    session_key: Some(&managed.key),
+                    channel_id: Some(&channel_key),
+                    agent_id: None,
+                    provider: Some(provider.as_str()),
+                    dispatch_id: None,
+                    user_message: "first input after clear",
+                    assistant_message: "first answer after clear",
+                    events: &[],
+                    duration_ms: None,
+                    turn_started_at_millis: None,
+                }
+            )
+            .await
+            .unwrap()
+        );
+        let (_, boundary) = fetch_recent_channel_prompt_context(&reconnected, &channel_key, 0)
+            .await
+            .unwrap();
+        assert!(boundary.is_none());
+        let second = crate::services::discord::load_channel_recent_context(
+            Some(&reconnected),
             channel,
-            None,
+            Some("new-native"),
             false,
             false,
             false,
             crate::services::discord::prompt_builder::DispatchProfile::Full,
             None,
             Option::<&()>::None,
+            false,
         )
         .await
         .unwrap();
-        assert_eq!(recent.pair_count, 3, "{provider:?}");
-        assert!(recent.rendered_context.contains("question before clear 3"));
-        assert!(!recent.rendered_context.contains("question before clear 0"));
-        assert!(recent.rendered_context.contains(OLD_SESSION));
-        assert!(!reply.contains(OLD_SESSION));
+        assert!(second.rendered_context.is_empty());
+        assert_eq!(second.audit_reason, "resumed_session;pairs=0");
+        reconnected.close().await;
     }
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn reset_closes_only_the_exact_ended_session_link_pg() {
+    use super::{ManagedReset, reset_channel_provider_state};
+    use crate::services::discord::inflight::{InflightTurnState, save_inflight_state};
+
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let (db, pool) = postgres().await;
+    require_atomic_close(&pool).await;
+    let shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let http = Arc::new(serenity::Http::new(""));
+    let provider = ProviderKind::Claude;
+    for (i, case) in [
+        "exact",
+        "missing",
+        "successor",
+        "unknown",
+        "starting",
+        "released",
+        "leased",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let channel = ChannelId::new(1_479_671_304_930_000_000 + i as u64);
+        let name = format!("adk-reset-k06-{i}-{}", uuid::Uuid::new_v4().simple());
+        let managed = Managed::start(&shared, &pool, &provider, (channel, &name)).await;
+        let mut row = InflightTurnState::new(
+            provider.clone(),
+            channel.get(),
+            Some(name),
+            1,
+            channel.get() + 10,
+            0,
+            "fixture".into(),
+            Some(OLD_SESSION.into()),
+            Some(managed.tmux.clone()),
+            None,
+            None,
+            0,
+        );
+        let dispatch = format!("k06-reset-{i}");
+        row.dispatch_id = Some(dispatch.clone());
+        let active = matches!(case, "successor" | "starting" | "unknown")
+            .then(|| Arc::new(CancelToken::new()));
+        if let Some(token) = &active {
+            assert!(
+                crate::services::discord::mailbox_try_start_turn(
+                    &shared,
+                    channel,
+                    token.clone(),
+                    UserId::new(1),
+                    MessageId::new(channel.get() + 10)
+                )
+                .await
+            );
+        }
+        let nonce = match case {
+            "successor" | "unknown" => active.as_ref().unwrap().turn_nonce().unwrap(),
+            "starting" | "released" => "prior-turn",
+            _ => row.turn_nonce.as_deref().unwrap(),
+        };
+        occupy_session(&pool, &managed.key, nonce, &dispatch).await;
+        if case == "missing" {
+            sqlx::query("UPDATE sessions SET active_turn_nonce = NULL, active_dispatch_id = NULL WHERE session_key = $1")
+                .bind(&managed.key).execute(&pool).await.unwrap();
+        }
+        save_inflight_state(&row).unwrap();
+        let guard = if matches!(case, "starting" | "successor" | "released" | "leased") {
+            Some(
+                shared
+                    .session_transition_locks
+                    .acquire(channel)
+                    .await
+                    .unwrap(),
+            )
+        } else {
+            None
+        };
+        let cancelled = Arc::new(CancelToken::new());
+        cancelled.cancelled.store(true, Ordering::SeqCst);
+        let start = match case {
+            "starting" => Some((guard.as_ref().unwrap(), active.as_ref())),
+            "successor" | "released" => Some((guard.as_ref().unwrap(), Some(&cancelled))),
+            _ => None,
+        };
+
+        let reset = reset_channel_provider_state(
+            &http, &shared, &provider, channel, "/reset", true, false, false, start,
+        )
+        .await;
+        let recorded = occupancy(&pool, &managed.key, &dispatch).await;
+        let selectors = stored_selectors(&pool, &managed.key).await;
+        if matches!(case, "successor" | "unknown" | "leased") {
+            assert!(matches!(reset, ManagedReset::Refused(_)), "{case}");
+            assert!(managed.untouched(), "{case}");
+            assert_eq!(
+                session_state(&shared, channel).await.0.as_deref(),
+                Some(OLD_SESSION),
+                "{case}"
+            );
+            assert_eq!(
+                recorded,
+                ("turn_active".into(), Some(dispatch), "dispatched".into()),
+                "{case}"
+            );
+            assert_eq!(selectors.0.as_deref(), Some(OLD_SESSION), "{case}");
+        } else {
+            assert!(matches!(reset, ManagedReset::Applied(_)), "{case}");
+            assert!(managed.ended(), "{case}");
+            assert_eq!(
+                recorded,
+                ("disconnected".into(), None, "dispatched".into()),
+                "{case}"
+            );
+            assert_eq!(selectors, (None, None), "{case}");
+        }
+    }
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn non_tmux_clear_closes_the_stopped_session_and_resets_tokens_pg() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let (db, pool) = postgres().await;
+    require_atomic_close(&pool).await;
+    let shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let provider = ProviderKind::Antigravity;
+    let channel = ChannelId::new(1_479_671_304_930_000_009);
+    let managed = Managed::start(&shared, &pool, &provider, (channel, "adk-k06-gy-clear")).await;
+    let token = Arc::new(CancelToken::new());
+    let dispatch = "k06-non-tmux-clear";
+    occupy_session(&pool, &managed.key, "prior-turn", dispatch).await;
+    sqlx::query(
+        "UPDATE sessions SET raw_provider_session_id = $2, tokens = 45 WHERE session_key = $1",
+    )
+    .bind(&managed.key)
+    .bind(OLD_SESSION)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert!(
+        crate::services::discord::mailbox_try_start_turn(
+            &shared,
+            channel,
+            token.clone(),
+            UserId::new(1),
+            MessageId::new(channel.get() + 10),
+        )
+        .await
+    );
+
+    clear(&shared, &provider, channel).await;
+    assert!(token.cancelled.load(Ordering::SeqCst));
+    assert!(managed.untouched());
+    assert_eq!(
+        occupancy(&pool, &managed.key, dispatch).await,
+        ("disconnected".into(), None, "dispatched".into())
+    );
+    assert_eq!(stored_selectors(&pool, &managed.key).await, (None, None));
+    let tokens: i64 = sqlx::query_scalar("SELECT tokens FROM sessions WHERE session_key = $1")
+        .bind(&managed.key)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(tokens, 0);
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn clearing_a_nonhosted_selector_without_end_authority_preserves_occupancy_pg() {
+    use crate::services::discord::adk_session::finish_provider_reset;
+
+    let (db, pool) = postgres().await;
+    let shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let key = "k06-selector-with-new-dispatch";
+    sqlx::query("INSERT INTO sessions (session_key, claude_session_id, raw_provider_session_id) VALUES ($1, $2, $2)")
+        .bind(key).bind(OLD_SESSION).execute(&pool).await.unwrap();
+    let dispatch = "k06-next-dispatch";
+    occupy_session(&pool, key, "different-turn", dispatch).await;
+
+    finish_provider_reset(shared.pg_pool.as_ref(), shared.api_port, key, false)
+        .await
+        .unwrap();
+    assert_eq!(stored_selectors(&pool, key).await, (None, None));
+    assert_eq!(
+        occupancy(&pool, key, dispatch).await,
+        (
+            "turn_active".into(),
+            Some(dispatch.into()),
+            "dispatched".into()
+        )
+    );
+    finish_provider_reset(
+        shared.pg_pool.as_ref(),
+        shared.api_port,
+        "missing-row",
+        true,
+    )
+    .await
+    .unwrap();
     pool.close().await;
     db.drop().await;
 }
@@ -240,9 +556,9 @@ async fn a_clear_ends_a_running_tmux_session_and_forgets_its_provider_session_pg
 #[tokio::test]
 async fn a_clear_whose_tmux_probe_fails_kills_and_warns_only_if_the_kill_fails_pg() {
     for (channel_id, probe_fails, kill_fails) in [
-        (1_479_671_305_341_100_020, true, true),
-        (1_479_671_305_341_100_021, true, false),
-        (1_479_671_305_341_100_010, false, true),
+        (1_479_671_304_900_000_020, true, true),
+        (1_479_671_304_900_000_021, true, false),
+        (1_479_671_304_900_000_010, false, true),
     ] {
         let _root = crate::config::TestRuntimeRootGuard::new();
         let (db, pool) = postgres().await;
@@ -293,7 +609,7 @@ async fn a_clear_keeps_its_transition_until_the_session_has_ended_pg() {
     let shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
     let (provider, channel) = (
         ProviderKind::Claude,
-        ChannelId::new(1_479_671_305_341_100_012),
+        ChannelId::new(1_479_671_304_900_000_012),
     );
     let name = format!("adk-clear-transition-{}", uuid::Uuid::new_v4().simple());
     let managed = Managed::start(&shared, &pool, &provider, (channel, &name)).await;
@@ -326,7 +642,7 @@ async fn a_clear_keeps_its_transition_until_the_session_has_ended_pg() {
     db.drop().await;
 }
 
-const HERDR_NEVER_ATTACHED_CHANNEL: u64 = 1_479_671_305_341_200_003;
+const HERDR_NEVER_ATTACHED_CHANNEL: u64 = 1_479_671_305_092_000_000;
 
 // A clear ends a never-attached Pending with recorded evidence when the switch is on; with it off
 // nothing is closed or retired and the end is unconfirmed, yet the queue is still dropped.
@@ -400,7 +716,7 @@ async fn a_held_herdr_threads_clear_ends_its_stored_row_not_a_guessed_tmux_pg() 
     let _root = crate::config::TestRuntimeRootGuard::new();
     let (db, pool) = postgres().await;
     let shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
-    let (provider, parent) = (ProviderKind::Claude, 1_479_671_305_341_100_030);
+    let (provider, parent) = (ProviderKind::Claude, 1_479_671_304_900_000_030);
     let _hosts =
         crate::config::session_hosts::force_for_test(Some("test-node"), &[(parent, "test-node")]);
     for n in [1, 2, 3] {
@@ -499,6 +815,71 @@ async fn a_held_herdr_threads_clear_ends_its_stored_row_not_a_guessed_tmux_pg() 
                 .all(|pair| pair.user_message == "parent input")
         );
     }
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn previous_session_rejects_a_foreign_owner_and_omits_an_untrusted_path_pg() {
+    use crate::services::claude_tui::transcript_tail::claude_transcript_path;
+    use crate::services::discord::previous_provider_session::{Selection, for_channel};
+    use crate::services::tmux_common::write_claude_session_auth;
+
+    let host = crate::config::pin_runtime_host_for_test();
+    let (db, pool) = postgres().await;
+    let shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let channel = ChannelId::new(1_479_671_305_009_000_000);
+    let provider = ProviderKind::Claude;
+    let cwd = host.root.path();
+    let id = uuid::Uuid::new_v4().to_string();
+    let logical = format!("adk-owner-{id}");
+    let transcript =
+        |id: &str| claude_transcript_path(cwd, id, Some(host.claude_home.path())).unwrap();
+    let file = transcript(&id);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, "{}\n").unwrap();
+    let selected = Selection {
+        session_id: Some(&id),
+        cwd: Some(cwd),
+        logical: Some(&logical),
+        key: None,
+    };
+    let captured = for_channel(&shared, &provider, channel, selected)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(captured.path, Some(file.canonicalize().unwrap()));
+    let foreign = crate::services::discord::adk_session::build_namespaced_session_key(
+        "other-bot",
+        &provider,
+        &logical,
+    );
+    let wrong = Selection {
+        key: Some(&foreign),
+        ..selected
+    };
+    assert!(
+        for_channel(&shared, &provider, channel, wrong)
+            .await
+            .is_err()
+    );
+    let linked = uuid::Uuid::new_v4().to_string();
+    std::os::unix::fs::symlink(&file, transcript(&linked)).unwrap();
+    let link = Selection {
+        session_id: Some(&linked),
+        ..selected
+    };
+    let untrusted = for_channel(&shared, &provider, channel, link)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((untrusted.session_id, untrusted.path), (linked, None));
+    write_claude_session_auth(&logical, &id, "different-profile").unwrap();
+    let foreign = for_channel(&shared, &provider, channel, selected)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((foreign.session_id, foreign.path), (id, None));
     pool.close().await;
     db.drop().await;
 }

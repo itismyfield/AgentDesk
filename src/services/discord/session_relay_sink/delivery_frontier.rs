@@ -145,14 +145,21 @@ pub(super) fn finish_sink_delivery(
     lease_guard: Option<&SinkDeliveryLeaseGuard>,
     context: &'static str,
 ) -> SinkDeliveryProofResult {
-    let result = begin_sink_delivery_mutation(ctx, context)
-        .map_or(SinkDeliveryProofResult::LandedStale, |mutation| {
-            persist_sink_delivery(mutation, ctx, terminal_anchor_msg_id, raw_body)
-        });
-    if let Some(guard) = lease_guard {
-        // The transport landed even when its source authority went stale. Commit
-        // the lease as delivered so reconciliation never duplicates that POST.
-        guard.commit(LeaseOutcome::Delivered);
+    let persist = || {
+        begin_sink_delivery_mutation(ctx, context)
+            .map_or(SinkDeliveryProofResult::LandedStale, |mutation| {
+                persist_sink_delivery(mutation, ctx, terminal_anchor_msg_id, raw_body)
+            })
+    };
+    let Some(guard) = lease_guard else {
+        return persist();
+    };
+    let mut result = SinkDeliveryProofResult::LandedStale;
+    if !guard.commit_after(&mut || {
+        result = persist();
+        LeaseOutcome::Delivered
+    }) {
+        return SinkDeliveryProofResult::LandedStale;
     }
     result
 }

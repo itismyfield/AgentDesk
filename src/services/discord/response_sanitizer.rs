@@ -1,5 +1,7 @@
 //! Outbound response sanitizer for AgentDesk-owned hidden context.
 
+use crate::domain::memory_guidance;
+
 #[path = "subagent_notification_card.rs"]
 pub mod subagent_notification_card;
 
@@ -16,11 +18,8 @@ const HIDDEN_HEADERS: &[&str] = &[
     "[Shared Agent Rules]",
     "[AgentDesk Runtime Guide]",
     "[Channel Role Binding]",
-    "[ADK API Usage]",
     "[Agent Performance", // Existing sessions can still echo the retired prompt block.
-    "[Peer Agent Directory]",
     "[Secretary Delegation]",
-    "[Proactive Memory Guidance]",
     "[Memory Recall Ownership]",
     "[Queued Turn Rules]",
     "[User Request]",
@@ -51,6 +50,71 @@ const HIDDEN_LINE_PREFIXES: &[&str] = &[
     "These instructions are authoritative for this turn.",
 ];
 
+#[derive(Clone, Copy)]
+pub enum PromptSection {
+    Base,
+    Compression,
+    Rules,
+    Api,
+    Memory,
+    Peers,
+    ReviewRules,
+    ReviewTuning,
+    LiteChannelRules,
+    SharedAgentRules,
+    RoleBinding,
+    LongtermMemory,
+    QueuedTurnRules,
+}
+
+impl PromptSection {
+    fn boundary(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Base => ("<adk:base>", "</adk:base>"),
+            Self::Compression => ("<adk:compression>", "</adk:compression>"),
+            Self::Rules => ("<adk:rules>", "</adk:rules>"),
+            Self::Api => ("<adk:api>", "</adk:api>"),
+            Self::Memory => memory_guidance::BOUNDARY,
+            Self::Peers => ("<adk:peers>", "</adk:peers>"),
+            Self::ReviewRules => ("<adk:review-rules>", "</adk:review-rules>"),
+            Self::ReviewTuning => ("<adk:review-tuning>", "</adk:review-tuning>"),
+            Self::LiteChannelRules => ("<adk:lite-channel-rules>", "</adk:lite-channel-rules>"),
+            Self::SharedAgentRules => ("<adk:shared-agent-rules>", "</adk:shared-agent-rules>"),
+            Self::RoleBinding => ("<adk:channel-role-binding>", "</adk:channel-role-binding>"),
+            Self::LongtermMemory => ("<adk:longterm-memory>", "</adk:longterm-memory>"),
+            Self::QueuedTurnRules => ("<adk:queued-turn-rules>", "</adk:queued-turn-rules>"),
+        }
+    }
+
+    pub fn frame(self, body: &str) -> String {
+        let (open, close) = self.boundary();
+        format!("{open}\n{body}\n{close}")
+    }
+
+    pub const ALL: [Self; 13] = [
+        Self::Base,
+        Self::Compression,
+        Self::Rules,
+        Self::Api,
+        Self::Memory,
+        Self::Peers,
+        Self::ReviewRules,
+        Self::ReviewTuning,
+        Self::LiteChannelRules,
+        Self::SharedAgentRules,
+        Self::RoleBinding,
+        Self::LongtermMemory,
+        Self::QueuedTurnRules,
+    ];
+
+    fn closing_marker(line: &str) -> Option<&'static str> {
+        Self::ALL
+            .into_iter()
+            .map(Self::boundary)
+            .find_map(|(open, close)| (line == open).then_some(close))
+    }
+}
+
 pub fn sanitize_hidden_context(input: &str) -> String {
     if let Some(card) =
         subagent_notification_card::sanitize_start_anchored_subagent_notification(input)
@@ -59,27 +123,47 @@ pub fn sanitize_hidden_context(input: &str) -> String {
     }
 
     let mut out = Vec::new();
-    let mut in_code_block = false;
+    let mut code_fence: Option<(char, usize)> = None;
     let mut dropping_block = false;
     let mut saw_blank_in_block = false;
+    let mut memory_block = false;
+    let mut lines = input.lines();
 
-    for line in input.lines() {
-        if line.trim_start().starts_with("```") {
-            in_code_block = !in_code_block;
+    while let Some(line) = lines.next() {
+        let trimmed = line.trim();
+        if let Some((mark, count)) = code_fence {
+            if trimmed.len() >= count && trimmed.chars().all(|c| c == mark) {
+                code_fence = None;
+            }
             if !dropping_block {
                 out.push(line.to_string());
             }
             continue;
         }
-
-        if in_code_block {
-            out.push(line.to_string());
-            continue;
+        if let Some(mark) = trimmed.chars().next().filter(|&c| matches!(c, '`' | '~')) {
+            let count = trimmed.chars().take_while(|&c| c == mark).count();
+            if count >= 3 {
+                code_fence = Some((mark, count));
+                if memory_block && saw_blank_in_block {
+                    dropping_block = false;
+                }
+                if !dropping_block {
+                    out.push(line.to_string());
+                }
+                continue;
+            }
         }
-
-        let trimmed = line.trim();
+        if let Some(close) = PromptSection::closing_marker(trimmed) {
+            let mut tail = lines.clone();
+            if tail.any(|candidate| candidate.trim() == close) {
+                lines = tail;
+                dropping_block = false;
+                continue;
+            }
+        }
         if is_hidden_header(trimmed) {
             dropping_block = true;
+            memory_block = memory_guidance::legacy_header(trimmed);
             saw_blank_in_block = false;
             continue;
         }
@@ -90,8 +174,8 @@ pub fn sanitize_hidden_context(input: &str) -> String {
                 continue;
             }
             if saw_blank_in_block
-                && !is_hidden_line(trimmed)
-                && !looks_like_hidden_continuation(trimmed)
+                && (memory_block
+                    || !is_hidden_line(trimmed) && !looks_like_hidden_continuation(trimmed))
             {
                 dropping_block = false;
                 saw_blank_in_block = false;
@@ -187,6 +271,8 @@ fn leading_tui_chrome_prefix_matches(trimmed: &str, prefix: &str) -> bool {
 
 fn is_hidden_header(trimmed: &str) -> bool {
     PRELUDE_HEADER_LINES.contains(&trimmed)
+        || memory_guidance::legacy_header(trimmed)
+        || matches!(trimmed, "[Peer Agent Directory]" | "[ADK API Usage]")
         || HIDDEN_HEADERS
             .iter()
             .any(|prefix| trimmed.starts_with(prefix))
@@ -241,6 +327,30 @@ mod tests {
         assert!(!starts_with_xmlish_tag("<task-notification-extra>", tag));
         assert!(!starts_with_xmlish_tag("<task-notification", tag));
         assert!(!starts_with_xmlish_tag("See <task-notification>", tag));
+    }
+
+    #[test]
+    fn registered_rule_frames_remove_only_unquoted_echo() {
+        let body = "## 설정에서 바꾼 제목\n\n한글 {{rules}} <&> 그대로";
+        let answer = "## 설정에서 바꾼 제목\n\n- 정상 답변\n\n```text\n{{rules}} <&>\n```";
+        for section in [
+            PromptSection::ReviewRules,
+            PromptSection::ReviewTuning,
+            PromptSection::LiteChannelRules,
+            PromptSection::SharedAgentRules,
+            PromptSection::RoleBinding,
+            PromptSection::LongtermMemory,
+            PromptSection::QueuedTurnRules,
+        ] {
+            let framed = section.frame(body);
+            assert_eq!(
+                sanitize_hidden_context(&format!("{framed}\n\n{answer}")),
+                answer
+            );
+            let quoted = format!("```text\n{framed}\n```");
+            assert_eq!(sanitize_hidden_context(&quoted), quoted);
+        }
+        assert_eq!(sanitize_hidden_context(answer), answer);
     }
 
     #[test]

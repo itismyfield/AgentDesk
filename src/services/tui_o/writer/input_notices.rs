@@ -8,6 +8,9 @@ pub(super) mod admission;
 #[cfg(any(test, feature = "test-support"))]
 pub mod admission;
 pub(super) mod evidence;
+pub(super) mod ownership;
+
+pub(super) type NativeNoticeLookup = ownership::Lookup<NoticeOrigin>;
 
 use std::collections::HashMap;
 
@@ -110,27 +113,22 @@ enum NoticeOwnership {
 }
 
 fn exact_notice_owner(
-    native: Option<&super::actor::native_input::NativePort>,
+    native: Option<&NativeNoticeLookup>,
     origin: &NoticeOrigin,
     prompt: &str,
     input_uuid: &str,
     command_uuid: Option<&str>,
     absorbed: bool,
 ) -> Result<NoticeOwnership, String> {
-    #[cfg(unix)]
-    if let Some(port) = native {
-        use super::actor::native_input::NoticeOwner;
-        match port
-            .inner
-            .notice_owner(origin, prompt, input_uuid, command_uuid)?
-        {
+    if let Some(lookup) = native {
+        use ownership::NoticeOwner;
+        match lookup(origin, prompt, input_uuid, command_uuid)? {
             NoticeOwner::Injected => return Ok(NoticeOwnership::Known),
-            NoticeOwner::Pending => return Ok(NoticeOwnership::Pending),
+            NoticeOwner::Pending | NoticeOwner::Busy => return Ok(NoticeOwnership::Pending),
+            NoticeOwner::Unowned => return Ok(NoticeOwnership::Unowned),
             NoticeOwner::Other => {}
         }
     }
-    #[cfg(not(unix))]
-    let _ = native;
     observed_notice_attempt(
         &origin.logical_session,
         std::slice::from_ref(&prompt.to_owned()),
@@ -170,7 +168,7 @@ fn observed_notice_attempt(
 #[derive(Default)]
 pub struct Projection {
     enabled: bool,
-    pub(super) native: Option<super::actor::native_input::NativePort>,
+    pub(super) native: Option<NativeNoticeLookup>,
     seals: HashMap<UnitKey, [u8; 32]>,
     pending: Vec<crate::services::tui_o::store::ledger::input_notices::NoticeEvidence>,
 }

@@ -18,12 +18,14 @@
 
 use super::intake_turn::{IntakeExecution, IntakeRequest, TurnKind};
 use crate::db::intake_outbox::{
-    IntakeOutboxRow, claim_pending_for_target_except, mark_accepted, mark_done,
-    mark_failed_post_accept, mark_failed_pre_accept, mark_spawned, return_claimed_to_pending,
+    IntakeOutboxRow, claim_pending_for_worker, has_pending_worker_candidate, mark_accepted,
+    mark_done, mark_failed_post_accept, mark_failed_pre_accept, mark_spawned,
+    return_claimed_to_pending,
 };
 use crate::db::intake_outbox_dispatch_stamp::observe_status;
 use crate::db::intake_outbox_status::IntakeOutboxStatus;
 use crate::services::tui_o::cutover::intake_route;
+use futures::{Stream, StreamExt as _};
 use poise::serenity_prelude as serenity;
 use serenity::{ChannelId, MessageId, UserId};
 use sqlx::PgPool;
@@ -43,6 +45,8 @@ pub use host::{
 use o_input::{execute_before_effects as execute_intake_turn_core, hold_off_o_gateway};
 #[cfg(unix)]
 pub use o_input::{scope_key::WorkerScopeKey, take_before_effects};
+
+const EMPTY_QUEUE_FALLBACK: Duration = Duration::from_secs(15);
 
 #[derive(Default)]
 struct MarkDoneMissCounters {
@@ -232,14 +236,9 @@ fn admission_action(
     }
 }
 
-/// Poll-loop tunables. Defaults reflect the design doc's adaptive
-/// polling: tight cadence right after a successful claim so a burst
-/// of forwarded intakes drains fast, slower idle cadence so the
-/// worker does not pin its DB pool.
 #[derive(Clone, Copy, Debug)]
 pub struct IntakeWorkerConfig {
-    /// Sleep between poll attempts when the queue had no rows to claim.
-    pub idle_poll_interval: Duration,
+    pub retry_interval: Duration,
     /// Sleep between poll attempts when the previous tick claimed a row.
     pub busy_poll_interval: Duration,
 }
@@ -247,7 +246,7 @@ pub struct IntakeWorkerConfig {
 impl Default for IntakeWorkerConfig {
     fn default() -> Self {
         Self {
-            idle_poll_interval: Duration::from_secs(2),
+            retry_interval: Duration::from_secs(2),
             busy_poll_interval: Duration::from_millis(250),
         }
     }
@@ -305,12 +304,40 @@ pub async fn run_intake_worker_tick<S: IntakeHost>(
     let mut held = intake_route::held_input_channels(provider)
         .await
         .map_err(sqlx::Error::Protocol)?;
+    held.retain(|raw| {
+        !raw.parse().ok().is_some_and(|channel| {
+            intake_route::dormant_routed_child(provider, channel, target_instance_id)
+        })
+    });
     held.sort_unstable();
     held.dedup();
-    let claimed =
-        claim_pending_for_target_except(pool, target_instance_id, provider, claim_owner, &held)
-            .await?;
-    super::readiness::record_poller_progress(provider);
+    let claim_started = std::time::Instant::now();
+    let o_home_only = intake_route::worker_required(provider)
+        && !super::intake_router_hook::effective_intake_routing_config()
+            .worker_consumer_should_spawn();
+    let claimed = claim_pending_for_worker(
+        pool,
+        target_instance_id,
+        provider,
+        claim_owner,
+        &held,
+        o_home_only,
+    )
+    .await?;
+    if let Some(message) = claimed
+        .as_ref()
+        .and_then(|row| row.user_msg_id.parse().ok())
+    {
+        crate::logging::intake_stage::Span::since(message, "worker_claim", claim_started)
+            .finish("claimed");
+    }
+    if super::readiness::record_poller_progress(provider)
+        && let Err(error) =
+            super::node_registry::refresh_worker_node_runtime_capabilities(pool, target_instance_id)
+                .await
+    {
+        tracing::warn!("[intake_worker] first poll readiness publish failed: {error}");
+    }
     let Some(row) = claimed else {
         return Ok(TickOutcome::QueueEmpty);
     };
@@ -577,18 +604,22 @@ pub async fn run_intake_worker_loop<S: IntakeHost>(
     target_instance_id: String,
     provider: String,
     claim_owner: String,
-    config: IntakeWorkerConfig,
+    (config, wakeups): (IntakeWorkerConfig, impl Stream<Item = ()> + Send),
     port: IntakeTurnPort<S>,
 ) {
     // Own the probe for the lifetime of the loop; `cancelled` is the single
     // live probe handed to every checkpoint, so the loop and the tick can never
     // read different snapshots of the same flag.
     let cancelled = shared.shutdown_probe();
+    let wakeups = wakeups.fuse();
+    tokio::pin!(wakeups);
+    let mut wakeup = IntakeWakeups(wakeups);
     tracing::info!(
         target_instance_id,
         provider,
         claim_owner,
-        idle_ms = config.idle_poll_interval.as_millis() as u64,
+        fallback_ms = EMPTY_QUEUE_FALLBACK.as_millis() as u64,
+        retry_ms = config.retry_interval.as_millis() as u64,
         busy_ms = config.busy_poll_interval.as_millis() as u64,
         "[intake_worker] poll loop started"
     );
@@ -610,10 +641,23 @@ pub async fn run_intake_worker_loop<S: IntakeHost>(
         .instrument(crate::logging::pg_census::path("intake_worker"))
         .await;
 
-        let sleep_for = match tick {
-            Ok(TickOutcome::QueueEmpty) | Ok(TickOutcome::Held) => config.idle_poll_interval,
+        let (sleep_for, accept_wake) = match tick {
+            Ok(TickOutcome::QueueEmpty) => {
+                match has_pending_worker_candidate(&pool, &target_instance_id, &provider)
+                    .instrument(crate::logging::pg_census::path("intake_worker"))
+                    .await
+                {
+                    Ok(false) => (EMPTY_QUEUE_FALLBACK, true),
+                    Ok(true) => (config.retry_interval, true),
+                    Err(error) => {
+                        tracing::warn!(%error, "[intake_worker] pending work probe failed");
+                        (config.retry_interval, false)
+                    }
+                }
+            }
+            Ok(TickOutcome::Held) => (config.retry_interval, true),
             Ok(TickOutcome::Processed) | Ok(TickOutcome::LostClaimBeforeAccept) => {
-                config.busy_poll_interval
+                (config.busy_poll_interval, false)
             }
             Ok(TickOutcome::Cancelled) => {
                 tracing::info!(target_instance_id, "[intake_worker] cancelled — exiting");
@@ -621,26 +665,60 @@ pub async fn run_intake_worker_loop<S: IntakeHost>(
             }
             Err(error) => {
                 tracing::warn!("[intake_worker] tick error (pool/sqlx): {error} — backing off");
-                config.idle_poll_interval
+                (config.retry_interval, false)
             }
         };
 
-        // Sleep in small slices so a cancel flag flip unblocks within
-        // ~busy_poll_interval rather than waiting out the full idle
-        // interval. Codex Phase 3 #1: the slice is clamped to a
-        // 50ms minimum so a misconfigured `busy_poll_interval = 0`
-        // can never produce a zero-step infinite loop.
-        const MIN_SLICE: Duration = Duration::from_millis(50);
-        let slice = config.busy_poll_interval.max(MIN_SLICE).min(sleep_for);
-        let mut remaining = sleep_for;
-        while remaining > Duration::ZERO {
-            if cancelled() {
-                return;
-            }
-            let step = remaining.min(slice).max(MIN_SLICE);
-            tokio::time::sleep(step).await;
-            remaining = remaining.saturating_sub(step);
+        if accept_wake {
+            wait_for_intake_work(
+                wakeup.changed(),
+                &cancelled,
+                config.busy_poll_interval,
+                sleep_for,
+            )
+            .await;
+        } else {
+            wait_for_retry(&cancelled, config.busy_poll_interval, sleep_for).await;
         }
+    }
+}
+
+struct IntakeWakeups<S>(S);
+
+impl<S: Stream<Item = ()> + Unpin> IntakeWakeups<S> {
+    async fn changed(&mut self) {
+        if self.0.next().await.is_none() {
+            std::future::pending::<()>().await;
+        }
+    }
+}
+
+async fn wait_for_intake_work(
+    wakeup: impl std::future::Future<Output = ()>,
+    cancelled: &(dyn Fn() -> bool + Sync),
+    cancel_interval: Duration,
+    sleep_for: Duration,
+) {
+    tokio::select! {
+        () = wakeup => {},
+        () = wait_for_retry(cancelled, cancel_interval, sleep_for) => {},
+    }
+}
+
+async fn wait_for_retry(
+    cancelled: &(dyn Fn() -> bool + Sync),
+    cancel_interval: Duration,
+    sleep_for: Duration,
+) {
+    const MIN_SLICE: Duration = Duration::from_millis(50);
+    let slice = cancel_interval.max(MIN_SLICE).min(sleep_for);
+    let deadline = tokio::time::Instant::now() + sleep_for;
+    while !cancelled() {
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            return;
+        }
+        tokio::time::sleep_until((now + slice).min(deadline)).await;
     }
 }
 
@@ -784,6 +862,7 @@ mod tests {
             attempt_no: 1,
             parent_outbox_id: None,
             retry_count: 0,
+            routing_plan: None,
             owner_generation: None,
             owner_instance_id: None,
             admission_kind: "forwarded".to_string(),

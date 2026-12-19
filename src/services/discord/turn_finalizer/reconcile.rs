@@ -6,7 +6,7 @@ use super::*;
 
 fn generic_backstop_allowed(shared: &SharedData, entry: &LedgerEntry) -> bool {
     #[cfg(unix)]
-    if super::native_prepare::holds_finalizer(shared, &entry.provider, entry.turn_key) {
+    if shared.holds_native_finalizer(&entry.provider, entry.turn_key) {
         return false;
     }
     #[cfg(not(unix))]
@@ -157,10 +157,12 @@ async fn reconcile_guarded_finish_residues(shared: &Arc<SharedData>) {
         let separately_cancelled = token.cancelled.load(std::sync::atomic::Ordering::Relaxed);
         // Single definition, shared with the health reporter (#5068 r2).
         let release_authorized = residue.release_authorized(&snapshot);
-        let inflight_state_present = crate::services::discord::inflight::inflight_state_file_exists(
-            &residue.provider,
-            channel_id.get(),
-        );
+        let inflight_state_present =
+            !crate::services::tui_o::cutover::owns_output(channel_id.get())
+                && crate::services::discord::inflight::inflight_state_file_exists(
+                    &residue.provider,
+                    channel_id.get(),
+                );
         let tui_structurally_idle = crate::services::discord::host_liveness::tui_structurally_idle(
             &residue.provider,
             token,
@@ -226,16 +228,6 @@ pub async fn reconcile(
     // deadline work so releasing a terminal residue promptly publishes the
     // mailbox completion edge and re-arms queued delivery.
     reconcile_guarded_finish_residues(shared).await;
-
-    // #3041 P1-1 (B3): reclaim any delivery lease whose acquire deadline has
-    // elapsed (a dead/stuck holder), so a legitimate successor can acquire. This
-    // runs on the reconcile tick (1s) and is identity-agnostic; a `Committed`
-    // lease is never reclaimed (it awaits an explicit holder release). Uses the
-    // process-monotonic `lease_now_ms()` clock — the SAME clock the watcher's
-    // acquire deadline is computed against — so a live holder mid-send (whose
-    // ~15s deadline is kept ahead by the watcher's heartbeat-renew) is never
-    // reclaimed.
-    let _ = shared.reclaim_expired_delivery_leases(crate::services::discord::lease_now_ms());
 
     // Collect deadline-elapsed gate-timeout entries to finalize. We must not
     // hold a `&mut` borrow across the `do_finalize` await, so snapshot first.
@@ -371,29 +363,11 @@ pub async fn reconcile(
         }
     }
 
-    // A Codex completion whose turn confirmation was refused retries here until it is confirmed.
-    for entry in ledger.values_mut() {
-        let channel = entry.turn_key.channel_id.get();
-        if entry.provider == ProviderKind::Codex
-            && entry.completion_admission.claimable()
-            && crate::services::tui_o::cutover::codex_turn_awaited(channel).is_some()
-        {
-            publish_claimed_queue_eligible(shared, entry);
-        }
-    }
-
-    // GC admission authority only after the longest bounded late-edge window, and never while it
-    // still waits to confirm a Codex channel's turn mode.
     ledger.retain(|_, entry| {
         !(entry.phase == Phase::Finalized
             && entry
                 .finalized_at
-                .is_some_and(|t| now.duration_since(t) >= COMPLETION_ADMISSION_TTL)
-            && !(entry.provider == ProviderKind::Codex
-                && crate::services::tui_o::cutover::codex_turn_awaited(
-                    entry.turn_key.channel_id.get(),
-                )
-                .is_some()))
+                .is_some_and(|t| now.duration_since(t) >= COMPLETION_ADMISSION_TTL))
     });
     pending_admission
         .retain(|_, pending| now.duration_since(pending.updated_at) < COMPLETION_ADMISSION_TTL);

@@ -1,12 +1,15 @@
 use super::super::*;
 use super::posted_for_tests;
-use crate::services::provider_teardown::test_support::{FakeTmux, cleared};
+use crate::services::provider_teardown::test_support::{FakeTmux, cleared_for};
 
 const CHANNEL: u64 = 9_000_000_006_483;
 
 fn launch(name: &str, cwd: &std::path::Path, session: &str) -> String {
     let (tx, _rx) = std::sync::mpsc::channel();
-    let (clearance, endpoint) = (cleared(name), "http://127.0.0.1:9".to_string());
+    let (clearance, endpoint) = (
+        cleared_for(name, Some(CHANNEL)),
+        "http://127.0.0.1:9".to_string(),
+    );
     execute_streaming_local_tui_tmux(
         "hello",
         Some(session),
@@ -149,4 +152,80 @@ async fn herdr_resume_notice_respects_the_supplied_pool_pg() {
     );
     assert_eq!((closed_rows, extra), (0, 0));
     assert_eq!(rows, expected);
+}
+
+#[test]
+fn missing_resume_places_the_previous_id_in_the_first_launch_instructions_only_when_fresh() {
+    use crate::services::provider::session_prompt;
+    use std::os::unix::fs::PermissionsExt;
+
+    const NAME: &str = "adk-i8452-fresh-launch";
+    let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let tmux = FakeTmux::install(NAME);
+    tmux.enable_fixture_launch();
+    let home = tempfile::tempdir().unwrap();
+    let cwd = tempfile::tempdir().unwrap();
+    let cli = home.path().join("claude");
+    std::fs::write(
+        &cli,
+        "#!/bin/bash\nif [ \"$1\" = --version ]; then echo '2.1.346 (Claude Code)'; exit 0; fi\nprintf '%s\\0' \"$@\" > launch-args\nexit 1\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let set = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock;
+    let _home = set("CLAUDE_CONFIG_DIR", home.path());
+    let _cli = set("AGENTDESK_CLAUDE_PATH", &cli);
+    let id = uuid::Uuid::new_v4().to_string();
+    let transcript =
+        crate::services::claude_tui::transcript_tail::claude_transcript_path(cwd.path(), &id, None)
+            .unwrap();
+    for resume in [false, true] {
+        if resume {
+            std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+            std::fs::write(&transcript, "{}\n").unwrap();
+        }
+        tmux.mark_missing();
+        let token = std::sync::Arc::new(CancelToken::new());
+        session_prompt::arm(
+            &token,
+            None,
+            &ProviderKind::Claude,
+            CHANNEL,
+            "launch",
+            vec![],
+        );
+        session_prompt::arm_fallback(&token, |previous| {
+            let previous = previous.unwrap();
+            format!("[직전 세션 session_id={}]", previous.session_id)
+        });
+        let _scope = session_prompt::Scope::enter(&token);
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let clearance = cleared_for(NAME, Some(CHANNEL));
+        let result = execute_streaming_local_tui_tmux(
+            "unchanged input",
+            Some(&id),
+            cwd.path().to_str().unwrap(),
+            tx,
+            Some(token),
+            NAME,
+            Some(&clearance),
+            Some(CHANNEL),
+            Default::default(),
+            Default::default(),
+            Some("instructions"),
+            "http://127.0.0.1:9".into(),
+        );
+        let args = std::fs::read_to_string(cwd.path().join("launch-args"))
+            .unwrap_or_else(|error| panic!("{error}; {result:?}"));
+        let args: Vec<_> = args.split('\0').collect();
+        assert_eq!(args.contains(&"--resume"), resume);
+        let instructions = args
+            .windows(2)
+            .find(|pair| pair[0] == "--append-system-prompt")
+            .unwrap()[1];
+        assert!(instructions.starts_with("instructions"));
+        assert_eq!(instructions.contains(&id), !resume);
+        assert!(!instructions.contains("path="));
+    }
+    crate::services::tmux_common::cleanup_session_temp_files(NAME);
 }

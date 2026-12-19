@@ -424,6 +424,10 @@
     }
   },
   "special_invocations": {
+    "E-8322": {
+      "manual_only": true,
+      "exclusive_filter": true
+    },
     "E-36": {
       "exclusive_filter": true,
       "phase_deadline_s": 3540,
@@ -738,7 +742,7 @@
     },
     "E-50": {
       "path": "tests/e2e/tui_relay/scenarios/E-50-claude-clear-and-turns.yaml",
-      "sha256": "8d81488473fc61295501a880924602d95bc0e435d9facdcb3183fd93d7372e0c",
+      "sha256": "1d7c2c725487c2934808d894fcc34bcc9b594cbeb6c7b1a45f13bfde79603f28",
       "coverage_class": "live",
       "cells": [
         "claude-tui",
@@ -748,7 +752,7 @@
     },
     "E-51": {
       "path": "tests/e2e/tui_relay/scenarios/E-51-codex-clear-and-turns.yaml",
-      "sha256": "e644a6d5cc0c568f50403a65a46087aa89e4c752f0594fccef7ac22cbb350f08",
+      "sha256": "5ecc1a393a582e637bbf1b650044e3a50652d0d0781afc00e32de496c9fa0878",
       "coverage_class": "live",
       "cells": [
         "codex-tui",
@@ -864,6 +868,14 @@
         "codex-tui",
         "claude-herdr",
         "codex-herdr"
+      ]
+    },
+    "E-8322": {
+      "path": "tests/e2e/tui_relay/scenarios/8322-interrupted-tool-result.yaml",
+      "sha256": "01405306e7a6cf7b20af05093ae154d21538647cefadcf1840ce25b43c5e4d4e",
+      "coverage_class": "live",
+      "cells": [
+        "claude-herdr"
       ]
     },
     "E-9": {

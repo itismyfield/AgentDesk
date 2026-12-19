@@ -31,7 +31,7 @@
 | `src/bootstrap.rs:68` | 기존 install 패턴으로 정책 소스와 메모리 키가 든 handle을 설치하는 최종 조립, `assembly(5)` |
 | 소비자별 작은 adapter | 질문 자료 수집·임계값·답 채택·원래 규칙으로의 폴백, `application(3)` |
 
-`scripts/audit_maintainability/layers.toml:377`의 순서는 vocabulary→foundation→adapter→application→discord→assembly다. cluster `:70`, routines `:227`, 이슈 생성 서비스 `:290`는 application, GitHub `:195`는 adapter다. services 전체는 `:373`에서 미분류이므로 구현 조각에서 adapter/types/policy/config DTO의 네 namespace를 명시 등록한다. 접점은 `AppState`·스케줄러·루틴 runtime·설정 loader를 역참조하지 않는다. assembly가 주입한 정책 소스만 사용하고 세 소비자가 따로 정책을 투영하지 않는다.
+`scripts/audit_maintainability/layers.toml`의 `[layers]` 순서는 vocabulary→foundation→adapter→application→discord→assembly다. `services::cluster`, `services::routines`, `services::github_issue_creation`은 application, `github`는 adapter다. `services` 전체는 `unclassified`에 있으므로 구현 조각에서 adapter/types/policy/config DTO의 네 namespace를 명시 등록한다. 접점은 `AppState`·스케줄러·루틴 runtime·설정 loader를 역참조하지 않는다. assembly가 주입한 정책 소스만 사용하고 세 소비자가 따로 정책을 투영하지 않는다.
 
 handle은 기존 `src/bootstrap.rs:68`~`:79`의 `install_*` 패턴으로 기동 때 한 번 설치한다. 미설치 getter는 `Off(NotInstalled)`를 반환하므로 독립 CLI/시험이 키를 요구하지 않는다. `AppState` 필드와 전체 리터럴은 바꾸지 않는다. 소비자 진입점은 설치된 handle을 얻고 내부 helper에 `&DecisionGate`를 전달하며, 시험은 fake handle을 직접 주입한다. 프로세스 수명 handle 외에 새 실행기·DB 표·영구 요청 registry를 추가하지 않는다. G 단독으로는 키 조회를 활성화하지 않고 첫 소비자 I 착지에서 기동 배선과 함께 켠다.
 
@@ -75,7 +75,7 @@ noul은 `answer=(noul>=0.5)`, `p_yes=noul`, 확률 map은 `true:noul, false:1−
 
 ### 1.3 HTTP·시간·실패
 
-REST는 `POST https://generativelanguage.googleapis.com/v1beta/decisions`, 모델은 내부 상수 `gemini-decision-1`이다. body는 `{model,input:[{type:"text",text:input_text}],questions:{q:<위 표>}}`이며 `Content-Type: application/json`과 `x-goog-api-key` 헤더를 사용한다. query/URL/argv에 키를 붙이지 않는다. 근거는 CLI `:20`, `:69`, `:104`와 위 SDK 실측이다.
+REST는 `POST https://generativelanguage.googleapis.com/v1beta/decisions`, 모델은 내부 상수 `gemini-decision-2`이다. body는 `{model,input:[{type:"text",text:input_text}],questions:{q:<위 표>}}`이며 `Content-Type: application/json`과 `x-goog-api-key` 헤더를 사용한다. query/URL/argv에 키를 붙이지 않는다. 근거는 CLI `:20`, `:69`, `:104`와 위 SDK 실측이다.
 
 API 판정 deadline은 `decision_gate.features.api.deadline_ms`를 사용한다. 기본값은 5,000ms이고 허용 범위는 1~5,000ms다. 연결 timeout은 1,000ms이며 전체 deadline을 늘리지 않는다.
 
@@ -130,7 +130,7 @@ G의 수용에서는 키가 있는 격리 harness로 직접 REST **1 request**�
 
 ### 2.1 #8127 이슈 생성 전 중복 확인
 
-범위는 `POST /api/github/issues/create`뿐이다. 모든 GitHub 생성 경로에 새로운 거부 권한을 확대하지 않는다. 라우트 등록은 `src/server/routes/domains/integrations.rs:74`, 본문 DTO는 `src/server/routes/github.rs:39`다. API 입력 검증 뒤의 `:426`과 생성 request 조립 `:434` 사이에서 작은 `issue_duplicate` application helper를 호출한다. `create_github_issue_with_side_effects`는 `:457`에서 호출되며 실제 생성→kanban→announcement가 `src/services/github_issue_creation.rs:303` 순서이므로 그 전에 반환한다.
+범위는 `POST /api/github/issues/create`뿐이다. 모든 GitHub 생성 경로에 새로운 거부 권한을 확대하지 않는다. 라우트 등록은 `src/server/routes/domains/integrations.rs:73`, 본문 DTO는 `src/server/routes/github.rs:39`다. API 입력 검증 뒤의 `:426`과 생성 request 조립 `:434` 사이에서 작은 `issue_duplicate` application helper를 호출한다. `create_github_issue_with_side_effects`는 `:457`에서 호출되며 실제 생성→kanban→announcement가 `src/services/github_issue_creation.rs:303` 순서이므로 그 전에 반환한다.
 
 1. `allow_duplicate: bool`을 생략 시 false로 추가한다. `dry_run`은 현재 `src/server/routes/github.rs:315`~`:403`의 로컬 검증·렌더링을 유지하고 판정·후보 조회는 0회다. `allow_duplicate:true`도 기존 입력 검증을 모두 거친 뒤 후보 조회·판정을 생략한다.
 2. availability가 Off면 후보 조회 0회로 기존 생성을 진행한다. 키·설정 off 외에도 후보 조회 실패/timeout이면 생성을 멈추지 않고 `candidate_fetch_failed/timeout`의 안전한 skip 사유를 붙인다.
@@ -149,7 +149,7 @@ G의 수용에서는 키가 있는 격리 harness로 직접 REST **1 request**�
 
 **같은 착지/배포 창에 묶을 것.** I의 409 활성화와 저장소 밖 `create-issue` 스킬 갱신을 코디네이터가 같은 착지에 묶는다. 스킬 문장 메모: “409 duplicate_candidate는 API 장애가 아니다. 레거시 gh issue create 경로로 우회하지 않는다. 후보 확인 뒤 필요한 경우에만 allow_duplicate로 재요청한다. Off/NoAnswer는 기존 검색/자기 판단을 유지한다.” 닫힌 issue 확인도 유지한다. 스킬 갱신 전 409만 먼저 활성화하지 않는다. 본 레인은 저장소 밖 스킬을 수정하지 않는다.
 
-I에는 `issue_create_capabilities()`(`src/server/routes/github.rs:242`)와 API inventory(`docs/data/api-endpoints.json`)의 allow_duplicate/409 문서화, 문서 계약 시험(`src/server/routes/docs.rs:876`)도 포함한다. 이 변경과 스킬 갱신 증거를 하나의 활성화 체크리스트로 확인한다.
+I에는 `issue_create_capabilities()`(`src/server/routes/github.rs:242`)와 API inventory(`docs/data/api-endpoints.json`)의 allow_duplicate/409 문서화, 문서 계약 시험(`src/server/routes/docs.rs:569`)도 포함한다. 이 변경과 스킬 갱신 증거를 하나의 활성화 체크리스트로 확인한다.
 
 ### 2.2 S2b 설계 r9 델타 (#7438로 옮길 정본)
 
@@ -159,7 +159,7 @@ I에는 `issue_create_capabilities()`(`src/server/routes/github.rs:242`)와 API 
 
 **해석과 폴백.** 남은 후보/hold의 최대 확률이 0.6 이상이면 해당 host/hold를 채택한다. host면 배정하고 hold면 기존 착수 대기에 두어 5분 뒤 재판정한다. 0.6은 **선택지 확률**이며 confidence가 아니다. 0.6 미만, `Off`, `NoAnswer`면 후보 중 해당 실행에서 진행 작업이 적은 host, 동수면 실제 host명 순으로 즉시 배정한다. timeout/API 오류 뒤 5분 억제는 기존 소비자 스케줄러 정책에 남긴다. 공통 접점은 재시도하지 않는다.
 
-응답 뒤 기존 배정 명령이 판단 요청 key/최신 상태를 검사하고 변경되었으면 다음 스케줄러 순회로 돌려보낸다(r8 `:1174`). 현재 main 좌표는 `src/domain/campaign/model.rs:147` HostGate, `:225` WorkAssignment.gate다. r8의 구형 `src/services/campaign_execution/model.rs` 좌표는 현재 re-export이므로 그대로 쓰지 않는다.
+응답 뒤 기존 배정 명령이 판단 요청 key/최신 상태를 검사하고 변경되었으면 다음 스케줄러 순회로 돌려보낸다(r8 `:1174`). 당시 [HostGate](https://github.com/itismyfield/AgentDesk/blob/7e624e755b5598d0bd655e7cf900d57435e2d70a/src/domain/campaign/model.rs#L147)와 [WorkAssignment.gate](https://github.com/itismyfield/AgentDesk/blob/7e624e755b5598d0bd655e7cf900d57435e2d70a/src/domain/campaign/model.rs#L225)는 휴면 서버 캠페인에 속했으며 #7438에서 제거됐다.
 
 | r8 위치 | r9 차이 |
 |---|---|
@@ -180,7 +180,7 @@ I에는 `issue_create_capabilities()`(`src/server/routes/github.rs:242`)와 API 
 |---|---|---|
 | `:283` 기본 off, validated QuickJS agent만 적용. script/complete/skip/pause 제외 | routine adapter가 `prejudge.enabled=false` 기본값·action 종류를 먼저 판정 | 루틴 opt-in 없으면 호출 0 |
 | `:285` 이번 수집 자료·변화·완전성만 prejudge_input으로 전달. 불완전하면 원래 규칙 | 결정적 자료 guard를 API 앞에 둠. prompt/환경 dump로 대체하지 않음 | 불완전 자료를 no로 변환하지 않는 fixture 유지 |
-| `:287` shared close_action Agent arm, start_agent_run 앞. due/manual 공통 | `src/services/routines/runtime.rs:787`~`:818`의 소비자 adapter | provider/thread/DM/owner admission 앞을 유지 |
+| `:287` shared close_action Agent arm, start_agent_run 앞. due/manual 공통 | `src/services/routines/runtime.rs:787`~의 소비자 adapter | provider/thread/DM/owner admission 앞을 유지 |
 | `:287` attempted를 기존 row fence로 저장, 복구 후 재요청 0 | 소비자가 기존 run fence를 소유하고 접점 retry는 0 | Off는 network attempted로 기록하지 않되 해당 run의 저장된 판정 결과로 재판정을 막음. 전송 전 fence 저장 뒤 답을 잃으면 unknown/fallback, 재전송 0. 공통 접점에 영구 fence를 복제하지 않음 |
 | `:289` subprocess CLI와 스킬의 키 조회 | Rust에서 같은 REST로 직접 호출. 기동에 취득한 메모리 키만 사용 | CLI 실행/private input-file/missing CLI 분기 삭제. 공통 ref/API를 pin |
 | `:291` yesno, confidence 기본값 0.9 | Noul의 bool/p_yes/confidence, 소비자가 confidence>=임계값이면 사용 | rc0/2/3은 의미 대응만 유지. rc2=NoAnswer(키 없으면 Off), rc3=낮은 confidence의 Answer 폐기. 정확히 0.9는 사용 가능 |

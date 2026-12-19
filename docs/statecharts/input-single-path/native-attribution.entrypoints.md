@@ -1,3 +1,6 @@
+<!-- doc-path-refs: removed src/dispatch/dispatch_channel.rs src/dispatch/dispatch_status/review_skip.rs src/engine/ops/exec_ops.rs src/engine/transition.rs src/pipeline.rs src/services/auto_queue/phase_gate.rs -->
+<!-- doc-path-refs: removed src/services/discord/relay_recovery/apply.rs src/services/discord/relay_recovery/idle_tmux.rs -->
+<!-- doc-path-refs: removed src/services/discord/router/message_handler/intake_turn/stale_dispatch_guard.rs -->
 # Native input attribution — 진입점 전수표
 
 최초 설계 전수표의 기준 코드: `33d1f4b5a9dce7023e2d0014e45a05ed6c530bba`. 아래 기존 mutation 표는 그 기준을 유지하며 `save_store.rs`의 create-new/if-absent 좌표는 현재 소스를 가리킨다. A/B1/B2a 추가 포트는 마지막 절에 구분한다.
@@ -112,7 +115,6 @@ main `984d802d9f`에서 아래 4개 시험 파일이 삭제됐다. 이 파일의
 | `src/services/discord/tmux.rs:651` | `start_monitor_auto_turn_when_available` | Inject(배타 lease claim) |
 | `src/services/discord/tmux_restart_handoff.rs:463` | `release_relinquished_turn_mailbox` | Settle / AdjacentEnd(nonce/actor 조건은 본문 표) |
 | `src/services/discord/tmux_watcher/turn_stream_collector.rs:239` | `collect_turn_stream_body` | Settle / AdjacentEnd(nonce/actor 조건은 본문 표) |
-| `src/services/discord/tui_prompt_relay/bridge_gateway.rs:191` | `dispatch_queued_turn` | BootRestore / Reconstruct |
 | `src/services/discord/tui_prompt_relay/relay_e2e/mod.rs:787` | `headless_turn_setup_failure_releases_only_its_slot_and_active_count` | Inject(배타 lease claim) |
 | `src/services/discord/tui_prompt_relay/relay_e2e/mod.rs:872` | `headless_turn_provider_mismatch_refuses_before_mailbox_or_session_mutation` | Inject(배타 lease claim) |
 | `src/services/discord/tui_prompt_relay/synthetic_start/bridge_handoff.rs:196` | `admit_kinded` | Inject(배타 lease claim) |
@@ -348,8 +350,8 @@ main `984d802d9f`에서 아래 4개 시험 파일이 삭제됐다. 이 파일의
 | `src/services/discord/recovery_engine/restore_inflight.rs:1551` | `restore_inflight_states` | BootRestore / ProjectionSave / ProjectionClear |
 | `src/services/discord/recovery_engine/restore_inflight.rs:1733` | `restore_inflight_states` | BootRestore / ProjectionSave / ProjectionClear |
 | `src/services/discord/recovery_engine/restore_inflight.rs:1804` | `restore_inflight_states` | BootRestore / ProjectionSave / ProjectionClear |
-| `src/services/discord/recovery_engine/restore_inflight.rs:1906` | `restore_inflight_states` | BootRestore / ProjectionSave / ProjectionClear |
-| `src/services/discord/recovery_engine/restore_inflight.rs:2179` | `restore_inflight_states` | BootRestore / ProjectionSave / ProjectionClear |
+| `src/services/discord/recovery_engine/restore_inflight.rs` | `restore_inflight_states` (worktree 오류 전달 뒤 행 정리) | BootRestore / ProjectionSave / ProjectionClear |
+| `src/services/discord/recovery_engine/restore_inflight.rs` | `restore_inflight_states` (복구 상태의 세션 키 보강) | BootRestore / ProjectionSave / ProjectionClear |
 | `src/services/discord/recovery_engine/restore_inflight/replay_hold.rs:122` | `deliver_held_debt_checked` | BootRestore / ProjectionSave / ProjectionClear |
 | `src/services/discord/recovery_engine/runtime.rs:251` | `reregister_active_turn_from_inflight_inner` | BootRestore / ProjectionSave / ProjectionClear |
 | `src/services/discord/recovery_paths/restart.rs:116` | `dispose_recovery_relay_outcome` | BootRestore / ProjectionSave / ProjectionClear |
@@ -362,7 +364,7 @@ main `984d802d9f`에서 아래 4개 시험 파일이 삭제됐다. 이 파일의
 | `src/services/discord/router/message_handler/foreign_row.rs:21` | `held_by_another_turn` | ProjectionSave(Inject / native observation, 기존 identity fence) |
 | `src/services/discord/router/message_handler/foreign_row.rs:47` | `admit_headless` | ProjectionSave(Inject / native observation, 기존 identity fence) |
 | `src/services/discord/router/message_handler/headless_turn.rs:942` | `start_reserved_headless_turn_admitted` | ProjectionSave(Inject / native observation, 기존 identity fence) |
-| `src/services/discord/router/message_handler/intake_turn.rs:2037` | `handle_text_message` | ProjectionSave(Inject / native observation, 기존 identity fence) |
+| `src/services/discord/router/message_handler/intake_turn.rs:1740` | `handle_text_message` | ProjectionSave(Inject / native observation, 기존 identity fence) |
 | `src/services/discord/router/message_handler/intake_turn/inflight_create_log.rs:21` | `log_create_new_inflight_outcome` | ProjectionSave(Inject / native observation, 기존 identity fence) |
 | `src/services/discord/router/message_handler/provider_isolation.rs:253` | `save_intake_inflight` | ProjectionSave(Inject / native observation, 기존 identity fence) |
 | `src/services/discord/router/message_handler/provider_isolation.rs:259` | `save_intake_inflight` | ProjectionSave(Inject / native observation, 기존 identity fence) |
@@ -386,7 +388,6 @@ main `984d802d9f`에서 아래 4개 시험 파일이 삭제됐다. 이 파일의
 | `src/services/discord/tui_direct_pending_start/foreign_recovery.rs:198` | `submit_stale_foreign_inflight_cancel` | BootRestore / ProjectionSave / ProjectionClear |
 | `src/services/discord/tui_direct_pending_start/foreign_recovery.rs:289` | `submit_committed_foreign_inflight_complete` | BootRestore / ProjectionSave / ProjectionClear |
 | `src/services/discord/tui_direct_pending_start/state.rs:403` | `save_row_unless_retired` | ProjectionSave(Inject / native observation, 기존 identity fence) |
-| `src/services/discord/tui_prompt_relay/codex_idle_rollout.rs:223` | `replay_and_relay_codex_sources` | ProjectionSave(Inject / native observation, 기존 identity fence) |
 | `src/services/discord/tui_prompt_relay/relay_e2e/registered_bootstrap_e2e.rs:144` | `seed` | ProjectionSave(Inject / native observation, 기존 identity fence) |
 | `src/services/discord/tui_prompt_relay/relay_e2e/thread_guard_host_e2e.rs:456` | `thread_guard_keeps_a_successor_admitted_after_the_witness_pg` | ProjectionClear(Settle / OperatorRelease / AdjacentEnd) |
 | `src/services/discord/tui_prompt_relay/relay_e2e/thread_guard_host_e2e.rs:477` | `thread_guard_keeps_a_successor_admitted_after_the_witness_pg` | ProjectionSave(Inject / native observation, 기존 identity fence) |
@@ -454,7 +455,6 @@ main `984d802d9f`에서 아래 4개 시험 파일이 삭제됐다. 이 파일의
 | `src/services/discord/inflight/clear_store/snapshot.rs:21` | `for_snapshot_with_detail` | ProjectionSave / ProjectionClear (공통 lock·identity 구현과 alias) |
 | `src/services/discord/inflight/clear_store/snapshot.rs:83` | `clear_if_matches_generation_and_episode_in_root` | ProjectionSave / ProjectionClear (공통 lock·identity 구현과 alias) |
 | `src/services/discord/inflight/clear_store/snapshot.rs:148` | `clear_if_matches_generation_and_episode_in_root` | ProjectionSave / ProjectionClear (공통 lock·identity 구현과 alias) |
-| `src/services/discord/inflight/episode_guard.rs:126` | `bind_synthetic_anchor_under_guard` | ProjectionSave / ProjectionClear (공통 lock·identity 구현과 alias) |
 | `src/services/discord/inflight/episode_guard.rs:148` | `persist_verified_under_guard` | ProjectionSave / ProjectionClear (공통 lock·identity 구현과 alias) |
 | `src/services/discord/inflight/finalizer_identity.rs:52` | `backfill_finalizer_turn_id_under_lock` | ProjectionSave / ProjectionClear (공통 lock·identity 구현과 alias) |
 | `src/services/discord/inflight/orphan_relay_reclaim.rs:251` | `downgrade_orphan_owner_in_root` | ProjectionSave / ProjectionClear (공통 lock·identity 구현과 alias) |
@@ -495,7 +495,7 @@ main `984d802d9f`에서 아래 4개 시험 파일이 삭제됐다. 이 파일의
 | `src/services/discord/inflight/watcher_state.rs:323` | `commit_watcher_terminal_delivery_locked_in_root` | ProjectionSave / ProjectionClear (공통 lock·identity 구현과 alias) |
 | `src/services/discord/inflight/watcher_state.rs:426` | `persist_watcher_relay_watermark_locked_in_root` | ProjectionSave / ProjectionClear (공통 lock·identity 구현과 alias) |
 | `src/services/discord/recovery_engine/herdr_admitted_restart.rs:178` | `settle_checked` | ProjectionSave / ProjectionClear (공통 lock·identity 구현과 alias) |
-| `src/services/discord/tui_direct_pending_start/turn_retirement.rs:115` | `retire_channel` | ProjectionSave / ProjectionClear (공통 lock·identity 구현과 alias) |
+| [기존 턴 정리](https://github.com/itismyfield/AgentDesk/blob/33d1f4b5a9dce7023e2d0014e45a05ed6c530bba/src/services/discord/tui_direct_pending_start/turn_retirement.rs#L115) | `retire_channel` | ProjectionSave / ProjectionClear (공통 lock·identity 구현과 alias) |
 | `src/services/discord/turn_finalizer/episode/row_retirement.rs:105` | `retire_drifted_row` | ProjectionSave / ProjectionClear (공통 lock·identity 구현과 alias) |
 
 ## kick: 173행 (시험·주석 제외 293행)
@@ -569,8 +569,8 @@ main `984d802d9f`에서 아래 4개 시험 파일이 삭제됐다. 이 파일의
 | `src/services/discord/queue_marker.rs:190` | `start_and_drain_kickoff_markers` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/recovery_engine/herdr_reader.rs:366` | `reconnect_pass` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/recovery_engine/herdr_server_replaced.rs:162` | `request` | Kick(wake/event/queue admission, 같은 head 재검증) |
-| `src/services/discord/recovery_engine/restore_inflight.rs:2090` | `restore_inflight_states` | Kick(wake/event/queue admission, 같은 head 재검증) |
-| `src/services/discord/recovery_engine/restore_inflight.rs:2238` | `restore_inflight_states` | Kick(wake/event/queue admission, 같은 head 재검증) |
+| `src/services/discord/recovery_engine/restore_inflight.rs` | `restore_inflight_states` (부팅 세션 복원) | Kick(wake/event/queue admission, 같은 head 재검증) |
+| `src/services/discord/recovery_engine/restore_inflight.rs` | `restore_inflight_states` (복구 bridge에 기존 inflight 전달) | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/recovery_engine/restore_inflight/kickoff_identity.rs:14` | `recovery_kickoff_identity` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/relay_recovery/apply.rs:79` | `apply_relay_recovery_decision_admitted` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/relay_recovery/apply.rs:162` | `apply_relay_recovery_decision_admitted` | Kick(wake/event/queue admission, 같은 head 재검증) |
@@ -578,7 +578,7 @@ main `984d802d9f`에서 아래 4개 시험 파일이 삭제됐다. 이 파일의
 | `src/services/discord/router/intake_dispatch.rs` | `defer_live_submission` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/router/intake_dispatch/queued.rs:73` | `restore` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/router/intake_dispatch/queued.rs:196` | `admit_queued_intake` | Kick(wake/event/queue admission, 같은 head 재검증) |
-| `src/services/discord/router/intake_gate.rs:1066` | `handle_event` | Kick(wake/event/queue admission, 같은 head 재검증) |
+| [intake의 지연 kickoff](https://github.com/itismyfield/AgentDesk/blob/33d1f4b5a9dce7023e2d0014e45a05ed6c530bba/src/services/discord/router/intake_gate.rs#L1066) | `handle_event` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/router/intake_gate/queue_effects.rs:183` | `schedule_idle_kickoff` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/router/intake_gate/queue_effects.rs:184` | `schedule_idle_kickoff` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | [stale_turn.rs · L271](https://github.com/itismyfield/AgentDesk/blob/33d1f4b5a9dce7023e2d0014e45a05ed6c530bba/src/services/discord/router/intake_gate/stale_turn.rs#L271) | `release_queue_blocked_stale_active_turn` | Kick(wake/event/queue admission, 같은 head 재검증) |
@@ -586,7 +586,7 @@ main `984d802d9f`에서 아래 4개 시험 파일이 삭제됐다. 이 파일의
 | [구 thread_guard_release · L178](https://github.com/itismyfield/AgentDesk/blob/33d1f4b5a9dce7023e2d0014e45a05ed6c530bba/src/services/discord/router/intake_gate/thread_guard_release.rs#L178) | `thread_guard_force_clean_stale_thread` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/router/intake_queue_transaction.rs:326` | `schedule_idle_kickoff` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/router/intake_queue_transaction.rs:468` | `commit_soft_intervention_transaction` | Kick(wake/event/queue admission, 같은 head 재검증) |
-| `src/services/discord/router/message_handler/intake_turn/adk_thread.rs:74` | `publish` | Kick(wake/event/queue admission, 같은 head 재검증) |
+| `src/services/discord/router/message_handler/intake_turn/adk_thread.rs:52` | `publish` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/router/message_handler/intake_turn/race_loss.rs:120` | `enqueue_race_loss_requeued_intervention` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/router/message_handler/intake_turn/stale_dispatch_guard.rs:66` | `abort_terminal_dispatch_at_turn_start` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/router/message_handler/provider_dispatch/owner_input.rs:611` | `wake` | Kick(wake/event/queue admission, 같은 head 재검증) |
@@ -603,7 +603,6 @@ main `984d802d9f`에서 아래 4개 시험 파일이 삭제됐다. 이 파일의
 | `src/services/discord/tui_direct_pending_start.rs:592` | `promote_queued_follow_up_after_abort` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/tui_direct_pending_start/state.rs:258` | `pending_synthetic_start_blocks_idle_kickoff` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/tui_prompt_relay.rs:330` | `relay_observed_prompt` | Kick(wake/event/queue admission, 같은 head 재검증) |
-| `src/services/discord/tui_prompt_relay/bridge_gateway.rs:209` | `dispatch_queued_turn` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/tui_prompt_relay/local_model_queue_wake_e2e.rs:20` | `module` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/tui_prompt_relay/local_model_queue_wake_e2e.rs:41` | `validate_promoted_b_completion_lifecycle` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/tui_prompt_relay/local_model_queue_wake_e2e.rs:54` | `validate_promoted_b_completion_lifecycle` | Kick(wake/event/queue admission, 같은 head 재검증) |

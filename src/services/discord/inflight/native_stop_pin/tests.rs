@@ -47,6 +47,7 @@ fn spawn_bridge(
         response_sent_offset: 0,
         full_response: String::new(),
         tmux_last_offset: Some(0),
+        selector_generation: None,
         new_session_id: None,
         defer_watcher_resume: false,
         reuse_status_panel_message: false,
@@ -446,15 +447,8 @@ fn actual_busy_input_restart_and_native_stop_keep_only_the_birth_episode_pg() {
         fixture.root.path().display(),
     ), 1);
     std::fs::write(shim, script).unwrap();
-    let cases = [
-        "valid",
-        "valid-o",
-        "other-episode",
-        "other-source",
-        "other-parent",
-    ];
-    let selected = [(721_203_801, RuntimeHandoffKind::ClaudeTui)];
-    let _o = crate::services::tui_o::cutover::test_override::force_channels(&selected);
+    let cases = ["valid", "other-episode", "other-source", "other-parent"];
+    let _legacy = crate::services::tui_o::cutover::test_override::force_channels(&[]);
     let mut states = Vec::new();
     for (index, case) in cases.into_iter().enumerate() {
         let channel = 721_203_800 + index as u64;
@@ -527,8 +521,8 @@ fn actual_busy_input_restart_and_native_stop_keep_only_the_birth_episode_pg() {
                     state.channel_id,
                     Some(RuntimeHandoffKind::ClaudeTui),
                 ),
-                Ok(*case == "valid-o"),
-                "{case}: exercise the configured output owner"
+                Ok(false),
+                "{case}: exercise the legacy output owner"
             );
             let token = discord::mailbox_snapshot(&shared, channel)
                 .await

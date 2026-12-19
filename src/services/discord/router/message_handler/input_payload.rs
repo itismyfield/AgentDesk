@@ -24,14 +24,20 @@ pub(in crate::services::discord) fn render_turn(input: TurnContext<'_>) -> Strin
     if let Some(reply) = input.reply {
         chunks.push(reply.to_string());
     }
-    let user_input =
-        wrap_user_prompt_with_author(input.author_name, input.author_id, input.user_input);
-    let prompt = crate::services::provider::compact_resumed_provider_turn_prompt(
+    let preserved = crate::services::discord::decision_drain::preserved_frame(
+        input.author_name,
+        &input.user_input,
+    );
+    let user_input = preserved.unwrap_or_else(|| {
+        wrap_user_prompt_with_author(input.author_name, input.author_id, input.user_input)
+    });
+    let context = render_input_chunks(input.uploads, chunks, String::new());
+    let context = crate::utils::format::normalize_line_separators(&context);
+    crate::services::provider::compact_resumed_provider_turn_prompt(
         input.provider,
         input.session_id,
-        render_input_chunks(input.uploads, chunks, user_input),
-    );
-    crate::utils::format::normalize_line_separators(&prompt)
+        render_input_chunks(&[], (!context.is_empty()).then_some(context), user_input),
+    )
 }
 
 /// Input chunks have one ordering regardless of the transport's outer author frame.
@@ -116,8 +122,8 @@ pub(in crate::services::discord) async fn busy_body(
     item: &crate::services::turn_orchestrator::PendingQueueItem,
     pool: Option<&sqlx::PgPool>,
 ) -> Result<String, String> {
-    let uploads = prepare_busy_uploads(ChannelId::new(channel), &item.pending_uploads, pool).await;
-    let uploads = uploads.map_err(|_| "NotSent(\"upload_materialization_failed\")".to_string())?;
+    let uploads =
+        prepare_busy_uploads(ChannelId::new(channel), &item.pending_uploads, pool).await?;
     Ok(member_body(item, &uploads))
 }
 

@@ -24,6 +24,9 @@ pub(super) async fn mailbox_has_live_active_turn_or_cleanup_stale_proof(
     provider: &ProviderKind,
     channel_id: serenity::ChannelId,
 ) -> bool {
+    if crate::services::tui_o::cutover::owns_output(channel_id.get()) {
+        return mailbox_has_active_turn(shared, channel_id).await;
+    }
     if !mailbox_has_active_turn(shared, channel_id).await {
         return restarted_row_holds(shared, provider, channel_id).await;
     }

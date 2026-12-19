@@ -9,6 +9,7 @@ mod event;
 pub use event::{NO_REPLY_RESULT_STATUS, SessionTranscriptEvent, SessionTranscriptEventKind};
 
 mod channel_clear_boundary;
+pub(crate) use channel_clear_boundary::record_native_context_boundary_tx;
 pub use channel_clear_boundary::{
     PreviousProviderSession, RecentContextBoundary, RecentContextBoundaryKind,
     fetch_recent_channel_prompt_context, record_recent_context_boundary,
@@ -45,13 +46,13 @@ pub fn discord_message_started_at_millis(message_id: Option<MessageId>) -> Optio
 /// The transaction's `NOW()` — the value that becomes `cleared_at` — is already
 /// frozen here, which is why it can be earlier than a transcript this clear
 /// ends up covering.
-pub async fn begin_channel_clear_boundary_tx(pool: &PgPool) -> Result<Transaction<'_, Postgres>> {
+async fn begin_channel_clear_boundary_tx(pool: &PgPool) -> Result<Transaction<'_, Postgres>> {
     pool.begin()
         .await
         .map_err(|error| anyhow!("begin channel clear boundary transaction failed: {error}"))
 }
 
-pub fn chronological_channel_pairs_from_desc(
+fn chronological_channel_pairs_from_desc(
     mut pairs: Vec<ChannelTranscriptPair>,
 ) -> Vec<ChannelTranscriptPair> {
     pairs.reverse();
@@ -150,20 +151,6 @@ pub async fn routine_attempt_owns_turn_pg(
         .fetch_all(pool)
         .await
         .is_ok_and(|rows| rows.len() == 1)
-}
-
-/// Whether routine run `run_id` was claimed as headless; `None` when no such run exists.
-pub async fn routine_run_claimed_headless_pg(
-    pool: &PgPool,
-    run_id: &str,
-) -> sqlx::Result<Option<bool>> {
-    sqlx::query_scalar(
-        "SELECT COALESCE(run_spec ->> 'execution_mode' = 'headless', FALSE)
-         FROM routine_runs WHERE id = $1",
-    )
-    .bind(run_id)
-    .fetch_optional(pool)
-    .await
 }
 
 pub async fn persist_dispatch_evidence(
@@ -273,16 +260,7 @@ pub async fn capture_native_transcript_revision(
 
 enum TranscriptWriter<'a> {
     Ordinary(Option<ChannelClearFence>),
-    NativeCompletion(Option<&'a NativeTranscriptRevision>),
-}
-
-pub async fn persist_native_completion_db(
-    pg_pool: Option<&PgPool>,
-    entry: PersistSessionTranscript<'_>,
-    channel_context: bool,
-) -> Result<bool> {
-    let writer = TranscriptWriter::NativeCompletion(None);
-    persist_transcript(pg_pool, entry, channel_context, writer).await
+    NativeCompletion(&'a NativeTranscriptRevision),
 }
 
 pub async fn persist_native_completion_cas_db(
@@ -291,7 +269,7 @@ pub async fn persist_native_completion_cas_db(
     channel_context: bool,
     expected: &NativeTranscriptRevision,
 ) -> Result<NativeTranscriptWrite> {
-    let writer = TranscriptWriter::NativeCompletion(Some(expected));
+    let writer = TranscriptWriter::NativeCompletion(expected);
     let committed = persist_transcript(pg_pool, entry, channel_context, writer).await?;
     Ok(if committed {
         NativeTranscriptWrite::Committed
@@ -323,7 +301,7 @@ async fn persist_transcript(
     };
 
     let expected = match &writer {
-        TranscriptWriter::NativeCompletion(expected) => *expected,
+        TranscriptWriter::NativeCompletion(expected) => Some(*expected),
         TranscriptWriter::Ordinary(_) => None,
     };
     let prepared = prepare_persist_entry_pg(pool, &entry).await?;
@@ -602,10 +580,10 @@ where
     Ok(result.rows_affected() == 1)
 }
 
-fn bind_transcript<'a>(
-    sql: &'a str,
-    entry: &'a PreparedSessionTranscript,
-) -> sqlx::query::Query<'a, Postgres, sqlx::postgres::PgArguments> {
+fn bind_transcript(
+    sql: &'static str,
+    entry: &PreparedSessionTranscript,
+) -> sqlx::query::Query<'static, Postgres, sqlx::postgres::PgArguments> {
     sqlx::query(sql)
         .bind(&entry.turn_id)
         .bind(&entry.session_key)
@@ -789,46 +767,6 @@ async fn prepare_persist_entry_pg(
     Ok(Some(prepared))
 }
 
-pub fn dispatch_has_assistant_response_db(
-    pg_pool: Option<&PgPool>,
-    dispatch_id: &str,
-) -> Result<bool> {
-    let Some(pool) = pg_pool else {
-        return Ok(false);
-    };
-
-    let dispatch_id = dispatch_id.to_string();
-    run_pg_blocking(pool, move |pool| async move {
-        dispatch_has_assistant_response_pg(&pool, &dispatch_id).await
-    })
-}
-
-async fn dispatch_has_assistant_response_pg(pool: &PgPool, dispatch_id: &str) -> Result<bool> {
-    sqlx::query_scalar::<_, bool>(
-        "SELECT COUNT(*) > 0
-         FROM session_transcripts
-         WHERE dispatch_id = $1
-           AND BTRIM(assistant_message) <> ''",
-    )
-    .bind(dispatch_id)
-    .fetch_one(pool)
-    .await
-    .map_err(|e| anyhow!("session transcript lookup failed: {e}"))
-}
-
-fn run_pg_blocking<T, F>(
-    pool: &PgPool,
-    future_factory: impl FnOnce(PgPool) -> F + Send + 'static,
-) -> Result<T>
-where
-    F: std::future::Future<Output = Result<T>> + Send + 'static,
-    T: Send + 'static,
-{
-    crate::utils::async_bridge::block_on_pg_result(pool, future_factory, |error| {
-        anyhow!("build runtime for postgres transcript query failed: {error}")
-    })
-}
-
 fn normalize_events(events: &[SessionTranscriptEvent]) -> Vec<SessionTranscriptEvent> {
     events
         .iter()
@@ -964,7 +902,7 @@ mod tests {
 
     #[tokio::test]
     async fn recent_channel_pairs_query_breaks_created_at_ties_by_desc_id() -> Result<()> {
-        let (db, pool) = clear_fence_pg_tests::create_pool().await;
+        let (db, pool): (_, sqlx::PgPool) = clear_fence_pg_tests::create_pool().await;
         sqlx::query(
             "INSERT INTO session_transcripts (turn_id, channel_id, user_message, assistant_message)
              VALUES ('first', 'tied', 'first', 'one'), ('second', 'tied', 'second', 'two'),
@@ -987,7 +925,7 @@ mod tests {
     {
         use clear_fence_pg_tests::{CLEARED, create_pool, entry};
 
-        let (db, pool) = create_pool().await;
+        let (db, pool): (_, sqlx::PgPool) = create_pool().await;
         let channel = "persisted";
         let before = entry("before", channel, 0);
         assert!(persist_turn_db(Some(&pool), before).await?);

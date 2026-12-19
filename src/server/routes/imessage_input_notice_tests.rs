@@ -68,6 +68,14 @@ impl Fixture {
     }
 
     async fn post_announce(&self, token: &str, message: &str) -> axum::response::Response {
+        self.post_announce_json(
+            token,
+            json!({"from_agent_id":"imessage-sender", "message":message}),
+        )
+        .await
+    }
+
+    async fn post_announce_json(&self, token: &str, body: Value) -> axum::response::Response {
         let request = Request::builder()
             .method("POST")
             .uri("/agents/imessage-notice-agent/message")
@@ -76,9 +84,7 @@ impl Fixture {
             .extension(axum::extract::ConnectInfo(
                 "192.0.2.10:1234".parse::<std::net::SocketAddr>().unwrap(),
             ))
-            .body(Body::from(
-                json!({"from_agent_id":"imessage-sender", "message":message}).to_string(),
-            ))
+            .body(Body::from(body.to_string()))
             .unwrap();
         await_within(self.app.clone().oneshot(request), WAIT_CAP)
             .await
@@ -189,11 +195,9 @@ impl Fixture {
         )
         .await;
         crate::services::discord::ready_gateway_for_test(&shared, context);
-        let engine = crate::ke_engine_test_host::policy_engine(&config).unwrap();
         let broadcast_tx = crate::eventbus::new_broadcast();
         let state = super::AppState {
             pg_pool: Some(pool.clone()),
-            engine,
             config: Arc::new(config),
             batch_buffer: crate::eventbus::spawn_batch_flusher(broadcast_tx.clone()),
             broadcast_tx,
@@ -447,7 +451,7 @@ async fn announce_audit_records_verified_actor_once_pg() {
             },
         )
     };
-    let (status, posted) = send(AnnounceActor::direct_cli()).await;
+    let (status, posted) = send(AnnounceActor::from(AuthStrength::Loopback)).await;
     assert_eq!(status, "200 OK", "{posted}");
     let posted: Value = serde_json::from_str(&posted).unwrap();
     let (status, duplicate) = send(AnnounceActor::from(AuthStrength::ServerAdmin)).await;
@@ -455,6 +459,39 @@ async fn announce_audit_records_verified_actor_once_pg() {
     let duplicate: Value = serde_json::from_str(&duplicate).unwrap();
     assert_eq!(duplicate["delivery"], "duplicate");
     assert_eq!(duplicate["message_id"], posted["message_id"]);
+    let body = json!({
+        "from_agent_id":"imessage-sender", "message":MESSAGE, "prefix":false,
+        "correlation_id":delivery_id.correlation_id, "semantic_event_id":delivery_id.semantic_event_id,
+    });
+    let response = f.post_announce_json(TOKEN, body.clone()).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let receipt: Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), 1 << 20).await.unwrap()).unwrap();
+    assert_eq!(receipt["message_id"], posted["message_id"]);
+    let mut changed = body.clone();
+    changed["message"] = json!("changed plan");
+    let response = f.post_announce_json(TOKEN, changed).await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    let conflict: Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), 1 << 20).await.unwrap()).unwrap();
+    assert_eq!(
+        conflict["error"],
+        "delivery ID already bound to another plan"
+    );
+    for field in ["correlation_id", "semantic_event_id"] {
+        let mut partial = body.clone();
+        partial.as_object_mut().unwrap().remove(field);
+        assert_eq!(
+            f.post_announce_json(TOKEN, partial).await.status(),
+            StatusCode::BAD_REQUEST
+        );
+        let mut blank = body.clone();
+        blank[field] = json!(" \t");
+        assert_eq!(
+            f.post_announce_json(TOKEN, blank).await.status(),
+            StatusCode::BAD_REQUEST
+        );
+    }
     assert_eq!(f.discord_posts.load(Ordering::SeqCst), 3);
 
     let rows: Vec<(String, Value)> =
@@ -463,8 +500,7 @@ async fn announce_audit_records_verified_actor_once_pg() {
             .await
             .unwrap();
     assert_eq!(rows.len(), 3, "the duplicate did not add an audit row");
-    let uid = unsafe { libc::geteuid() };
-    assert_eq!(rows[2].0, format!("cli:uid:{uid}"));
+    assert_eq!(rows[2].0, "api:loopback");
     assert_eq!(
         rows[2].1,
         json!({"channel_id": CHANNEL.to_string(), "message_id": posted["message_id"], "outcome": "discord_posted"})

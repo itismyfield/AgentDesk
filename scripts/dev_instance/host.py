@@ -76,7 +76,7 @@ def _same_owner(current, original):
         return False
     seen_workspaces, seen_panes = set(), set()
     for pair in workspaces:
-        if not isinstance(pair, dict) or set(pair) != {"workspace_id", "pane_id"}:
+        if not isinstance(pair, dict) or set(pair) - {"child_panes"} != {"workspace_id", "pane_id"}:
             return False
         workspace, pane = pair["workspace_id"], pair["pane_id"]
         if (not _identifier(workspace) or not _identifier(pane)
@@ -84,6 +84,13 @@ def _same_owner(current, original):
             return False
         seen_workspaces.add(workspace)
         seen_panes.add(pane)
+        children = pair.get("child_panes", [])
+        if not isinstance(children, list):
+            return False
+        for child in children:
+            if not _identifier(child) or child in seen_panes:
+                return False
+            seen_panes.add(child)
     return True
 
 

@@ -26,7 +26,7 @@ use super::{
 use crate::services::discord::relay_health::FrontierProvenanceReport;
 use crate::services::discord::{self, SharedData};
 use crate::services::provider::ProviderKind;
-use crate::services::turn_orchestrator::pending_queue_persistence::persisted_holds_input;
+use crate::services::turn_orchestrator::persisted_holds_input;
 use crate::services::turn_orchestrator::{ChannelMailboxSnapshot, MailboxObservationFailure};
 
 /// One provider's first mailbox reads, keyed by channel.

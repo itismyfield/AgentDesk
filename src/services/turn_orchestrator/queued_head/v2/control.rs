@@ -367,7 +367,7 @@ impl Owner {
         &mut self,
         claimed: (&Front, u64),
         followers: usize,
-    ) -> Result<(), String> {
+    ) -> Result<(), BeforeEffect> {
         self.take_claimed(claimed, followers, TerminalOutcome::Completed)
     }
 
@@ -377,7 +377,7 @@ impl Owner {
         &mut self,
         claimed: (&Front, u64),
         followers: usize,
-    ) -> Result<(), String> {
+    ) -> Result<(), BeforeEffect> {
         self.take_claimed(claimed, followers, TerminalOutcome::Failed)
     }
 
@@ -386,12 +386,12 @@ impl Owner {
         (front, number): (&Front, u64),
         followers: usize,
         outcome: TerminalOutcome,
-    ) -> Result<(), String> {
+    ) -> Result<(), BeforeEffect> {
         let claimed = number == self.claim_number
             && (self.front_claim.as_ref()).is_some_and(|c| is_front(c, front))
             && self.front().is_some_and(|now| is_front(&now, front));
         if !claimed {
-            return Err("NotSent(\"front_not_granted\")".into());
+            return Err(BeforeEffect::FrontChanged);
         }
         let mut next = self.snapshot.clone();
         let taken = (1 + followers).min(next.items.len());
@@ -437,8 +437,7 @@ impl Owner {
             if owes_cancelled(entry) {
                 owed.push(entry.input.clone());
             }
-            entry.notice.enqueued = true;
-            entry.notice.kind = super::retained::CLEARED_NOTICE.into();
+            entry.notice.mark_cleared();
         }
         for input in owed {
             next.owe_attempt(&input, TerminalOutcome::Cancelled, at);
@@ -466,12 +465,12 @@ impl Owner {
 
 /// A retained entry a clear takes: every one an earlier clear has not already answered.
 fn clears_retained(entry: &RetainedInput) -> bool {
-    !entry.native_held() && entry.notice.kind != super::retained::CLEARED_NOTICE
+    !entry.native_held() && !entry.notice.is_cleared()
 }
 
 /// Only a proven-unsent attempt without an earlier terminal notice can acquire cancellation debt.
 pub(super) fn owes_cancelled(entry: &RetainedInput) -> bool {
-    entry.notice.kind != super::retained::CLEARED_NOTICE
+    !entry.notice.is_cleared()
         && matches!(entry.disposition, Some(RetainedDisposition::KnownNotSent))
         && entry.input.attempt.is_some()
         && !entry.notice.enqueued

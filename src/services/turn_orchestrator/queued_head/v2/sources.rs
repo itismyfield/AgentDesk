@@ -186,7 +186,6 @@ impl Owner {
             .namespace
             .as_deref()
             .ok_or("missing namespace")?;
-        #[cfg(not(any(test, feature = "test-support")))]
         if input
             .payload
             .as_ref()
@@ -197,66 +196,6 @@ impl Owner {
         history.prepare(
             namespace,
             &serde_json::to_value(input).map_err(|e| e.to_string())?,
-        )?;
-        #[cfg(any(test, feature = "test-support"))]
-        if let Some(value) = input
-            .payload
-            .as_ref()
-            .and_then(|p| p.attribution.get("native_intent"))
-        {
-            use crate::services::tui_input::human_frame::history::v2::native::Intent;
-            let intent: Intent =
-                serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
-            let key = serde_json::json!({"identity":input.identity,"attempt":input.attempt});
-            if key["attempt"]["provider"] != "claude" {
-                return Err("native intent requires Claude".into());
-            }
-            history.prepare_native_intent(
-                namespace,
-                &key,
-                input.original.channel_id.ok_or("native channel missing")?,
-                &intent,
-            )?;
-        }
-        Ok(())
-    }
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn bind_source(
-        &mut self,
-        key: &super::AttemptRef,
-        source: &crate::services::tui_input::human_frame::history::v2::Source,
-        history: &crate::services::tui_input::human_frame::history::v2::Registry,
-    ) -> Result<(), String> {
-        let encoded = serde_json::to_value(key).map_err(|e| e.to_string())?;
-        source.validate(&encoded)?;
-        let mut next = self.snapshot.clone();
-        let input = if next.head_injection.as_ref().is_some_and(|h| key.matches(h)) {
-            next.head_injection.as_mut().ok_or("head disappeared")?
-        } else {
-            &mut next
-                .retained_inputs
-                .iter_mut()
-                .find(|r| key.matches(&r.input))
-                .ok_or("stale source bind")?
-                .input
-        };
-        let value = serde_json::to_value(source).map_err(|e| e.to_string())?;
-        if input
-            .resolved_source
-            .as_ref()
-            .is_some_and(|old| *old != value)
-        {
-            return Err("source already bound".into());
-        }
-        input.resolved_source = Some(value);
-        self.commit(next)?;
-        history.bind(
-            self.snapshot
-                .namespace
-                .as_deref()
-                .ok_or("missing namespace")?,
-            &encoded,
-            source,
         )
     }
     pub fn sync_history(

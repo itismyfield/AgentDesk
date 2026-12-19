@@ -18,8 +18,6 @@ pub(super) struct RemintFence {
     raised: bool,
     /// The latest episode this mailbox started, until its own exact release.
     latest_started: Option<(Option<MessageId>, Option<String>)>,
-    #[cfg(unix)]
-    latest_confirmed_release: Option<(MessageId, String)>,
     clear: ClearTrust,
     discarded: BTreeSet<MessageId>,
 }
@@ -87,10 +85,6 @@ impl RemintFence {
     }
 }
 
-/// A fence reading: raised, and the latest started episode.
-#[cfg(any(test, feature = "test-support"))]
-pub(super) type FenceSnapshot = (bool, Option<(Option<MessageId>, Option<String>)>);
-
 /// The channel's fence, shared by every actor incarnation the registry spawns
 /// for it, so a purge that recreates the actor does not forget a release. Only
 /// the live actor writes: a purged actor holds no token and refuses starts.
@@ -134,11 +128,6 @@ impl FenceCell {
         self.with(|fence| fence.note_exact_release(user_message_id, turn_nonce));
     }
 
-    #[cfg(unix)]
-    pub(super) fn confirm_exact_release(&self, message: MessageId, nonce: &str) {
-        self.with(|fence| fence.latest_confirmed_release = Some((message, nonce.to_owned())));
-    }
-
     pub(super) fn refuses(&self, user_message_id: MessageId, turn_nonce: Option<&str>) -> bool {
         self.with(|fence| fence.refuses(user_message_id, turn_nonce))
     }
@@ -165,27 +154,9 @@ impl FenceCell {
     pub(super) fn trusts_marker(&self, namespace: &Namespace) -> bool {
         self.with(|fence| fence.clear.trusts(&fence.clear.marker, namespace))
     }
-
-    /// Whether the fence is raised and which episode it last saw start.
-    #[cfg(any(test, feature = "test-support"))]
-    pub(super) fn snapshot(&self) -> FenceSnapshot {
-        self.with(|fence| (fence.raised, fence.latest_started.clone()))
-    }
 }
 
 impl ChannelMailboxRegistry {
-    #[cfg(unix)]
-    pub fn confirms_release(&self, channel: ChannelId, message: MessageId, nonce: &str) -> bool {
-        self.remint_fences.get(&channel).is_some_and(|cell| {
-            cell.with(|fence| {
-                fence
-                    .latest_confirmed_release
-                    .as_ref()
-                    .is_some_and(|(id, n)| *id == message && n == nonce)
-            })
-        })
-    }
-
     /// Cells are never removed: pruning one would let a successor start from a
     /// fresh fence while an older incarnation still holds the old cell.
     pub(super) fn fence_cell(&self, channel_id: ChannelId) -> FenceCell {

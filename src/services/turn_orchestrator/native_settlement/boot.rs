@@ -9,6 +9,7 @@ use crate::domain::replay_evidence::recovery::root::OwnedRuntimeRoot;
 use super::{ChannelStore, StoreError, store};
 
 use store::BootStamp;
+pub use store::confirm_legacy_file;
 
 #[derive(Clone, serde::Deserialize, serde::Serialize)]
 struct Activation {
@@ -46,6 +47,49 @@ impl Activation {
     }
 }
 
+#[derive(serde::Deserialize, serde::Serialize)]
+struct SourceAddress {
+    path: String,
+    file: [u64; 2],
+    session: String,
+    namespace: String,
+    channel: u64,
+    serial: u64,
+}
+
+fn find_address(
+    addresses: &[SourceAddress],
+    source: &super::SourceId,
+    device: u64,
+    session: &str,
+) -> Result<Option<usize>, StoreError> {
+    use std::os::unix::fs::MetadataExt;
+    let file = [device, source.ino];
+    for address in addresses {
+        if address.session != session && address.file == file {
+            match std::fs::metadata(&address.path) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Ok(metadata) if [metadata.dev(), metadata.ino()] != file => {}
+                _ => {
+                    return Err(StoreError::Corrupt(
+                        "native source is owned by another session".into(),
+                    ));
+                }
+            }
+        }
+    }
+    let mut matching = addresses.iter().enumerate().filter(|(_, address)| {
+        address.session == session && (address.path == source.path || address.file == file)
+    });
+    let found = matching.next();
+    if matching.next().is_some() || found.is_some_and(|(_, address)| address.file != file) {
+        return Err(StoreError::Corrupt(
+            "native source address ambiguous".into(),
+        ));
+    }
+    Ok(found.map(|(index, _)| index))
+}
+
 #[derive(Clone)]
 pub struct ActivationRoot {
     root: OwnedRuntimeRoot,
@@ -60,7 +104,7 @@ impl ActivationRoot {
         root: &OwnedRuntimeRoot,
         runtime: &Path,
         namespace: &str,
-        first_check: impl FnOnce() -> Result<(), String>,
+        first_check: impl FnOnce() -> Result<(), StoreError>,
     ) -> Result<Self, StoreError> {
         if namespace.split_once('/').is_none() {
             return Err(StoreError::InvalidNamespace);
@@ -71,7 +115,7 @@ impl ActivationRoot {
         let active = match store::read_owned(&manifest)? {
             Some(raw) => Activation::decode(&raw, namespace)?,
             None => {
-                first_check().map_err(StoreError::Reservation)?;
+                first_check()?;
                 if !channel_files(&directory)?.is_empty() {
                     return Err(StoreError::Corrupt(
                         "native channel state has no activation".into(),
@@ -110,48 +154,142 @@ impl ActivationRoot {
         format!("native-source-bind:{}", blake3::hash(key.as_bytes()))
     }
 
+    fn source_addresses(
+        &self,
+        source: &super::SourceId,
+    ) -> Result<(PathBuf, Vec<SourceAddress>), StoreError> {
+        let (_, dir) = store::namespace_dir(&self.root, &self.runtime, "source-addresses")?;
+        let path = dir.join(format!("{}", source.ino));
+        let addresses = store::read_owned(&path)?
+            .map(|raw| decode_manifest(&raw))
+            .transpose()?
+            .unwrap_or_default();
+        Ok((path, addresses))
+    }
+
+    pub fn pin_source_address(
+        &self,
+        source: &super::SourceId,
+        device: u64,
+        binding: &super::SourceBinding,
+        serial: u64,
+    ) -> Result<(), StoreError> {
+        let (path, mut addresses) = self.source_addresses(source)?;
+        if binding.namespace != self.namespace()
+            || binding.channel == 0
+            || binding.file != [device, source.ino]
+        {
+            return Err(StoreError::InvalidNamespace);
+        }
+        if let Some(index) = find_address(&addresses, source, device, &binding.session)? {
+            let current = &mut addresses[index];
+            if current.namespace != binding.namespace
+                || current.session != binding.session
+                || serial < current.serial
+                || (serial == current.serial && current.channel != binding.channel)
+            {
+                return Err(StoreError::Corrupt(
+                    "native source address regressed".into(),
+                ));
+            }
+            if serial == current.serial {
+                return Ok(());
+            }
+            current.channel = binding.channel;
+            current.serial = serial;
+        } else if serial == 1 && addresses.len() < 8 {
+            addresses.push(SourceAddress {
+                path: source.path.clone(),
+                file: binding.file,
+                session: binding.session.clone(),
+                namespace: binding.namespace.clone(),
+                channel: binding.channel,
+                serial,
+            });
+        } else {
+            return Err(StoreError::Corrupt(
+                "native source address missing or full".into(),
+            ));
+        }
+        store::confirmed(store::write(
+            &self.runtime,
+            &path,
+            &encode_manifest(&addresses)?,
+        ))
+    }
+
     pub fn source_route(
         &self,
         source: &super::SourceId,
         device: u64,
+        session: &str,
     ) -> Result<Option<(super::SourceId, super::SourceRoute)>, StoreError> {
-        let mut latest = None::<(super::SourceId, super::SourceRoute)>;
-        self.visit_namespaces(|active, dir| {
-            for channel in channel_files(dir)? {
-                let stamp = read_channel_stamp(dir, &active.namespace, channel)?;
-                let path = dir.join(format!("{channel}.json"));
-                let Some((key, route)) = store::source_route(
-                    &path,
-                    &active.namespace,
-                    channel,
-                    active.lineage,
-                    stamp.as_ref(),
-                    source,
-                    device,
-                )?
-                else {
-                    continue;
-                };
-                if route.binding.namespace != active.namespace || route.binding.channel != channel {
-                    return Err(StoreError::Corrupt(
-                        "native source owner scope mismatch".into(),
-                    ));
-                }
-                if let Some((_, old)) = &latest {
-                    if old.serial == route.serial {
-                        return Err(StoreError::Corrupt(
-                            "native source ownership ambiguous".into(),
-                        ));
-                    }
-                    if old.serial > route.serial {
-                        continue;
-                    }
-                }
-                latest = Some((key, route));
+        let (_, addresses) = self.source_addresses(source)?;
+        let Some(index) = find_address(&addresses, source, device, session)? else {
+            return Ok(None);
+        };
+        let address = &addresses[index];
+        if address.namespace != self.namespace() || address.session != session {
+            return Err(StoreError::Corrupt(
+                "native source is owned by another namespace or session".into(),
+            ));
+        }
+        let read = |channel| {
+            let stamp = read_channel_stamp(&self.directory, self.namespace(), channel)?;
+            let stored = store::source_route(
+                &self.directory.join(format!("{channel}.json")),
+                self.namespace(),
+                channel,
+                self.active.lineage,
+                stamp.as_ref(),
+                source,
+                (device, session),
+            )?;
+            if stored.as_ref().is_some_and(|(_, route)| {
+                route.binding.channel != channel
+                    || route.binding.namespace != self.namespace()
+                    || route.binding.session != session
+            }) {
+                return Err(StoreError::Corrupt(
+                    "native source owner scope mismatch".into(),
+                ));
             }
-            Ok(())
-        })?;
-        Ok(latest)
+            Ok(stored)
+        };
+        let Some((key, route)) = read(address.channel)? else {
+            return if address.serial == 1 {
+                Ok(None)
+            } else {
+                Err(StoreError::Corrupt(
+                    "native pinned predecessor missing".into(),
+                ))
+            };
+        };
+        if route.serial != address.serial {
+            return Err(StoreError::Corrupt(
+                "native source predecessor mismatch".into(),
+            ));
+        }
+        if let Some(release) = &route.release {
+            if !release.valid() || release.from != route.binding || release.serial != route.serial {
+                return Err(StoreError::Corrupt("native source release mismatch".into()));
+            }
+            if let Some(next) = read(release.to.channel)?
+                && !(next.1.serial < release.serial && next.1.release.is_some())
+            {
+                return if next.1.from.as_ref() == Some(release)
+                    && release.serial.checked_add(1) == Some(next.1.serial)
+                    && next.1.release.is_none()
+                {
+                    Ok(Some(next))
+                } else {
+                    Err(StoreError::Corrupt(
+                        "native source successor mismatch".into(),
+                    ))
+                };
+            }
+        }
+        Ok(Some((key, route)))
     }
 
     pub fn protected_channels(&self) -> Result<BTreeSet<u64>, StoreError> {
@@ -255,51 +393,50 @@ fn channel_stamp_path(dir: &Path, channel: u64) -> PathBuf {
     dir.join(format!("{channel}.active"))
 }
 
-#[cfg(unix)]
 pub fn claims_projection(
     runtime: &Path,
+    token_hash: &str,
     channel: u64,
     episode: (u64, u64, &str),
     execution: Option<&str>,
 ) -> Result<bool, StoreError> {
+    if token_hash.is_empty()
+        || !token_hash
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+    {
+        return Err(StoreError::InvalidNamespace);
+    }
     let root = runtime.join("native-settlement");
-    match std::fs::symlink_metadata(&root) {
-        Ok(metadata) if metadata.is_dir() => {}
-        Ok(_) => return Err(StoreError::ForeignRoot),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(error) => return Err(StoreError::Unreadable(error.to_string())),
-    }
-    for entry in std::fs::read_dir(root).map_err(|e| StoreError::Unreadable(e.to_string()))? {
-        let entry = entry.map_err(|e| StoreError::Unreadable(e.to_string()))?;
-        let name = entry.file_name();
-        let Some(token) = name.to_str().and_then(|name| name.strip_prefix("claude~")) else {
-            continue;
-        };
-        let dir = entry.path();
-        let namespace = format!("claude/{token}");
-        let snapshot = dir.join(format!("{channel}.json"));
-        let stamp = read_channel_stamp(&dir, &namespace, channel)?;
-        if stamp.is_none() && store::read_owned(&snapshot)?.is_none() {
-            continue;
-        }
-        let manifest = store::read_owned(&dir.join("activation"))?
-            .ok_or_else(|| StoreError::Corrupt("native projection activation missing".into()))?;
-        let active = Activation::decode(&manifest, &namespace)?;
-        let stamp =
-            stamp.ok_or_else(|| StoreError::Corrupt("native projection stamp missing".into()))?;
-        if store::claims_projection(
-            &snapshot,
-            &namespace,
-            channel,
-            active.lineage,
-            &stamp,
-            episode,
-            execution,
-        )? {
-            return Ok(true);
+    let dir = root.join(format!("claude~{token_hash}"));
+    for parent in [&root, &dir] {
+        match std::fs::symlink_metadata(parent) {
+            Ok(metadata) if metadata.is_dir() => {}
+            Ok(_) => return Err(StoreError::ForeignRoot),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(StoreError::Unreadable(error.to_string())),
         }
     }
-    Ok(false)
+    let namespace = format!("claude/{token_hash}");
+    let snapshot = dir.join(format!("{channel}.json"));
+    let stamp = read_channel_stamp(&dir, &namespace, channel)?;
+    if stamp.is_none()
+        && matches!(std::fs::symlink_metadata(&snapshot), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
+    {
+        return Ok(false);
+    }
+    let manifest = store::read_owned(&dir.join("activation"))?
+        .ok_or_else(|| StoreError::Corrupt("native projection activation missing".into()))?;
+    let active = Activation::decode(&manifest, &namespace)?;
+    store::claims_projection(
+        &snapshot,
+        &namespace,
+        channel,
+        active.lineage,
+        stamp.as_ref(),
+        episode,
+        execution,
+    )
 }
 
 fn read_channel_stamp(
@@ -359,28 +496,30 @@ pub fn legacy_queue_quiescent(
     root: &OwnedRuntimeRoot,
     runtime: &Path,
     namespace: &str,
-    complete: &[(u64, serde_json::Value)],
     writer_live: impl Fn(u64) -> bool,
-) -> Result<(), String> {
+) -> Result<(), StoreError> {
     use crate::services::turn_orchestrator::queued_head::{
         HeadPhase,
         compat::{self, SnapshotRead},
         v2::sources::identity,
-        v2_types::{AttemptRef, BindAt, RetainedDisposition},
+        v2_types::BindAt,
     };
 
-    let (runtime, _) =
-        store::namespace_dir(root, runtime, namespace).map_err(|error| format!("{error:?}"))?;
+    let (runtime, _) = store::namespace_dir(root, runtime, namespace)?;
     let (provider, token) = namespace
         .split_once('/')
-        .ok_or("native queue namespace invalid")?;
+        .ok_or(StoreError::InvalidNamespace)?;
     let dir = runtime
         .join("runtime/discord_pending_queue")
         .join(provider)
         .join(token);
     let entries = match std::fs::read_dir(&dir) {
         Ok(entries) if dir.canonicalize().is_ok_and(|path| path == dir) => entries,
-        Ok(_) => return Err("native queue directory escaped its owner".into()),
+        Ok(_) => {
+            return Err(StoreError::Corrupt(
+                "native queue directory escaped its owner".into(),
+            ));
+        }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             for parent in dir
                 .ancestors()
@@ -388,19 +527,23 @@ pub fn legacy_queue_quiescent(
             {
                 match std::fs::symlink_metadata(parent) {
                     Ok(metadata) if !metadata.is_dir() => {
-                        return Err("native queue directory escaped its owner".into());
+                        return Err(StoreError::Corrupt(
+                            "native queue directory escaped its owner".into(),
+                        ));
                     }
                     Ok(_) => {}
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(error) => return Err(error.to_string()),
+                    Err(error) => return Err(StoreError::Unconfirmed(error.to_string())),
                 }
             }
             return Ok(());
         }
-        Err(error) => return Err(error.to_string()),
+        Err(error) => return Err(StoreError::Unconfirmed(error.to_string())),
     };
     for entry in entries {
-        let path = entry.map_err(|error| error.to_string())?.path();
+        let path = entry
+            .map_err(|error| StoreError::Unconfirmed(error.to_string()))?
+            .path();
         if path.extension().is_none_or(|extension| extension != "json") {
             continue;
         }
@@ -412,14 +555,15 @@ pub fn legacy_queue_quiescent(
                     .ok()
                     .filter(|id| *id > 0 && id.to_string() == name)
             })
-            .ok_or("native queue channel invalid")?;
+            .ok_or_else(|| StoreError::Corrupt("native queue channel invalid".into()))?;
         if writer_live(channel) {
-            return Err(format!("native queue writer still holds channel {channel}"));
+            return Err(StoreError::Unconfirmed(format!(
+                "native queue writer still holds channel {channel}"
+            )));
         }
-        let raw = store::read_owned(&path)
-            .map_err(|error| format!("{error:?}"))?
-            .ok_or("native queue vanished")?;
-        let queue = compat::inspect(&raw)?;
+        let raw = store::read_owned(&path)?
+            .ok_or_else(|| StoreError::Unconfirmed("native queue vanished".into()))?;
+        let queue = compat::inspect(&raw).map_err(StoreError::Reservation)?;
         let outstanding = match queue {
             SnapshotRead::Legacy(items, meta) => {
                 items
@@ -436,33 +580,12 @@ pub fn legacy_queue_quiescent(
                             .any(|item| item.channel_id.is_some_and(|id| id != channel))
                 });
                 let unsettled_retained = queue.retained_inputs.iter().any(|record| {
-                    if record.owed_to_owner()
+                    record.owed_to_owner()
                         || record.input.identity != identity(&record.input.original)
                         || record
                             .input
                             .members()
                             .any(|item| item.channel_id.is_some_and(|id| id != channel))
-                    {
-                        return true;
-                    }
-                    if matches!(
-                        record.disposition,
-                        Some(RetainedDisposition::KnownNotSent | RetainedDisposition::OpaqueUnsent),
-                    ) {
-                        return false;
-                    }
-                    let Some(attempt) = &record.input.attempt else {
-                        return true;
-                    };
-                    let key = serde_json::to_value(AttemptRef {
-                        identity: record.input.identity.clone(),
-                        attempt: attempt.clone(),
-                    });
-                    !key.is_ok_and(|key| {
-                        complete
-                            .iter()
-                            .any(|(saved, found)| *saved == channel && *found == key)
-                    })
                 });
                 queue
                     .namespace
@@ -481,8 +604,16 @@ pub fn legacy_queue_quiescent(
                         .any(|terminal| terminal.native_attempt.is_some())
                     || !queue.owed_drop_receipts.is_empty()
                     || queue.unfinished_handoff.is_some()
-                    || queue.effort_restart.is_some()
-                    || queue.rotation.is_some()
+                    || queue
+                        .effort_restart
+                        .as_ref()
+                        .is_some_and(|intent| intent.pending().is_some())
+                    || queue.rotation.as_ref().is_some_and(|intent| {
+                        intent
+                            .barrier
+                            .as_ref()
+                            .is_none_or(|barrier| barrier.fenced || barrier.due)
+                    })
                     || queue
                         .hold_notices
                         .iter()
@@ -502,7 +633,7 @@ pub fn legacy_queue_quiescent(
                     || queue.admission_binds.iter().any(|bind| match &bind.at {
                         BindAt::Queued { index, .. } => *index >= queue.items.len(),
                         BindAt::Settled { .. } => false,
-                        BindAt::Opaque => true,
+                        BindAt::Opaque => !queue.closes_opaque_bind(&bind.receipt),
                         BindAt::Attempt { identity, attempt } => {
                             !queue
                                 .retained_inputs
@@ -518,38 +649,11 @@ pub fn legacy_queue_quiescent(
             }
         };
         if outstanding {
-            return Err(format!(
+            return Err(StoreError::Reservation(format!(
                 "legacy native queue still owes work in channel {channel}"
-            ));
+            )));
         }
         confirm_legacy_file(&runtime, &path)?;
     }
     Ok(())
-}
-
-pub fn confirm_legacy_file(runtime: &Path, path: &Path) -> Result<(), String> {
-    use crate::services::discord::runtime_store::durable_publish::{
-        FlushStatus, flush_chain_before_publish,
-    };
-    if !path.starts_with(runtime) || path.canonicalize().map_err(|error| error.to_string())? != path
-    {
-        return Err("legacy native authority escaped its root".into());
-    }
-    let held = same_file::Handle::from_path(path).map_err(|error| error.to_string())?;
-    let file = held.as_file();
-    if !file
-        .metadata()
-        .map_err(|error| error.to_string())?
-        .is_file()
-    {
-        return Err("legacy native authority is not a regular file".into());
-    }
-    file.sync_all().map_err(|error| error.to_string())?;
-    if same_file::Handle::from_path(path).map_err(|error| error.to_string())? != held {
-        return Err("legacy native authority changed during confirmation".into());
-    }
-    match flush_chain_before_publish(runtime, path) {
-        FlushStatus::Flushed => Ok(()),
-        failure => Err(format!("legacy native authority not durable: {failure:?}")),
-    }
 }

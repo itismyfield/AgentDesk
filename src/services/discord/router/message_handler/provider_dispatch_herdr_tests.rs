@@ -34,8 +34,7 @@ use crate::services::session_host::{
 use crate::services::tui_prompt_dedupe::binding_context::HookBindingEnvelope;
 use crate::services::turn_host::force_switch_for_test;
 
-const NONCE: &str = "0123456789abcdef0123456789abcdef";
-const CHANNEL: u64 = 1_479_671_301_387_059_301;
+const CHANNEL: u64 = 1_479_671_299_170_000_001;
 const TOKEN: &str = "discord_0123456789abcdef";
 const LIMIT: Duration = Duration::from_secs(30);
 
@@ -155,6 +154,14 @@ struct Ports<'a> {
 }
 
 impl HerdrTurnPorts for Ports<'_> {
+    fn child(
+        &self,
+        turn: &crate::services::claude::herdr_turn::HerdrTurn<'_>,
+        nonce: &str,
+    ) -> Result<Option<Arc<dyn crate::services::claude::herdr_turn::ChildExecution>>, String> {
+        crate::services::claude::herdr_turn::child::of(turn, nonce)
+    }
+
     fn owner_port(&self) -> crate::services::herdr_launch::OwnerPort {
         crate::services::discord::HERDR_OWNER_PORT
     }
@@ -337,55 +344,6 @@ impl Fixture {
         &self.owner.logical_key
     }
 
-    /// A Bound execution of `NONCE` on the rig's pane, its `.host_kind` marker and attached source,
-    /// as a launched turn leaves them.
-    fn bound(&self) -> HostedExecution {
-        let marker = session_host::session_temp_path(self.logical(), "host_kind");
-        std::fs::write(marker, "herdr").unwrap();
-        let session = uuid();
-        let transcript = self.ingress.transcript(&session);
-        append(
-            &transcript,
-            &[
-                json!({"type":"user","sessionId":session,"message":{"role":"user","content":"previous turn"}}),
-                json!({"type":"assistant","sessionId":session,"message":{"role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"done"}]}}),
-                json!({"type":"system","subtype":"turn_duration","sessionId":session}),
-            ],
-        );
-        crate::services::tui_prompt_dedupe::register_tmux_runtime_binding(
-            self.logical(),
-            claude(&transcript, &session),
-        );
-        crate::services::claude_tui::readiness::test_support::pre_source(
-            self.logical(),
-            &transcript,
-        );
-        HostedExecution {
-            schema: 1,
-            state: HostedState::Bound,
-            execution_nonce: NONCE.into(),
-            location: Some(HostedLocation {
-                host: "herdr".into(),
-                execution_node: NODE.into(),
-                endpoint_config_key: KEY.into(),
-                socket_addr: self.rig.socket().display().to_string(),
-                named_session: SESSION.into(),
-                pane_id: PANE.into(),
-            }),
-            expected: Some(expected(NONCE)),
-            source_ref: SourceRef {
-                runtime_root: self.owner.runtime_root.clone(),
-                channel: self.owner.channel_id.clone(),
-                provider: "claude".into(),
-                logical_key: self.owner.logical_key.clone(),
-                execution_nonce: NONCE.into(),
-                initial_source: None,
-                baseline_event_seq: None,
-            },
-            owner: self.owner.clone(),
-        }
-    }
-
     fn row(&self) -> Option<HostedState> {
         let raw: Option<Value> = self.rt.block_on(async {
             sqlx::query_scalar("SELECT hosted_execution FROM sessions WHERE channel_id = $1")
@@ -439,14 +397,6 @@ impl Fixture {
                 .unwrap()
         });
         HostedRecord::decode(raw.as_ref())
-    }
-
-    /// `bound()` written to the row, with the pane running its provider.
-    fn store_bound(&self) -> HostedRecord {
-        let record = self.bound();
-        self.store(&record);
-        self.rig.run_provider(&self.rig.context(NONCE), false);
-        HostedRecord::Known(record)
     }
 
     /// `record` written to the row.
@@ -528,10 +478,18 @@ impl Fixture {
             return;
         }
         let session = &started.session;
-        let user = json!({"type": "user", "sessionId": session, "timestamp": chrono::Utc::now().to_rfc3339(),
-            "message": {"role": "user", "content": "질문"}});
+        let pasted = self.rig.sends()[earlier]["text"]
+            .as_str()
+            .expect("the prompt is one paste before its Enter")
+            .to_owned();
+        let prompt = pasted
+            .strip_prefix("\u{1b}[200~")
+            .and_then(|text| text.strip_suffix("\u{1b}[201~"))
+            .unwrap_or(&pasted);
+        let user = json!({"type": "user", "uuid": uuid(), "sessionId": session, "timestamp": chrono::Utc::now().to_rfc3339(),
+            "message": {"role": "user", "content": prompt}});
         let payload =
-            json!({"session_id": session, "prompt": "질문", "transcript_path": started.path});
+            json!({"session_id": session, "prompt": prompt, "transcript_path": started.path});
         let submit = || assert_eq!(started.hook(self, "UserPromptSubmit", &payload), 202);
         if submit_first {
             submit();
@@ -540,7 +498,8 @@ impl Fixture {
         if !submit_first {
             submit();
         }
-        let answer = json!({"type": "assistant", "sessionId": session, "message": {
+        let answer = json!({"type": "assistant", "sessionId": session, "uuid": uuid(),
+            "apiBlockIndex": 0, "message": {"id": uuid(),
             "role": "assistant", "stop_reason": "end_turn",
             "content": [{"type": "text", "text": "답"}]}});
         let done = json!({"type": "system", "subtype": "turn_duration", "sessionId": session});
@@ -624,7 +583,7 @@ impl Fixture {
                     Some(pin)
                 } else { None };
                 let _strict = strict_pin.clone().map(|pin| crate::services::tui_o::exact_submission::install(pool.clone(), pin));
-                let run = || crate::services::tui_o::exact_submission::dispatch(|| herdr_turn::execute(turn, ports, sender));
+                let run = || crate::services::tui_o::exact_submission::dispatch(|| herdr_turn::dispatch::execute(turn, ports, sender));
                 let result = match dispatched {
                     Some(context) => crate::services::platform::with_provider_execution_context(context, run),
                     None => run(),
@@ -820,13 +779,28 @@ mod reconnect;
 
 #[path = "provider_dispatch_herdr_busy_entry_tests.rs"]
 mod busy_entry_tests;
-pub(in crate::services::discord::router::message_handler) use busy_entry_tests::run_persistent_thread_routine;
 #[path = "provider_dispatch_herdr_clear_fence_tests.rs"]
 mod clear_fence_tests;
 #[path = "provider_dispatch_herdr_tmux_launch_tests.rs"]
 mod tmux_launch_tests;
 
 impl Fixture {
+    fn codex_env(&self, home: &Path) -> [Guard; 3] {
+        let binary = self.cwd.path().join("codex");
+        std::fs::write(&binary, "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'codex-cli 0.160.0'; else echo '--dangerously-bypass-hook-trust --no-daemon'; fi\n").unwrap();
+        let executable = std::os::unix::fs::PermissionsExt::from_mode(0o700);
+        std::fs::set_permissions(&binary, executable).unwrap();
+        std::fs::create_dir_all(home.join("sessions")).unwrap();
+        [
+            Guard::set_path_after_shared_test_env_lock("AGENTDESK_CODEX_PATH", &binary),
+            Guard::set_path_after_shared_test_env_lock("CODEX_HOME", home),
+            Guard::set_value_after_shared_test_env_lock(
+                "AGENTDESK_CODEX_DIRECT_TUI_HOOKS",
+                "1".as_ref(),
+            ),
+        ]
+    }
+
     /// A tmux-era session of this channel, as a channel moving to Herdr has it: its transcript in
     /// the project dir, its source logged for the pane and, with `cursor`, O reading that file.
     fn seed_resumable(&self, cursor: bool) -> (String, PathBuf) {
@@ -839,10 +813,10 @@ impl Fixture {
             self.home().as_deref(),
         )
         .unwrap();
-        let said = json!({"type": "user", "sessionId": session, "timestamp": "2026-10-01T00:00:00Z",
+        let said = json!({"type": "user", "uuid": uuid(), "sessionId": session, "timestamp": "2026-10-01T00:00:00Z",
             "message": {"role": "user", "content": "기억해: alpha"}});
-        let answered = json!({"type": "assistant", "sessionId": session,
-            "timestamp": "2026-10-01T00:00:01Z", "message": {"role": "assistant",
+        let answered = json!({"type": "assistant", "sessionId": session, "uuid": uuid(),
+            "timestamp": "2026-10-01T00:00:01Z", "apiBlockIndex": 0, "message": {"id": uuid(), "role": "assistant",
             "stop_reason": "end_turn", "content": [{"type": "text", "text": "alpha"}]}});
         let done = json!({"type":"system","subtype":"turn_duration","sessionId":session});
         append(&path, &[said, answered, done]);
@@ -917,6 +891,8 @@ async fn herdr_dispatch_passes_each_channel_effort_to_claude_launch() {
         runtime_root: "/fixture".into(),
     };
     let mut turn = StreamingTurn {
+        #[cfg(unix)]
+        native_context: None,
         pool: Some(&pool),
         registration_origin: None,
         agy_foreground: None,

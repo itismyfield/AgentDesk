@@ -1,3 +1,4 @@
+<!-- doc-path-refs: removed src/services/dispatches/discord_delivery/guard.rs -->
 # Dispatch Delivery Events Design
 
 Source issue: #1791
@@ -284,9 +285,6 @@ remove the guard.
 As of 2026-06-28, #3747 is the single current open tracker for the remaining
 typed-authority cutover work. #1952 and #1864 are closed historical issues and
 must not be used to infer that typed authority completed.
-
-Rollback procedure for a future typed-authority cutover:
-[dispatch-delivery-cutover-rollback.md](../runbooks/dispatch-delivery-cutover-rollback.md).
 
 ## Implementation Checklist
 

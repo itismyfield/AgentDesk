@@ -390,6 +390,7 @@ pub(crate) async fn start_agent_handoff_turn(
     expect_reply: Option<bool>,
     source: Option<String>,
     metadata: Option<Value>,
+    parent_turn_id: Option<&str>,
     delegation_route: Option<&mut Transaction<'_, Postgres>>,
 ) -> Result<AgentHandoffTurnResponse, AgentHandoffError> {
     super::queue_io::decision_drain::reject_handoff_source(source.as_deref(), metadata.as_ref())
@@ -422,6 +423,7 @@ pub(crate) async fn start_agent_handoff_turn(
         pg_pool,
         metadata.as_ref(),
         target.channel_id_num,
+        parent_turn_id,
         delegation_route,
     )
     .await
@@ -468,7 +470,7 @@ fn normalized_channel(value: Option<&str>) -> Option<String> {
         .map(str::to_string)
 }
 
-fn map_send_failure(status: StatusCode, body: Value) -> AgentHandoffError {
+fn map_send_failure(status: StatusCode, mut body: Value) -> AgentHandoffError {
     let error = body
         .get("error")
         .and_then(Value::as_str)
@@ -476,14 +478,18 @@ fn map_send_failure(status: StatusCode, body: Value) -> AgentHandoffError {
         .to_string();
     let lowered = error.to_ascii_lowercase();
 
-    if lowered.contains("announce bot not configured") {
+    let detail = error.strip_prefix("Discord send failed:").map(str::trim);
+    if status == StatusCode::CONFLICT {
+        if let Some(detail) = detail {
+            body["error"] = json!(detail);
+        }
+    } else if lowered.contains("announce bot not configured") {
         return AgentHandoffError::announce_bot_not_configured();
-    }
-    if lowered.contains("discord send failed") {
+    } else if (status.is_server_error() || status == StatusCode::UNPROCESSABLE_ENTITY)
+        && lowered.contains("discord send failed")
+    {
         return AgentHandoffError::discord_send_failed(
-            error
-                .strip_prefix("Discord send failed:")
-                .map(str::trim)
+            detail
                 .filter(|value| !value.is_empty())
                 .unwrap_or(&error)
                 .to_string(),
@@ -669,12 +675,54 @@ mod tests {
 
     #[test]
     fn discord_failure_maps_to_bad_gateway_with_status_when_available() {
-        let error = map_send_failure(
+        let detail = r#"HTTP 403 {"message":"Missing Permissions"}"#;
+        for status in [
+            StatusCode::UNPROCESSABLE_ENTITY,
             StatusCode::INTERNAL_SERVER_ERROR,
-            json!({"error": "Discord send failed: HTTP 403 {\"message\":\"Missing Permissions\"}"}),
+            StatusCode::SERVICE_UNAVAILABLE,
+        ] {
+            let error = map_send_failure(
+                status,
+                json!({"ok": false, "error": format!("Discord send failed: {detail}")}),
+            );
+            assert_eq!(error.status(), StatusCode::BAD_GATEWAY);
+            assert_eq!(
+                error.body(),
+                json!({"error":"Discord send failed","detail":detail,"discord_status":403})
+            );
+            assert_eq!(error.one_line(), "Discord send failed: HTTP 403");
+        }
+        let reason = "delivery ID already bound to another plan";
+        let error = map_send_failure(
+            crate::utils::http_status::parse_health_status_code("409 Conflict"),
+            json!({"ok":false,"error":format!("Discord send failed: {reason}")}),
         );
-        assert_eq!(error.status(), StatusCode::BAD_GATEWAY);
-        assert_eq!(error.body()["discord_status"], 403);
+        assert_eq!(error.status(), StatusCode::CONFLICT);
+        assert_eq!(error.body(), json!({"ok":false,"error":reason}));
+        for (status, body) in [
+            (
+                StatusCode::FORBIDDEN,
+                json!({"error":"source not allowed for this caller","ok":false}),
+            ),
+            (
+                StatusCode::CONFLICT,
+                json!({"error":"withheld","status":"conflict"}),
+            ),
+            (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                json!({"error":"channel_kind unset","available_kinds":["cc"]}),
+            ),
+        ] {
+            let error = map_send_failure(status, body.clone());
+            assert_eq!(error.status(), status);
+            assert_eq!(error.body(), body);
+        }
+        let error = map_send_failure(
+            StatusCode::SERVICE_UNAVAILABLE,
+            json!({"ok":false,"error":"announce bot not configured"}),
+        );
+        assert_eq!(error.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(error.body(), json!({"error":"announce bot not configured"}));
     }
 
     // ── #3556 turn-trigger handoff ────────────────────────────────────────
@@ -760,7 +808,7 @@ mod tests {
         // channel — reserving a Claude turn on a Codex mailbox.
         let codex = AgentChannelBindings {
             provider: Some("codex".to_string()),
-            discord_channel_id: Some("1495040912361914399".to_string()),
+            discord_channel_id: Some("1496250000080000001".to_string()),
             ..AgentChannelBindings::default()
         };
         let target = resolve_agent_handoff_turn_target(
@@ -774,7 +822,7 @@ mod tests {
             ReplyRoute::Mailbox,
         )
         .expect("codex primary-only binding resolves");
-        assert_eq!(target.channel_id, "1495040912361914399");
+        assert_eq!(target.channel_id, "1496250000080000001");
         assert_eq!(target.provider, ProviderKind::Codex);
     }
 
@@ -784,8 +832,8 @@ mod tests {
         // a missing cdx request must not reserve a Codex turn on that mailbox.
         let codex_cc_only = AgentChannelBindings {
             provider: Some("codex".to_string()),
-            discord_channel_id: Some("1495040912361914400".to_string()),
-            discord_channel_cc: Some("1495040912361914400".to_string()),
+            discord_channel_id: Some("1496250000080000002".to_string()),
+            discord_channel_cc: Some("1496250000080000002".to_string()),
             ..AgentChannelBindings::default()
         };
         let target = resolve_agent_handoff_turn_target(
@@ -799,7 +847,7 @@ mod tests {
             ReplyRoute::Mailbox,
         )
         .expect("explicit cc-only fallback resolves via Claude");
-        assert_eq!(target.channel_id, "1495040912361914400");
+        assert_eq!(target.channel_id, "1496250000080000002");
         assert_eq!(target.provider, ProviderKind::Claude);
     }
 
@@ -810,7 +858,7 @@ mod tests {
         // agent's real provider so monitoring (antigravity) stays reachable.
         let antigravity = AgentChannelBindings {
             provider: Some("antigravity".to_string()),
-            discord_channel_id: Some("1495040912361914398".to_string()),
+            discord_channel_id: Some("1496250000080000000".to_string()),
             ..AgentChannelBindings::default()
         };
         let target = resolve_agent_handoff_turn_target(
@@ -824,7 +872,7 @@ mod tests {
             ReplyRoute::Mailbox,
         )
         .expect("antigravity mailbox resolves via primary channel");
-        assert_eq!(target.channel_id, "1495040912361914398");
+        assert_eq!(target.channel_id, "1496250000080000000");
         assert_eq!(target.provider, ProviderKind::Antigravity);
     }
 
@@ -948,18 +996,36 @@ mod tests {
         let registry = HealthRegistry::new();
         let cdx = AgentHandoffChannelKind::Cdx;
         let start = start_agent_handoff_turn(
-            &registry, &pool, "sec", "worker", "prompt", cdx, true, None, None, metadata, None,
+            &registry,
+            &pool,
+            "sec",
+            "worker",
+            "prompt",
+            cdx,
+            true,
+            None,
+            None,
+            metadata,
+            Some("discord:7100001:31"),
+            None,
         );
         let _ = start.await;
-        let recorded: Vec<(String, String)> = sqlx::query_as(
-            "SELECT entity_id, action FROM audit_logs WHERE entity_type = 'delegation_target'",
+        let recorded: Vec<(String, String, String)> = sqlx::query_as(
+            "SELECT entity_id, action, detail->>'parent_turn_id' FROM audit_logs WHERE entity_type = 'delegation_target'",
         )
         .fetch_all(&pool)
         .await
         .unwrap();
         pool.close().await;
         db.drop().await;
-        assert_eq!(recorded, [(origin, "channel=7100012".to_string())]);
+        assert_eq!(
+            recorded,
+            [(
+                origin,
+                "channel=7100012".to_string(),
+                "discord:7100001:31".to_string()
+            )]
+        );
     }
 
     #[test]

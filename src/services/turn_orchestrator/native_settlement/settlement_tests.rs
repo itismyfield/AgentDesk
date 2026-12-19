@@ -283,7 +283,7 @@ fn control_and_result_race_fixes_one_outcome() {
 }
 
 #[test]
-fn floor_stops_at_the_first_open_source_and_caps_hold_admission() {
+fn retired_sources_do_not_consume_active_debt_and_sparse_closure_preserves_open_proof() {
     let mut settlement = limited(0, 3);
     for ordinal in 1..=3 {
         plan(&mut settlement, &format!("s{ordinal}"), ordinal, ordinal).unwrap();
@@ -293,7 +293,7 @@ fn floor_stops_at_the_first_open_source_and_caps_hold_admission() {
         let key = format!("s{ordinal}");
         settle_to_retired(&mut settlement, &key, ordinal, 20);
     }
-    assert_eq!(plan(&mut settlement, "s4", 4, 4), Err(AdmissionHeld));
+    plan(&mut settlement, "s4", 4, 4).unwrap();
     durable(&mut settlement, close(1)).unwrap();
     durable(&mut settlement, close(3)).unwrap();
 
@@ -302,13 +302,143 @@ fn floor_stops_at_the_first_open_source_and_caps_hold_admission() {
     };
     assert_eq!(seen(&settlement, 1), Provenance::BelowFloor);
     assert_eq!(seen(&settlement, 2), Provenance::Attempt(id("s2")));
-    assert_eq!(seen(&settlement, 3), Provenance::Attempt(id("s3")));
+    assert_eq!(seen(&settlement, 3), Provenance::BelowFloor);
     assert_eq!(seen(&settlement, 9), Provenance::Unknown);
 
     durable(&mut settlement, close(2)).unwrap();
     assert_eq!(seen(&settlement, 2), Provenance::BelowFloor);
     assert_eq!(seen(&settlement, 3), Provenance::BelowFloor);
-    plan(&mut settlement, "s4", 4, 4).unwrap();
+}
+
+#[test]
+fn a_single_open_source_admits_turn_257_after_256_terminal_turns() {
+    let mut settlement = fresh();
+    for input in 1..=256 {
+        let key = input.to_string();
+        let row = input * 2;
+        plan(&mut settlement, &key, input, input).unwrap();
+        settle_to_retired(&mut settlement, &key, 1, row);
+    }
+    assert_eq!(
+        settlement.provenance(&source(1), ReceiptKind::User, 2),
+        Provenance::Attempt(id("1"))
+    );
+    assert_eq!(
+        settlement.provenance(&source(1), ReceiptKind::User, 512),
+        Provenance::Attempt(id("256"))
+    );
+    plan(&mut settlement, "257", 257, 257).unwrap();
+    settle_to_retired(&mut settlement, "257", 1, 514);
+    assert_eq!(
+        settlement.provenance(&source(1), ReceiptKind::User, 514),
+        Provenance::Attempt(id("257"))
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn durable_execution_seal_waits_for_retirement_before_reclaiming_provenance() {
+    let mut settlement = limited(0, 2);
+    plan(&mut settlement, "closed", 1, 3).unwrap();
+    keyed_with_receipt(&mut settlement, "closed", 3, 20);
+    let binding = SourceBinding {
+        namespace: id("closed").namespace,
+        channel: CHANNEL,
+        logical: "logical".into(),
+        nonce: "run".into(),
+        ordinal: 3,
+        session: "session".into(),
+        file: [1, 3],
+        start: 0,
+    };
+    settlement.committed.floor.routes.insert(
+        source(3),
+        SourceRoute {
+            serial: 1,
+            binding: binding.clone(),
+            floor: 0,
+            from: None,
+            release: None,
+            seal: None,
+        },
+    );
+    durable(
+        &mut settlement,
+        SettlementEvent::SealSource {
+            source: source(3),
+            seal: SourceSeal {
+                binding,
+                through: 1000,
+                digest: "0".repeat(64),
+            },
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        settlement.provenance(&source(3), ReceiptKind::User, 20),
+        Provenance::Attempt(id("closed"))
+    );
+    durable(
+        &mut settlement,
+        targeted(plan_for("successor", 2, 4), "next-run"),
+    )
+    .unwrap();
+    finish(&mut settlement, "closed", executed(20));
+    assert_eq!(
+        settlement.provenance(&source(3), ReceiptKind::User, 20),
+        Provenance::BelowFloor
+    );
+    assert_eq!(
+        settlement.provenance(&source(2), ReceiptKind::User, 20),
+        Provenance::Unknown
+    );
+}
+
+#[test]
+fn closed_source_keeps_absorbed_input_ownership_for_a_lagging_notice_reader() {
+    let mut settlement = limited(0, 1);
+    durable(&mut settlement, targeted(plan_for("closed", 1, 3), "run")).unwrap();
+    settle_to_retired(&mut settlement, "closed", 3, 20);
+    let attr = settlement
+        .committed
+        .attempts
+        .get_mut(&id("closed"))
+        .unwrap()
+        .attribution
+        .as_mut()
+        .unwrap();
+    attr.live = Some(Box::new(phase::LiveRegistration {
+        ticket: crate::domain::human_input::native_source::Ticket {
+            key: serde_json::to_value(&attr.key).unwrap(),
+            channel_id: CHANNEL,
+            source: None,
+            owning_episode: None,
+            extra: Default::default(),
+        },
+        exact_frame_hash: String::new(),
+        frame_class_hash: String::new(),
+        receipts: Vec::new(),
+        absorbed_membership: Some((20, 21)),
+        queue_refusal: None,
+        source_grant: None,
+        planned_epoch: EPOCH,
+    }));
+    durable(&mut settlement, close(3)).unwrap();
+    assert_eq!(
+        settlement.provenance(&source(3), ReceiptKind::User, 20),
+        Provenance::Attempt(id("closed"))
+    );
+    let kept = settlement
+        .attempt(&id("closed"))
+        .unwrap()
+        .attribution
+        .as_ref()
+        .unwrap();
+    assert_eq!(
+        kept.live.as_ref().unwrap().absorbed_membership,
+        Some((20, 21))
+    );
+    plan(&mut settlement, "successor", 2, 4).unwrap();
 }
 
 #[test]

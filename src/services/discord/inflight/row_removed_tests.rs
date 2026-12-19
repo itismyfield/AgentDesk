@@ -1,5 +1,4 @@
 use super::*;
-use serde_json::json;
 
 const CHANNEL: u64 = 7787992;
 fn seed() -> (std::path::PathBuf, InflightTurnState) {
@@ -24,37 +23,6 @@ fn seed() -> (std::path::PathBuf, InflightTurnState) {
     fs::write(&path, serde_json::to_vec(&row).unwrap()).unwrap();
     (path, row)
 }
-fn js_remove() -> serde_json::Value {
-    let rt = rquickjs::Runtime::new().unwrap();
-    let ctx = rquickjs::Context::full(&rt).unwrap();
-    ctx.with(|ctx| {
-        crate::engine::ops::register_globals_with_supervisor_and_pg(
-            &ctx,
-            None,
-            crate::supervisor::BridgeHandle::new(),
-        )
-        .unwrap();
-        let out: String = ctx
-            .eval(format!(
-                "JSON.stringify(agentdesk.inflight.remove('claude','{CHANNEL}'))"
-            ))
-            .unwrap();
-        serde_json::from_str(&out).unwrap()
-    })
-}
-#[tokio::test]
-async fn public_policy_remove_matches_nonzero_birth_once_and_missing_never_notifies() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    crate::services::discord::install_engine_probes();
-    let (path, _) = seed();
-    let observed = watch(&ProviderKind::Claude, CHANNEL).unwrap().unwrap();
-    assert_eq!(js_remove()["ok"], true);
-    assert!(!path.exists());
-    assert!(observed.0.removed.load(Ordering::Acquire));
-    observed.removed().await;
-    assert_eq!(js_remove()["ok"], false);
-    assert!(watch(&ProviderKind::Claude, CHANNEL).unwrap().is_none());
-}
 #[tokio::test]
 async fn removal_before_wait_is_latched_and_duplicates_cannot_add_wakes() {
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -76,7 +44,6 @@ async fn removal_before_wait_is_latched_and_duplicates_cannot_add_wakes() {
 #[test]
 fn mismatch_io_protected_and_other_birth_keep_notification_pending() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    crate::services::discord::install_engine_probes();
     let (path, mut row) = seed();
     let observed = watch(&ProviderKind::Claude, CHANNEL).unwrap().unwrap();
     let mut other = row.clone();
@@ -89,24 +56,101 @@ fn mismatch_io_protected_and_other_birth_keep_notification_pending() {
         GuardedClearOutcome::Cleared
     );
     assert!(!observed.0.removed.load(Ordering::Acquire));
-    let lock = lock_inflight_state_path(&path).unwrap();
-    assert_eq!(js_remove()["reason"], "Busy");
-    assert!(!observed.0.removed.load(Ordering::Acquire));
-    drop(lock);
-    let bytes = fs::read(&path).unwrap();
     fs::remove_file(&path).unwrap();
     fs::create_dir(&path).unwrap();
     assert!(unlink(&path, || fs::remove_file(&path)).is_err());
     assert!(!observed.0.removed.load(Ordering::Acquire));
     fs::remove_dir(&path).unwrap();
-    fs::write(&path, &bytes).unwrap();
-    let mut protected: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    protected["herdr_before_start_stop"] = json!({"protocol":1});
-    fs::write(&path, serde_json::to_vec(&protected).unwrap()).unwrap();
-    assert_eq!(js_remove()["reason"], "ProtectedReceipt");
-    assert!(!observed.0.removed.load(Ordering::Acquire));
     row.turn_nonce = Some("other".into());
     fs::write(&path, serde_json::to_vec(&row).unwrap()).unwrap();
-    assert_eq!(js_remove()["ok"], true);
+    unlink(&path, || fs::remove_file(&path)).unwrap();
     assert!(!observed.0.removed.load(Ordering::Acquire));
+}
+
+#[test]
+fn projection_lookup_reads_only_the_rows_namespace() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let (path, mut row) = seed();
+    row.born_generation = 1;
+    row.session_key = Some("claude/owner/test-host:recorded".into());
+    let parent = path.ancestors().nth(3).unwrap().join("native-settlement");
+    let wrong = parent.join("claude~foreign");
+    fs::create_dir_all(&wrong).unwrap();
+    fs::write(wrong.join(format!("{CHANNEL}.json")), b"unrelated").unwrap();
+    assert!(matches!(claims_native_projection(&path, &row), Ok(false)));
+    let exact = parent.join("claude~owner");
+    fs::create_dir_all(&exact).unwrap();
+    fs::write(exact.join(format!("{CHANNEL}.json")), b"unconfirmed").unwrap();
+    assert!(claims_native_projection(&path, &row).is_err());
+}
+
+#[test]
+fn interrupted_genesis_projection_has_no_owned_episode_after_owner_exits() {
+    use crate::services::turn_orchestrator::native_settlement::boot::ActivationRoot;
+
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let (path, mut row) = seed();
+    row.born_generation = 1;
+    row.session_key = Some("claude/owner/test-host:recorded".into());
+    let runtime = path.ancestors().nth(3).unwrap().canonicalize().unwrap();
+    let root = runtime.parent().unwrap();
+    let singleton = adk_runtime::services::dcserver_singleton::acquire_for_tests(root).unwrap();
+    let activation = ActivationRoot::activate(&singleton, root, "claude/owner", || Ok(())).unwrap();
+    let owner = activation.open(CHANNEL).unwrap();
+    let dir = runtime.join("native-settlement/claude~owner");
+    fs::remove_file(dir.join(format!("{CHANNEL}.active"))).unwrap();
+    assert!(claims_native_projection(&path, &row).is_err());
+    drop(owner);
+    assert!(matches!(claims_native_projection(&path, &row), Ok(false)));
+    fs::write(dir.join(format!("{CHANNEL}.json")), b"corrupt").unwrap();
+    assert!(claims_native_projection(&path, &row).is_err());
+}
+
+#[tokio::test]
+async fn canonical_removal_wakes_waiters_registered_through_a_symlink() {
+    let fixture = tempfile::tempdir().unwrap();
+    let real = fixture.path().join("real");
+    let alias = fixture.path().join("alias");
+    fs::create_dir(&real).unwrap();
+    std::os::unix::fs::symlink(&real, &alias).unwrap();
+    let _root = crate::config::set_agentdesk_root_for_test(&alias);
+    let provider = ProviderKind::Claude;
+    for (channel, notify_alias) in [(7_787_993, false), (7_787_994, true)] {
+        let path = inflight_state_path(&inflight_runtime_root().unwrap(), &provider, channel);
+        let mut row = InflightTurnState::new(
+            provider.clone(),
+            channel,
+            Some("fixture".into()),
+            7,
+            8,
+            9,
+            "body".into(),
+            None,
+            None,
+            None,
+            None,
+            0,
+        );
+        row.turn_nonce = Some("fixture-episode".into());
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, serde_json::to_vec(&row).unwrap()).unwrap();
+        assert!(path.starts_with(&alias));
+        let canonical = path.canonicalize().unwrap();
+        assert_ne!(canonical, path);
+        let observed = watch(&provider, channel).unwrap().unwrap();
+        let mut wake = when_channel_row_clears(&provider, channel, || path.is_file()).unwrap();
+        assert!(matches!(
+            wake.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+        ));
+
+        let pin = InflightEpisodePin::from_state(&row);
+        fs::rename(&canonical, canonical.with_extension("retired")).unwrap();
+        assert!(!canonical.exists());
+        let notified_path = if notify_alias { &path } else { &canonical };
+        removed(notified_path, Some(pin));
+        assert!(wake.try_recv().is_ok());
+        assert!(observed.0.removed.load(Ordering::Acquire));
+        observed.removed().await;
+    }
 }

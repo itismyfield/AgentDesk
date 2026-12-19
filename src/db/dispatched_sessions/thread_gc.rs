@@ -2,12 +2,23 @@
 
 use sqlx::PgPool;
 
-use super::hosted_execution::CleanupRow;
+use super::hosted_execution::{CleanupRow, ROUTINE_THREAD_PROVENANCE};
+
+fn retain_routine_resume_selector() -> String {
+    format!(
+        "(
+        s.hosted_execution->>'state' = 'retired'
+        AND (NULLIF(BTRIM(s.claude_session_id), '') IS NOT NULL
+             OR NULLIF(BTRIM(s.raw_provider_session_id), '') IS NOT NULL)
+        AND {ROUTINE_THREAD_PROVENANCE}
+    ) IS NOT TRUE"
+    )
+}
 
 pub async fn load_stale_thread_cleanup_rows_pg(
     pool: &PgPool,
 ) -> Result<Vec<CleanupRow>, sqlx::Error> {
-    sqlx::query(
+    let query = format!(
         "SELECT s.id, s.session_key, s.provider, s.identity_kind, s.discord_token_hash,
                 s.channel_id, s.hosted_execution,
                 ARRAY(SELECT a.session_key FROM session_key_aliases a
@@ -17,15 +28,14 @@ pub async fn load_stale_thread_cleanup_rows_pg(
            AND s.status IN ('idle', 'disconnected', 'aborted')
            AND s.active_dispatch_id IS NULL
            AND COALESCE(s.active_children, 0) = 0
-           AND COALESCE(s.last_heartbeat, s.created_at) < NOW() - INTERVAL '1 hour'",
-    )
-    .fetch_all(pool)
-    .await
-    .and_then(|rows| {
-        rows.iter()
-            .map(CleanupRow::read)
-            .collect::<Result<Vec<_>, _>>()
-    })
+           AND COALESCE(s.last_heartbeat, s.created_at) < NOW() - INTERVAL '1 hour'
+           AND {}",
+        retain_routine_resume_selector(),
+    );
+    let rows = sqlx::query(sqlx::AssertSqlSafe(query))
+        .fetch_all(pool)
+        .await?;
+    rows.iter().map(CleanupRow::read).collect()
 }
 
 /// Whether any session row still names `thread_channel_id`: a successor or another provider's
@@ -44,8 +54,8 @@ pub async fn delete_stale_thread_cleanup_row_pg(
     pool: &PgPool,
     row: &CleanupRow,
 ) -> Result<bool, sqlx::Error> {
-    let delete = sqlx::query(
-        "DELETE FROM sessions
+    let query = format!(
+        "DELETE FROM sessions s
              WHERE id = $1
                AND thread_channel_id IS NOT NULL
                AND status IN ('idle', 'disconnected', 'aborted')
@@ -59,10 +69,12 @@ pub async fn delete_stale_thread_cleanup_row_pg(
                AND agentdesk_hosted_execution_deletable(hosted_execution)
                AND NOT EXISTS (
                    SELECT 1 FROM sessions child
-                   WHERE child.parent_session_id = sessions.id AND child.closed_at IS NULL
-               )",
-    )
-    .bind(row.id);
+                   WHERE child.parent_session_id = s.id AND child.closed_at IS NULL
+               )
+               AND {}",
+        retain_routine_resume_selector(),
+    );
+    let delete = sqlx::query(sqlx::AssertSqlSafe(query)).bind(row.id);
     row.bind_recheck(delete)
         .execute(pool)
         .await
@@ -90,7 +102,6 @@ pub async fn load_stale_fixed_working_sessions_pg(pool: &PgPool) -> Vec<StaleFix
     })
 }
 
-/// Recheck and disconnect the stale row using the candidate's session key and active dispatch ID, then fail its dispatch.
 /// First confirm local host ownership, cleared caller occupancy, session death, and that any provider in the key matches the row.
 pub async fn disconnect_stale_fixed_working_session_pg(
     pool: &PgPool,
@@ -111,22 +122,5 @@ pub async fn disconnect_stale_fixed_working_session_pg(
     else {
         return 0;
     };
-    let cleared = result.rows_affected() as usize;
-    if cleared == 0 {
-        return 0;
-    }
-    if let Some(id) = dispatch_id {
-        let _ = sqlx::query(
-            "UPDATE task_dispatches SET status = 'failed', updated_at = NOW(), \
-             last_stuck_alert_at = NULL, completed_at = COALESCE(completed_at, NOW()) \
-             WHERE id = $1 AND status IN ('pending', 'dispatched')",
-        )
-        .bind(id)
-        .execute(pool)
-        .await
-        .inspect_err(|error| {
-            tracing::warn!("[dispatched-sessions] gc fail dispatch {id}: {error}")
-        });
-    }
-    cleared
+    result.rows_affected() as usize
 }

@@ -9,8 +9,6 @@ use crate::services::discord::response_sanitizer::is_standalone_tui_response_chr
 use crate::services::provider::ProviderKind::{Claude as ClaudeKind, Codex as CodexKind};
 use crate::services::tui_turn_state::envelope_is_turn_end_terminator;
 
-pub const THINKING_LABEL: &str = "-# 💭 생각\n";
-
 /// Visible assistant prose, preserving the block's text and excluding signatures and blank thinking.
 pub fn visible_assistant_block_text(block: &serde_json::Value) -> Option<&str> {
     match block.get("type").and_then(serde_json::Value::as_str) {
@@ -40,6 +38,7 @@ pub enum RecordFact {
     Unit(String, UnitKind, UnitContent),
     /// Output-shaped record without a supported identity; it is never sealed.
     Blocked(String),
+    UnplacedResumeChrome,
     /// A unit whose sealing record has not been captured yet.
     Announced(String, UnitKind),
     /// Native user input; `true` when the row itself may open a turn.
@@ -74,9 +73,13 @@ pub fn row_key(record: &Value) -> Option<String> {
     str_at(record, "uuid").map(str::to_owned)
 }
 
+pub(crate) fn claude_turn_end(record: &Value) -> bool {
+    envelope_is_turn_end_terminator(&ClaudeKind, record)
+}
+
 fn claude(record: &Value, identity_version: u32) -> Vec<RecordFact> {
     // Strict E wins over any other reading of the row, e.g. an interrupt marker user row.
-    if envelope_is_turn_end_terminator(&ClaudeKind, record) {
+    if claude_turn_end(record) {
         return vec![RecordFact::Idle(None)];
     }
     match str_at(record, "type") {
@@ -93,8 +96,6 @@ fn claude(record: &Value, identity_version: u32) -> Vec<RecordFact> {
     }
 }
 
-/// Each block is keyed `(message.id, apiBlockIndex + position)`, so a one-block row keeps its key;
-/// any unplaceable block blocks the whole row.
 fn claude_blocks(record: &Value, identity_version: u32) -> Vec<RecordFact> {
     let message = record.get("message").unwrap_or(&Value::Null);
     let content = message.get("content").and_then(Value::as_array);
@@ -148,6 +149,17 @@ fn claude_blocks(record: &Value, identity_version: u32) -> Vec<RecordFact> {
             (Some(id), Some(Some(at)), _) => format!("{id}:{at}"),
             // A uuid keys only one unit, so a synthetic row with several blocks stays unplaced.
             (_, None, Some(uuid)) if synthetic && blocks.len() == 1 => uuid,
+            (_, None, Some(uuid))
+                if !uuid.trim().is_empty()
+                    && record.get("apiBlockIndex").is_none_or(Value::is_null)
+                    && str_at(message, "role") == Some("assistant")
+                    && content == UnitContent::Excluded("claude_synthetic_resume_chrome") =>
+            {
+                if !facts.contains(&RecordFact::UnplacedResumeChrome) {
+                    facts.push(RecordFact::UnplacedResumeChrome);
+                }
+                continue;
+            }
             _ => return vec![blocked("assistant row without a supported identity")],
         };
         facts.push(RecordFact::Unit(native_key, kind, content));
@@ -331,10 +343,16 @@ fn codex_item(item: &Value, item_type: &str) -> Option<RecordFact> {
     })
 }
 
+pub(crate) fn codex_announced_body(record: &Value) -> Option<String> {
+    let item = record.pointer("/payload/item")?;
+    codex_text(item).filter(|text| !text.trim().is_empty())
+}
+
 fn codex_text(item: &Value) -> Option<String> {
     let parts = item.get("content")?.as_array()?;
     let texts = parts.iter().map(|part| match str_at(part, "type") {
         Some("output_text" | "input_text" | "text") => str_at(part, "text"),
+        Some("Text") if str_at(item, "type") == Some("AgentMessage") => str_at(part, "text"),
         _ => None,
     });
     texts

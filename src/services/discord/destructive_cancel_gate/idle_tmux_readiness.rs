@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use crate::services::discord::inflight::{InflightTurnState, load_inflight_state};
+use crate::services::discord::inflight::{InflightTurnState, legacy_channel_state};
 use crate::services::provider::ProviderKind;
 
 pub fn idle_tmux_repair_ready_for_input(
@@ -48,7 +48,7 @@ pub fn idle_tmux_repair_ready_for_input_with_pane_probe(
     tmux_session: &str,
     pane_ready_for_input: impl Fn(&str, &ProviderKind) -> bool,
 ) -> bool {
-    let Some(state) = load_inflight_state(provider, channel_id) else {
+    let Some(state) = legacy_channel_state(provider, channel_id) else {
         // A Claude pane cannot establish readiness without a turn to match.
         if matches!(provider, ProviderKind::Claude) {
             return false;

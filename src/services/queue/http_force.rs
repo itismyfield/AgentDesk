@@ -65,10 +65,8 @@ pub(super) async fn herdr_force<R: HttpTerminate>(
     #[cfg(any(test, feature = "test-support"))]
     crate::services::dispatched_sessions::herdr_probe_tests::run_before_selection_probe().await;
     let record = herdr_execution(hosted.as_ref(), &identity)?;
-    let provider = ProviderKind::from_str(&record.owner.provider);
-    let chosen = info.match_rank == 0
-        && record.owner.channel_id == channel_id
-        && matches!(provider, Some(ProviderKind::Claude | ProviderKind::Codex));
+    ProviderKind::from_str(&record.owner.provider)?;
+    let chosen = info.match_rank == 0 && record.owner.channel_id == channel_id;
     if !chosen {
         return None;
     }
@@ -120,7 +118,7 @@ fn answer(
         // Past the disconnect, the reply still names what applied and what the purge removed.
         return Err(match effects.disconnected {
             false => error,
-            true => (error.with_context("dispatch_cancelled", &info.dispatch_id))
+            true => error
                 .with_context("session_disconnected", true)
                 .with_context("queue_purged", effects.purge.map(|p| p.removed))
                 .with_context(
@@ -154,7 +152,6 @@ fn answer(
         "queue_dead_lettered_message_ids": loss.dead_lettered_message_ids,
         "queue_unpreserved_message_ids": loss.unpreserved_message_ids,
         "queue_loss_recorded": loss_recorded,
-        "dispatch_cancelled": info.dispatch_id,
         "turn_status": effects.cancelled.status,
         "turn_completed_at": effects.cancelled.completed_at.to_rfc3339(),
         "termination": termination,

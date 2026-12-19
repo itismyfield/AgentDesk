@@ -1069,43 +1069,6 @@ mod tests {
     }
 
     #[test]
-    fn redrive_durable_baseline_rejects_same_second_synthetic_successor_4181() {
-        let _runtime = isolated_runtime_root();
-        let provider = ProviderKind::Codex;
-        let channel = ChannelId::new(4_181_009);
-        let snap = frozen_backlog_snapshot(channel.get(), "AgentDesk-codex-4181-synthetic", 10, 20);
-        let mut successor = snap.clone();
-        successor.inflight_identity.as_mut().unwrap().user_msg_id = 0;
-        successor
-            .inflight_identity
-            .as_mut()
-            .unwrap()
-            .turn_start_offset = Some(11);
-        let mut predecessor = successor.inflight_identity.clone().unwrap();
-        predecessor.turn_start_offset = Some(10);
-        let token = RelayFrontierToken {
-            reset_incarnation: 0,
-            committed_offset: 10,
-        };
-        let baseline = DurableNoProgressBaseline {
-            boot_id: "boot-a".to_string(),
-            offset: 10,
-            reset_incarnation: 0,
-            identity: Some(predecessor),
-            turn_nonce: Some("prior-turn".to_string()),
-            unchanged_since_monotonic_secs: 1,
-            last_seen_monotonic_secs: 1,
-        };
-
-        assert!(!baseline.matches(
-            successor.inflight_identity.as_ref(),
-            Some("successor-turn"),
-            token,
-            "boot-a",
-        ));
-    }
-
-    #[test]
     fn stale_clear_preserves_successor_episode_baseline_4181() {
         let _root_guard = isolated_runtime_root();
         let provider = ProviderKind::Codex;

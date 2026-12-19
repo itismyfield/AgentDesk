@@ -292,7 +292,7 @@ fn a_keyed_open_record_settles_after_its_device_number_changes() {
     f.history.note_native_any_key(ns, &f.ticket).unwrap();
     let [dev, ino] = f.ticket.source.as_ref().unwrap().file;
     let file = [json!([dev, ino]), json!([dev + 1, ino])].map(|file| file.to_string());
-    let raw = std::fs::read_to_string(&path).unwrap();
+    let raw = f.history.json().unwrap().to_string();
     std::fs::write(&path, raw.replace(&file[0], &file[1])).unwrap();
     let boot = native::boot_records(&path, "claude").unwrap().remove(0);
     let record = native::RestoredRecord::decode(boot).unwrap();

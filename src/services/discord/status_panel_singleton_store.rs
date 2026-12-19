@@ -201,8 +201,7 @@ pub(in crate::services::discord) fn clear_if_current_generation(
     )
 }
 
-#[cfg(test)]
-fn clear_if_current_generation_in_root(
+pub(in crate::services::discord) fn clear_if_current_generation_in_root(
     root: &Path,
     provider: &ProviderKind,
     token_hash: &str,
@@ -215,10 +214,18 @@ fn clear_if_current_generation_in_root(
     if load_in_root(root, provider, token_hash, channel_id) != Some(expected) {
         return false;
     }
-    fs::remove_file(channel_file_path_in_root(
-        root, provider, token_hash, channel_id,
-    ))
-    .is_ok()
+    let path = channel_file_path_in_root(root, provider, token_hash, channel_id);
+    match crate::runtime_layout::remove_file_if_present(&path) {
+        Ok(true) => {
+            runtime_store::sync_removed(&path);
+            true
+        }
+        Ok(false) => false,
+        Err(error) => {
+            tracing::warn!(channel_id, %error, "could not consume retired status-panel singleton");
+            false
+        }
+    }
 }
 
 /// Result of unbinding a suppressed panel; the Discord message itself is never touched.
@@ -422,8 +429,8 @@ mod tests {
         let provider = ProviderKind::Claude;
         let token_hash = "test-token";
         let channel_id = 48_910;
-        let completed_panel = 1_530_266_420_234_031_306;
-        let next_turn_panel = 1_530_266_449_355_210_913;
+        let completed_panel = 1_546_054_800_000_000_000;
+        let next_turn_panel = 1_549_073_333_334_000_000;
 
         let owner = test_state(channel_id, 40, completed_panel, 11);
         inflight::save_inflight_state(&owner).expect("persist completing owner");

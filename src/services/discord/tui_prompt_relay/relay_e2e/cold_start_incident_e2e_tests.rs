@@ -360,6 +360,6 @@ async fn completes_before_panel(legacy: bool) {
 #[test]
 fn cold_start_terminal_releases_before_panel_and_runs_q_once() {
     if child("cold_start_terminal_releases_before_panel_and_runs_q_once") {
-        run_with_large_stack(|| completes_before_panel(false));
+        run_scenario(completes_before_panel(false));
     }
 }

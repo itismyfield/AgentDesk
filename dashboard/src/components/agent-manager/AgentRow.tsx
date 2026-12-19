@@ -73,7 +73,6 @@ export default function AgentRow({ entry, line, warn, locale, tr, selected, onSe
       data-testid={`agents-row-${agent.id}`}
       data-agent-item={agent.id}
       selected={selected}
-      aria-label={[name, secondary, line, warn ? checkLabel : null].filter(Boolean).join(", ")}
       onClick={onSelect}
       onKeyDown={onKeyDown}
       className="min-h-14 py-2.5 text-[13px]"
@@ -89,7 +88,14 @@ export default function AgentRow({ entry, line, warn, locale, tr, selected, onSe
       <span className="hidden w-18 shrink-0 text-right text-xs whitespace-nowrap text-[var(--fg-muted)] tabular-nums @xl:block">
         {tr(`완료 ${agent.stats_tasks_done.toLocaleString()}`, `${agent.stats_tasks_done.toLocaleString()} done`)}
       </span>
-      <span className="flex w-2 shrink-0 justify-center" title={warn ? checkLabel : undefined}>{warn ? <StatusDot tone="warn" /> : null}</span>
+      <span className="flex w-2 shrink-0 justify-center" title={warn ? checkLabel : undefined}>
+        {warn ? (
+          <>
+            <StatusDot tone="warn" />
+            <span className="sr-only">{checkLabel}</span>
+          </>
+        ) : null}
+      </span>
       <ChevronRight size={16} aria-hidden className="shrink-0 text-[var(--fg-muted)] @2xl:hidden" />
     </RowButton>
   );

@@ -18,6 +18,43 @@ pub(super) struct AgentTurnTarget {
     pub(super) thread: Option<ThreadTurnRuntime>,
 }
 
+pub(super) async fn handoff_parent_turn_id(
+    pool: &sqlx::PgPool,
+    registry: &HealthRegistry,
+    bindings: Option<&crate::db::agents::AgentChannelBindings>,
+    requester: &str,
+    requested: Option<&str>,
+) -> Option<String> {
+    let bindings = bindings?;
+    let Some(id) = requested.map(str::trim).filter(|id| !id.is_empty()) else {
+        return registry.active_turn_id_for_agent_channels(bindings).await;
+    };
+    if id.chars().any(char::is_control) {
+        return None;
+    }
+    if let Some(discord) = id.strip_prefix("discord:") {
+        let (channel, message) = discord.split_once(':')?;
+        let channel_id = channel.parse::<u64>().ok().filter(|n| *n != 0)?;
+        let message_id = message.parse::<u64>().ok().filter(|n| *n != 0)?;
+        let canonical = crate::db::turns::discord_turn_id(channel_id, message_id);
+        return (canonical == id && super::agents::channel_override_is_allowed(channel, bindings))
+            .then_some(canonical);
+    }
+    let owned = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (SELECT FROM turns WHERE turn_id = $1 AND agent_id = $2
+         UNION ALL SELECT FROM session_transcripts WHERE turn_id = $1 AND agent_id = $2)",
+    )
+    .bind(id)
+    .bind(requester.trim())
+    .fetch_one(pool)
+    .await
+    .unwrap_or_else(|error| {
+        tracing::warn!(%error, "could not verify delegation parent");
+        false
+    });
+    owned.then(|| id.to_owned())
+}
+
 impl AgentTurnTarget {
     pub(super) fn logical_channel(&self) -> u64 {
         self.thread
@@ -331,13 +368,4 @@ mod tests {
             assert_eq!(target.provider.as_str(), provider);
         }
     }
-}
-
-#[cfg(test)]
-pub(crate) async fn codex_replacement_start_conflict_for_test(
-    registry: Option<&crate::services::discord::health::HealthRegistry>,
-    provider: &ProviderKind,
-    channel_id: u64,
-) -> Option<(StatusCode, Json<serde_json::Value>)> {
-    external_turn_conflict(registry, provider, channel_id).await
 }

@@ -26,6 +26,8 @@ mod piece;
 pub use piece::PieceRecord;
 mod replay;
 mod reply_to;
+pub(in crate::services::tui_o) mod settlement;
+pub(in crate::services::tui_o) use settlement::SettledCoord;
 // Test seams for the ledger notice tests mounted in the discord-layer test host.
 #[cfg(any(test, feature = "test-support"))]
 mod test_access;
@@ -104,6 +106,8 @@ pub enum LedgerEntry {
         msg_id: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         confirmation: Option<Box<PostConfirmation>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        settled_coord: Option<SettledCoord>,
     },
     Rejected {
         serial: u64,
@@ -127,6 +131,8 @@ pub enum LedgerEntry {
     Excluded {
         unit_key: UnitKey,
         reason: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        settled_coord: Option<SettledCoord>,
     },
     /// Logged before a spool segment is deleted; `through` is the new retained start.
     SpoolGc {
@@ -242,7 +248,6 @@ pub struct LedgerState {
     next_serial: u64,
     open_serial: Option<u64>,
     pieces: BTreeMap<u64, PieceRecord>,
-    /// Serials whose piece carries a local-retry budget, the only possible retry roots.
     budget_roots: BTreeSet<u64>,
     output_origins:
         BTreeMap<u64, crate::services::cluster::intake_router_hook::owner_record::output::Artifact>,
@@ -251,6 +256,7 @@ pub struct LedgerState {
     /// `latest` by key fingerprint, so a hot-path lookup copies no `UnitKey`.
     latest_probe: HashMap<u64, u64>,
     excluded: Exclusions,
+    settled_replay: HashMap<SourceId, Box<settlement::SettledReplayProof>>,
     gc: HashMap<SourceId, Vec<(u64, u64)>>,
     resolved: HashMap<SourceId, (u64, Option<Box<BoundaryEvidence>>)>,
     violation: Option<String>,
@@ -262,6 +268,39 @@ pub struct LedgerState {
 }
 
 impl LedgerState {
+    pub(in crate::services::tui_o::store) fn settled_replay(
+        &self,
+        source: &SourceId,
+    ) -> Option<&settlement::SettledReplayProof> {
+        self.settled_replay.get(source).map(Box::as_ref)
+    }
+
+    fn remember_replay(&mut self, coord: Option<SettledCoord>) {
+        if self.violation.is_none()
+            && let Some(SettledCoord {
+                source,
+                range,
+                replay: Some(mut proof),
+            }) = coord
+            && range.start < range.end
+            && range.end <= proof.captured_through
+            && self
+                .settled_replay(&source)
+                .is_none_or(|old| old.captured_through <= proof.captured_through)
+        {
+            if proof.previous_through.is_some() {
+                let retained = self.gc_through(&source).unwrap_or(0);
+                let Some(old) = self.settled_replay.get_mut(&source) else {
+                    return;
+                };
+                if !proof.inherit_manifests(old, retained) {
+                    return;
+                }
+            }
+            self.settled_replay.insert(source, proof);
+        }
+    }
+
     fn starting_at(initial_anchor: u64) -> Self {
         Self {
             anchor: initial_anchor,
@@ -313,7 +352,6 @@ impl LedgerState {
         self.pieces.get(&serial)
     }
 
-    /// Serials from `from` whose piece carries a local-retry budget, in serial order.
     pub(crate) fn budget_roots(&self, from: u64) -> impl Iterator<Item = u64> + '_ {
         self.budget_roots.range(from..).copied()
     }
@@ -579,9 +617,7 @@ impl LedgerState {
                         approval.consumed_serial = Some(serial);
                     }
                 }
-                self.latest_probe
-                    .insert(latest_fingerprint(&unit_key, piece_index), serial);
-                self.latest.insert((unit_key.clone(), piece_index), serial);
+                self.index_prepared(serial, &unit_key, piece_index);
                 let piece = PieceRecord {
                     tool_card_members,
                     unit_key,
@@ -596,14 +632,14 @@ impl LedgerState {
                     notice_origin,
                     outcome_at: None,
                 };
-                if piece.local_retry == Some(LocalRetryMark::Budget) {
-                    self.budget_roots.insert(serial);
-                } else {
-                    self.budget_roots.remove(&serial);
-                }
                 self.pieces.insert(serial, piece);
             }
-            LedgerEntry::Posted { serial, msg_id, .. } => {
+            LedgerEntry::Posted {
+                serial,
+                msg_id,
+                settled_coord,
+                ..
+            } => {
                 if msg_id > self.anchor {
                     self.anchor = msg_id;
                 } else if !self.reordered_post(msg_id) {
@@ -612,6 +648,7 @@ impl LedgerState {
                 self.posted.insert(msg_id);
                 self.resolve(serial, PieceOutcome::Posted(msg_id), at);
                 tool_cards::posted(self, serial);
+                self.remember_replay(settled_coord);
             }
             LedgerEntry::Rejected { serial, status } => {
                 self.resolve(serial, PieceOutcome::Rejected(status), at)
@@ -624,7 +661,11 @@ impl LedgerState {
             LedgerEntry::Unresolved { serial, reason } => {
                 self.resolve(serial, PieceOutcome::Unresolved(reason), at)
             }
-            LedgerEntry::Excluded { unit_key, reason } => {
+            LedgerEntry::Excluded {
+                unit_key,
+                reason,
+                settled_coord,
+            } => {
                 if reason == "tool_card_empty" {
                     self.tool_cards.settle_membership(&unit_key);
                     tool_cards::excluded(self, &unit_key);
@@ -634,10 +675,11 @@ impl LedgerState {
                 {
                     self.tool_cards.observe_member(&unit_key);
                 }
-                self.excluded.record(
+                self.record_exclusion(
                     unit_key,
                     exclusion_reason::ExclusionReason::from_owned(reason),
                 );
+                self.remember_replay(settled_coord);
             }
             LedgerEntry::SpoolGc {
                 source,
@@ -676,6 +718,7 @@ impl LedgerState {
         }
         piece.outcome = Some(outcome);
         piece.outcome_at = Some(at);
+        self.index_resolved(serial);
         if self.open_serial == Some(serial) {
             self.open_serial = None;
         }
@@ -858,6 +901,15 @@ mod tests {
         let mut state = LedgerState::starting_at(10);
         state.apply(at, prepared);
         let confirmation = PostConfirmation::new(0, state.piece(0).unwrap(), 20, 42);
+        let coord = SettledCoord::new(
+            SourceId {
+                session_id: "test".into(),
+                path: "source.jsonl".into(),
+                dev: 1,
+                ino: 2,
+            },
+            10..20,
+        );
         let new = line(
             at,
             &LedgerEntry::Posted {
@@ -865,11 +917,20 @@ mod tests {
                 msg_id: 20,
                 tool_card_members: Vec::new(),
                 confirmation: Some(Box::new(confirmation)),
+                settled_coord: Some(coord.clone()),
             },
         )
         .unwrap();
         let old: OldLine =
             serde_json::from_slice(&new).expect("the old Posted reader ignores the added field");
+        let roundtrip: LedgerLine = serde_json::from_slice(&new).unwrap();
+        assert!(matches!(
+            roundtrip.entry,
+            LedgerEntry::Posted {
+                settled_coord: Some(decoded),
+                ..
+            } if decoded == coord
+        ));
         assert_eq!(old.at, at);
         assert!(matches!(
             old.entry,
@@ -885,6 +946,7 @@ mod tests {
             new.entry,
             LedgerEntry::Posted {
                 confirmation: None,
+                settled_coord: None,
                 ..
             }
         ));
@@ -936,6 +998,7 @@ mod tests {
                 msg_id: 20,
                 tool_card_members: Vec::new(),
                 confirmation: None,
+                settled_coord: None,
             },
             prepared(1, 20),
             Ambiguous {
@@ -957,12 +1020,14 @@ mod tests {
                     msg_id: 20,
                     tool_card_members: Vec::new(),
                     confirmation: None,
+                    settled_coord: None,
                 },
                 Posted {
                     serial: 0,
                     msg_id: 21,
                     tool_card_members: Vec::new(),
                     confirmation: None,
+                    settled_coord: None,
                 },
             ],
             vec![
@@ -972,6 +1037,7 @@ mod tests {
                     msg_id: 9,
                     tool_card_members: Vec::new(),
                     confirmation: None,
+                    settled_coord: None,
                 },
             ],
             vec![prepared(0, 10), prepared(1, 10)],
@@ -989,7 +1055,7 @@ mod tests {
     #[test]
     fn a_post_minted_slightly_behind_the_anchor_is_kept_without_a_violation() {
         use LedgerEntry::Posted;
-        let (first, reordered) = (1_564_196_543_903_440_959, 1_564_196_542_175_383_656);
+        let (first, reordered) = (1_630_000_001_730_093_119, 1_630_000_000_002_035_816);
         let state = replay(vec![
             prepared(0, 10),
             Posted {
@@ -997,6 +1063,7 @@ mod tests {
                 msg_id: first,
                 tool_card_members: Vec::new(),
                 confirmation: None,
+                settled_coord: None,
             },
             prepared(1, first),
             Posted {
@@ -1004,6 +1071,7 @@ mod tests {
                 msg_id: reordered,
                 tool_card_members: Vec::new(),
                 confirmation: None,
+                settled_coord: None,
             },
             prepared(2, first),
         ]);
@@ -1017,6 +1085,7 @@ mod tests {
                     msg_id: first,
                     tool_card_members: Vec::new(),
                     confirmation: None,
+                    settled_coord: None,
                 },
                 prepared(1, first),
                 Posted {
@@ -1024,6 +1093,7 @@ mod tests {
                     msg_id: reordered,
                     tool_card_members: Vec::new(),
                     confirmation: None,
+                    settled_coord: None,
                 },
                 prepared(2, first),
                 Posted {
@@ -1031,6 +1101,7 @@ mod tests {
                     msg_id: behind,
                     tool_card_members: Vec::new(),
                     confirmation: None,
+                    settled_coord: None,
                 },
             ]);
             assert!(state.violation().is_some(), "no violation for {behind}");
@@ -1066,6 +1137,7 @@ mod tests {
                         msg_id: anchor,
                         tool_card_members: Vec::new(),
                         confirmation: None,
+                        settled_coord: None,
                     }
                 }
                 1 => Rejected {
@@ -1083,6 +1155,7 @@ mod tests {
                 entries.push(Excluded {
                     unit_key: unit(serial % 4_000),
                     reason,
+                    settled_coord: None,
                 });
             }
         }
@@ -1141,6 +1214,7 @@ mod tests {
                 msg_id: 20,
                 tool_card_members: Vec::new(),
                 confirmation: None,
+                settled_coord: None,
             },
             prepared(1, 20),
         );
@@ -1164,6 +1238,7 @@ mod tests {
                 _ => unreachable!(),
             },
             reason: "later".into(),
+            settled_coord: None,
         };
         let (open, open_next) = (prepared(0, 10), prepared(1, 10));
         let kept: [(&str, Vec<LedgerEntry>, &[u8], LedgerEntry); 6] = [

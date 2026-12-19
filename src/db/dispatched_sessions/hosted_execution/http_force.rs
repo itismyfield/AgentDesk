@@ -49,7 +49,8 @@ pub async fn disconnect_retired_pg(
            AND hosted_execution->'owner'->>'logical_key' = $6
            AND hosted_execution->'owner'->>'owner_node' = $7
            AND hosted_execution->'owner'->>'runtime_root' = $8
-           AND (active_dispatch_id IS NULL OR active_dispatch_id = $9)",
+           AND (active_dispatch_id IS NULL OR active_dispatch_id = $9::TEXT)
+           AND NOT replay_session_held(current_replay_receipt_id, active_dispatch_id)",
     )
     .bind(session_id)
     .bind(&record.execution_nonce)
@@ -77,8 +78,8 @@ pub async fn clear_retired_selector_pg(
     let owner = &record.owner;
     let updated = sqlx::query(
         "UPDATE sessions
-         SET claude_session_id = NULL,
-             raw_provider_session_id = NULL,
+         SET status = 'disconnected', active_dispatch_id = NULL, tokens = 0,
+             claude_session_id = NULL, raw_provider_session_id = NULL,
              claude_session_id_recorded_at = NULL,
              raw_provider_transcript_len_watermark = 0,
              raw_provider_transcript_watermark_session_id = NULL,
@@ -92,7 +93,8 @@ pub async fn clear_retired_selector_pg(
            AND hosted_execution->'owner'->>'channel_id' = $5
            AND hosted_execution->'owner'->>'logical_key' = $6
            AND hosted_execution->'owner'->>'owner_node' = $7
-           AND hosted_execution->'owner'->>'runtime_root' = $8",
+           AND hosted_execution->'owner'->>'runtime_root' = $8
+           AND NOT replay_session_held(current_replay_receipt_id, active_dispatch_id)",
     )
     .bind(session_id)
     .bind(&record.execution_nonce)

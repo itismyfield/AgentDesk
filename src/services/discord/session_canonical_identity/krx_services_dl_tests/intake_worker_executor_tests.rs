@@ -8,7 +8,7 @@ use crate::services::cluster::intake_worker::test_executor;
 pub(crate) const PORT: crate::services::cluster::intake_worker::IntakeTurnPort<
     crate::services::discord::SharedData,
 > = crate::services::cluster::intake_worker::IntakeTurnPort {
-    checkpoint_waits: crate::services::discord::checkpoint_waits_for_admission,
+    checkpoint_waits: |_| false,
     execute: boxed_execute,
     resolve_runtime: boxed_resolve,
 };

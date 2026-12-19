@@ -254,6 +254,7 @@ fn model_catalog_new_model_save_cancels_previous_observation_after_failed_launch
             crate::services::discord::DiscordSession {
                 session_id: Some(SESSION.to_string()),
                 memento_context_loaded: false,
+                selector_generation: 0,
                 memento_reflected: false,
                 current_path: Some(root.path().display().to_string()),
                 history: Vec::new(),
@@ -343,7 +344,8 @@ fn model_catalog_new_model_save_cancels_previous_observation_after_failed_launch
                 &shared,
                 &provider,
                 channel,
-                channel
+                channel,
+                None,
             )
             .await
             .is_none()

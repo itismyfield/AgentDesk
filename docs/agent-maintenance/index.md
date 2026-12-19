@@ -18,9 +18,6 @@
   subdomain map and ordered extraction issues for splitting the former giant
   `src/services/api_friction.rs` (removed) service module into
   `src/services/api_friction/` (#1789).
-- [`auto-queue-db-extraction-plan.md`](auto-queue-db-extraction-plan.md) —
-  subdomain map and ordered extraction issues for splitting the giant
-  `src/db/auto_queue/` persistence module family (#1783).
 - [`change-surfaces.md`](change-surfaces.md) — change-allowed surfaces, with
   canonical modules, giant-file flags, and `do_not_edit_without_migration_plan`
   list. Use this before adding logic to any new file.
@@ -29,9 +26,6 @@
 - [`test-policy.md`](test-policy.md) — authoring policy for tests: assert
   behavior at public boundaries, no source-text assertions, no committed mutant
   switches (#7344).
-- [`dispatch-mod-extraction-plan.md`](dispatch-mod-extraction-plan.md) —
-  subdomain map and ordered extraction issues for shrinking
-  `src/dispatch/mod.rs` into a facade (#1785).
 - [`herdr-runbook.md`](herdr-runbook.md) — Herdr operations runbook (#5340):
   hosting limits, admission and O-readiness conditions, and operator checks.
 - [`herdr-user-default.md`](herdr-user-default.md) — `mode: user_default`
@@ -42,9 +36,6 @@
   missing.
 - [`input-owner-entry-notes.md`](input-owner-entry-notes.md) — input owner readiness,
   launch outcomes and adjacent entries (#7539).
-- [`kanban-extraction-plan.md`](kanban-extraction-plan.md) — subdomain map and
-  ordered extraction issues for shrinking the former `src/kanban.rs` (removed)
-  into the `src/kanban/` facade (#1787).
 - [`discord-outbound-migration.md`](discord-outbound-migration.md) — five
   production callsite families for Discord outbound (#1006). Each row marks
   `migrated | legacy | unknown`. New sends MUST use the v3 outbound; legacy
@@ -109,9 +100,6 @@ Manually maintained (not emitted by `generate_inventory_docs.py`):
 
 - [`docs/generated/db-file-duplication-audit.md`](../generated/db-file-duplication-audit.md)
   — cross-file duplication audit (dated snapshot).
-- [`docs/generated/policy-db-inventory.md`](../generated/policy-db-inventory.md)
-  — policy raw-DB usage; refresh by hand using the reproducible `grep` command
-  documented inside that file.
 
 ## Freshness Gate
 
@@ -141,7 +129,7 @@ that flag when the quiet-week promotion is approved.
 tracked `*.md` outside `docs/generated/`) names a repo path that does not exist
 or a `path:line` past the end of the file. CI runs it through
 `tests/test_doc_path_refs.sh`. In these pages, name code as `path` plus a symbol
-(`src/kanban/hooks.rs` (`fire_dynamic_hooks`)) rather than `path:line`. Mark a
+such as `src/server/policy_tick.rs` and `policy_tick_loop`. Mark a
 path that is intentionally gone or not yet created with `(removed)` /
 `(proposed)` after it, or declare it once per doc; `--help` lists the markers.
 

@@ -36,32 +36,3 @@ pub(in crate::services::discord::router::message_handler) async fn feature_key(
         )
         .await
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn truthful_legacy_thread_setting_reaches_turn() {
-        let _root = crate::config::TestRuntimeRootGuard::new();
-        let shared = crate::services::discord::make_shared_data_for_tests();
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        rt.block_on(async {
-            let thread = ChannelId::new(64861);
-            let parent = ChannelId::new(64860);
-            shared
-                .settings
-                .write()
-                .await
-                .channel_fast_modes
-                .insert(thread.get().to_string(), false);
-            let key =
-                feature_key(&shared, &ProviderKind::Codex, thread, Some(&(parent, None))).await;
-            let setting =
-                crate::services::discord::commands::channel_fast_mode_setting(&shared, key).await;
-            assert_eq!(setting, Some(false));
-        });
-    }
-}

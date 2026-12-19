@@ -1,13 +1,14 @@
 #[cfg(unix)]
 pub mod boot;
 mod control;
+mod delivery;
+pub use delivery::{Delivery, DeliveryEvent};
 mod effects;
 mod evidence;
 mod phase;
 mod retention;
 #[cfg(test)]
 mod settlement_tests;
-mod source;
 mod store;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -26,14 +27,13 @@ pub use effects::{
     EffectCapture, EffectClaim, EffectConfirmation, EffectDebt, EffectEvent, EffectReason,
     EffectStep,
 };
-pub use evidence::Attribution;
 pub use phase::{
-    AttemptPhase, Barrier, Command, Control, Disposition, Frame, FrameHash, Outcome, Receipt,
-    ReceiptKind, Receipts, Refusal, SourceHandle, SourceId, Supersession,
+    AttemptPhase, Attribution, Barrier, Command, Control, Disposition, Frame, FrameHash,
+    OriginalGroup, Outcome, Receipt, ReceiptKind, Receipts, Refusal, SourceBinding, SourceGrant,
+    SourceHandle, SourceId, SourceRelease, SourceRoute, SourceSeal, Supersession,
 };
 use retention::Obligation;
 pub use retention::{Budget, Provenance};
-pub use source::{SourceBinding, SourceGrant, SourceRelease, SourceRoute, SourceSeal};
 pub use store::{ChannelStore, StoreError};
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -84,7 +84,7 @@ pub enum SettlementEvent {
         attempt: AttemptId,
         handle: SourceHandle,
         source: crate::domain::human_input::native_source::Source,
-        authority: Option<(SourceBinding, Option<SourceRelease>)>,
+        authority: Option<Box<(SourceBinding, Option<SourceRelease>)>>,
     },
     #[cfg(unix)]
     SealSource {
@@ -117,6 +117,7 @@ pub enum SettlementEvent {
     CloseSource {
         ordinal: u64,
     },
+    Delivery(DeliveryEvent),
     Effect(EffectEvent),
     Clear(ClearEvent),
     NativeControl(NativeControlEvent),
@@ -170,6 +171,8 @@ struct State {
         with = "store::pairs"
     )]
     effects: BTreeMap<AttemptId, EffectDebt>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    deliveries: BTreeMap<u64, delivery::PendingDelivery>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     clear: Option<ClearProgress>,
     #[serde(default, skip_serializing_if = "NativeControls::is_empty")]
@@ -184,71 +187,6 @@ struct MigrationDrain {
     sources: BTreeMap<SourceId, u64>,
     normalized_bytes: u64,
     quota: u64,
-}
-
-impl MigrationDrain {
-    fn freeze(state: &State, normalized_bytes: usize) -> Result<Self, String> {
-        let mut frozen = Self {
-            inputs: state.inputs.keys().copied().collect(),
-            attempts: state.attempts.keys().cloned().collect(),
-            sources: state.floor.sources.clone(),
-            normalized_bytes: normalized_bytes as u64,
-            quota: u64::MAX,
-        };
-        let metadata = serde_json::to_vec(&frozen).map_err(|error| error.to_string())?;
-        let envelope_and_counters = 128 + 21 * frozen.sources.len() as u128;
-        let total = normalized_bytes as u128
-            + metadata.len() as u128
-            + envelope_and_counters
-            + frozen.completion_reserve(state)?;
-        frozen.quota = u64::try_from(total).map_err(|error| error.to_string())?;
-        Ok(frozen)
-    }
-
-    fn permits(&self, state: &State, event: &SettlementEvent) -> bool {
-        match event {
-            SettlementEvent::Plan {
-                attempt, ticket, ..
-            } => {
-                self.inputs.contains(&ticket.input)
-                    && self.attempts.contains(attempt)
-                    && state.attempts.contains_key(attempt)
-            }
-            SettlementEvent::Attempt { attempt, command } => {
-                state.attempts.get(attempt).is_some_and(|held| {
-                    self.attempts.contains(attempt)
-                        && self.inputs.contains(&held.ticket.input)
-                        && match command {
-                            Command::BindSource(handle) => {
-                                matches!(held.phase, AttemptPhase::Keyed { source: None, .. })
-                                    && self.sources.get(&handle.source) == Some(&handle.ordinal)
-                            }
-                            Command::MarkKeyed => held.phase.may_have_sent(),
-                            Command::RecordReceipt(row) => self.sources.contains_key(&row.source),
-                            _ => true,
-                        }
-                })
-            }
-            SettlementEvent::CloseSource { ordinal } => self.sources.values().any(|n| n == ordinal),
-            SettlementEvent::Effect(event) => self.attempts.contains(event.attempt()),
-            SettlementEvent::Clear(_) | SettlementEvent::NativeControl(_) => true,
-            #[cfg(unix)]
-            SettlementEvent::RecordObservedBarrier { attempt, .. } => {
-                self.attempts.contains(attempt)
-            }
-            SettlementEvent::CompactDrain => true,
-            #[cfg(unix)]
-            SettlementEvent::StageSourceGrant { .. }
-            | SettlementEvent::BindExactSource { .. }
-            | SettlementEvent::SealSource { .. }
-            | SettlementEvent::ReleaseSource { .. }
-            | SettlementEvent::RecordExactMembership { .. }
-            | SettlementEvent::AdvanceExactSource { .. }
-            | SettlementEvent::ConfirmNativeRefusal(_)
-            | SettlementEvent::AckNativeRefusal(_)
-            | SettlementEvent::AbandonNativeUnkeyed(_) => false,
-        }
-    }
 }
 
 #[derive(Debug)]
@@ -285,31 +223,20 @@ impl ChannelSettlement {
         self.committed.revision
     }
 
+    pub fn native_retry_pending(&self) -> bool {
+        self.pending.is_some()
+            || self.clear_fence().is_some_and(|clear| !clear.confirmed())
+            || self
+                .attempts()
+                .any(|(_, attempt)| !matches!(attempt.phase, AttemptPhase::Retired { .. }))
+    }
+
     pub fn attempt(&self, id: &AttemptId) -> Option<&Attempt> {
         self.committed.attempts.get(id)
     }
 
     pub fn attempts(&self) -> impl Iterator<Item = (&AttemptId, &Attempt)> {
         self.committed.attempts.iter()
-    }
-
-    pub fn episode_pending(&self, input: u64, generation: u64, nonce: &str) -> Option<bool> {
-        self.committed
-            .attempts
-            .values()
-            .filter(|attempt| {
-                attempt
-                    .attribution
-                    .as_ref()
-                    .and_then(|a| a.owning_episode.as_ref())
-                    .is_some_and(|episode| {
-                        episode.user_message_id == input
-                            && episode.generation == generation
-                            && episode.turn_nonce == nonce
-                    })
-            })
-            .map(|attempt| attempt.phase.unresolved())
-            .reduce(|left, right| left || right)
     }
 
     pub fn apply(&mut self, epoch: u64, event: SettlementEvent) -> Result<Option<u64>, Refusal> {
@@ -347,7 +274,7 @@ impl ChannelSettlement {
             }
             #[cfg(unix)]
             SettlementEvent::ConfirmNativeRefusal(NativeRefusal { attempt, reason }) => {
-                let reason = evidence::NoKeyQueueDebt::Refused(reason);
+                let reason = phase::NoKeyQueueDebt::Refused(reason);
                 let current = next.attempts.get(&attempt).ok_or(Refusal::UnknownAttempt)?;
                 let live = current
                     .attribution
@@ -362,6 +289,13 @@ impl ChannelSettlement {
                     };
                 }
                 let changed = if let AttemptPhase::Keyed { frame, .. } = &current.phase {
+                    if next.clear.as_ref().is_some_and(|clear| {
+                        !clear.confirmed()
+                            && (clear.covers(&attempt)
+                                || current.originals().any(|input| clear.protects_input(input)))
+                    }) {
+                        return Err(Refusal::ControlMismatch);
+                    }
                     if next.effects.contains_key(&attempt) {
                         return Err(Refusal::EffectMismatch);
                     }
@@ -390,12 +324,7 @@ impl ChannelSettlement {
                     self.transition(&mut next, &attempt, &Command::MarkNotSent, Origin::Live)?
                 };
                 if changed {
-                    let live = next
-                        .attempts
-                        .get_mut(&attempt)
-                        .and_then(|a| a.attribution.as_mut())
-                        .and_then(|a| a.live.as_mut())
-                        .ok_or(Refusal::UnknownAttempt)?;
+                    let live = next.live_mut(&attempt).ok_or(Refusal::UnknownAttempt)?;
                     live.queue_refusal = Some(reason);
                 }
                 changed
@@ -424,13 +353,8 @@ impl ChannelSettlement {
                 let changed =
                     self.transition(&mut next, &attempt, &Command::MarkAbandoned, Origin::Live)?;
                 if changed {
-                    let live = next
-                        .attempts
-                        .get_mut(&attempt)
-                        .and_then(|a| a.attribution.as_mut())
-                        .and_then(|a| a.live.as_mut())
-                        .ok_or(Refusal::UnknownAttempt)?;
-                    live.queue_refusal = Some(evidence::NoKeyQueueDebt::Interrupted);
+                    let live = next.live_mut(&attempt).ok_or(Refusal::UnknownAttempt)?;
+                    live.queue_refusal = Some(phase::NoKeyQueueDebt::Interrupted);
                 }
                 changed
             }
@@ -534,7 +458,8 @@ impl ChannelSettlement {
                         current.phase,
                         AttemptPhase::NotSent { .. } | AttemptPhase::Abandoned { .. }
                     );
-                let authority_changed = if let Some((binding, from)) = authority {
+                let authority_changed = if let Some(authority) = authority {
+                    let (binding, from) = *authority;
                     if !binding.names(&attempt, &source, &handle)
                         || live.source_grant.as_ref().is_some_and(|grant| {
                             grant.source != source || Some(&grant.release) != from.as_ref()
@@ -542,7 +467,7 @@ impl ChannelSettlement {
                     {
                         return Err(Refusal::ForeignSource);
                     }
-                    source::bind(&mut next, &attempt, &handle, binding, from)?
+                    retention::bind_route(&mut next, &attempt, &handle, binding, from)?
                 } else {
                     false
                 };
@@ -559,12 +484,7 @@ impl ChannelSettlement {
                     }
                     Self::advance_source(&mut next, &attempt, handle.range[1])? || authority_changed
                 } else if closed_unissued_grant {
-                    let live = next
-                        .attempts
-                        .get_mut(&attempt)
-                        .and_then(|row| row.attribution.as_mut())
-                        .and_then(|attr| attr.live.as_mut())
-                        .ok_or(Refusal::ForeignSource)?;
+                    let live = next.live_mut(&attempt).ok_or(Refusal::ForeignSource)?;
                     live.source_grant = None;
                     true
                 } else {
@@ -574,12 +494,7 @@ impl ChannelSettlement {
                         &Command::BindSource(handle),
                         Origin::Live,
                     )?;
-                    let live = next
-                        .attempts
-                        .get_mut(&attempt)
-                        .and_then(|a| a.attribution.as_mut())
-                        .and_then(|a| a.live.as_mut())
-                        .ok_or(Refusal::UnknownAttempt)?;
+                    let live = next.live_mut(&attempt).ok_or(Refusal::UnknownAttempt)?;
                     live.ticket.source = Some(source);
                     live.source_grant = None;
                     changed
@@ -630,12 +545,7 @@ impl ChannelSettlement {
                     Origin::Live,
                 )?;
                 if changed {
-                    let live = next
-                        .attempts
-                        .get_mut(&attempt)
-                        .and_then(|a| a.attribution.as_mut())
-                        .and_then(|a| a.live.as_mut())
-                        .ok_or(Refusal::UnknownAttempt)?;
+                    let live = next.live_mut(&attempt).ok_or(Refusal::UnknownAttempt)?;
                     live.receipts.push((uuid, receipt));
                 }
                 changed || advanced
@@ -668,13 +578,16 @@ impl ChannelSettlement {
                 }
             }
             #[cfg(unix)]
-            SettlementEvent::SealSource { source: id, seal } => source::seal(&mut next, &id, seal)?,
+            SettlementEvent::SealSource { source: id, seal } => {
+                retention::seal_route(&mut next, &id, seal)?
+            }
             #[cfg(unix)]
             SettlementEvent::ReleaseSource {
                 source: id,
                 release,
-            } => source::close(&mut next, &id, release)?,
+            } => retention::release_route(&mut next, &id, release)?,
             SettlementEvent::CloseSource { ordinal } => close_source(&mut next, ordinal)?,
+            SettlementEvent::Delivery(event) => next.delivery_event(self.channel, event)?,
             SettlementEvent::Effect(event) => self.apply_effect(&mut next, event)?,
             SettlementEvent::Clear(event) => self.apply_clear(&mut next, event)?,
             SettlementEvent::NativeControl(event) => self.apply_native_control(&mut next, event)?,
@@ -815,6 +728,14 @@ impl ChannelSettlement {
     ) -> Result<bool, Refusal> {
         let attempt = next.attempts.get(id).ok_or(Refusal::UnknownAttempt)?;
         let current = attempt.phase.clone();
+        if origin == Origin::Live
+            && matches!(command, Command::MarkNotSent | Command::MarkAbandoned)
+            && next.clear.as_ref().is_some_and(|clear| {
+                !clear.confirmed() && clear.fence().targets.reservations.contains(id)
+            })
+        {
+            return Err(Refusal::ControlMismatch);
+        }
         if origin != Origin::Effect
             && next
                 .effects
@@ -890,6 +811,11 @@ impl ChannelSettlement {
                     return Err(Refusal::OutcomeFixed);
                 }
             }
+            Command::CommitControl(Control::ClosedEpisode { .. })
+                if next.controls.has_intent(id) =>
+            {
+                return Err(Refusal::ControlMismatch);
+            }
             Command::CommitSuperseded { .. } => {
                 if let AttemptPhase::Barriered {
                     barrier: barrier @ Barrier::Superseded(Supersession::NativeReceipt { .. }),
@@ -909,7 +835,20 @@ impl ChannelSettlement {
             }
             _ => {}
         }
-        let Some(phase) = current.apply(command)? else {
+        #[cfg(unix)]
+        let exact_cancel = self.native_control_result(id) == Some(NativeControlResult::Ended)
+            || next.clear.as_ref().is_some_and(|clear| {
+                !clear.confirmed()
+                    && clear.fence().host.is_some()
+                    && clear
+                        .fence()
+                        .episode
+                        .as_ref()
+                        .is_some_and(|episode| &episode.attempt == id)
+            });
+        #[cfg(not(unix))]
+        let exact_cancel = false;
+        let Some(phase) = current.apply(command, exact_cancel)? else {
             return Ok(false);
         };
         if let Command::BindSource(handle) = command {
@@ -935,8 +874,14 @@ impl ChannelSettlement {
             next.effects.remove(id);
             next.controls.retire(id);
         }
+        let closed = matches!(phase, AttemptPhase::Retired { .. })
+            .then(|| phase.source().map(|source| source.source.clone()))
+            .flatten();
         if let Some(attempt) = next.attempts.get_mut(id) {
             attempt.phase = phase;
+        }
+        if let Some(source) = closed {
+            retention::close_sealed_route(next, &source);
         }
         Ok(true)
     }
@@ -960,6 +905,12 @@ impl Attempt {
 }
 
 impl State {
+    #[cfg(unix)]
+    fn live_mut(&mut self, id: &AttemptId) -> Option<&mut phase::LiveRegistration> {
+        let attribution = self.attempts.get_mut(id)?.attribution.as_mut()?;
+        attribution.live.as_deref_mut()
+    }
+
     fn check_floor(&self, input: u64) -> Result<(), Refusal> {
         if self.controls.cancelled(input)
             || self

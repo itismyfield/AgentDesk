@@ -1,6 +1,5 @@
 //! Regression coverage for terminal delivery epilogue routing.
 
-use super::delivery_epilogue::*;
 use super::delivery_epilogue_test_support::*;
 use super::*;
 use crate::services::session_host;
@@ -24,31 +23,6 @@ pub(crate) mod recovery_retry_guard_tests;
 pub(in crate::services::discord) mod rowless_receipt_tests;
 
 mod turn_mode_anchor_tests;
-
-#[tokio::test]
-async fn scheduled_recovery_keeps_dispatch_unsettled_after_notice_delivery() {
-    let shared = crate::services::discord::make_shared_data_for_tests();
-    for (recovery_retry, resume_failure) in [(true, false), (false, true)] {
-        for (should_complete, should_fail) in [(true, false), (false, true)] {
-            assert!(
-                !settle_terminal_dispatch(TerminalDispatchSettlement {
-                    shared: &shared,
-                    dispatch_id: Some("profile-fallback-dispatch"),
-                    adk_cwd: None,
-                    full_response: "Recovery scheduled",
-                    should_complete,
-                    should_fail,
-                    committed: true,
-                    preserve: false,
-                    resume_failure,
-                    recovery_retry,
-                })
-                .await,
-                "only the replacement turn may settle the original dispatch"
-            );
-        }
-    }
-}
 
 #[derive(Clone)]
 struct CapturingWriter(Arc<Mutex<Vec<u8>>>);
@@ -284,5 +258,3 @@ async fn a_stopped_turn_on_another_host_keeps_its_inflight_row() {
         assert_eq!(row.is_some(), host == "herdr", "{host}");
     }
 }
-
-mod routine_presentation_tests;

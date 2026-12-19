@@ -62,6 +62,7 @@ impl Singleton {
 
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub fn acquire_for_tests(root: &Path) -> Result<OwnedRuntimeRoot, String> {
+    std::fs::create_dir_all(root.join("runtime")).map_err(|error| error.to_string())?;
     Singleton::acquire(Some(root))?
         .recovery_root()
         .ok_or_else(|| "root unavailable".into())

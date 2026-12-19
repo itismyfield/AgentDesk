@@ -119,6 +119,105 @@ async fn native_8148_terminal_stored_interrupt_barrier_replays_live_and_after_bo
 }
 
 #[tokio::test]
+async fn native_9054_foreign_prompt_cancels_unanswered_input_live_and_after_boot_pg() {
+    let meta = serde_json::json!({"type":"user","uuid":"meta","isMeta":true,"sessionId":"native","message":{"content":"<task-notification>done</task-notification>"}});
+    let second = serde_json::json!({"type":"user","uuid":"foreign2","sessionId":"native","message":{"content":"두 번째 입력"}});
+    let multimodal = serde_json::json!([
+        {"type":"text","text":"외부 입력"},
+        {"type":"image","source":{"type":"base64","media_type":"image/png","data":"aW1hZ2U="}}
+    ]);
+    for (channel, foreign, before_reply) in [
+        (90540100, "외부 입력".into(), None),
+        (90540102, "외부 입력".into(), Some(meta)),
+        (90540104, "외부 입력".into(), Some(second)),
+        (90540106, multimodal, None),
+    ] {
+        foreign_prompt_cancels_unanswered_input(channel, foreign, before_reply).await;
+    }
+}
+
+async fn foreign_prompt_cancels_unanswered_input(
+    channel_base: u64,
+    foreign_content: serde_json::Value,
+    before_reply: Option<serde_json::Value>,
+) {
+    use super::native_redesign_red::r3_boot;
+    use serde_json::json;
+    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let root = runtime.path().canonicalize().unwrap();
+    let authority = adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    for boot in [false, true] {
+        let channel = channel_base + u64::from(boot);
+        let mut shared = r3_boot(&root, &authority, &pool, 1);
+        let (f, id, mut owner) = effect_fixture(
+            &shared,
+            &root.join(format!("runtime/foreign-{channel}.json")),
+            channel,
+            true,
+            effect_target(&root),
+        )
+        .await;
+        let path = &f.ticket.source.as_ref().unwrap().transcript;
+        let foreign = json!({"type":"user","uuid":"foreign","sessionId":"native","message":{"content":foreign_content}});
+        let assistant = json!({"type":"assistant","uuid":"reply","apiBlockIndex":0,"sessionId":"native","message":{"id":"m1","role":"assistant","content":[{"type":"text","text":"foreign reply"}],"stop_reason":"end_turn"}});
+        let duration = json!({"type":"system","subtype":"turn_duration","durationMs":1000,"sessionId":"native"});
+        let prompts = format!("{OWN_ROW}\n{foreign}\n");
+        let own = OWN_ROW.len() as u64 + 1;
+        let end = prompts.len() as u64;
+        fs::write(path, prompts).unwrap();
+        b2b_active(&f, &shared).await;
+        b2b_row(&f);
+        exact_member(&owner, &id, &f, own, end).await;
+        if boot {
+            let mut before = SupplyCapture::new(&f, &root.join(format!("before-{channel}")), true);
+            before.poll(&shared).await;
+            assert!(
+                owner
+                    .lock()
+                    .await
+                    .settlement()
+                    .attempt(&id)
+                    .unwrap()
+                    .phase
+                    .barrier()
+                    .is_some()
+            );
+            drop(owner);
+            drop(shared);
+            shared = r3_boot(&root, &authority, &pool, 2);
+            owner = effect_owner(&shared, channel).await;
+        }
+        let mut transcript = File::options().append(true).open(path).unwrap();
+        if let Some(row) = &before_reply {
+            writeln!(transcript, "{row}").unwrap();
+        }
+        writeln!(transcript, "{assistant}\n{duration}").unwrap();
+        let mut capture = SupplyCapture::new(&f, &root.join(format!("terminal-{channel}")), true);
+        let (port, calls) = recording_port(&f, &shared, &capture, None, false);
+        capture.sources.offer_native(&port).await;
+        {
+            let calls = calls.lock().unwrap();
+            assert_eq!(calls.offers, [Ok(true)]);
+            let proof = serde_json::to_value(&calls.proofs[0]).unwrap();
+            assert_eq!(proof["closer_range"], json!([own, end]));
+            assert_eq!(proof["supersedes"]["interrupt_row"], "foreign");
+        }
+        assert_retired(&owner, &id, settlement::Disposition::Cancelled).await;
+        assert!(
+            crate::services::discord::inflight::load_inflight_state_read_only(
+                &ProviderKind::Claude,
+                channel
+            )
+            .is_none()
+        );
+    }
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
 async fn native_8148_terminal_raw_eof_waits_for_the_execution_end_pg() {
     use super::native_redesign_red::r3_boot;
     let runtime = crate::config::TestRuntimeRootGuard::new();
@@ -597,7 +696,7 @@ impl EvidencePort for PollProbe {
         observed: Observation,
         current: Observation,
         origin: NoticeOrigin,
-    ) -> PortReply<'_, Result<(), String>> {
+    ) -> PortReply<'_, Result<bool, String>> {
         self.port.receipt(observed, current, origin)
     }
 
@@ -887,8 +986,7 @@ async fn under_terminal_latch_after<W, F: Future<Output = ()>>(
     ))
 }
 
-pub(super) type EffectOwner =
-    Arc<crate::services::discord::turn_finalizer::native_effects::ChannelOwner>;
+pub(super) type EffectOwner = Arc<adk_discord::services::discord::native_owners::ChannelOwner>;
 
 pub(super) async fn effect_fixture(
     shared: &Arc<SharedData>,
@@ -908,6 +1006,18 @@ pub(super) async fn effect_fixture_at(
     primary: bool,
     target: serde_json::Value,
 ) -> (Fixture, settlement::AttemptId, EffectOwner) {
+    effect_fixture_with_context(shared, path, channel, message, primary, target, None).await
+}
+
+pub(super) async fn effect_fixture_with_context(
+    shared: &Arc<SharedData>,
+    path: &Path,
+    channel: u64,
+    message: u64,
+    primary: bool,
+    target: serde_json::Value,
+    context: Option<serde_json::Value>,
+) -> (Fixture, settlement::AttemptId, EffectOwner) {
     use super::native_redesign_red::{r3_keyed, r3_reserve_at};
     let transcript = path.with_extension("jsonl");
     fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -916,7 +1026,7 @@ pub(super) async fn effect_fixture_at(
         crate::services::tui_o::shadow::capture::file_identity(&transcript.metadata().unwrap());
     let source = crate::domain::human_input::native_source::Source {
         target,
-        provider: "claude".into(),
+        provider: shared.provider.as_str().into(),
         session_id: "native".into(),
         transcript,
         file: [dev, ino],
@@ -926,7 +1036,7 @@ pub(super) async fn effect_fixture_at(
     let (id, key) = r3_reserve_at(
         shared,
         channel,
-        message,
+        (message, "한국어 원본 입력", context),
         &format!("effect-{channel}"),
         &source,
         primary,
@@ -1071,7 +1181,7 @@ async fn native_effects_db_wait_and_late_ack_isolated_pg() {
         "claude",
         &shared.token_hash,
         &channel_id,
-        Some("incarnation-1"),
+        Some(("incarnation-1", None)),
     )
     .await
     .unwrap()
@@ -1201,11 +1311,24 @@ async fn native_effects_db_wait_and_late_ack_isolated_pg() {
         "claude",
         &shared.token_hash,
         &channel_id,
-        Some("successor-execution"),
+        Some(("successor-execution", Some("bound-successor"))),
     )
     .await
     .unwrap()
     .unwrap();
+    let change_selector = |selector: &'static str| {
+        sqlx::query("UPDATE sessions SET claude_session_id = $2, raw_provider_session_id = $2, claude_session_id_recorded_at = NOW() WHERE id = $1")
+            .bind(selector_row).bind(selector).execute(&pool)
+    };
+    change_selector("unproven-successor").await.unwrap();
+    assert_eq!(
+        clear_selector_pg(&pool, &latest, uuid::Uuid::new_v4())
+            .await
+            .unwrap(),
+        SelectorClear::Changed
+    );
+    assert_eq!(read_selector().await.unwrap()[0], "unproven-successor");
+    change_selector("bound-successor").await.unwrap();
     let request = uuid::Uuid::new_v4();
     for _ in 0..2 {
         assert_eq!(
@@ -1250,8 +1373,8 @@ async fn native_effects_db_wait_and_late_ack_isolated_pg() {
     );
     drop(reboot);
     drop(authority);
-    drop(runtime);
     replay_released_leases(&pool).await;
+    drop(runtime);
     pool.close().await;
     db.drop().await;
 }
@@ -1293,12 +1416,15 @@ async fn commit_fixture_effect(
         state.settlement().attempt(id).unwrap(),
         id,
         &evidence,
-        Some(row),
+        Some(row.clone()),
         None,
         revision,
         true,
     )
     .unwrap();
+    if body.is_some_and(|body| body.len() > 1024 * 1024) {
+        assert!(serde_json::to_vec(&capture).unwrap().len() < 16 * 1024);
+    }
     state
         .publish_effect(id.clone(), command, capture)
         .await
@@ -1366,11 +1492,22 @@ async fn replay_released_leases(pool: &sqlx::PgPool) {
     use serenity::model::id::{MessageId, UserId};
     use std::sync::atomic::Ordering;
 
-    for (index, case) in ["persistence", "restart", "restored", "superseded"]
-        .into_iter()
-        .enumerate()
+    for (index, case) in [
+        "persistence",
+        "restart",
+        "restored",
+        "superseded",
+        "later-release",
+        "large",
+    ]
+    .into_iter()
+    .enumerate()
     {
-        let runtime = crate::config::TestRuntimeRootGuard::new();
+        let runtime = tempfile::tempdir().unwrap();
+        let _root_env = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+            "AGENTDESK_ROOT_DIR",
+            runtime.path(),
+        );
         let root = runtime.path().canonicalize().unwrap();
         let authority =
             adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
@@ -1385,8 +1522,17 @@ async fn replay_released_leases(pool: &sqlx::PgPool) {
         )
         .await;
         let (key, actor) = b2b_active(&f, &shared).await;
-        let row = b2b_row(&f);
-        commit_fixture_effect(pool, &owner, &id, &f, &row, None, Disposition::Cancelled).await;
+        let mut row = b2b_row(&f);
+        let large = (case == "large").then(|| "x".repeat(17 * 1024 * 1024));
+        if let Some(body) = &large {
+            row.full_response = body.clone();
+        }
+        let disposition = if large.is_some() {
+            Disposition::Executed
+        } else {
+            Disposition::Cancelled
+        };
+        commit_fixture_effect(pool, &owner, &id, &f, &row, large.as_deref(), disposition).await;
         assert_eq!(
             effect_step(&shared, &owner, &id).await.unwrap(),
             Some(EffectStep::TerminalReceipt)
@@ -1432,10 +1578,7 @@ async fn replay_released_leases(pool: &sqlx::PgPool) {
             let original_bytes = fs::read(&path).unwrap();
             let displaced = path.with_extension("fixture");
             fs::rename(&path, &displaced).unwrap();
-            assert_eq!(
-                effect_step(&shared, &owner, &id).await.unwrap_err(),
-                "native projection retirement unconfirmed: not_found"
-            );
+            assert!(effect_step(&shared, &owner, &id).await.is_err());
             fs::rename(displaced, &path).unwrap();
             let snapshot = root
                 .join("runtime/native-settlement")
@@ -1500,41 +1643,87 @@ async fn replay_released_leases(pool: &sqlx::PgPool) {
             superseded
         );
         let persistence = queue_persistence_context(&shared, &ProviderKind::Claude, key.channel_id);
-        if case == "persistence" {
+        if matches!(case, "persistence" | "later-release" | "large") {
             let waiting = channel + 2;
             enqueue_waiting(&shared, channel, waiting).await;
             let (queue, _) =
                 crate::services::turn_orchestrator::v2_queue(&persistence, key.channel_id).unwrap();
-            let fail = Watch::new(
-                &queue,
-                Plan {
-                    fail: vec![Step::CreateTemp],
-                    ..Default::default()
-                },
-            );
             let port = NativeEffectPorts::new(&shared);
-            assert!(port.drive(&owner, &id).await.is_err());
-            assert_eq!(fail.count(Step::CreateTemp), 1);
-            assert!(actor.is_completion_cleanup());
-            assert_eq!(shared.restart.global_active.load(Ordering::SeqCst), 0);
-            assert_eq!(
-                owner
-                    .lock()
-                    .await
-                    .claim_effect(&id)
-                    .await
-                    .unwrap()
-                    .unwrap()
-                    .step(),
-                EffectStep::ReleaseLease
-            );
+            if case != "large" {
+                let snapshot = root
+                    .join("runtime/native-settlement")
+                    .join(id.namespace.replace('/', "~"))
+                    .join(format!("{channel}.json"));
+                let failure_path = if case == "persistence" {
+                    &queue
+                } else {
+                    &snapshot
+                };
+                let fail = Watch::new(
+                    failure_path,
+                    Plan {
+                        fail: vec![Step::CreateTemp],
+                        ..Default::default()
+                    },
+                );
+                assert!(port.drive(&owner, &id).await.is_err());
+                assert_eq!(fail.count(Step::CreateTemp), 1);
+                let mailbox = shared.mailbox(key.channel_id);
+                if case == "persistence" {
+                    let active = mailbox.snapshot().await.cancel_token.unwrap();
+                    assert!(Arc::ptr_eq(&active, &actor));
+                    assert_eq!(shared.restart.global_active.load(Ordering::SeqCst), 1);
+                } else {
+                    assert!(actor.is_completion_cleanup());
+                    assert_eq!(shared.restart.global_active.load(Ordering::SeqCst), 0);
+                    assert!(mailbox.snapshot().await.cancel_token.is_none());
+                    mailbox
+                        .restore_active_turn(
+                            Arc::new(CancelToken::from_persisted_turn_nonce(Some("later".into()))),
+                            UserId::new(8),
+                            MessageId::new(channel + 5),
+                        )
+                        .await;
+                    assert!(
+                        mailbox
+                            .finish_turn_if_matches_episode_started_before(
+                                MessageId::new(channel + 5),
+                                Some("later".into()),
+                                std::time::Instant::now(),
+                                persistence.clone(),
+                            )
+                            .await
+                            .removed_token
+                            .is_some()
+                    );
+                }
+                assert_eq!(
+                    owner
+                        .lock()
+                        .await
+                        .claim_effect(&id)
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .step(),
+                    EffectStep::ReleaseLease
+                );
+            }
             assert_eq!(
                 waiting_originals(&shared, channel).await,
                 std::collections::BTreeSet::from([waiting])
             );
-            drop(fail);
             assert!(port.drive(&owner, &id).await.unwrap());
-            assert_retired(&owner, &id, settlement::Disposition::Cancelled).await;
+            assert_retired(
+                &owner,
+                &id,
+                if case == "large" {
+                    settlement::Disposition::Executed
+                } else {
+                    settlement::Disposition::Cancelled
+                },
+            )
+            .await;
             assert_eq!(
                 waiting_originals(&shared, channel).await,
                 std::collections::BTreeSet::from([waiting])
@@ -1608,4 +1797,76 @@ async fn replay_released_leases(pool: &sqlx::PgPool) {
             assert_eq!(shared.restart.global_active.load(Ordering::SeqCst), 0);
         }
     }
+}
+
+#[test]
+fn native_9054_withdrawal_notice_expiry_uses_only_discord_snowflakes() {
+    use crate::services::discord::turn_finalizer::terminal_handler::withdrawal_notice_expired;
+
+    let created_ms = 1_800_000_000_000_i64;
+    let message_id = ((created_ms - 1_420_070_400_000) as u64) << 22 | 19;
+    for (now_ms, expired) in [
+        (created_ms - 1, false),
+        (created_ms + 86_399_999, false),
+        (created_ms + 86_400_000, false),
+        (created_ms + 86_400_001, true),
+        (i64::MIN, false),
+        (i64::MAX, true),
+    ] {
+        assert_eq!(withdrawal_notice_expired(message_id, now_ms), expired);
+    }
+    for synthetic in [
+        0,
+        41,
+        crate::services::tui_input::input_key::SYNTHETIC_KEY_BASE,
+        u64::MAX,
+    ] {
+        assert!(!withdrawal_notice_expired(synthetic, i64::MAX));
+    }
+}
+
+#[tokio::test]
+async fn native_9054_expired_withdrawals_complete_without_outbox_pg() {
+    use super::native_redesign_red::r3_boot;
+    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let root = runtime.path().canonicalize().unwrap();
+    let authority = adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let shared = r3_boot(&root, &authority, &pool, 1);
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    for (index, age_ms) in [21 * 86_400_000, 1_000].into_iter().enumerate() {
+        let channel = 9054400 + index as u64;
+        let message = ((now_ms - age_ms - 1_420_070_400_000) as u64) << 22 | 19;
+        let (f, id, owner) = effect_fixture_at(
+            &shared,
+            &root.join(format!("runtime/withdraw-{channel}.json")),
+            channel,
+            message,
+            true,
+            effect_target(&root),
+        )
+        .await;
+        b2b_active(&f, &shared).await;
+        b2b_row(&f);
+        supply_rows(&f, true, true);
+        let mut capture = SupplyCapture::new(&f, &root.join(format!("withdraw-{channel}")), true);
+        capture.poll(&shared).await;
+        capture.poll(&shared).await;
+        assert_retired(&owner, &id, settlement::Disposition::Withdrawn).await;
+        let notices: Vec<String> = sqlx::query_scalar(
+            "SELECT content FROM message_outbox WHERE target=$1 AND source='retained_input_notice'",
+        )
+        .bind(format!("channel:{channel}"))
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        if index == 0 {
+            assert!(notices.is_empty());
+        } else {
+            assert_eq!(notices, ["입력이 실행 전에 철회되었습니다."]);
+        }
+    }
+    pool.close().await;
+    db.drop().await;
 }

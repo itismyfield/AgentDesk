@@ -1,41 +1,59 @@
+use std::collections::HashSet;
+
 use serde_json::{Map, Value};
 
 use super::{RUNTIME_CONFIG_EXPLICIT_KEYS_META, explicit_runtime_config_keys};
 
-pub(super) const RUNTIME_KEYS: &[(&str, &str)] = &[
-    ("maxRetries", "작업 재시도 횟수"),
-    ("maxEntryRetries", "자동 대기열 재시도 횟수"),
+type RuntimeKey = (&'static str, &'static str, fn(&Value) -> bool);
+
+pub(super) const RUNTIME_KEYS: &[RuntimeKey] = &[
+    ("rateLimitWarningPct", "사용량 주의 표시 (%)", Value::is_u64),
+    ("rateLimitDangerPct", "사용량 위험 표시 (%)", Value::is_u64),
     (
-        "staleDispatchedGraceMin",
-        "정체된 디스패치 복구 유예 시간 (분)",
+        "rateLimitStaleSec",
+        "사용량 정보 유효 시간 (초)",
+        |v| v.is_u64() && v.is_i64(),
     ),
-    (
-        "staleDispatchedTerminalStatuses",
-        "디스패치 복구 대상 종료 상태",
-    ),
-    (
-        "staleDispatchedRecoverNullDispatch",
-        "ID가 비어 있는 디스패치 복구",
-    ),
-    (
-        "staleDispatchedRecoverMissingDispatch",
-        "기록이 없는 디스패치 복구",
-    ),
-    ("rateLimitWarningPct", "사용량 주의 표시 (%)"),
-    ("rateLimitDangerPct", "사용량 위험 표시 (%)"),
-    ("rateLimitStaleSec", "사용량 정보 유효 시간 (초)"),
     (
         "dispatchRateLimitGateEnabled",
         "사용량이 많으면 자동 진행 멈추기",
+        Value::is_boolean,
     ),
     (
         "dispatchRateLimitGateDangerPct",
         "자동 진행을 멈출 사용량 (%)",
+        Value::is_u64,
     ),
 ];
 
 pub(super) fn runtime_config_keys() -> impl Iterator<Item = &'static str> {
-    RUNTIME_KEYS.iter().map(|&(key, _)| key)
+    RUNTIME_KEYS.iter().map(|&(key, _, _)| key)
+}
+
+pub(super) fn accepts_runtime_value(key: &str, value: &Value) -> bool {
+    RUNTIME_KEYS
+        .iter()
+        .any(|&(known, _, accepts)| key == known && accepts(value))
+}
+
+pub(super) fn validate_runtime_values(
+    values: &Map<String, Value>,
+    patch: bool,
+) -> Result<(), &'static str> {
+    let valid = values.iter().all(|(key, value)| {
+        if !patch && key == RUNTIME_CONFIG_EXPLICIT_KEYS_META {
+            value.as_array().is_some_and(|keys| {
+                keys.iter()
+                    .all(|v| v.as_str().is_some_and(is_runtime_config_key))
+            })
+        } else {
+            accepts_runtime_value(key, value)
+                || (patch && value.is_null() && is_runtime_config_key(key))
+        }
+    });
+    valid
+        .then_some(())
+        .ok_or("unsupported runtime configuration key or value type")
 }
 
 pub fn is_runtime_config_key(key: &str) -> bool {
@@ -72,6 +90,13 @@ pub(super) fn with_explicit_runtime_config_keys(
             explicit_keys
         }
     };
+    mark_runtime_keys(values, explicit_keys)
+}
+
+pub(super) fn mark_runtime_keys(
+    mut values: Map<String, Value>,
+    explicit_keys: HashSet<String>,
+) -> Map<String, Value> {
     let mut keys = explicit_keys.into_iter().collect::<Vec<_>>();
     keys.sort();
     values.insert(

@@ -1,44 +1,15 @@
 use super::*;
+use crate::db::turns::TerminalOutcome;
+#[cfg(unix)]
+use poise::serenity_prelude::MessageId;
 
 #[derive(PartialEq, Eq)]
 enum HeldWait {
     Ordinary,
+    TurnReroute,
     Readiness,
-    ConfirmedTurn,
 }
-use crate::db::turns::TerminalOutcome;
-
 impl Owner {
-    #[cfg(unix)]
-    pub(in crate::services::turn_orchestrator) fn holds_native_primary(
-        &self,
-        message: MessageId,
-        nonce: &str,
-        attempt: Option<&crate::services::turn_orchestrator::native_settlement::AttemptId>,
-    ) -> bool {
-        let owns = |input: &InputAttempt| {
-            input.identity.primary == message.get()
-                && attempt.is_none_or(|id| {
-                    self.snapshot.namespace.as_deref() == Some(id.namespace.as_str())
-                        && input
-                            .attempt
-                            .as_ref()
-                            .is_some_and(|attempt| attempt.nonce == id.key)
-                })
-                && input.payload.as_ref().is_some_and(|payload| {
-                    let primary = &payload.attribution["native_intent"]["Primary"];
-                    primary["user_message_id"].as_u64() == Some(message.get())
-                        && primary["turn_nonce"].as_str() == Some(nonce)
-                })
-        };
-        self.snapshot.head_injection.iter().any(owns)
-            || self
-                .snapshot
-                .retained_inputs
-                .iter()
-                .any(|entry| entry.native_held() && owns(&entry.input))
-    }
-
     /// Positive no-content ends this attempt; the original keeps its queue slot and receipt.
     /// Only the distinct successor may acquire a new effect permit.
     #[cfg(any(test, feature = "test-support"))]
@@ -232,16 +203,38 @@ impl Owner {
         if expected.first() != Some(&key.identity) || key.attempt.nonce.trim().is_empty() {
             return Err("native completion original identity changed".into());
         }
+        if self.settled_native(key, expected)? {
+            return Ok(());
+        }
+        self.settle_inner(key, true, now, Some(expected))
+    }
+
+    #[cfg(unix)]
+    pub fn confirms_native_release(
+        &mut self,
+        namespace: &str,
+        key: &AttemptRef,
+        expected: &[QueueIdentity],
+    ) -> Result<bool, String> {
+        self.recover()?;
+        if self.snapshot.namespace.as_deref() != Some(namespace) {
+            return Err("native completion release namespace changed".into());
+        }
+        self.settled_native(key, expected)
+    }
+
+    fn settled_native(&self, key: &AttemptRef, expected: &[QueueIdentity]) -> Result<bool, String> {
         let stamped = self
             .snapshot
             .terminal_identities
             .iter()
             .filter(|terminal| terminal.native_attempt.as_deref() == Some(&key.attempt.nonce));
-        if stamped.clone().next().is_some() {
-            if !stamped.map(|terminal| &terminal.identity).eq(expected) {
-                return Err("native completion durable original cohort changed".into());
-            }
-            if self
+        if stamped.clone().next().is_none() {
+            return Ok(false);
+        }
+        if expected.first() != Some(&key.identity)
+            || !stamped.map(|terminal| &terminal.identity).eq(expected)
+            || self
                 .snapshot
                 .head_injection
                 .iter()
@@ -252,12 +245,10 @@ impl Owner {
                         .map(|entry| &entry.input),
                 )
                 .any(|input| key.matches(input))
-            {
-                return Err("native completion original cohort still live".into());
-            }
-            return Ok(());
+        {
+            return Err("native completion durable original cohort changed".into());
         }
-        self.settle_inner(key, true, now, Some(expected))
+        Ok(true)
     }
 
     pub fn ack_native_terminal(
@@ -366,13 +357,12 @@ impl Owner {
         self.hold_not_sent_with_due(key, proof, 0, HeldWait::Ordinary)
     }
 
-    /// Ends the preparation clock while a verified running turn owns the execution.
-    pub fn hold_turn_not_sent(
+    pub fn reroute_not_sent(
         &mut self,
         key: &AttemptRef,
         proof: crate::services::claude_tui::owner_input::NotSentProof,
     ) -> Result<(), String> {
-        self.hold_not_sent_with_due(key, proof, 0, HeldWait::ConfirmedTurn)
+        self.hold_not_sent_with_due(key, proof, 0, HeldWait::TurnReroute)
     }
 
     /// The exact leaf proved no key; leave its original and first readiness due in one commit.
@@ -436,8 +426,7 @@ impl Owner {
         {
             next.remember_unkeyed_attempt(key);
         }
-        // A wait behind a person's screen or a live turn is not timed: the episode ends here.
-        if wait == HeldWait::ConfirmedTurn || (pre_key_hold && wait == HeldWait::Ordinary) {
+        if wait == HeldWait::TurnReroute || (pre_key_hold && wait == HeldWait::Ordinary) {
             next.end_episode(&refused::refused_member(&head.original));
             self.granted = None;
         }
@@ -445,7 +434,7 @@ impl Owner {
         (next.admission_binds)
             .retain(|b| !matches!(&b.at, BindAt::Attempt { attempt: a, .. } if a == attempt));
         self.commit(next)?;
-        self.held = Some(message);
+        self.held = (wait != HeldWait::TurnReroute).then_some(message);
         // A proven-unsent paste can never be observed, so its ledger entry is forgotten.
         let (provider, owner) = (&attempt.provider, &attempt.target.owner);
         crate::services::tui_prompt_dedupe::withdraw_injected_steer(
@@ -551,7 +540,17 @@ impl Owner {
         remove_members(&mut next, &input)?;
         input.phase = HeadPhase::Reserved;
         // No later look submits a permanent refusal, so its origin's execution has failed.
-        let permanent = permanent_no_key(&reason);
+        let permanent = permanent_no_key(&reason) && {
+            use adk_failure_policy::{Disposition, Failure, resolve};
+            resolve(Failure::IsolatedItem, |alarm| {
+                tracing::warn!(
+                    channel_id = ?input.original.channel_id,
+                    message_id = input.original.message_id,
+                    ?alarm,
+                    "input was proved not sent and will not be retried"
+                )
+            }) == Disposition::SkipAndWarn
+        };
         if permanent {
             next.owe_attempt(&input, TerminalOutcome::Failed, super::origin::now_ms());
         }
@@ -648,7 +647,7 @@ impl RetainedInput {
                     "retained_retry_required"
                 ) | (None, "unconfirmed")
             ) || (self.disposition.is_none()
-                && self.notice.kind == CLEARED_NOTICE
+                && self.notice.is_cleared()
                 && matches!(self.reason, RetainedReason::Unconfirmed))))
     }
 
@@ -656,7 +655,7 @@ impl RetainedInput {
     /// clear has answered it, so a later delivery or retry may still follow.
     pub fn holds_custody(&self, message: u64) -> bool {
         self.owed_to_owner()
-            && self.notice.kind != CLEARED_NOTICE
+            && !self.notice.is_cleared()
             && self.input.members().any(|item| {
                 item.message_id == message || item.source_message_ids.contains(&message)
             })
@@ -850,5 +849,3 @@ pub(super) fn remove_members(
     }
     Ok(())
 }
-
-pub(super) const CLEARED_NOTICE: &str = "cleared";

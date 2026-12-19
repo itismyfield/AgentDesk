@@ -20,7 +20,7 @@ pub async fn state(
     token: &CancelToken,
 ) -> State {
     #[cfg(unix)]
-    if *provider == ProviderKind::Claude {
+    if matches!(provider, ProviderKind::Claude | ProviderKind::Codex) {
         let key = super::super::turn_finalizer::TurnKey::new(
             ChannelId::new(row.channel_id),
             row.effective_finalizer_turn_id(),
@@ -30,8 +30,7 @@ pub async fn state(
         if row.turn_nonce.as_deref() != token.turn_nonce() {
             return State::Legacy;
         }
-        use super::super::turn_finalizer::native_prepare;
-        match native_prepare::episode(shared, key).await {
+        match shared.native_episode(key).await {
             Ok(Some(false)) => return State::Settled,
             Ok(Some(true)) | Err(_) => return State::Pending,
             Ok(None) => {}

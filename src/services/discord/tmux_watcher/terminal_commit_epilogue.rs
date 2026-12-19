@@ -39,8 +39,6 @@ pub struct TerminalCommitEpilogueLocals<'a> {
     pub full_response: &'a String,
     pub channel_effects: crate::services::discord::channel_effects::ChannelEffects,
     pub watcher_turn_nonce: &'a Option<String>,
-    pub resolved_did: &'a Option<String>,
-    pub dispatch_ok: bool,
     pub terminal_delivery_committed: bool,
     pub watcher_tui_gate_outcome: TuiCompletionGateOutcome,
     pub tui_direct_anchor_terminal_body_visible: bool,
@@ -156,8 +154,6 @@ pub async fn run_terminal_commit_epilogue(
         full_response,
         channel_effects,
         watcher_turn_nonce,
-        resolved_did,
-        dispatch_ok,
         terminal_delivery_committed,
         watcher_tui_gate_outcome,
         tui_direct_anchor_terminal_body_visible,
@@ -226,16 +222,6 @@ pub async fn run_terminal_commit_epilogue(
             drop(data);
         }
         *turn_result_relayed = true;
-        // #1670/#1708: always consume the handoff debt and clear inflight
-        // when terminal output was committed — the bridge's
-        // `bridge_relay_delegated_to_watcher` arm saves inflight and never
-        // returns to clear it even if dispatch finalization fails (a stale
-        // fallback dispatch_id with `dispatch_ok = false` used to orphan
-        // the inflight + cancel_token forever). Decoupling rule: clear +
-        // `finish_restored_watcher_active_turn` fire on every committed
-        // terminal (idempotent under bridge/watcher concurrency), while
-        // dispatch-lifecycle side-effects (queue kickoff, followup,
-        // terminal-stop) stay gated on `dispatch_ok` below.
         // #3016 phase-5b2: the legacy `mailbox_finalize_owed` flag is
         // removed — exactly-once is the ledger phase gate's job.
         // #3016 (codex R3): do NOT delete on-disk inflight owned by a
@@ -337,9 +323,8 @@ pub async fn run_terminal_commit_epilogue(
                             .map(|s| format!("discord:{}:{}", s.channel_id, s.user_msg_id));
                         let watcher_session_key_owned =
                             inflight_state.as_ref().and_then(|s| s.session_key.clone());
-                        let watcher_dispatch_id_owned = resolved_did.clone().or_else(|| {
-                            inflight_state.as_ref().and_then(|s| s.dispatch_id.clone())
-                        });
+                        let watcher_dispatch_id_owned =
+                            inflight_state.as_ref().and_then(|s| s.dispatch_id.clone());
                         crate::services::observability::emit_inflight_lifecycle_event(
                             provider_kind.as_str(),
                             channel_id.get(),
@@ -348,7 +333,6 @@ pub async fn run_terminal_commit_epilogue(
                             watcher_turn_id.as_deref(),
                             "cleared_by_watcher",
                             serde_json::json!({
-                                "dispatch_ok": dispatch_ok,
                                 "has_assistant_response": has_assistant_response,
                                 "full_response_len": full_response.len(),
                             }),
@@ -435,12 +419,6 @@ pub async fn run_terminal_commit_epilogue(
                 committed,
             );
         }
-        // codex P2 (#1670): cleanup (mailbox_finish_turn + cancel_token
-        // release) MUST run on every relay-completed terminal even when
-        // `dispatch_ok = false` (else organic turns leak forever), but the
-        // queue-kickoff side-effect stays gated on `dispatch_ok`. The redundant
-        // `should_kickoff_queue` block further below is also `dispatch_ok`-gated
-        // as a fallback for paths where the helper short-circuited.
         // #3016/#3645: derive the finalizer id from the TURN-PINNED pre-relay
         // snapshot, with `pinned_finalizer_turn_id` mirroring the output-range
         // guard so newer same-session follow-ups yield 0 and skip destructive
@@ -494,7 +472,7 @@ pub async fn run_terminal_commit_epilogue(
                     // phase-5b2). The finalizer is idempotent (bridge winner →
                     // AlreadyFinalized here), so this cannot over-finalize.
                     true,
-                    dispatch_ok,
+                    true,
                     // #3350 codex r1-1: inflight was cleared above — carry the
                     // row `restored_finalizer_turn_id` was pinned from for the
                     // finalize-time marker ensure.
@@ -557,7 +535,7 @@ pub async fn run_terminal_commit_epilogue(
                     .await
                     .has_pending
             };
-        if dispatch_ok && should_kickoff_queue {
+        if should_kickoff_queue {
             crate::services::discord::schedule_deferred_idle_queue_kickoff(
                 shared.clone(),
                 provider_kind.clone(),
@@ -567,7 +545,6 @@ pub async fn run_terminal_commit_epilogue(
         }
         if is_terminal_finalize_stop_candidate(
             terminal_output_committed,
-            dispatch_ok,
             watcher_handled_mailbox_finish,
         ) {
             let tmux_alive =
@@ -578,7 +555,6 @@ pub async fn run_terminal_commit_epilogue(
                 .unwrap_or(current_offset);
             match watcher_stop_decision_after_terminal_finalize(
                 terminal_output_committed,
-                dispatch_ok,
                 watcher_handled_mailbox_finish,
                 tmux_alive,
                 confirmed_end,
@@ -620,11 +596,3 @@ pub async fn run_terminal_commit_epilogue(
     }
     TerminalCommitEpilogueOutcome::Fallthrough
 }
-
-#[cfg(any(test, feature = "test-support"))]
-#[path = "terminal_commit_epilogue/continuation_marker_test_support.rs"]
-pub mod continuation_marker_test_support;
-
-#[cfg(test)]
-#[path = "terminal_commit_epilogue/continuation_marker_tests.rs"]
-pub(in crate::services::discord) mod continuation_marker_tests;

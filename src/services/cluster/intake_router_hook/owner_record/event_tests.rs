@@ -105,15 +105,54 @@ async fn routing_notice_claim_interrupted_mid_post_resumes_inside_nonce_window_p
     let id = OwnerIdentity::new("grok", &f.channel);
     acquire(&f, &id, "mac-a").await;
     let notice = switched(&f, &id, "mac-a", 0, "mac-b").await;
-    // Accepts the POST and never answers, so the worker dies holding a real processing claim.
+    use axum::{
+        Json, Router,
+        extract::DefaultBodyLimit,
+        http::StatusCode,
+        routing::{get, post},
+    };
+    use serde_json::{Value, json};
+    use std::time::Duration;
+
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    let held = tokio::spawn(async move {
-        let mut sockets = Vec::new();
-        while let Ok((socket, _)) = listener.accept().await {
-            sockets.push(socket);
-        }
-    });
+    let (arrived, mut received) = tokio::sync::mpsc::channel(1);
+    let (release, mut stopped) = tokio::sync::watch::channel(());
+    let mut response = stopped.clone();
+    let channel = format!("/api/v10/channels/{DRAIN_CHANNEL}");
+    let expected = notice.event.nonce.clone();
+    let app = Router::new()
+        .route(
+            &channel,
+            get(|| async {
+                Json(json!({
+                    "id": DRAIN_CHANNEL, "type": 0, "name": "routing-notice",
+                    "guild_id": "72280701", "position": 0, "permission_overwrites": [],
+                    "nsfw": false, "parent_id": null
+                }))
+            }),
+        )
+        .route(
+            &format!("{channel}/messages"),
+            post(move |Json(body): Json<Value>| async move {
+                let Some(nonce) = body["nonce"].as_str().filter(|nonce| *nonce == expected) else {
+                    return StatusCode::BAD_REQUEST;
+                };
+                let _ = arrived.try_send(nonce.to_owned());
+                let _ = response.changed().await;
+                StatusCode::SERVICE_UNAVAILABLE
+            }),
+        )
+        .layer(DefaultBodyLimit::max(1024 * 1024));
+    let server = async move {
+        axum::serve(listener, app)
+            .with_graceful_shutdown(async move {
+                let _ = stopped.changed().await;
+            })
+            .await
+            .unwrap();
+    };
+    tokio::pin!(server);
     let hanging = std::sync::Arc::new(
         poise::serenity_prelude::HttpBuilder::new("hanging-notify-token")
             .proxy(format!("http://{address}"))
@@ -124,22 +163,35 @@ async fn routing_notice_claim_interrupted_mid_post_resumes_inside_nonce_window_p
     registry
         .set_utility_bot_http_for_tests(crate::domain::bot_role::UtilityBotRole::Notify, hanging)
         .await;
-    let worker = {
-        let pool = std::sync::Arc::new(f.pool.clone());
-        tokio::spawn(async move {
-            crate::server::outbox_worker::drain_message_outbox_once(&pool, &registry, "dies").await
-        })
-    };
-    tokio::time::timeout(std::time::Duration::from_secs(10), async {
-        while cursor(&f, notice.outbox_id).await.0 != "posting" {
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    let mut workers = tokio::task::JoinSet::new();
+    let pool = std::sync::Arc::new(f.pool.clone());
+    let worker = workers.spawn(async move {
+        crate::server::outbox_worker::drain_message_outbox_once(&pool, &registry, "dies").await
+    });
+    let cap = Duration::from_secs(10);
+    let first_nonce = tokio::time::timeout(cap, async {
+        tokio::select! {
+            () = &mut server => panic!("mock stopped before POST"),
+            result = workers.join_next() => panic!("worker finished before interruption: {result:?}"),
+            nonce = async {
+                let nonce = received.recv().await.expect("routing POST");
+                while cursor(&f, notice.outbox_id).await.0 != "posting" {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                nonce
+            } => nonce,
         }
-    })
-    .await
-    .unwrap();
-    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    }).await.expect("routing POST body and posting cursor");
     worker.abort();
-    held.abort();
+    let result = tokio::time::timeout(cap, workers.join_next())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(result.unwrap_err().is_cancelled());
+    drop(release);
+    tokio::time::timeout(cap, server)
+        .await
+        .expect("stop routing mock");
     let status: String = sqlx::query_scalar("SELECT status FROM message_outbox WHERE id=$1")
         .bind(notice.outbox_id)
         .fetch_one(&f.pool)
@@ -158,10 +210,7 @@ async fn routing_notice_claim_interrupted_mid_post_resumes_inside_nonce_window_p
     );
     let posts = discord.posts();
     assert_eq!(posts.len(), 1);
-    assert_eq!(
-        posts[0].1["nonce"].as_str(),
-        Some(notice.event.nonce.as_str())
-    );
+    assert_eq!(posts[0].1["nonce"].as_str(), Some(first_nonce.as_str()));
     assert_eq!(
         cursor(&f, notice.outbox_id).await,
         ("sent".into(), Some("72280799".into()), true)

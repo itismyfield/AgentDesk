@@ -17,12 +17,8 @@ const CHANNEL: &str = "8211300001";
 fn app(root: &std::path::Path, pool: sqlx::PgPool) -> Router {
     let mut config = crate::config::Config::default();
     config.server.host = "127.0.0.1".into();
-    config.policies.hot_reload = false;
-    config.policies.dir = root.join("policies");
     config.data.dir = root.join("data");
-    std::fs::create_dir_all(&config.policies.dir).unwrap();
     let state = AppState {
-        engine: crate::ke_engine_test_host::policy_engine(&config).unwrap(),
         config: Arc::new(config),
         pg_pool: Some(pool),
         broadcast_tx: crate::eventbus::new_broadcast(),
@@ -196,7 +192,7 @@ async fn decision_ask_stores_one_request_under_its_capability_hash_pg() {
     let other_path = format!("/api/decisions/{other_id}");
     let other_request_id = uuid::Uuid::parse_str(other_id).unwrap();
     for id in [request_id, other_request_id] {
-        begin_publication(&pool, id, 11, 12, 13).await.unwrap();
+        begin_publication(&pool, id, 11, 12, 13, &[]).await.unwrap();
     }
     let question = ask_body("질문");
     for (owner, body, path, outcome, expected) in [
@@ -236,8 +232,12 @@ async fn decision_ask_stores_one_request_under_its_capability_hash_pg() {
                 .await
                 .unwrap();
         }
+        let asked = match expected[0] {
+            "post_failed" => StatusCode::BAD_GATEWAY,
+            _ => StatusCode::ACCEPTED,
+        };
         for (method, payload, expected_status) in [
-            (post, body, StatusCode::ACCEPTED),
+            (post, body, asked),
             (("GET", path), &Value::Null, StatusCode::OK),
         ] {
             let (status, response) = call(&app, method, Some(owner), payload).await;

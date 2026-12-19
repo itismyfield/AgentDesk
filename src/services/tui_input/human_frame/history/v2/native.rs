@@ -4,6 +4,8 @@ pub use crate::domain::human_input::native_source::{Episode, Ticket};
 #[cfg(unix)]
 #[path = "native_barrier.rs"]
 pub(crate) mod barrier;
+#[path = "native_closed_episode.rs"]
+mod closed_episode;
 #[cfg(unix)]
 #[path = "native_control.rs"]
 pub mod control;
@@ -26,6 +28,8 @@ pub struct EvidenceRegistration {
     pub receipts: Vec<String>,
     #[serde(skip)]
     pub candidate: bool,
+    #[serde(skip)]
+    pub absorbed_membership: Option<(u64, u64)>,
     #[serde(skip)]
     pub not_sent: bool,
     /// The unsettled registration's stored barrier, read-only input to a supersession candidate.
@@ -198,7 +202,9 @@ impl RestoredRecord {
         if record.namespace.is_empty()
             || record.namespace != record.registration.namespace
             || record.registration.native_settlement.as_ref() != Some(&record.settlement)
-            || (record.settlement.cleanup_complete && record.settlement.outcome.is_none())
+            || (record.settlement.cleanup_complete
+                && record.settlement.outcome.is_none()
+                && !record.settlement.closed_episode_acked())
         {
             return Err("native custody registration mismatch".into());
         }
@@ -340,35 +346,6 @@ impl Registry {
                 registration: registration.clone(),
                 entry: entry.cloned(),
             })
-        })
-    }
-
-    #[cfg(all(unix, any(test, feature = "test-support")))]
-    pub fn seed_native_custody_fixture(&self, record: &RestoredRecord) -> Result<(), String> {
-        self.transaction(|state| {
-            let registration = &record.registration;
-            if state
-                .locate(&registration.namespace, &registration.key)
-                .is_some()
-            {
-                return Err("native custody fixture key already seeded".into());
-            }
-            state.passive.push(
-                Passive {
-                    registration: Some(registration.clone()),
-                    entry: record.entry.clone(),
-                    state: if record.settlement.cleanup_complete {
-                        "settled"
-                    } else {
-                        "retained"
-                    }
-                    .into(),
-                    retired_at: None,
-                }
-                .into(),
-            );
-            state.version = 3;
-            Ok(())
         })
     }
 
@@ -630,42 +607,10 @@ fn prepare_ticket(registration: &mut Registration, ticket: &Ticket) -> Result<()
     Ok(())
 }
 
-#[cfg(all(unix, any(test, feature = "test-support")))]
-pub fn scoped_ticket() -> Result<(Registry, String, Ticket), String> {
-    let context = super::context().ok_or("native attempt scope missing")?;
-    if context.receipt_only {
-        return Err("native receipt scope cannot prepare input".into());
-    }
-    let ScopedAttempt::Ledger(registry) = context.attempt else {
-        return Err("native channel attempt does not use shared history".into());
-    };
-    let ticket = registry.native_ticket(&context.namespace, &context.key)?;
-    Ok((registry, context.namespace, ticket))
-}
-
 #[cfg(unix)]
-fn same_entry(a: &Entry, b: &Entry) -> Result<(), String> {
-    let mut a = serde_json::to_value(a).map_err(|e| e.to_string())?;
-    let mut b = serde_json::to_value(b).map_err(|e| e.to_string())?;
-    let display = ["author", "body_hash", "header", "screen_prefix"];
-    let compact = [&a, &b]
-        .iter()
-        .any(|v| display.iter().all(|k| v[*k].as_str() == Some("")));
-    for v in [&mut a, &mut b] {
-        let object = v.as_object_mut().ok_or("native receipt object missing")?;
-        object.remove("events");
-        object.remove("append");
-        if compact {
-            for key in display {
-                object.remove(key);
-            }
-        }
-    }
-    if a != b {
-        return Err("native receipt identity mismatch".into());
-    }
-    Ok(())
-}
+mod boot_merge;
+#[cfg(unix)]
+use boot_merge::same_entry;
 
 #[cfg(unix)]
 fn validate_events(entry: &Entry) -> Result<(), String> {

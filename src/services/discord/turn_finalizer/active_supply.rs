@@ -1,4 +1,4 @@
-use super::native_effects::{ChannelOwner, NativeEffectPorts, capture_evidence};
+use super::native_effects::{NativeEffectPorts, capture_evidence};
 use super::terminal_handler::{
     native_row_matches,
     native_supply::{
@@ -10,7 +10,8 @@ use super::terminal_handler::{
 };
 use super::{Arc, ChannelId, SharedData, TurnKey};
 use crate::domain::human_input::native_source::Ticket;
-use crate::services::provider::ProviderKind;
+use crate::domain::provider::ProviderKind;
+use crate::services::discord::native_owners::ChannelOwner;
 use crate::services::tui_o::writer::{
     actor::native_input::{EvidencePort, NativePort, NoticeOwner, Snapshot, Terminal},
     binding::BindingEvents,
@@ -22,19 +23,15 @@ use crate::services::tui_o::writer::{
     input_notices::NoticeOrigin,
 };
 use crate::services::turn_orchestrator::native_settlement::{
-    AttemptId, AttemptPhase, Barrier, ChannelStore, Command, EffectCapture, EffectReason, Receipt,
-    ReceiptKind,
+    AttemptPhase, Barrier, ChannelStore, Command, EffectCapture, EffectReason, Receipt,
+    ReceiptKind, Refusal, StoreError,
 };
 use std::{future::Future, pin::Pin};
 
 type Reply<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 type Owner = Arc<ChannelOwner>;
 
-pub(in crate::services::discord) fn port(
-    channel: u64,
-    shared: Arc<SharedData>,
-    bindings: Arc<dyn BindingEvents>,
-) -> NativePort {
+pub fn port(channel: u64, shared: Arc<SharedData>, bindings: Arc<dyn BindingEvents>) -> NativePort {
     NativePort {
         inner: Arc::new(Port {
             channel,
@@ -44,12 +41,17 @@ pub(in crate::services::discord) fn port(
     }
 }
 
-pub(in crate::services::discord) fn resume_at_boot(shared: Arc<SharedData>, channel: u64) {
+pub fn resume_at_boot(shared: Arc<SharedData>, channel: u64) {
     use crate::services::tui_o::{shadow::ShadowProvider, writer::binding::ChannelBindingLog};
+    let provider = match shared.provider {
+        ProviderKind::Claude => ShadowProvider::Claude,
+        ProviderKind::Codex => ShadowProvider::Codex,
+        _ => return,
+    };
     let port = Port {
         channel,
         shared,
-        bindings: Arc::new(ChannelBindingLog::new(channel, ShadowProvider::Claude)),
+        bindings: Arc::new(ChannelBindingLog::new(channel, provider)),
     };
     tokio::spawn(async move {
         port.progress().await;
@@ -62,7 +64,51 @@ struct Port {
     bindings: Arc<dyn BindingEvents>,
 }
 
-fn store_error(error: crate::services::turn_orchestrator::native_settlement::StoreError) -> String {
+impl Port {
+    fn current_notice_registrations(
+        &self,
+        origin: &NoticeOrigin,
+    ) -> Result<Vec<Registration>, NoticeOwner> {
+        let owners = self
+            .shared
+            .restart
+            .native_channel_owners
+            .get()
+            .ok_or(NoticeOwner::Pending)?;
+        let Some(channel) = owners.opened(self.channel) else {
+            return if owners.knows(self.channel) {
+                Err(NoticeOwner::Pending)
+            } else {
+                Ok(Vec::new())
+            };
+        };
+        let store = channel.try_lock().map_err(|_| NoticeOwner::Busy)?;
+        let mut matches = Vec::new();
+        for registration in store.native_evidence_registrations() {
+            let ticket = &registration.ticket;
+            let target = &ticket.key["attempt"]["target"];
+            if registration.not_sent
+                || target["owner"] != origin.logical_session
+                || target["execution_nonce"] != origin.execution_nonce
+            {
+                continue;
+            }
+            if let Some(source) = &ticket.source {
+                let current = &origin.record.source;
+                if source.transcript != current.path || source.session_id != current.session_id {
+                    continue;
+                }
+                if source.file != [current.dev, current.ino] {
+                    return Err(NoticeOwner::Pending);
+                }
+            }
+            matches.push(registration);
+        }
+        Ok(matches)
+    }
+}
+
+fn store_error(error: StoreError) -> String {
     format!("{error:?}")
 }
 
@@ -84,7 +130,12 @@ impl Port {
         current: &Observation,
         origin: &NoticeOrigin,
     ) -> Result<Vec<u64>, String> {
-        let ordinals = check_origin(self.bindings.as_ref(), self.channel, origin)?;
+        let ordinals = check_origin(
+            self.bindings.as_ref(),
+            &self.shared.provider,
+            self.channel,
+            origin,
+        )?;
         if observed != current
             || observed.binding.channel_id != self.channel
             || observed.binding.source != origin.record.source
@@ -113,7 +164,12 @@ impl Port {
         origin: NoticeOrigin,
         known: Option<&[u64]>,
     ) -> Result<Option<Snapshot>, String> {
-        check_origin(self.bindings.as_ref(), self.channel, &origin)?;
+        check_origin(
+            self.bindings.as_ref(),
+            &self.shared.provider,
+            self.channel,
+            &origin,
+        )?;
         let owner = self.owner().await?;
         let owner = owner.lock().await;
         let state = owner.settlement();
@@ -135,7 +191,7 @@ impl Port {
         observed: Observation,
         current: Observation,
         origin: NoticeOrigin,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         let owner = self.owner().await?;
         let mut owner = owner.lock().await;
         let ordinals = self.check(&owner, &observed, &current, &origin)?;
@@ -173,11 +229,32 @@ impl Port {
             row: start,
             end,
         };
-        owner
+        match owner
             .record_exact_receipt(&id, ticket, receipt, row, hash, current.through)
             .await
-            .map_err(store_error)?;
-        Ok(())
+        {
+            Ok(_) => {}
+            Err(StoreError::Refused(Refusal::Contested(_))) => return Ok(false),
+            Err(error) => return Err(store_error(error)),
+        }
+        let messages: Vec<_> = owner
+            .settlement()
+            .attempt(&id)
+            .and_then(|entry| entry.attribution.as_ref())
+            .filter(|_| evidence.joined)
+            .into_iter()
+            .flat_map(|attr| attr.original_group().1)
+            .flat_map(|item| item.sources)
+            .map(|source| source.message_id)
+            .collect();
+        drop(owner);
+        for message in messages {
+            self.shared
+                .turn_view_reconciler
+                .confirm_joined(&self.shared, self.channel, message)
+                .await;
+        }
+        Ok(true)
     }
 
     fn capture_row(
@@ -187,6 +264,9 @@ impl Port {
         let Some(episode) = &ticket.owning_episode else {
             return Ok(None);
         };
+        if episode.extra.contains_key("execution") {
+            return Ok(None);
+        }
         let key = TurnKey::new(
             ChannelId::new(self.channel),
             episode.user_message_id,
@@ -198,7 +278,7 @@ impl Port {
             .as_ref()
             .ok_or("native result source missing")?;
         let row = crate::services::discord::inflight::load_inflight_state_read_only_result(
-            &ProviderKind::Claude,
+            &self.shared.provider,
             self.channel,
         )?
         .filter(|row| native_row_matches(row, key, source))
@@ -225,31 +305,63 @@ impl Port {
             .ok_or("native result source missing")?;
         check_target(&source.target, &origin)?;
         let proof = source_evidence(&observed, &current, index, &source.target)?;
+        use crate::services::tui_input::human_frame::history::v2::native::Disposition;
+        let mut joined = Vec::new();
+        if proof.run.is_some() && proof.disposition == Disposition::Executed {
+            for (position, other) in observed.evidence.iter().enumerate() {
+                if position == index
+                    || other.namespace != proof.namespace
+                    || other.run != proof.run
+                    || other.closer_range != proof.closer_range
+                    || other.disposition != proof.disposition
+                    || other
+                        .ticket
+                        .source
+                        .as_ref()
+                        .is_none_or(|s| s.target != source.target)
+                {
+                    continue;
+                }
+                let peer = attempt(&other.namespace, &other.ticket)?;
+                if other.ticket.owning_episode.is_some() {
+                    if proof.ticket.owning_episode.is_some() {
+                        return Err("ambiguous native run owner".into());
+                    }
+                    if owner
+                        .lock()
+                        .await
+                        .settlement()
+                        .attempt(&peer)
+                        .is_some_and(|entry| matches!(entry.phase, AttemptPhase::Receipted { .. }))
+                    {
+                        return Err("native run membership not committed".into());
+                    }
+                } else if proof
+                    .ticket
+                    .owning_episode
+                    .as_ref()
+                    .is_some_and(|episode| episode.extra.contains_key("execution"))
+                {
+                    let verified = source_evidence(&observed, &current, position, &source.target)?;
+                    joined.push((peer, verified));
+                }
+            }
+        }
         let row = self.capture_row(&proof.ticket)?;
-        let transcript_version = if let Some(row) = row.as_ref() {
+        let transcript_version = if let Some(episode) = proof.ticket.owning_episode.as_ref() {
             let pool = self
                 .shared
                 .pg_pool
                 .as_ref()
                 .ok_or("native completion storage unavailable")?;
-            let id = crate::db::turns::discord_turn_id(row.channel_id, row.user_msg_id);
+            let id = crate::db::turns::discord_turn_id(self.channel, episode.user_message_id);
             let revision = crate::db::session_transcripts::capture_native_transcript_revision(
                 pool,
                 &id,
-                &row.channel_id.to_string(),
+                &self.channel.to_string(),
             )
             .await
             .map_err(|error| error.to_string())?;
-            if self
-                .capture_row(&proof.ticket)?
-                .as_ref()
-                .is_none_or(|after| {
-                    after.updated_at != row.updated_at
-                        || after.save_generation != row.save_generation
-                })
-            {
-                return Err("native result row changed during proof capture".into());
-            }
             Some(revision)
         } else {
             None
@@ -278,28 +390,61 @@ impl Port {
                 .cloned()
                 .ok_or("native effect attempt missing")?
         };
-        let (command, capture, captured) = tokio::task::spawn_blocking({
+        let (command, mut capture, captured) = tokio::task::spawn_blocking({
             let id = id.clone();
             move || {
-                let (command, capture) = capture_evidence(
-                    &captured,
-                    &id,
-                    &proof,
-                    row.as_ref(),
-                    None,
-                    transcript_version,
-                    true,
-                )?;
+                let (command, capture) =
+                    capture_evidence(&captured, &id, &proof, row, None, transcript_version, true)?;
                 Ok::<_, String>((command, capture, captured))
             }
         })
         .await
         .map_err(|error| error.to_string())??;
+        super::native_effects::pin_classifier_view(&self.shared, &mut capture).await?;
         {
             let mut state = owner.lock().await;
             self.check(&state, &observed, &current, &origin)?;
             if state.settlement().attempt(&id) != Some(&captured) {
                 return Err("native effect attempt changed during capture".into());
+            }
+            if matches!(capture.reason, EffectReason::Outcome) {
+                for (peer, evidence) in joined {
+                    let entry = state
+                        .settlement()
+                        .attempt(&peer)
+                        .ok_or("native joined attempt missing")?;
+                    if state.native_ticket(&peer).as_ref() != Some(&evidence.ticket)
+                        || !matches!(entry.phase, AttemptPhase::Receipted { .. })
+                        || !entry.phase.source().is_some_and(|s| {
+                            entry.phase.receipts().is_some_and(|receipts| {
+                                receipts.values().any(|r| {
+                                    r.source == s.source
+                                        && r.generation == s.generation
+                                        && Some((r.row, r.end)) == evidence.membership_range
+                                })
+                            })
+                        })
+                    {
+                        return Err("native joined receipt changed".into());
+                    }
+                    let attr = entry
+                        .attribution
+                        .as_ref()
+                        .ok_or("native joined attribution missing")?;
+                    let sources: Vec<_> = std::iter::once(&attr.key.identity)
+                        .chain(&attr.followers)
+                        .flat_map(|item| &item.sources)
+                        .map(|s| s.message_id)
+                        .collect();
+                    capture.origins.extend(
+                        crate::services::discord::receipt_settle::delivery_origins(
+                            self.channel,
+                            attr.key.identity.primary,
+                            &sources,
+                        ),
+                    );
+                    capture.joined.push(peer);
+                }
             }
             state
                 .publish_effect(id.clone(), command, capture)
@@ -376,18 +521,19 @@ impl Port {
                 .ok_or("native abstention original missing")?;
             let row = self.capture_row(&ticket)?;
             let capture = EffectCapture {
+                joined: Vec::new(),
                 origins: row
                     .as_ref()
                     .map(|row| {
                         crate::services::discord::receipt_settle::receipt_origins(
                             row,
-                            &ProviderKind::Claude,
+                            &self.shared.provider,
                             crate::db::turns::TerminalOutcome::Empty,
                         )
                     })
                     .unwrap_or_default(),
                 row: row
-                    .map(serde_json::to_value)
+                    .map(super::native_control::capture_effect_row)
                     .transpose()
                     .map_err(|error| error.to_string())?,
                 confirmed_at: chrono::Utc::now(),
@@ -419,13 +565,18 @@ impl Port {
         {
             tracing::debug!(channel_id = self.channel, %detail, "native source grant pending");
         }
-        let _ = crate::services::discord::commands::control::native::native_clear(
-            &self.shared,
-            &ProviderKind::Claude,
-            ChannelId::new(self.channel),
-            true,
-        )
-        .await;
+        if let Err(detail) = super::native_control::recover_terminated(&owner, self.channel).await {
+            tracing::debug!(channel_id = self.channel, %detail, "native termination recovery pending");
+        }
+        if let Some(ports) = self
+            .shared
+            .restart
+            .native_channel_owners
+            .get()
+            .and_then(|owners| owners.clear_ports())
+        {
+            (ports.resume)(&self.shared, ChannelId::new(self.channel)).await;
+        }
         let (unbound, effects) = {
             let handle = owner.lock().await;
             let state = handle.settlement();
@@ -466,40 +617,34 @@ impl Port {
 }
 
 impl EvidencePort for Port {
-    fn notice_registrations(
-        &self,
-        origin: &NoticeOrigin,
-    ) -> Result<Option<Vec<Registration>>, String> {
-        let owners = self
+    fn work_stamp(&self) -> std::task::Poll<Option<u64>> {
+        use std::task::Poll;
+        let Some(owner) = self
             .shared
             .restart
             .native_channel_owners
             .get()
-            .ok_or("native notice owner inactive")?;
-        let channel = owners
-            .opened(self.channel)
-            .ok_or("native notice owner not recovered")?;
-        let store = channel
-            .try_lock()
-            .map_err(|_| "native notice commit pending")?;
-        Ok(Some(
-            store
-                .native_evidence_registrations()
-                .into_iter()
-                .filter(|registration| {
-                    let ticket = &registration.ticket;
-                    let target = &ticket.key["attempt"]["target"];
-                    !registration.not_sent
-                        && target["owner"] == origin.logical_session
-                        && target["execution_nonce"] == origin.execution_nonce
-                        && ticket.source.as_ref().is_none_or(|source| {
-                            source.transcript == origin.record.source.path
-                                && source.session_id == origin.record.source.session_id
-                                && source.file[1] == origin.record.source.ino
-                        })
-                })
-                .collect(),
-        ))
+            .and_then(|owners| owners.opened(self.channel))
+        else {
+            return Poll::Ready(None);
+        };
+        match owner.try_lock() {
+            Ok(store) => Poll::Ready(Some(store.settlement().revision())),
+            Err(_) => Poll::Pending,
+        }
+    }
+
+    fn retry_pending(&self) -> bool {
+        self.shared
+            .restart
+            .native_channel_owners
+            .get()
+            .and_then(|owners| owners.opened(self.channel))
+            .is_none_or(|owner| {
+                owner
+                    .try_lock()
+                    .map_or(true, |store| store.settlement().native_retry_pending())
+            })
     }
 
     fn notice_owner(
@@ -513,8 +658,12 @@ impl EvidencePort for Port {
         let hashes =
             crate::services::tui_input::human_frame::history::v2::native::frame_hashes(prompt);
         let exact = format!("{:x}", Sha256::digest(prompt.as_bytes()));
+        let registrations = match self.current_notice_registrations(origin) {
+            Ok(registrations) => registrations,
+            Err(state) => return Ok(state),
+        };
         let mut pending = false;
-        for registration in self.notice_registrations(origin)?.into_iter().flatten() {
+        for registration in registrations {
             if let Some(source) = &registration.ticket.source {
                 if origin.record.start < source.offset {
                     continue;
@@ -523,6 +672,9 @@ impl EvidencePort for Port {
                     .receipts
                     .iter()
                     .any(|row| row == input_uuid || command_uuid == Some(row.as_str()))
+                    || (registration.absorbed_membership
+                        == Some((origin.record.start, origin.record.end))
+                        && registration.exact_frame_hash == exact)
                 {
                     return Ok(NoticeOwner::Injected);
                 }
@@ -534,7 +686,7 @@ impl EvidencePort for Port {
         Ok(if pending {
             NoticeOwner::Pending
         } else {
-            NoticeOwner::Other
+            NoticeOwner::Unowned
         })
     }
 
@@ -569,7 +721,7 @@ impl EvidencePort for Port {
         observed: Observation,
         current: Observation,
         origin: NoticeOrigin,
-    ) -> Reply<'_, Result<(), String>> {
+    ) -> Reply<'_, Result<bool, String>> {
         Box::pin(self.record_receipt(observed, current, origin))
     }
 

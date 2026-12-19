@@ -7,6 +7,7 @@ import unittest
 from unittest import mock
 
 from scripts.dev_instance import discord_rest, driver, files, identity
+from scripts.dev_instance.config import provider_home
 from tests import dev_instance_bound_health_real as native
 
 
@@ -53,10 +54,13 @@ class SentinelDriverRealTests(unittest.TestCase):
                     client_factory.marker=marker
                     target=fixture.root/'runtime/discord_inflight/claude'
                     target.mkdir(mode=0o700,parents=True,exist_ok=True)
+                    transcript=provider_home(fixture.root,'claude')/'projects/fixture/fixture-session.jsonl'
+                    transcript.parent.mkdir(parents=True,exist_ok=True)
+                    transcript.write_text(json.dumps(dict(type='user',sessionId='fixture-session',text=body['content'])))
                     value={'provider':'claude','channel_id':900008,'logical_channel_id':int(parent),
                            'thread_id':900008,'request_owner_user_id':900006,'user_msg_id':900009,
                            'source_message_ids':[],'turn_nonce':'fixture-turn','session_id':'fixture-session',
-                           'output_path':str(fixture.root/'outputs/synthetic.jsonl')}
+                           'output_path':None}
                     path=target/'900008.json';path.write_text(json.dumps(value));path.chmod(0o600)
                     return {'id':'900009','channel_id':'900008','author':{'id':'900006'}}
                 return [{'id':'900010','channel_id':'900008','type':0,

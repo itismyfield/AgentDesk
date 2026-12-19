@@ -1,14 +1,11 @@
+use super::phase::{LiveRegistration, NoKeyQueueDebt};
 use super::*;
 use crate::domain::human_input::native_source::{Episode, Source};
 use crate::services::tui_input::human_frame::history::v2::native;
 use crate::services::turn_orchestrator::{
     ChannelMailboxHandle, PendingQueueItem,
-    queued_head::{
-        QueueIdentity,
-        v2_types::{AttemptRef, AttemptSource},
-    },
+    queued_head::{QueueIdentity, v2_types::AttemptRef},
 };
-use Refusal::ImportBlocked;
 use sha2::{Digest, Sha256};
 
 impl ChannelStore {
@@ -79,6 +76,7 @@ impl ChannelStore {
         Ok(issue(key, &text, &mut lease))
     }
 
+    #[cfg(unix)]
     pub async fn prepare_first_key(
         &mut self,
         mailbox: &ChannelMailboxHandle,
@@ -118,14 +116,16 @@ impl ChannelStore {
                 if owner.native_reservation(&key, &original, &namespace)? != expected {
                     return Err("native reservation replaced".into());
                 }
-                owner.arm_bootstrap(&key, now)
+                Ok(owner.arm_bootstrap(&key, now))
             })
-            .await;
+            .await
+            .map_err(StoreError::Reservation)
+            .and_then(|result| result.map_err(StoreError::BeforeEffect));
         match armed {
             Ok(permit) => Ok((attempt, permit)),
             Err(error) => {
                 self.abandon_unarmed(&attempt).await?;
-                Err(StoreError::Reservation(error))
+                Err(error)
             }
         }
     }
@@ -157,6 +157,7 @@ impl ChannelStore {
                 exact_frame_hash: format!("{:x}", Sha256::digest(frame.as_bytes())),
                 frame_class_hash: format!("{:x}", Sha256::digest(frame.trim().as_bytes())),
                 receipts: Vec::new(),
+                absorbed_membership: None,
                 queue_refusal: None,
                 source_grant: None,
                 planned_epoch: epoch,
@@ -189,7 +190,7 @@ impl ChannelStore {
 
     pub async fn authorize_first_key(&mut self, attempt: &AttemptId) -> Result<(), StoreError> {
         if self
-            .settlement
+            .settlement()
             .clear_fence()
             .is_some_and(|clear| !clear.confirmed())
         {
@@ -217,7 +218,7 @@ impl ChannelStore {
             }
         }
         self.commit_new(
-            self.settlement.epoch(),
+            self.settlement().epoch(),
             SettlementEvent::Attempt {
                 attempt: attempt.clone(),
                 command: Command::MarkKeyed,
@@ -227,7 +228,7 @@ impl ChannelStore {
     }
 
     #[cfg(unix)]
-    pub fn restart_holds_ingress(&self) -> bool {
+    pub fn has_pending_recovery(&self) -> bool {
         let state = self.settlement();
         state.clear_fence().is_some_and(|clear| !clear.confirmed())
             || state.attempts().any(|(_, attempt)| {
@@ -312,23 +313,28 @@ impl ChannelStore {
     }
 
     #[cfg(unix)]
-    pub async fn confirm_no_first_key(
-        &mut self,
+    pub fn confirm_no_first_key<'a>(
+        &'a mut self,
         attempt: &AttemptId,
         proof: &crate::services::claude_tui::owner_input::NotSentProof,
-    ) -> Result<(), StoreError> {
-        let ticket = self
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send + use<'a> {
+        let refusal = self
             .native_ticket(attempt)
-            .ok_or(StoreError::Refused(Refusal::UnknownAttempt))?;
-        if proof.channel() != ticket.channel_id || !proof.matches_attempt(&ticket.key) {
-            return Err(StoreError::Refused(Refusal::ForeignSource));
+            .ok_or(StoreError::Refused(Refusal::UnknownAttempt))
+            .and_then(|ticket| {
+                if proof.channel() != ticket.channel_id || !proof.matches_attempt(&ticket.key) {
+                    return Err(StoreError::Refused(Refusal::ForeignSource));
+                }
+                Ok(NativeRefusal {
+                    attempt: attempt.clone(),
+                    reason: proof.reason().to_owned(),
+                })
+            });
+        async move {
+            self.commit_event(SettlementEvent::ConfirmNativeRefusal(refusal?))
+                .await
+                .map(|_| ())
         }
-        self.commit_event(SettlementEvent::ConfirmNativeRefusal(NativeRefusal {
-            attempt: attempt.clone(),
-            reason: proof.reason().to_owned(),
-        }))
-        .await
-        .map(|_| ())
     }
 
     #[cfg(unix)]
@@ -463,7 +469,7 @@ impl ChannelStore {
     }
 
     #[cfg(unix)]
-    pub async fn abandon_unarmed(&mut self, attempt: &AttemptId) -> Result<(), StoreError> {
+    async fn abandon_unarmed(&mut self, attempt: &AttemptId) -> Result<(), StoreError> {
         self.commit_event(SettlementEvent::AbandonNativeUnkeyed(NativeUnissued {
             attempt: attempt.clone(),
             restored: false,
@@ -500,11 +506,15 @@ impl ChannelStore {
                     exact_frame_hash: live.exact_frame_hash.clone(),
                     devices: Vec::new(),
                     receipts: live.receipts.iter().map(|(uuid, _)| uuid.clone()).collect(),
+                    absorbed_membership: live.absorbed_membership,
                     candidate: matches!(
                         attempt.phase,
                         AttemptPhase::Keyed { .. } | AttemptPhase::Receipted { .. }
                     ),
-                    not_sent: matches!(attempt.phase, AttemptPhase::NotSent { .. }),
+                    not_sent: matches!(
+                        attempt.phase,
+                        AttemptPhase::NotSent { .. } | AttemptPhase::Abandoned { .. }
+                    ),
                     barrier: attempt.phase.barrier().and_then(Barrier::observed),
                 }))
             })
@@ -555,7 +565,7 @@ impl ChannelStore {
             attempt: attempt.clone(),
             handle,
             source,
-            authority,
+            authority: authority.map(Box::new),
         })
         .await
         .map(|_| ())
@@ -631,101 +641,5 @@ impl ChannelStore {
         })
         .await
         .map(|_| ())
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Attribution {
-    pub key: AttemptRef,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub followers: Vec<QueueIdentity>,
-    pub owning_episode: Option<Episode>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    history_digest: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) live: Option<Box<LiveRegistration>>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(super) struct LiveRegistration {
-    pub(super) ticket: native::Ticket,
-    exact_frame_hash: String,
-    frame_class_hash: String,
-    pub(super) receipts: Vec<(String, Receipt)>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) queue_refusal: Option<NoKeyQueueDebt>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) source_grant: Option<super::SourceGrant>,
-    #[serde(default)]
-    pub(super) planned_epoch: u64,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(super) enum NoKeyQueueDebt {
-    Refused(String),
-    Interrupted,
-}
-
-impl Attribution {
-    fn members(&self) -> impl Iterator<Item = &QueueIdentity> {
-        std::iter::once(&self.key.identity).chain(&self.followers)
-    }
-
-    pub(super) fn originals(&self) -> impl Iterator<Item = u64> + '_ {
-        self.members()
-            .flat_map(|m| &m.sources)
-            .map(|s| s.message_id)
-    }
-
-    fn ids(&self, namespace: &str) -> (AttemptId, Ticket) {
-        let q = &self.key.identity;
-        (
-            AttemptId {
-                namespace: namespace.into(),
-                key: self.key.attempt.nonce.clone(),
-            },
-            Ticket {
-                input: q.primary,
-                generation: q.queued_generation,
-            },
-        )
-    }
-
-    fn frame(&self, digest: [u8; 32]) -> Frame {
-        let offset = match &self.key.attempt.source {
-            AttemptSource::Existing { offset, .. } => *offset,
-            AttemptSource::PreSource { .. } => 0,
-        };
-        Frame {
-            hash: FrameHash::Sha256(digest),
-            offset,
-        }
-    }
-
-    pub(super) fn validate(&self, id: &AttemptId, ticket: Ticket) -> Result<(), Refusal> {
-        let attempt = &self.key.attempt;
-        let mut inputs = BTreeSet::new();
-        if id.key.trim().is_empty()
-            || id.namespace.trim().is_empty()
-            || id.namespace.split('/').next() != Some(attempt.provider.as_str())
-            || self.ids(&id.namespace) != (id.clone(), ticket)
-            || self.members().any(|member| {
-                !member.sources.iter().any(|s| {
-                    s.message_id == member.primary
-                        && s.queued_generation == member.queued_generation
-                }) || member
-                    .sources
-                    .iter()
-                    .any(|s| s.message_id == 0 || !inputs.insert(s.message_id))
-            })
-        {
-            return Err(ImportBlocked);
-        }
-        if let Some(episode) = &self.owning_episode {
-            native::Intent::Primary(episode.clone())
-                .episode(ticket.input)
-                .map_err(|_| ImportBlocked)?;
-        }
-        Ok(())
     }
 }

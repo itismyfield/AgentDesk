@@ -19,17 +19,6 @@ mod codex_tui_session_launch_first_input;
 #[path = "services/observability/events/capture_stress_tests.rs"]
 mod capture_stress_tests;
 
-#[path = "services/dispatches/discord_delivery/owner_tests.rs"]
-mod dispatch_delivery_owner_tests;
-
-#[path = "services/routines/agent_executor/owned_session/tests.rs"]
-mod routine_owned_session_tests;
-
-#[path = "services/routines/failure_escalation_pg_tests.rs"]
-mod routine_failure_escalation_pg_tests;
-
-#[path = "services/routines/session_control/provider_choice_tests.rs"]
-mod routine_provider_choice_tests;
-
+#[cfg(unix)]
 #[path = "high_risk_recovery.rs"]
 pub(crate) mod high_risk_recovery;

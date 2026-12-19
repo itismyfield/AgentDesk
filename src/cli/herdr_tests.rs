@@ -20,7 +20,7 @@ use crate::services::session_host::herdr_socket_rig_tests::{
     HerdrRig, KEY, NODE, PANE, PROVIDER, SESSION, SHELL,
 };
 
-const CHANNEL: &str = "1479671301387059400";
+const CHANNEL: &str = "900000000084785000";
 const TOKEN: &str = "discord_0123456789abcdef";
 const NONCE: &str = "0123456789abcdef0123456789abcdef";
 const OTHER: &str = "fedcba9876543210fedcba9876543210";
@@ -325,6 +325,10 @@ fn a_retire_whose_cas_fails_keeps_the_hold_pg() {
 // changes nothing.
 #[test]
 fn status_shows_rows_panes_and_holds_without_paths_pg() {
+    let channel = CHANNEL.parse::<u64>().unwrap();
+    assert_ne!(channel, RACE_CHANNEL);
+    assert_eq!(channel / 1_000_000, 900_000_000_084);
+    assert_eq!(RACE_CHANNEL / 1_000_000, 900_000_000_084);
     let node = Node::new("status");
     let (at, other_at) = (hold(NONCE), hold(OTHER));
     let row = node.row();
@@ -419,7 +423,7 @@ fn a_hold_a_retire_left_is_shown_and_removed_by_the_next_retire_pg() {
     assert!(node.wrote_nothing());
 }
 
-const RACE_CHANNEL: u64 = 1_479_671_301_387_059_401;
+const RACE_CHANNEL: u64 = 900_000_000_084_794_002;
 
 // A manual retire inside the close-to-CAS window on the real CLI path: the service reports the
 // stale CAS and settles nothing, and the captured turn waits for the operator's lease release.
@@ -429,7 +433,6 @@ fn m2t_u9_manual_retire_inside_the_terminate_cas_window_pg() {
         OperatorTerminate, TerminationResult, terminate_explicit_herdr_for_test, test_turn,
     };
     use crate::services::discord::krx_session_host_test_host::herdr_termination_rig as herdr;
-    use crate::services::discord::turn_lease;
     let path = concat!(
         module_path!(),
         "::m2t_u9_manual_retire_inside_the_terminate_cas_window_pg"
@@ -504,23 +507,6 @@ fn m2t_u9_manual_retire_inside_the_terminate_cas_window_pg() {
             Some((51, Some("turn-a".into())))
         );
 
-        // The operator's lease release is the recovery: it ends exactly that turn.
-        let registry = crate::services::discord::health::HealthRegistry::new();
-        registry.register("claude".into(), shared.clone()).await;
-        let provider = crate::services::provider::ProviderKind::Claude;
-        let lease = turn_lease::inspect(&registry, &provider, channel).await;
-        let lease = lease.expect("the lease is inspectable").expect("a lease");
-        let request = turn_lease::ReleaseRequest {
-            expected: lease,
-            reason: "terminate raced a manual retire".into(),
-        };
-        let released = turn_lease::release(&registry, request).await.unwrap();
-        assert_eq!(released["status"], "operator_released", "{released}");
-        assert!(test_turn::active(&shared, channel).await.is_none());
-        assert_eq!(test_turn::inflight(channel), None);
-        assert!(!token.cancelled.load(std::sync::atomic::Ordering::Relaxed));
-        assert_eq!(rig.writes().len(), 1, "the release writes nothing to Herdr");
-        drop(switches);
         pool.close().await;
         db.drop().await;
     });

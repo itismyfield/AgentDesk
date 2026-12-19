@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use super::super::tests::stream_frame_fixtures::{assistant, result, spanned};
 use super::super::tests::{matched, matched_codex};
 use super::SessionRelayParser;
 use crate::services::cluster::session_matcher::MatchedChannel;
@@ -10,23 +11,6 @@ use crate::services::cluster::stream_relay::{
     ReadSource, RelaySink, RelaySinkOutcome, SourceFileIdentity, StreamFrame,
 };
 use crate::services::observability::metrics;
-
-fn assistant(text: &str) -> String {
-    format!(
-        "{}\n",
-        serde_json::json!({
-            "type": "assistant",
-            "message": {"content": [{"type": "text", "text": text}]}
-        })
-    )
-}
-
-fn result(text: &str) -> String {
-    format!(
-        "{}\n",
-        serde_json::json!({"type": "result", "result": text})
-    )
-}
 
 /// A watcher frame read from file `ino` by watcher `producer`, spanning
 /// `[start, start + payload.len())` of that file.
@@ -38,22 +22,11 @@ fn read(
     (ino, producer): (u64, u64),
 ) -> StreamFrame {
     StreamFrame {
-        session_name: binding.expected_session_name.clone(),
-        binding: binding.clone(),
-        payload: payload.to_string(),
-        sequence,
-        terminal_consumed_end: None,
-        turn_user_msg_id: 0,
-        turn_started_at: String::new(),
-        turn_start_offset: None,
-        relay_range: None,
-        relay_generation_mtime_ns: None,
-        relay_source_stamp: None,
-        source_span: Some((start, start + payload.len() as u64)),
         read_source: Some(ReadSource {
             file: SourceFileIdentity::Unix { dev: 7120, ino },
             producer,
         }),
+        ..spanned(binding, payload, sequence, start)
     }
 }
 

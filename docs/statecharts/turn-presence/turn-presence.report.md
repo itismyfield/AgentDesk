@@ -92,8 +92,8 @@ Base `0589d7d34c`. The model covers one captured open transcript and one change 
 
 | Entry into the released presence decision | Path |
 |---|---|
-| Explicit operator release | `src/server/routes/domains/runtime.rs:21` → `src/server/routes/turn_lease.rs:33` → `src/services/discord/turn_lease/registry.rs:30` → `operator_release.rs:237` |
-| Bound input hold resolution | `src/services/discord/queue_io/input_owner/hold_bound.rs:366` → `operator_release.rs:299` |
+| Explicit operator release (removed in #8705) | [Former release route](https://github.com/itismyfield/AgentDesk/blob/f7730305c88e98c3e8879ed352bd9e93346e7056/src/server/routes/turn_lease.rs#L33) → [registry](https://github.com/itismyfield/AgentDesk/blob/f7730305c88e98c3e8879ed352bd9e93346e7056/src/services/discord/turn_lease/registry.rs#L30) → `operator_release::release_on` |
+| Bound input hold resolution (removed in #8705) | [Former hold resolution](https://github.com/itismyfield/AgentDesk/blob/f7730305c88e98c3e8879ed352bd9e93346e7056/src/services/discord/queue_io/input_owner/hold_bound.rs#L507) → `release_for_hold_bound` |
 | Stalled native custody | The [pre-cutover `release_stalled` branch](https://github.com/itismyfield/AgentDesk/blob/b6f5f0a28ba37156e77c5035eb7f0cba80b88ceb/src/services/discord/turn_finalizer/reconcile.rs#L390-L421) entered operator release. The active native owner settles its lease in `src/services/discord/turn_finalizer/native_effects.rs` (`NativeEffectPorts::drive` → `release`), without entering the operator-release presence decision. |
 | Stale session reconciliation by tmux name | `src/server/routes/dispatched_sessions.rs:230` → `src/services/discord/health/recovery/zombie_reclaim.rs:28` and `:47` |
 | Presence and effect reads | `activity.rs:157` and `:470` enter `read_now` at `:479`. The host-checked and ordinary branches at `:566` and `:568` share `judge_with_policy` and the decision at `:728`. The supervisor samples through `src/services/discord/turn_presence/supervisor.rs:903` and publishes through `supervisor.rs:487`. |
@@ -104,3 +104,12 @@ Base `0589d7d34c`. The model covers one captured open transcript and one change 
 | `TurnPresenceOperatorReleaseFixed.cfg` | All three invariants hold. TLC explored 456 generated states and 338 distinct states with an empty queue. |
 
 The repository TLC checker matched both configurations' expected results in 3.8 seconds. Category ⑥ covers the model. Category ① regression `operator_release_retires_only_the_observed_open_transcript` observes a verified `Stop` through the hook receiver, then a successor, with screen readiness set to false.
+
+## TPR① idle tail retirement
+
+The removed periodic submodel was not selected by a TurnPresence configuration.
+No reachable watchdog, restart-presence or release action changed. Idle input
+observation and lease settlement remain; there is no transition that starts an
+idle response tail. Already captured terminals retain their exact-source
+recovery and receipt checks. TLC for this revision is deferred to the landing
+gate.

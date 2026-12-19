@@ -202,7 +202,8 @@ MirrorEndpoint == <<"execution-node", "default", "/herdr.sock", "agentdesk">>
 MirrorExecution == [owner |-> "owner-1", pane |-> "pane-1", session |-> "session-1"]
 MirrorCases == {"matching", "local execution", "changed local node", "unknown local node",
                 "wrong node", "wrong key", "wrong socket", "wrong session", "unknown location",
-                "pending row", "approved source changed", "unresolved hold"}
+                "pending row", "approved source changed", "unresolved hold",
+                "retired explicit candidate", "retired omitted fallback", "supported replacement"}
 
 MirrorLocation(scenario) ==
     CASE scenario = "wrong node" -> [MirrorEndpoint EXCEPT ![1] = "another-node"]
@@ -231,24 +232,31 @@ MirrorRowAllows ==
         /\ MirrorLocation(scenario) = MirrorEndpoint
         /\ local /= "" /\ local /= MirrorEndpoint[1]
         /\ scenario /= "pending row"
-        /\ scenario /= "approved source changed"
+        /\ scenario \notin {"approved source changed", "retired omitted fallback"}
+
+RetiredCandidate == mirror.scenario = "retired explicit candidate"
+RetiredFallback == mirror.scenario \in {"retired omitted fallback", "supported replacement"}
+MirrorEligible ==
+    /\ MirrorRowAllows /\ mirror.scenario /= "unresolved hold"
+    /\ (~RetiredCandidate \/ Mut = "allowRetiredCandidate")
+RetirementChecked == IF RetiredFallback /\ Mut /= "allowRetiredFallback" THEN "refused" ELSE mirror.applied
 
 ApproveMirror ==
     /\ mirror.stage = "pending" /\ mirror.entry = "boot"
-    /\ MirrorRowAllows /\ mirror.scenario /= "unresolved hold"
+    /\ MirrorEligible
     /\ mirror' = [mirror EXCEPT !.stage = "approved", !.approved = "candidate",
                                 !.applied = "candidate", !.writes = @ + 1]
     /\ UNCHANGED vars
 
 RefuseMirror ==
     /\ mirror.stage = "pending" /\ mirror.entry = "boot"
-    /\ (~MirrorRowAllows \/ mirror.scenario = "unresolved hold")
-    /\ mirror' = [mirror EXCEPT !.stage = "refused"]
+    /\ ~MirrorEligible
+    /\ mirror' = [mirror EXCEPT !.stage = "refused", !.applied = RetirementChecked]
     /\ UNCHANGED vars
 
 ObserveMirror ==
     /\ mirror.stage = "pending" /\ mirror.entry /= "boot"
-    /\ mirror' = [mirror EXCEPT !.stage = "observed"]
+    /\ mirror' = [mirror EXCEPT !.stage = "observed", !.applied = RetirementChecked]
     /\ UNCHANGED vars
 
 MirrorDone == mirror.stage /= "pending" /\ UNCHANGED <<vars, mirror>>
@@ -258,10 +266,13 @@ MirrorNext == ApproveMirror \/ RefuseMirror \/ ObserveMirror \/ MirrorDone
 MirrorKeepsExecution == mirror.execution = MirrorExecution
 
 MirrorRejectsUnsafe ==
-    (mirror.scenario /= "matching" \/ mirror.entry /= "boot") =>
-        /\ mirror.approved = "previous" /\ mirror.applied = "previous" /\ mirror.writes = 0
+    (mirror.scenario \notin {"matching", "supported replacement"} \/ mirror.entry /= "boot") =>
+        /\ mirror.approved = "previous" /\ mirror.writes = 0
+        /\ mirror.applied =
+            IF RetiredFallback /\ mirror.stage /= "pending" THEN "refused" ELSE "previous"
 
 MirrorBootApprovesMatch ==
-    (mirror.stage /= "pending" /\ mirror.scenario = "matching" /\ mirror.entry = "boot") =>
+    (mirror.stage /= "pending" /\ mirror.scenario \in {"matching", "supported replacement"}
+        /\ mirror.entry = "boot") =>
         /\ mirror.approved = "candidate" /\ mirror.applied = "candidate" /\ mirror.writes = 1
 =============================================================================

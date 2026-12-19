@@ -13,6 +13,8 @@ pub mod confirm;
 mod deferred;
 pub mod deliver;
 mod diagnostics;
+#[cfg(unix)]
+pub mod ended_body;
 pub mod host;
 pub mod input_facts;
 pub mod input_notices;
@@ -36,6 +38,8 @@ pub mod rotation;
 pub mod round_trip;
 pub(crate) mod suspension;
 mod tool_cards;
+#[cfg(unix)]
+pub(crate) use tool_cards::{render_activity_thought, render_activity_tool};
 pub(crate) mod tool_images;
 mod tool_results;
 pub(crate) mod turn_summary;
@@ -99,6 +103,9 @@ pub enum PostOutcome {
     Uncertain(String),
 }
 
+pub const FIRST_LOOK: std::time::Duration = std::time::Duration::from_secs(10);
+pub const LAST_LOOK: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// Discord operations used for guarded sends and bounded history confirmation.
 pub trait DiscordPort: Send + Sync + 'static {
     fn bot_id(&self) -> u64;
@@ -118,13 +125,19 @@ pub trait DiscordPort: Send + Sync + 'static {
             "writer port has no card editing".into(),
         ))
     }
-    #[cfg(any(test, feature = "test-support"))]
     fn settlement_look_delays(&self) -> (std::time::Duration, std::time::Duration) {
-        (confirm::FIRST_LOOK, confirm::LAST_LOOK)
+        (FIRST_LOOK, LAST_LOOK)
     }
 
     fn usage_footer_pool(&self) -> Option<&sqlx::PgPool> {
         None
+    }
+    fn codex_profile_for_sessions(&self) -> fn(&std::path::Path) -> Option<String> {
+        |_| None
+    }
+
+    fn codex_subscription_check(&self) -> fn(&str) -> bool {
+        |_| false
     }
     /// The first poll runs under the ownership gate and starts the request; the future owns
     /// everything it needs.
@@ -232,6 +245,9 @@ pub enum WriterAlarm {
     PausedNoGateway,
     SchemaBlocked {
         reason: String,
+    },
+    ResumeChromeSkipped {
+        at: u64,
     },
     LedgerViolation {
         detail: String,

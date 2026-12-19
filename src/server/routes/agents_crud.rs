@@ -2,7 +2,11 @@
 //! Extracted from mod.rs for #102.
 
 mod agent_read;
+pub(super) mod dashboard_response;
 use agent_read::{list_agents_pg, load_agent_pg};
+use dashboard_response::{
+    AgentListItem, AgentListResponse, SessionListItem, SessionListResponse, SessionRestartGate,
+};
 
 use axum::{
     Json,
@@ -15,12 +19,11 @@ use sqlx::postgres::PgRow;
 use sqlx::{Postgres, QueryBuilder, Row};
 use std::path::{Path as FsPath, PathBuf};
 
-use super::{AppState, agents_setup, pipeline::pipeline_override_error};
+use super::{AppState, agents_setup};
 use crate::error::{AppError, AppResult, ErrorCode};
 use crate::services::cluster::{node_registry, session_routing};
 use crate::services::git::{GitCommand, GitCommandError};
 use crate::services::observability::session_inventory::derive_visual_status;
-use crate::services::pipeline_override::PipelineOverrideService;
 use crate::utils::input_validation::validate_agent_id;
 
 // ── Query / Body structs ─────────────────────────────────────────
@@ -67,7 +70,6 @@ pub(super) struct UpdateAgentBody {
     auto_commit: bool,
     #[serde(default, alias = "commitMessage")]
     commit_message: Option<String>,
-    pipeline_config: Option<serde_json::Value>,
     #[serde(
         default,
         deserialize_with = "super::provider_auth_profiles::deserialize_auth_profile_patch"
@@ -95,7 +97,8 @@ pub(super) struct DuplicateAgentBody {
     dry_run: bool,
 }
 
-#[derive(Clone, Debug, Default)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Clone, Debug, Default, serde::Serialize)]
 struct AgentManagementFields {
     prompt_path: Option<String>,
     prompt_content: Option<String>,
@@ -132,10 +135,6 @@ fn merged_channel_values(
         discord_channel_cc,
         discord_channel_cdx,
     )
-}
-
-fn parse_pipeline_config_json(raw: Option<String>) -> Option<serde_json::Value> {
-    raw.and_then(|value| serde_json::from_str::<serde_json::Value>(&value).ok())
 }
 
 fn visual_status_fields(row: &PgRow, agent_status: Option<&str>) -> (String, String, String) {
@@ -247,23 +246,6 @@ fn load_agent_management_fields(agent_id: &str, provider: Option<&str>) -> Agent
         prompt_path: prompt_path.map(|path| path.display().to_string()),
         prompt_content,
     }
-}
-
-fn attach_management_fields(mut agent: Value, fields: AgentManagementFields) -> serde_json::Value {
-    if let Some(object) = agent.as_object_mut() {
-        object.insert(
-            "prompt_path".to_string(),
-            fields.prompt_path.map(Value::String).unwrap_or(Value::Null),
-        );
-        object.insert(
-            "prompt_content".to_string(),
-            fields
-                .prompt_content
-                .map(Value::String)
-                .unwrap_or(Value::Null),
-        );
-    }
-    agent
 }
 
 #[allow(clippy::result_large_err)]
@@ -381,7 +363,7 @@ async fn write_prompt_at_path_if_changed(
 
 pub(super) async fn list_agents(
     State(state): State<AppState>,
-) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
+) -> AppResult<(StatusCode, Json<AgentListResponse>)> {
     let pool = state.pg_pool_ref().ok_or_else(|| {
         AppError::new(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -391,36 +373,72 @@ pub(super) async fn list_agents(
     })?;
     let agents = list_agents_pg(pool).await;
     let agents = agents.map_err(|e| AppError::internal(e).with_code(ErrorCode::Database))?;
-    Ok((StatusCode::OK, Json(json!({ "agents": agents }))))
+    Ok((StatusCode::OK, Json(AgentListResponse { agents })))
+}
+
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(serde::Serialize)]
+struct ManagedAgent {
+    #[serde(flatten)]
+    item: AgentListItem,
+    #[serde(flatten)]
+    fields: AgentManagementFields,
+}
+
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(serde::Serialize)]
+pub(super) struct AgentResponse {
+    agent: ManagedAgent,
+}
+
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(serde::Serialize)]
+pub(super) struct AgentUpdateResponse {
+    agent: ManagedAgent,
+    prompt: Option<Value>,
+}
+
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(serde::Serialize)]
+pub(super) struct AgentDeleteResponse {
+    ok: bool,
+}
+
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(serde::Serialize)]
+pub(super) struct AgentDuplicateResponse {
+    ok: bool,
+    duplicate: bool,
+    source_agent_id: String,
+    new_agent_id: String,
+    setup: agents_setup::AgentSetupResponse,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    agent: Option<ManagedAgent>,
 }
 
 pub(super) async fn get_agent(
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
-    if let Some(pool) = state.pg_pool_ref() {
-        return match load_agent_pg(pool, &id).await {
-            Ok(Some(agent)) => Ok((StatusCode::OK, Json(json!({ "agent": agent })))),
-            Ok(None) => Err(AppError::new(
-                StatusCode::OK,
-                ErrorCode::NotFound,
-                "agent not found",
-            )),
-            Err(error) => Err(AppError::new(StatusCode::OK, ErrorCode::Database, error)),
-        };
-    }
-
-    Err(AppError::new(
-        StatusCode::OK,
-        ErrorCode::Database,
-        "postgres pool unavailable",
-    ))
+) -> AppResult<(StatusCode, Json<AgentResponse>)> {
+    let pool = state.pg_pool_ref().ok_or_else(|| {
+        AppError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            ErrorCode::Database,
+            "postgres pool unavailable",
+        )
+    })?;
+    let agent = load_agent_pg(pool, &id)
+        .await
+        .map_err(|error| AppError::internal(error).with_code(ErrorCode::Database))?
+        .ok_or_else(|| AppError::not_found("agent not found"))?;
+    Ok((StatusCode::OK, Json(AgentResponse { agent })))
 }
 
 pub(super) async fn create_agent(
     State(state): State<AppState>,
     Json(body): Json<CreateAgentBody>,
-) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
+) -> AppResult<(StatusCode, Json<AgentResponse>)> {
     let mut body = body;
     body.id = body.id.trim().to_string();
     validate_agent_id(&body.id).map_err(AppError::bad_request)?;
@@ -433,11 +451,12 @@ pub(super) async fn create_agent(
                 body.discord_channel_cdx.clone(),
             );
 
-        if let Err(error) = sqlx::query(
+        let inserted = sqlx::query(
             "INSERT INTO agents (
                 id, name, name_ko, provider, avatar_emoji,
                 discord_channel_id, discord_channel_alt, discord_channel_cc, discord_channel_cdx
-             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+             ON CONFLICT (id) DO NOTHING",
         )
         .bind(&body.id)
         .bind(&body.name)
@@ -450,8 +469,13 @@ pub(super) async fn create_agent(
         .bind(&discord_channel_cdx)
         .execute(pool)
         .await
-        {
-            return Err(AppError::internal(format!("{error}")).with_code(ErrorCode::Database));
+        .map_err(|error| AppError::internal(error.to_string()).with_code(ErrorCode::Database))?;
+        if inserted.rows_affected() == 0 {
+            return Err(
+                AppError::conflict("agent already_exists; use PATCH to update")
+                    .with_context("reason", "already_exists")
+                    .with_context("id", &body.id),
+            );
         }
 
         return match load_agent_pg(pool, &body.id).await {
@@ -463,7 +487,7 @@ pub(super) async fn create_agent(
                     "agent_created",
                     json!({ "id": body.id, "agent": agent }),
                 );
-                Ok((StatusCode::CREATED, Json(json!({"agent": agent}))))
+                Ok((StatusCode::CREATED, Json(AgentResponse { agent })))
             }
             Ok(None) => Err(
                 AppError::internal("agent insert succeeded but readback failed")
@@ -485,7 +509,7 @@ pub(super) async fn update_agent(
     State(state): State<AppState>,
     Path(id): Path<String>,
     Json(body): Json<UpdateAgentBody>,
-) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
+) -> AppResult<(StatusCode, Json<AgentUpdateResponse>)> {
     if let Some(pool) = state.pg_pool_ref() {
         let mut updated_any = false;
         let channel_patch_requested = body.discord_channel_id.is_some()
@@ -600,30 +624,6 @@ pub(super) async fn update_agent(
                 .push("discord_channel_cdx = ")
                 .push_bind_unseparated(discord_channel_cdx);
         }
-        if let Some(ref pipeline_config) = body.pipeline_config {
-            updated_any = true;
-            if pipeline_config.is_null() {
-                let service = PipelineOverrideService::new(pool);
-                if let Err(error) = service.validate_agent_pipeline_config(&id, None).await {
-                    return Err(pipeline_override_error(error, "invalid pipeline_config: "));
-                }
-                separated.push("pipeline_config = NULL");
-            } else {
-                let pipeline_text = pipeline_config.to_string();
-                let service = PipelineOverrideService::new(pool);
-                if let Err(error) = service
-                    .validate_agent_pipeline_config(&id, Some(pipeline_config))
-                    .await
-                {
-                    return Err(pipeline_override_error(error, "invalid pipeline_config: "));
-                }
-                separated
-                    .push("pipeline_config = ")
-                    .push_bind_unseparated(pipeline_text)
-                    .push_unseparated("::jsonb");
-            }
-        }
-
         let prompt_result = if let Some(ref prompt_content) = body.prompt_content {
             let exists = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM agents WHERE id = $1")
                 .bind(&id)
@@ -683,7 +683,10 @@ pub(super) async fn update_agent(
         return match load_agent_pg(pool, &id).await {
             Ok(Some(agent)) => Ok((
                 StatusCode::OK,
-                Json(json!({"agent": agent, "prompt": prompt_result})),
+                Json(AgentUpdateResponse {
+                    agent,
+                    prompt: prompt_result,
+                }),
             )),
             Ok(None) => Err(
                 AppError::internal("agent update succeeded but readback failed")
@@ -698,13 +701,6 @@ pub(super) async fn update_agent(
         ErrorCode::Database,
         "postgres pool unavailable",
     ))
-}
-
-async fn load_duplicate_source_pg(
-    pool: &sqlx::PgPool,
-    source_id: &str,
-) -> Result<Option<Value>, String> {
-    load_agent_pg(pool, source_id).await
 }
 
 fn update_duplicate_config_metadata(
@@ -738,7 +734,7 @@ pub(super) async fn duplicate_agent(
     State(state): State<AppState>,
     Path(id): Path<String>,
     Json(body): Json<DuplicateAgentBody>,
-) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
+) -> AppResult<(StatusCode, Json<AgentDuplicateResponse>)> {
     let new_agent_id = body.new_agent_id.trim().to_string();
     validate_agent_id(&new_agent_id).map_err(AppError::bad_request)?;
     let Some(channel_id) = clean_optional_text(body.channel_id.clone()) else {
@@ -746,7 +742,7 @@ pub(super) async fn duplicate_agent(
     };
 
     let source = if let Some(pool) = state.pg_pool_ref() {
-        match load_duplicate_source_pg(pool, &id).await {
+        match load_agent_pg(pool, &id).await {
             Ok(Some(agent)) => agent,
             Ok(None) => return Err(AppError::not_found("agent not found")),
             Err(error) => return Err(AppError::internal(error).with_code(ErrorCode::Database)),
@@ -760,20 +756,11 @@ pub(super) async fn duplicate_agent(
     };
 
     let provider = clean_optional_text(body.provider.clone())
-        .or_else(|| {
-            source
-                .get("provider")
-                .and_then(Value::as_str)
-                .map(str::to_string)
-        })
+        .or(source.item.provider)
         .unwrap_or_else(|| "claude".to_string());
-    let prompt_path = source
-        .get("prompt_path")
-        .and_then(Value::as_str)
-        .map(str::to_string)
-        .or_else(|| {
-            resolve_agent_prompt_path(&id, Some(&provider)).map(|path| path.display().to_string())
-        });
+    let prompt_path = source.fields.prompt_path.or_else(|| {
+        resolve_agent_prompt_path(&id, Some(&provider)).map(|path| path.display().to_string())
+    });
     let Some(prompt_template_path) = prompt_path else {
         return Err(
             AppError::internal("source prompt path could not be resolved")
@@ -789,41 +776,25 @@ pub(super) async fn duplicate_agent(
         skills: body.skills.clone(),
         dry_run: body.dry_run,
     };
-    let (setup_status, Json(setup_json)) =
+    let (setup_status, Json(setup)) =
         agents_setup::setup_agent(State(state.clone()), Json(setup_body)).await;
     if body.dry_run || !setup_status.is_success() {
         return Ok((
             setup_status,
-            Json(json!({
-                "ok": setup_status.is_success(),
-                "duplicate": true,
-                "source_agent_id": id,
-                "new_agent_id": new_agent_id,
-                "setup": setup_json,
-            })),
+            Json(AgentDuplicateResponse {
+                ok: setup_status.is_success(),
+                duplicate: true,
+                source_agent_id: id,
+                new_agent_id,
+                setup,
+                agent: None,
+            }),
         ));
     }
 
-    let name = clean_optional_text(body.name.clone())
-        .or_else(|| {
-            source
-                .get("name")
-                .and_then(Value::as_str)
-                .map(str::to_string)
-        })
-        .unwrap_or_else(|| new_agent_id.clone());
-    let name_ko = clean_optional_text(body.name_ko.clone()).or_else(|| {
-        source
-            .get("name_ko")
-            .and_then(Value::as_str)
-            .map(str::to_string)
-    });
-    let avatar_emoji = clean_optional_text(body.avatar_emoji.clone()).or_else(|| {
-        source
-            .get("avatar_emoji")
-            .and_then(Value::as_str)
-            .map(str::to_string)
-    });
+    let name = clean_optional_text(body.name.clone()).unwrap_or(source.item.name);
+    let name_ko = clean_optional_text(body.name_ko.clone()).or(source.item.name_ko);
+    let avatar_emoji = clean_optional_text(body.avatar_emoji.clone()).or(source.item.avatar_emoji);
 
     let Some(pool) = state.pg_pool_ref() else {
         return Err(AppError::new(
@@ -859,29 +830,25 @@ pub(super) async fn duplicate_agent(
         return Err(AppError::internal(error).with_code(ErrorCode::Config));
     }
 
-    let agent = load_agent_pg(pool, &new_agent_id)
-        .await
-        .ok()
-        .flatten()
-        .unwrap_or_else(|| json!({"id": new_agent_id}));
+    let agent = load_agent_pg(pool, &new_agent_id).await.ok().flatten();
 
     Ok((
         StatusCode::CREATED,
-        Json(json!({
-            "ok": true,
-            "duplicate": true,
-            "source_agent_id": id,
-            "new_agent_id": new_agent_id,
-            "setup": setup_json,
-            "agent": agent,
-        })),
+        Json(AgentDuplicateResponse {
+            ok: true,
+            duplicate: true,
+            source_agent_id: id,
+            new_agent_id,
+            setup,
+            agent,
+        }),
     ))
 }
 
 pub(super) async fn delete_agent(
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
+) -> AppResult<(StatusCode, Json<AgentDeleteResponse>)> {
     if let Some(pool) = state.pg_pool_ref() {
         match sqlx::query("DELETE FROM agents WHERE id = $1")
             .bind(&id)
@@ -898,7 +865,7 @@ pub(super) async fn delete_agent(
                     "agent_deleted",
                     json!({ "id": id }),
                 );
-                return Ok((StatusCode::OK, Json(json!({"ok": true}))));
+                return Ok((StatusCode::OK, Json(AgentDeleteResponse { ok: true })));
             }
             Err(error) => {
                 return Err(AppError::internal(format!("{error}")).with_code(ErrorCode::Database));
@@ -921,7 +888,7 @@ pub(super) struct ListSessionsQuery {
 pub(super) async fn list_sessions(
     State(state): State<AppState>,
     Query(query): Query<ListSessionsQuery>,
-) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
+) -> AppResult<(StatusCode, Json<SessionListResponse>)> {
     let Some(pool) = state.pg_pool_ref() else {
         return Err(AppError::new(
             StatusCode::OK,
@@ -963,37 +930,45 @@ pub(super) async fn list_sessions(
     let mut sessions: Vec<_> = rows
         .iter()
         .map(|row| {
-            json!({
-                "id": row.try_get::<i64, _>("id").unwrap_or(0),
-                "session_key": row.try_get::<Option<String>, _>("session_key").ok().flatten(),
-                "instance_id": row.try_get::<Option<String>, _>("instance_id").ok().flatten(),
-                "agent_id": row.try_get::<Option<String>, _>("agent_id").ok().flatten(),
-                "provider": row.try_get::<Option<String>, _>("provider").ok().flatten(),
-                "status": row.try_get::<Option<String>, _>("status").ok().flatten(),
-                "active_dispatch_id": row.try_get::<Option<String>, _>("active_dispatch_id").ok().flatten(),
-                "model": row.try_get::<Option<String>, _>("model").ok().flatten(),
-                "tokens": row.try_get::<i64, _>("tokens").unwrap_or(0),
-                "cwd": row.try_get::<Option<String>, _>("cwd").ok().flatten(),
-                "last_heartbeat": row.try_get::<Option<String>, _>("last_heartbeat").ok().flatten(),
-            })
+            let text = |key: &str| row.try_get::<Option<String>, _>(key).ok().flatten();
+            let instance_id = text("instance_id");
+            let owner = session_routing::session_owner_routing_status(
+                instance_id.as_deref(),
+                local_instance_id,
+                &worker_nodes,
+            );
+            SessionListItem {
+                id: row.try_get::<i64, _>("id").unwrap_or(0),
+                session_key: text("session_key"),
+                instance_id,
+                agent_id: text("agent_id"),
+                provider: text("provider"),
+                status: text("status"),
+                active_dispatch_id: text("active_dispatch_id"),
+                model: text("model"),
+                tokens: row.try_get::<i64, _>("tokens").unwrap_or(0),
+                cwd: text("cwd"),
+                last_heartbeat: text("last_heartbeat"),
+                owner,
+                restart: None,
+            }
         })
         .collect();
-    session_routing::enrich_session_owner_routing(&mut sessions, local_instance_id, &worker_nodes);
     if query.restart_gate.as_deref() == Some("1") {
         for (session, row) in sessions.iter_mut().zip(&rows) {
             let channel = row
                 .try_get::<Option<String>, _>("channel_id")
                 .ok()
                 .flatten();
-            let key = session["session_key"].as_str().unwrap_or_default();
+            let key = session.session_key.as_deref().unwrap_or_default();
             let name = crate::domain::session_identity::tmux_name_from_session_key(key);
-            let local_tmux = if session["owner"]["is_local"] == true
-                && session["status"] == "turn_active"
+            let local_tmux = if session.owner.is_local
+                && session.status.as_deref() == Some("turn_active")
                 && let Some(name) = name
             {
                 crate::services::discord::admin_host_guard::row_is_legacy_tmux(
                     pool,
-                    session["provider"].as_str(),
+                    session.provider.as_deref(),
                     channel.as_deref(),
                     key,
                     &name,
@@ -1002,28 +977,14 @@ pub(super) async fn list_sessions(
             } else {
                 false
             };
-            session["channel_id"] = json!(channel);
-            session["restart_gate_local_tmux"] = json!(local_tmux);
+            session.restart = Some(SessionRestartGate {
+                channel_id: channel,
+                restart_gate_local_tmux: local_tmux,
+            });
         }
     }
 
-    Ok((StatusCode::OK, Json(json!({ "sessions": sessions }))))
-}
-
-pub(super) async fn list_policies(State(state): State<AppState>) -> Json<serde_json::Value> {
-    let policies = state.engine.list_policies();
-    let items: Vec<serde_json::Value> = policies
-        .into_iter()
-        .map(|p| {
-            json!({
-                "name": p.name,
-                "file": p.file,
-                "priority": p.priority,
-                "hooks": p.hooks,
-            })
-        })
-        .collect();
-    Json(json!({ "policies": items }))
+    Ok((StatusCode::OK, Json(SessionListResponse { sessions })))
 }
 
 #[cfg(all(test, unix))]
@@ -1060,18 +1021,47 @@ mod restart_gate_tests {
             .to_vec()
     }
 
+    #[test]
+    fn session_restart_gate_distinguishes_missing_fields_from_null_channel() {
+        let mut row = dashboard_response::SessionListItem {
+            id: 42,
+            session_key: None,
+            instance_id: None,
+            agent_id: None,
+            provider: None,
+            status: None,
+            active_dispatch_id: None,
+            model: None,
+            tokens: 0,
+            cwd: None,
+            last_heartbeat: None,
+            owner: session_routing::session_owner_routing_status(None, None, &[]),
+            restart: None,
+        };
+        let default = serde_json::to_value(&row).unwrap();
+        assert!(default.get("channel_id").is_none());
+        assert!(default.get("restart_gate_local_tmux").is_none());
+        assert_eq!(default.get("session_key"), Some(&serde_json::Value::Null));
+        assert_eq!(default["owner"]["scope"], "unknown_owner");
+        row.restart = Some(dashboard_response::SessionRestartGate {
+            channel_id: None,
+            restart_gate_local_tmux: false,
+        });
+        let gate = serde_json::to_value(&row).unwrap();
+        assert_eq!(gate.get("channel_id"), Some(&serde_json::Value::Null));
+        assert_eq!(gate["restart_gate_local_tmux"], false);
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn restart_gate_projection_preserves_default_bytes_and_non_tmux_rows_pg() {
         let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
         let tmux = ScriptedTmux::install();
         let (db, pool) = postgres().await;
         let config = crate::config::Config::default();
-        let engine = crate::ke_engine_test_host::policy_engine(&config).unwrap();
         let broadcast_tx = crate::eventbus::new_broadcast();
         let batch_buffer = crate::eventbus::spawn_batch_flusher(broadcast_tx.clone());
         let state = AppState {
             pg_pool: Some(pool.clone()),
-            engine,
             config: std::sync::Arc::new(config),
             broadcast_tx,
             batch_buffer,
@@ -1228,24 +1218,6 @@ mod restart_gate_tests {
             let row = rows.iter().find(|row| row["session_key"] == *key).unwrap();
             assert_eq!(row["restart_gate_local_tmux"], false, "{label}: {row}");
             assert_eq!(std::fs::read(direct_path).unwrap(), *bytes, "{label}");
-            let response = tempfile::NamedTempFile::new().unwrap();
-            std::fs::write(response.path(), json!({"sessions": [row]}).to_string()).unwrap();
-            let result = std::process::Command::new("/bin/bash")
-                .arg(concat!(
-                    env!("CARGO_MANIFEST_DIR"),
-                    "/tests/test_restart_foreign_active_turns_7770.sh"
-                ))
-                .arg("--api-response")
-                .arg(response.path())
-                .output()
-                .unwrap();
-            assert!(
-                result.status.success(),
-                "{label}: shell must protect actual API row: {}{}",
-                String::from_utf8_lossy(&result.stdout),
-                String::from_utf8_lossy(&result.stderr)
-            );
-            println!("{label}: {}", String::from_utf8_lossy(&result.stdout));
             for empty_name in ["", "  "] {
                 let mut raw: Value = serde_json::from_slice(bytes).unwrap();
                 raw["tmux_session_name"] = json!(empty_name);

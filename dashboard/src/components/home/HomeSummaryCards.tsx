@@ -12,12 +12,12 @@ import {
 } from "../common/KitPrimitives";
 import { formatClock } from "../dashboard/routineModel";
 import {
-  AGENT_STATES, CAMPAIGNS_PATH, QUEUE_PATH, agentLine, agentName, agentStateLabel, buildSystemRows, describeHealthReasons, entryPromptCacheChip, monitorView,
+  AGENT_STATES, CAMPAIGNS_PATH, agentLine, agentName, agentStateLabel, buildSystemRows, describeHealthReasons, entryPromptCacheChip, monitorView,
   systemNeedsAttention, todoHeaderLink, todoStatus, unlinkedMonitorView,
   type HomeAgent, type HomeAgentState, type HomeHealth, type HomeMementoStatus, type HomeTone, type HomeTurn, type MonitorView,
   type SourceState, type TodoItem, type Tr, type TriageAlert,
 } from "./homeModel";
-import { loadHealthDetailOnDemand, loadHomeHealth, loadHomeMemento, useAgentTurns, usePolled, type HomeCampaigns, type Loaded } from "./useHomeData";
+import { loadHealthDetailOnDemand, loadHomeHealth, loadHomeMemento, useAgentTurns, usePolled, type Loaded } from "./useHomeData";
 
 const TODO_ROWS = 5;
 const FULL_TOUCH_BUTTON_STYLE = {
@@ -33,22 +33,12 @@ const BUTTON_STYLE = {
   "--aui-button-clean-shadow-hover": "inset 0 0 0 1px var(--fg-muted)",
 } as CSSProperties;
 
-function TodoAction({ item, tr, onOpen }: { item: TodoItem; tr: Tr; onOpen: () => void }) {
+function TodoAction({ tr }: { tr: Tr }) {
   const reasonId = useId();
-  if (item.kind === "other") return null;
-  if (item.kind === "approve") {
-    return (
-      <span className="flex shrink-0 flex-col items-end gap-1 py-2 pr-4">
-        <Button size="lg" disabled aria-describedby={reasonId}>{tr("승인", "Approve")}</Button>
-        <Cap id={reasonId}>{approvalNote(tr)}</Cap>
-      </span>
-    );
-  }
   return (
-    <span className="shrink-0 pr-4">
-      <Button size="lg" variant="secondary" onClick={onOpen} style={BUTTON_STYLE}>
-        {item.kind === "decide" ? tr("판단하기", "Decide") : tr("배포 보기", "See deploy")}
-      </Button>
+    <span className="flex shrink-0 flex-col items-end gap-1 py-2 pr-4">
+      <Button size="lg" disabled aria-describedby={reasonId}>{tr("승인", "Approve")}</Button>
+      <Cap id={reasonId}>{approvalNote(tr)}</Cap>
     </span>
   );
 }
@@ -83,9 +73,7 @@ export function HomeTodoCard({
   items,
   alerts = [],
   agents,
-  cards,
   campaigns,
-  details,
   isMobile,
   tr,
   onReconcileSession,
@@ -95,9 +83,7 @@ export function HomeTodoCard({
   items: TodoItem[];
   alerts?: TriageAlert[];
   agents: Agent[];
-  cards: SourceState;
   campaigns: SourceState;
-  details?: { failed: number; cut: number };
   isMobile: boolean;
   tr: Tr;
   onReconcileSession?: (sessionKey: string) => Promise<void> | void;
@@ -112,11 +98,8 @@ export function HomeTodoCard({
 
   const total = alerts.length + items.length;
   const hidden = Math.max(0, items.length - TODO_ROWS);
-  const status = todoStatus(total, [cards, campaigns]);
-  const campaignOnlyItems = items.length > 0 && items.every((item) => item.to.startsWith("/campaigns?mode=") && !item.key.startsWith("card:"));
-  const headerLink = campaignOnlyItems
-    ? { to: CAMPAIGNS_PATH, label: tr("캠페인에서 보기", "Open campaigns") }
-    : todoHeaderLink(items, alerts, tr);
+  const status = todoStatus(total, [campaigns]);
+  const headerLink = todoHeaderLink(items, alerts, tr);
 
   const toggleHealthReasons = useCallback(async (fallbackReasons: string[]) => {
     setHealthOpen((prev) => {
@@ -150,7 +133,7 @@ export function HomeTodoCard({
             <strong className="font-semibold text-[var(--fg)]">{tr("할 일 0", "To do 0")}</strong>
             <span className="truncate text-[var(--fg-muted)]">{tr("지금 할 일이나 긴급 경보가 없어요.", "Nothing needs you right now.")}</span>
           </span>
-          <HeaderLink to={QUEUE_PATH}>{tr("대기열에서 보기", "Open queue")}</HeaderLink>
+          <HeaderLink to={CAMPAIGNS_PATH}>{tr("캠페인에서 보기", "Open campaigns")}</HeaderLink>
         </div>
       </KitCard>
     );
@@ -224,7 +207,6 @@ export function HomeTodoCard({
               })}
               {items.slice(0, TODO_ROWS).map((item) => {
                 const assignee = item.agentId ? agentById.get(item.agentId) : undefined;
-                const action = !isMobile && item.kind !== "other";
                 return (
                   <li key={item.key} className="flex min-w-0 items-center border-t border-[var(--line-soft)] first:border-t-0">
                     <RowLink to={item.to} className="min-h-16 flex-1">
@@ -232,16 +214,16 @@ export function HomeTodoCard({
                       <span className="min-w-0 flex-1">
                         <span className="block truncate text-sm leading-5 font-medium" title={item.title}>{item.title}</span>
                         <Cap className="mt-0.5 block truncate">{item.detail}</Cap>
-                        {isMobile && item.kind === "approve" ? <Cap className="mt-0.5 block truncate">{approvalNote(tr)}</Cap> : null}
+                        {isMobile ? <Cap className="mt-0.5 block truncate">{approvalNote(tr)}</Cap> : null}
                       </span>
                       {assignee ? (
                         <span aria-hidden className="hidden sm:inline-flex">
                           <AgentPersona agent={assignee} size={24} />
                         </span>
                       ) : null}
-                      {action ? null : <ChevronRight size={16} aria-hidden className="shrink-0 text-[var(--fg-muted)]" />}
+                      {isMobile ? <ChevronRight size={16} aria-hidden className="shrink-0 text-[var(--fg-muted)]" /> : null}
                     </RowLink>
-                    {action ? <TodoAction item={item} tr={tr} onOpen={() => navigate(item.to)} /> : null}
+                    {!isMobile ? <TodoAction tr={tr} /> : null}
                   </li>
                 );
               })}
@@ -249,22 +231,17 @@ export function HomeTodoCard({
           ) : null}
           {hidden > 0 ? (
             <div className="border-t border-[var(--line-soft)] px-3 py-3 sm:px-4">
-              <HeaderLink to={campaignOnlyItems ? CAMPAIGNS_PATH : QUEUE_PATH}>{tr(`${hidden}건 더 보기`, `${hidden} more`)}</HeaderLink>
+              <HeaderLink to={CAMPAIGNS_PATH}>{tr(`${hidden}건 더 보기`, `${hidden} more`)}</HeaderLink>
             </div>
           ) : null}
-          {cards === "failed" ? <CardNote>{tr("작업 카드를 읽지 못해 할 일 일부는 확인 불가예요.", "Task cards did not load, so some to-dos are unknown.")}</CardNote> : null}
           {campaigns === "failed" ? <CardNote>{tr("캠페인 요약을 읽지 못해 할 일 일부는 확인 불가예요.", "Campaign summaries did not load, so some to-dos are unknown.")}</CardNote> : null}
-          {details?.failed ? <CardNote>{tr("캠페인 상세 일부를 읽지 못해 할 일 일부는 확인 불가예요.", "Some campaign details did not load, so some to-dos are unknown.")}</CardNote> : null}
-          {details?.cut ? <CardNote>{tr(`나머지 캠페인 ${details.cut}개의 할 일은 캠페인 화면에서 확인해요.`, `To-dos of ${details.cut} more campaigns are on the Campaigns screen.`)}</CardNote> : null}
         </>
       )}
     </SectionCard>
   );
 }
 
-/** Server, Discord bots, Memento, campaign runs and the queue, with expandable `/api/health/detail` cause inspection. */
-export function HomeSystemCard({ campaigns, healthState, mementoState, agents, onlyWhenOff, healthTriageShown, tr, className }: {
-  campaigns: Loaded<HomeCampaigns>;
+export function HomeSystemCard({ healthState, mementoState, agents, onlyWhenOff, healthTriageShown, tr, className }: {
   healthState?: Loaded<HomeHealth>;
   mementoState?: Loaded<HomeMementoStatus | null>;
   agents?: Agent[];
@@ -286,12 +263,10 @@ export function HomeSystemCard({ campaigns, healthState, mementoState, agents, o
   const rows = buildSystemRows({
     health: current,
     healthFailed: health.failed,
-    legacy: campaigns.failed ? null : campaigns.data?.legacy ?? null,
-    documents: campaigns.failed ? [] : campaigns.data?.documents ?? [],
     memento: memento.failed ? null : memento.data,
     tr,
   });
-  const settled = (health.data !== null || health.failed) && (campaigns.data !== null || campaigns.failed);
+  const settled = health.data !== null || health.failed;
   const effectiveRows = onlyWhenOff && healthTriageShown ? rows.filter((row) => row.key !== "server") : rows;
   if (onlyWhenOff && !(settled && systemNeedsAttention(effectiveRows, tr))) return null;
 

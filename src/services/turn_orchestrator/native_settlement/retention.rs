@@ -3,7 +3,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use super::phase::SourceId;
-use super::{Attempt, AttemptId, AttemptPhase, MigrationDrain, State};
+use super::{
+    Attempt, AttemptId, AttemptPhase, Command, MigrationDrain, Refusal, SettlementEvent,
+    SourceBinding, SourceHandle, SourceRelease, SourceRoute, SourceSeal, State,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Budget {
@@ -70,11 +73,11 @@ impl Floor {
     }
 
     pub(super) fn covers(&self, ordinal: u64) -> bool {
-        ordinal <= self.through
+        ordinal <= self.through || self.closed.contains(&ordinal)
     }
 
     pub(super) fn admits(&self, ordinal: u64) -> bool {
-        !self.covers(ordinal) && !self.closed.contains(&ordinal)
+        !self.covers(ordinal)
     }
 
     pub(super) fn admits_source(&self, source: &SourceId) -> bool {
@@ -98,12 +101,8 @@ pub(super) enum Obligation {
 }
 
 pub(super) fn obligation(floor: &Floor, attempt: &Attempt) -> Obligation {
-    if attempt
-        .attribution
-        .as_ref()
-        .and_then(|a| a.live.as_ref())
-        .is_some_and(|live| live.queue_refusal.is_some() || live.source_grant.is_some())
-    {
+    let live = attempt.attribution.as_ref().and_then(|a| a.live.as_ref());
+    if live.is_some_and(|live| live.queue_refusal.is_some() || live.source_grant.is_some()) {
         return Obligation::Debt;
     }
     let phase = &attempt.phase;
@@ -112,7 +111,10 @@ pub(super) fn obligation(floor: &Floor, attempt: &Attempt) -> Obligation {
         AttemptPhase::Retired { .. }
             if phase
                 .source()
-                .is_none_or(|source| floor.covers(source.ordinal)) =>
+                .is_none_or(|source| floor.covers(source.ordinal))
+                && live.is_none_or(|live| {
+                    live.receipts.is_empty() && live.absorbed_membership.is_none()
+                }) =>
         {
             Obligation::Compressible
         }
@@ -122,6 +124,69 @@ pub(super) fn obligation(floor: &Floor, attempt: &Attempt) -> Obligation {
 }
 
 impl MigrationDrain {
+    pub(super) fn freeze(state: &State, normalized_bytes: usize) -> Result<Self, String> {
+        let mut frozen = Self {
+            inputs: state.inputs.keys().copied().collect(),
+            attempts: state.attempts.keys().cloned().collect(),
+            sources: state.floor.sources.clone(),
+            normalized_bytes: normalized_bytes as u64,
+            quota: u64::MAX,
+        };
+        let metadata = serde_json::to_vec(&frozen).map_err(|error| error.to_string())?;
+        let envelope_and_counters = 128 + 21 * frozen.sources.len() as u128;
+        let total = normalized_bytes as u128
+            + metadata.len() as u128
+            + envelope_and_counters
+            + frozen.completion_reserve(state)?;
+        frozen.quota = u64::try_from(total).map_err(|error| error.to_string())?;
+        Ok(frozen)
+    }
+
+    pub(super) fn permits(&self, state: &State, event: &SettlementEvent) -> bool {
+        match event {
+            SettlementEvent::Plan {
+                attempt, ticket, ..
+            } => {
+                self.inputs.contains(&ticket.input)
+                    && self.attempts.contains(attempt)
+                    && state.attempts.contains_key(attempt)
+            }
+            SettlementEvent::Attempt { attempt, command } => {
+                state.attempts.get(attempt).is_some_and(|held| {
+                    self.attempts.contains(attempt)
+                        && self.inputs.contains(&held.ticket.input)
+                        && match command {
+                            Command::BindSource(handle) => {
+                                matches!(held.phase, AttemptPhase::Keyed { source: None, .. })
+                                    && self.sources.get(&handle.source) == Some(&handle.ordinal)
+                            }
+                            Command::MarkKeyed => held.phase.may_have_sent(),
+                            Command::RecordReceipt(row) => self.sources.contains_key(&row.source),
+                            _ => true,
+                        }
+                })
+            }
+            SettlementEvent::CloseSource { ordinal } => self.sources.values().any(|n| n == ordinal),
+            SettlementEvent::Effect(event) => self.attempts.contains(event.attempt()),
+            SettlementEvent::Clear(_) | SettlementEvent::NativeControl(_) => true,
+            #[cfg(unix)]
+            SettlementEvent::RecordObservedBarrier { attempt, .. } => {
+                self.attempts.contains(attempt)
+            }
+            SettlementEvent::CompactDrain | SettlementEvent::Delivery(_) => true,
+            #[cfg(unix)]
+            SettlementEvent::StageSourceGrant { .. }
+            | SettlementEvent::BindExactSource { .. }
+            | SettlementEvent::SealSource { .. }
+            | SettlementEvent::ReleaseSource { .. }
+            | SettlementEvent::RecordExactMembership { .. }
+            | SettlementEvent::AdvanceExactSource { .. }
+            | SettlementEvent::ConfirmNativeRefusal(_)
+            | SettlementEvent::AckNativeRefusal(_)
+            | SettlementEvent::AbandonNativeUnkeyed(_) => false,
+        }
+    }
+
     pub(super) fn completion_reserve(&self, state: &State) -> Result<u128, String> {
         const PHASE_AND_ROW_FIELDS: u128 = 1024;
         fn width(value: &impl Serialize) -> Result<u128, String> {
@@ -187,29 +252,31 @@ impl Budget {
     }
 
     pub(super) fn admits(&self, state: &State) -> bool {
-        let held: Vec<usize> = state
+        let held = state
             .attempts
             .iter()
-            .filter(|(_, attempt)| obligation(&state.floor, attempt) != Obligation::Compressible)
-            .map(size)
-            .collect();
-        let effect_bytes: usize = state
+            .filter(|(_, attempt)| obligation(&state.floor, attempt) == Obligation::Debt);
+        let effects = state
             .effects
             .iter()
             .filter(|(_, debt)| debt.next().is_some())
-            .map(|entry| packed_size(&entry))
-            .sum();
-        let clear_bytes = state.clear.as_ref().map_or(0, packed_size);
-        held.len() <= self.debt
-            && held.iter().sum::<usize>() + effect_bytes + clear_bytes + state.controls.size()
-                <= self.debt_bytes
+            .map(|entry| packed_size(&entry));
+        let fixed = state.clear.as_ref().map_or(0, packed_size) + state.controls.size();
+        held.clone().count() <= self.debt
+            && held.map(size).chain(effects).sum::<usize>() + fixed <= self.debt_bytes
     }
 
     pub(super) fn prune(&self, state: &mut State, excess: usize) {
         let mut compressible: Vec<(bool, u64, AttemptId, usize)> = state
             .attempts
             .iter()
-            .filter(|(_, attempt)| obligation(&state.floor, attempt) == Obligation::Compressible)
+            .filter(|(id, attempt)| {
+                obligation(&state.floor, attempt) == Obligation::Compressible
+                    && !state
+                        .clear
+                        .as_ref()
+                        .is_some_and(|clear| !clear.confirmed() && clear.covers(id))
+            })
             .map(|(id, attempt)| {
                 let no_key = matches!(
                     attempt.phase,
@@ -261,4 +328,207 @@ fn size(entry: (&AttemptId, &Attempt)) -> usize {
 
 fn packed_size(value: &impl Serialize) -> usize {
     serde_json::to_vec(value).map_or(usize::MAX, |bytes| bytes.len())
+}
+
+pub(super) fn bind_route(
+    state: &mut State,
+    attempt: &AttemptId,
+    handle: &SourceHandle,
+    binding: SourceBinding,
+    from: Option<SourceRelease>,
+) -> Result<bool, Refusal> {
+    let saved = state.floor.routes.get(&handle.source);
+    let route = if let Some(old) = saved.filter(|route| route.release.is_none()) {
+        if from.is_some()
+            || !old.allows(handle)
+            || old.binding.session != binding.session
+            || old.binding.file != binding.file
+        {
+            return Err(Refusal::ForeignSource);
+        }
+        if binding.ordinal < old.binding.ordinal {
+            return Ok(false);
+        }
+        if binding.ordinal == old.binding.ordinal {
+            if binding.logical != old.binding.logical || binding.nonce != old.binding.nonce {
+                return Err(Refusal::ForeignSource);
+            }
+            return Ok(false);
+        }
+        SourceRoute {
+            binding,
+            seal: None,
+            ..old.clone()
+        }
+    } else if let Some(from) = from {
+        if !from.valid()
+            || &from.to_attempt != attempt
+            || from.to != binding
+            || saved.is_some_and(|old| old.serial >= from.serial)
+        {
+            return Err(Refusal::ForeignSource);
+        }
+        let next = from.serial.checked_add(1).ok_or(Refusal::OverBudget)?;
+        SourceRoute {
+            serial: next,
+            binding,
+            floor: from.through,
+            from: Some(from),
+            release: None,
+            seal: None,
+        }
+    } else {
+        if saved.is_some() {
+            return Err(Refusal::ForeignSource);
+        }
+        SourceRoute {
+            serial: 1,
+            floor: binding.start,
+            binding,
+            from: None,
+            release: None,
+            seal: None,
+        }
+    };
+    state.floor.routes.insert(handle.source.clone(), route);
+    state.floor.register_route(&handle.source, handle.ordinal);
+    Ok(true)
+}
+
+pub(super) fn seal_route(
+    state: &mut State,
+    source: &SourceId,
+    seal: SourceSeal,
+) -> Result<bool, Refusal> {
+    let route = state
+        .floor
+        .routes
+        .get_mut(source)
+        .ok_or(Refusal::ForeignSource)?;
+    if route.binding != seal.binding || route.release.is_some() || !seal.valid() {
+        return Err(Refusal::ForeignSource);
+    }
+    match &route.seal {
+        Some(old) if *old == seal => Ok(false),
+        Some(_) => Err(Refusal::ForeignSource),
+        None => {
+            route.seal = Some(seal);
+            close_sealed_route(state, source);
+            Ok(true)
+        }
+    }
+}
+
+pub(super) fn close_sealed_route(state: &mut State, source: &SourceId) {
+    let Some(seal) = state
+        .floor
+        .routes
+        .get(source)
+        .and_then(|route| route.seal.as_ref())
+    else {
+        return;
+    };
+    if let Ok(ordinals) = sealed_ordinals(state, source, &seal.binding, seal.through) {
+        for ordinal in ordinals {
+            state.floor.close(ordinal);
+        }
+    }
+}
+
+fn sealed_ordinals(
+    state: &State,
+    source: &SourceId,
+    binding: &SourceBinding,
+    through: u64,
+) -> Result<Vec<u64>, Refusal> {
+    use crate::services::turn_orchestrator::queued_head::v2_types::AttemptSource;
+    let mut closed = vec![binding.ordinal];
+    for attempt in state.attempts.values() {
+        if let Some(handle) = attempt.phase.source() {
+            if &handle.source == source {
+                if obligation(&state.floor, attempt) == Obligation::Debt
+                    || handle.range[1] > through
+                {
+                    return Err(Refusal::SourceLive);
+                }
+                closed.push(handle.ordinal);
+            }
+        } else if attempt.phase.unresolved()
+            && attempt
+                .attribution
+                .as_ref()
+                .is_none_or(|attr| match &attr.key.attempt.source {
+                    AttemptSource::PreSource {
+                        expected_session_id,
+                        expected_transcript,
+                        ..
+                    } => {
+                        let target = &attr.key.attempt.target;
+                        (target.owner == binding.logical && target.execution_nonce == binding.nonce)
+                            || expected_session_id.as_ref() == Some(&binding.session)
+                            || expected_transcript.as_ref() == Some(&source.path)
+                    }
+                    AttemptSource::Existing {
+                        session_id,
+                        transcript,
+                        file,
+                        ..
+                    } => {
+                        session_id == &binding.session
+                            && (transcript == &source.path || *file == binding.file)
+                    }
+                })
+        {
+            return Err(Refusal::SourceLive);
+        }
+    }
+    Ok(closed)
+}
+
+pub(super) fn closing_ordinals(
+    state: &State,
+    source: &SourceId,
+    release: &SourceRelease,
+) -> Result<Option<Vec<u64>>, Refusal> {
+    let route = state
+        .floor
+        .routes
+        .get(source)
+        .ok_or(Refusal::ForeignSource)?;
+    if route.release.as_ref() == Some(release) {
+        return Ok(None);
+    }
+    if route.release.is_some()
+        || route.serial != release.serial
+        || route.binding != release.from
+        || !release.valid()
+        || route.seal.as_ref().is_none_or(|sealed| {
+            sealed.binding != release.from
+                || sealed.through != release.through
+                || sealed.digest != release.digest
+        })
+    {
+        return Err(Refusal::ForeignSource);
+    }
+    sealed_ordinals(state, source, &route.binding, release.through).map(Some)
+}
+
+pub(super) fn release_route(
+    state: &mut State,
+    source: &SourceId,
+    release: SourceRelease,
+) -> Result<bool, Refusal> {
+    let Some(closed) = closing_ordinals(state, source, &release)? else {
+        return Ok(false);
+    };
+    for ordinal in closed {
+        state.floor.close(ordinal);
+    }
+    state
+        .floor
+        .routes
+        .get_mut(source)
+        .ok_or(Refusal::ForeignSource)?
+        .release = Some(release);
+    Ok(true)
 }

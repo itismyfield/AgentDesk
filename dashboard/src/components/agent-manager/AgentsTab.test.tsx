@@ -24,7 +24,6 @@ vi.mock("../../api", () => ({
   getAgentTimeline: vi.fn(async () => []),
   getAuditLogs: vi.fn(async () => []),
   getDiscordChannelInfo: vi.fn(async () => null),
-  getTaskDispatches: vi.fn(async () => []),
   updateAgent: vi.fn(async () => ({})),
   setupAgent: vi.fn(async () => ({ ok: true })),
   duplicateAgent: vi.fn(async () => ({ ok: true })),
@@ -34,7 +33,6 @@ vi.mock("../../api/agentsSetup", async (importOriginal) => ({
   dryRunSetupAgent: vi.fn(async () => ({ ok: true })),
   dryRunDuplicateAgent: vi.fn(async () => ({ ok: true })),
 }));
-vi.mock("../../contexts/KanbanContext", () => ({ useKanban: () => ({ kanbanCards: [], kanbanCardsState: "ready" }) }));
 vi.mock("../home/useHomeData", () => ({ useAgentTurns: () => new Map() }));
 vi.mock("../../api/providers", () => ({
   catalogLabel: (_entries: unknown, id: string) => id,
@@ -263,7 +261,7 @@ describe("AgentsTab detail and filters", () => {
     expect(vi.mocked(api.getDiscordBindings)).toHaveBeenCalledTimes(2);
     expect(pane.querySelector('[data-testid="agent-detail-connections"]')!.textContent).toContain("0 Discord routes");
     render([...moved, { ...AGENTS[1], id: "agent-new", name: "New", status: "working" }]);
-    render([...moved, { ...AGENTS[1], id: "agent-new", name: "New", discord_channel_id: "1490145076658307100" }]);
+    render([...moved, { ...AGENTS[1], id: "agent-new", name: "New", discord_channel_id: "1492500000150000000" }]);
     await flush();
     expect(vi.mocked(api.getDiscordBindings)).toHaveBeenCalledTimes(3);
   });
@@ -383,7 +381,7 @@ describe("provider summary, attention header, and active provider resolution", (
     setViewport(false);
     const ko = (k: string) => k;
     vi.mocked(api.getDiscordBindings).mockResolvedValueOnce([
-      { agentId: "agent-ada", channelId: "1490145076658307999", counterModelChannelId: "1490145076658307888", source: "primary" },
+      { agentId: "agent-ada", channelId: "1495000000000000101", counterModelChannelId: "1493750000000000202", source: "primary" },
     ]);
     vi.mocked(api.getDiscordChannelInfo).mockResolvedValue(null as never);
     const entries = classifyRoster(AGENTS, SESSIONS, false);
@@ -410,13 +408,13 @@ describe("provider summary, attention header, and active provider resolution", (
     expect(container.querySelector('[data-testid="agent-detail-now"]')?.textContent).not.toContain("부서 미배정");
 
     const conn = container.querySelector('[data-testid="agent-detail-connections"]')!;
-    const monoSpan = conn.querySelector<HTMLElement>('span[title="1490145076658307999"]')!;
+    const monoSpan = conn.querySelector<HTMLElement>('span[title="1495000000000000101"]')!;
     expect(monoSpan).not.toBeNull();
-    expect(monoSpan.textContent).toBe("#채널 · ...307999");
+    expect(monoSpan.textContent).toBe("#채널 · ...000101");
     expect(monoSpan.className).toContain("font-mono");
     expect(monoSpan.className).toContain("text-xs");
-    const counterSpan = conn.querySelector<HTMLElement>('span[title="1490145076658307888"]')!;
-    expect(counterSpan?.textContent).toBe("#채널 · ...307888");
+    const counterSpan = conn.querySelector<HTMLElement>('span[title="1493750000000000202"]')!;
+    expect(counterSpan?.textContent).toBe("#채널 · ...000202");
   });
 
   it("suppresses premature Step 1/2 errors and hides retired grouping in AgentSetupWizard", async () => {

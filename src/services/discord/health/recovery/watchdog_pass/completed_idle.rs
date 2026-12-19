@@ -34,7 +34,16 @@ pub(super) async fn clear(
         .ok()?;
     let row = inflight::load_inflight_state_read_only(provider, channel.get())?;
     #[cfg(unix)]
-    if discord::turn_finalizer::native_prepare::holds_row(shared, &row).await {
+    if shared
+        .holds_native_projection(
+            &row.provider,
+            row.channel_id,
+            row.effective_finalizer_turn_id(),
+            row.born_generation,
+            row.turn_nonce.as_deref(),
+        )
+        .await
+    {
         return Some(false);
     }
 
@@ -113,7 +122,11 @@ pub(super) async fn clear(
             return None;
         }
         let source_guard = shared.acquire_relay_frontier_mutation(channel, current)?;
-        let outcome = GuardedClearOutcome::for_completed_delivery(provider, &row);
+        let outcome = if row.hosted_execution_nonce.is_some() {
+            shared.retire_native_row(provider, &row, true).0
+        } else {
+            inflight::clear_inflight_state_for_snapshot(provider, &row)
+        };
         if outcome != GuardedClearOutcome::Cleared {
             return None;
         }

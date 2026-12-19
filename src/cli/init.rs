@@ -286,7 +286,6 @@ skills_root: "skills"
 agents:
   assistant:
     display_name: "Assistant"
-    keywords: ["help", "assist"]
 
 channels:
   by_id:
@@ -316,7 +315,7 @@ agents:
     );
     for role in agents.keys() {
         yaml.push_str(&format!(
-            "  {}:\n    display_name: \"{}\"\n    keywords: []\n",
+            "  {}:\n    display_name: \"{}\"\n",
             role,
             role.replace('-', " ")
         ));
@@ -551,6 +550,7 @@ fn render_launchd_env_entries_xml(env_file: &Path, excluded_keys: &[&str]) -> St
     xml
 }
 
+#[cfg(target_os = "macos")]
 fn read_launchd_env_entries(env_file: &Path) -> Vec<(String, String)> {
     let Ok(contents) = fs::read_to_string(env_file) else {
         return Vec::new();
@@ -562,6 +562,7 @@ fn read_launchd_env_entries(env_file: &Path) -> Vec<(String, String)> {
         .collect()
 }
 
+#[cfg(target_os = "macos")]
 fn parse_launchd_env_line(line: &str) -> Option<(String, String)> {
     let mut line = line.trim().trim_end_matches('\r');
     if line.is_empty() || line.starts_with('#') {
@@ -594,6 +595,7 @@ fn parse_launchd_env_line(line: &str) -> Option<(String, String)> {
     Some((key.to_string(), value))
 }
 
+#[cfg(target_os = "macos")]
 fn xml_escape(value: &str) -> String {
     value
         .replace('&', "&amp;")
@@ -611,25 +613,6 @@ fn init_config_path(root: &Path) -> PathBuf {
 
 fn init_has_existing_configuration(root: &Path) -> bool {
     init_config_path(root).exists() || crate::runtime_layout::org_schema_path(root).exists()
-}
-
-fn upsert_command_bot(
-    config: &mut crate::config::Config,
-    token: &str,
-    provider: &str,
-    allowed_channel_ids: &[u64],
-) {
-    let mut bot = config
-        .discord
-        .bots
-        .get("command")
-        .cloned()
-        .unwrap_or_default();
-    bot.token = Some(token.trim().to_string());
-    bot.provider = Some(provider.trim().to_string());
-    bot.auth.allowed_channel_ids =
-        (!allowed_channel_ids.is_empty()).then_some(allowed_channel_ids.to_vec());
-    config.discord.bots.insert("command".to_string(), bot);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -653,7 +636,12 @@ fn write_agentdesk_discord_config(
 
     config.discord.guild_id = Some(guild_id.trim().to_string());
     config.discord.owner_id = crate::utils::discord::parse_owner_id(owner_id)?;
-    upsert_command_bot(&mut config, token, provider, allowed_channel_ids);
+    config
+        .discord
+        .upsert_provider_bot(false, token, provider)
+        .auth
+        .allowed_channel_ids =
+        (!allowed_channel_ids.is_empty()).then_some(allowed_channel_ids.to_vec());
     config.database = database.clone();
 
     let rendered = crate::config::render_config_for_path(&config_path, &config)
@@ -1213,7 +1201,7 @@ mod tests {
             let persisted = config
                 .discord
                 .bots
-                .get("command")
+                .get("provider")
                 .and_then(|bot| bot.provider.as_deref());
 
             assert_eq!(persisted, Some(expected.as_str()));
@@ -1243,7 +1231,7 @@ mod tests {
         let raw: serde_yaml::Value =
             serde_yaml::from_str(&fs::read_to_string(&config_path).unwrap()).unwrap();
         assert_eq!(
-            raw["discord"]["bots"]["command"]["token"].as_str(),
+            raw["discord"]["bots"]["provider"]["token"].as_str(),
             Some("command-secret-token")
         );
     }
@@ -1339,7 +1327,7 @@ mod launchd_plist_tests {
         assert!(plist.contains(&format!("<string>{}</string>", agentdesk_bin.display())));
         assert!(plist.contains("<key>AGENTDESK_ROOT_DIR</key>"));
         assert!(plist.contains("<key>ProcessType</key><string>Interactive</string>"));
-        assert!(!plist.contains("/Users/itismyfield") && !plist.contains("/Users/kunkun"));
+        assert!(!plist.contains("/Users/user") && !plist.contains("/Users/user"));
         assert_launchd_program_arguments(&plist, &agentdesk_bin);
         assert_plist_xml_valid(&plist);
     }

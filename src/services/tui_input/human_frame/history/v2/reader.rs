@@ -1,7 +1,13 @@
 //! Readers borrow the process registry's one decoded history instead of parsing the file again.
 use super::*;
 
-type NoticeRow = (Option<Entry>, Value);
+pub(in super::super) struct NoticeRegistration<'a> {
+    pub namespace: &'a str,
+    pub key: &'a Value,
+    pub frame_hash: &'a str,
+    pub class_hash: &'a str,
+    pub source: Option<&'a Source>,
+}
 
 pub(super) fn view<T>(
     path: &Path,
@@ -9,7 +15,8 @@ pub(super) fn view<T>(
 ) -> Result<T, String> {
     let registry = Registry::shared(path.to_path_buf());
     let mut cache = registry.cached.lock().unwrap_or_else(|e| e.into_inner());
-    Ok(apply(cache.current(path)?))
+    let present = cache.refresh_reader(path)?;
+    Ok(apply(present.then(|| cache.state()).flatten()))
 }
 
 pub(in super::super) fn known(path: &Path, hashes: &[String]) -> Option<bool> {
@@ -87,9 +94,6 @@ fn owned_store(
     include: impl Fn(&OwnedEntry<'_>) -> bool,
     on_materialize: impl FnMut(),
 ) -> Result<Option<Arc<Store>>, String> {
-    if !is_v2(path)? {
-        return Ok(None);
-    }
     view(path, |state| {
         state.map(|state| {
             let mut candidates = (state.live.iter().map(|b| &b.entry))
@@ -104,14 +108,13 @@ fn owned_store(
     })
 }
 
-pub(in super::super) fn notice_rows(
+pub(in super::super) fn select_notice_rows<T>(
     path: &Path,
     session: &str,
-) -> Result<Option<Vec<NoticeRow>>, String> {
+    mut project: impl FnMut(Option<&Entry>, Option<NoticeRegistration<'_>>) -> T,
+) -> Result<Option<Vec<T>>, String> {
     view(path, |state| {
-        let Some(state) = state else {
-            return Ok(None);
-        };
+        let state = state?;
         let live = (state.live.iter()).map(|b| (Some(&b.entry), Some(&b.registration)));
         let passive = (state.passive.iter())
             .filter(|p| p.state != collision::ABANDONED)
@@ -131,15 +134,34 @@ pub(in super::super) fn notice_rows(
             };
             provider == Some("claude") && owner == Some(session)
         };
-        (live.chain(passive).chain(planned))
-            .filter(own)
-            .map(|(entry, registration)| {
-                let registration = serde_json::to_value(registration).map_err(|e| e.to_string())?;
-                Ok((entry.cloned(), registration))
-            })
-            .collect::<Result<Vec<_>, String>>()
-            .map(Some)
-    })?
+        Some(
+            live.chain(passive)
+                .chain(planned)
+                .filter(own)
+                .map(|(entry, registration)| {
+                    project(
+                        entry,
+                        registration.map(|r| NoticeRegistration {
+                            namespace: &r.namespace,
+                            key: &r.key,
+                            frame_hash: &r.frame.hash,
+                            class_hash: &r.frame.class_hash,
+                            source: r.source.as_ref(),
+                        }),
+                    )
+                })
+                .collect(),
+        )
+    })
+}
+
+pub(in super::super) fn notice_rows(
+    path: &Path,
+    session: &str,
+) -> Result<Option<Vec<(bool, bool)>>, String> {
+    select_notice_rows(path, session, |entry, registration| {
+        (entry.is_some(), registration.is_some())
+    })
 }
 
 pub(in super::super) fn discord_stop_entries(

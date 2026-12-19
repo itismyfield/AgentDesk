@@ -1,8 +1,218 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use super::{AttemptId, State};
+use super::super::queued_head::{
+    QueueIdentity,
+    v2_types::{AttemptRef, AttemptSource},
+};
+use super::{AttemptId, State, Ticket};
+use crate::domain::human_input::native_source::Episode;
+use crate::services::tui_input::human_frame::history::v2::native;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceBinding {
+    pub namespace: String,
+    pub channel: u64,
+    pub logical: String,
+    pub nonce: String,
+    pub ordinal: u64,
+    pub session: String,
+    pub file: [u64; 2],
+    pub start: u64,
+}
+
+impl SourceBinding {
+    pub(super) fn names(
+        &self,
+        attempt: &AttemptId,
+        source: &crate::domain::human_input::native_source::Source,
+        handle: &SourceHandle,
+    ) -> bool {
+        self.namespace == attempt.namespace
+            && self.channel == handle.owner
+            && self.ordinal == handle.ordinal
+            && self.session == source.session_id
+            && self.file == source.file
+            && self.start == source.offset
+            && source.target["owner"] == self.logical
+            && source.target["execution_nonce"] == self.nonce
+            && !self.logical.trim().is_empty()
+            && !self.nonce.trim().is_empty()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceRelease {
+    pub serial: u64,
+    pub from: SourceBinding,
+    pub to: SourceBinding,
+    pub to_attempt: AttemptId,
+    pub through: u64,
+    pub digest: String,
+}
+
+impl SourceRelease {
+    pub(super) fn valid(&self) -> bool {
+        self.serial > 0
+            && self.from.channel != self.to.channel
+            && self.from.namespace == self.to.namespace
+            && self.to.namespace == self.to_attempt.namespace
+            && !self.to_attempt.key.is_empty()
+            && self.from.session == self.to.session
+            && self.from.file[1] == self.to.file[1]
+            && self.from.start <= self.through
+            && self.through <= self.to.start
+            && self.digest.len() == 64
+            && self.digest.bytes().all(|byte| byte.is_ascii_hexdigit())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceGrant {
+    pub source: crate::domain::human_input::native_source::Source,
+    pub release: SourceRelease,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceSeal {
+    pub binding: SourceBinding,
+    pub through: u64,
+    pub digest: String,
+}
+
+impl SourceSeal {
+    pub(super) fn valid(&self) -> bool {
+        self.binding.start <= self.through
+            && self.digest.len() == 64
+            && self.digest.bytes().all(|byte| byte.is_ascii_hexdigit())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceRoute {
+    pub serial: u64,
+    pub binding: SourceBinding,
+    pub floor: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<SourceRelease>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release: Option<SourceRelease>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seal: Option<SourceSeal>,
+}
+
+impl SourceRoute {
+    pub(super) fn allows(&self, handle: &SourceHandle) -> bool {
+        self.release.is_none()
+            && self.binding.channel == handle.owner
+            && self.floor <= handle.range[0]
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Attribution {
+    pub key: AttemptRef,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub followers: Vec<QueueIdentity>,
+    pub owning_episode: Option<Episode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) history_digest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) live: Option<Box<LiveRegistration>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct LiveRegistration {
+    pub(super) ticket: native::Ticket,
+    pub(super) exact_frame_hash: String,
+    pub(super) frame_class_hash: String,
+    pub(super) receipts: Vec<(String, Receipt)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) absorbed_membership: Option<(u64, u64)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) queue_refusal: Option<NoKeyQueueDebt>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) source_grant: Option<SourceGrant>,
+    #[serde(default)]
+    pub(super) planned_epoch: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) enum NoKeyQueueDebt {
+    Refused(String),
+    Interrupted,
+}
+
+pub type OriginalGroup = (AttemptRef, Vec<QueueIdentity>);
+
+impl Attribution {
+    pub fn original_group(&self) -> OriginalGroup {
+        (self.key.clone(), self.members().cloned().collect())
+    }
+
+    pub(super) fn members(&self) -> impl Iterator<Item = &QueueIdentity> {
+        std::iter::once(&self.key.identity).chain(&self.followers)
+    }
+
+    pub(super) fn originals(&self) -> impl Iterator<Item = u64> + '_ {
+        self.members()
+            .flat_map(|m| &m.sources)
+            .map(|s| s.message_id)
+    }
+
+    pub(super) fn ids(&self, namespace: &str) -> (AttemptId, Ticket) {
+        let q = &self.key.identity;
+        (
+            AttemptId {
+                namespace: namespace.into(),
+                key: self.key.attempt.nonce.clone(),
+            },
+            Ticket {
+                input: q.primary,
+                generation: q.queued_generation,
+            },
+        )
+    }
+
+    pub(super) fn frame(&self, digest: [u8; 32]) -> Frame {
+        let offset = match &self.key.attempt.source {
+            AttemptSource::Existing { offset, .. } => *offset,
+            AttemptSource::PreSource { .. } => 0,
+        };
+        Frame {
+            hash: FrameHash::Sha256(digest),
+            offset,
+        }
+    }
+
+    pub(super) fn validate(&self, id: &AttemptId, ticket: Ticket) -> Result<(), Refusal> {
+        let attempt = &self.key.attempt;
+        let mut inputs = BTreeSet::new();
+        if id.key.trim().is_empty()
+            || id.namespace.trim().is_empty()
+            || id.namespace.split('/').next() != Some(attempt.provider.as_str())
+            || self.ids(&id.namespace) != (id.clone(), ticket)
+            || self.members().any(|member| {
+                !member.sources.iter().any(|s| {
+                    s.message_id == member.primary
+                        && s.queued_generation == member.queued_generation
+                }) || member
+                    .sources
+                    .iter()
+                    .any(|s| s.message_id == 0 || !inputs.insert(s.message_id))
+            })
+        {
+            return Err(Refusal::ImportBlocked);
+        }
+        if let Some(episode) = &self.owning_episode {
+            native::Intent::Primary(episode.clone())
+                .episode(ticket.input)
+                .map_err(|_| Refusal::ImportBlocked)?;
+        }
+        Ok(())
+    }
+}
 
 pub type Receipts = BTreeMap<ReceiptKind, Receipt>;
 
@@ -298,6 +508,7 @@ pub enum Disposition {
     Transferred,
     Cancelled,
     OperatorReleased,
+    ClosedEpisode,
     Abstained,
 }
 
@@ -315,6 +526,10 @@ pub enum Control {
     OperatorReleased {
         row: Option<serde_json::Value>,
         hold_bound_notice: Option<uuid::Uuid>,
+    },
+    ClosedEpisode {
+        row: Option<serde_json::Value>,
+        range: [u64; 2],
     },
 }
 
@@ -462,6 +677,9 @@ impl Command {
             Self::CommitControl(Control::OperatorReleased { .. }) => {
                 (Disposition::OperatorReleased, None)
             }
+            Self::CommitControl(Control::ClosedEpisode { range, .. }) => {
+                (Disposition::ClosedEpisode, Some(*range))
+            }
             Self::CommitSuperseded { range, .. } => (Disposition::Cancelled, *range),
             Self::CommitAbstain { .. } => (Disposition::Abstained, None),
             _ => return None,
@@ -570,7 +788,11 @@ impl AttemptPhase {
         )
     }
 
-    pub(super) fn apply(&self, command: &Command) -> Result<Option<Self>, Refusal> {
+    pub(super) fn apply(
+        &self,
+        command: &Command,
+        exact_cancel: bool,
+    ) -> Result<Option<Self>, Refusal> {
         use AttemptPhase::*;
         use Command::*;
         let illegal = || Refusal::Illegal {
@@ -628,6 +850,13 @@ impl AttemptPhase {
                 (Receipted { .. }, CommitOutcome(_))
                     if matches!(outcome.disposition, Executed | Cancelled)
                         && outcome.range.is_some() => {}
+                (
+                    Barriered {
+                        barrier: Barrier::ForeignPrompt(_),
+                        ..
+                    },
+                    CommitControl(Control::Cancelled { .. }),
+                ) if exact_cancel => {}
                 (Keyed { .. } | Receipted { .. }, CommitControl(_))
                 | (Barriered { .. }, CommitControl(Control::OperatorReleased { .. }))
                 | (
@@ -635,7 +864,7 @@ impl AttemptPhase {
                         barrier: Barrier::Superseded(Supersession::NativeReceipt { .. }),
                         ..
                     },
-                    CommitControl(_),
+                    CommitControl(Control::Cancelled { .. }),
                 )
                 | (
                     Barriered { .. },

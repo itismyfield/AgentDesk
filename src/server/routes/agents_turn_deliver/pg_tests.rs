@@ -401,7 +401,9 @@ async fn the_route_stashes_an_attached_persons_draft_only_on_the_allowlisted_cha
     outside_input["origin_id"] = json!("attached-stash-http-outside");
     let (status, body) = deliver(&app, agents[1].0, &outside_input.to_string()).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["delivery"], "injected", "{body}");
+    assert_eq!(body["delivery"], "unconfirmed", "{body}");
+    assert_eq!(body["reason"], "inject_unconfirmed", "{body}");
+    assert_eq!(body["detail"], "contaminated_submit", "{body}");
     assert!(queue_texts(&shared, agents[1].1).await.is_empty());
     assert_eq!(outside.applied(), ["paste", "Enter"]);
     let records = outside.records();

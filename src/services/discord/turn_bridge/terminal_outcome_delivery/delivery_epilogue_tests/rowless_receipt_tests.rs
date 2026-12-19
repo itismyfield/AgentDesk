@@ -4,8 +4,6 @@ pub(crate) use super::super::rowless_receipt_test_support::{receipt_parts, run, 
 use super::*;
 use crate::services::session_host;
 
-#[cfg(test)]
-mod pg_tests;
 mod preloop_cleanup_tests;
 use crate::services::{
     agent_protocol::RuntimeHandoffKind,
@@ -627,12 +625,6 @@ async fn o_delegated_foreign_custody_follows_destination_membership() {
                 dr::read_record(&provider, a).is_none_or(|r| r.confirmed_deliveries.is_empty()),
                 "{name}: no receipt"
             );
-        } else {
-            let observed = driver.published_census.lock().unwrap();
-            assert_eq!(observed.len(), posts, "{name}");
-            assert_eq!(observed[0]["site"], "W13", "{name}");
-            let mode = if kind.is_some() { "NON_TUI" } else { "UNKNOWN" };
-            assert_eq!(observed[0]["binding_mode"], mode, "{name}");
         }
     }
 }

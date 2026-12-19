@@ -3,6 +3,8 @@ use super::{health, *};
 use crate::services::cluster::node_registry::GatewayWaiterGuard;
 
 mod boot_sigterm;
+mod commit_latch;
+pub(super) use commit_latch::{committed_nonce, latch_commit};
 mod deferred_restart;
 mod framework_setup;
 mod gateway_handback_breaker;
@@ -29,8 +31,6 @@ mod owner_cleanup;
 pub(super) mod owner_execution;
 mod queued_placeholders;
 mod queued_recovery;
-#[cfg(all(test, unix))]
-pub(in crate::services::discord) use queued_recovery::legacy_quiescent;
 
 #[cfg(all(test, unix))]
 pub(in crate::services::discord) async fn restore_queued_and_inflight_for_tests(
@@ -41,7 +41,9 @@ pub(in crate::services::discord) async fn restore_queued_and_inflight_for_tests(
     queued_recovery::restore_queued_and_inflight_work(http, shared, provider).await
 }
 
-pub(in crate::services::discord) use queued_recovery::complete_active_reconcile;
+pub(in crate::services::discord) use queued_recovery::{
+    complete_active_reconcile, register_candidates,
+};
 
 mod recovery_flush;
 mod restored_state;
@@ -51,12 +53,8 @@ mod shared_data;
 pub(crate) use shared_data::shared_data_without_policy_for_tests;
 mod shutdown;
 mod spawns;
-#[cfg(test)]
-pub(in crate::services::discord) use spawns::{
-    ORPHAN_RETRY_CADENCE_FOR_TESTS, run_bot_spawn_execution_runtime_tasks,
-};
 #[cfg(all(test, unix))]
-pub(in crate::services::discord) use spawns::{carried_restart_marked, commit_restart_for_tests};
+pub(in crate::services::discord) use spawns::commit_restart_for_tests;
 mod startup_doctor;
 
 pub(in crate::services::discord) use self::framework_setup::run_bot_build_slash_commands;
@@ -88,7 +86,16 @@ use self::shutdown::{run_bot_run_gateway_backend, run_bot_spawn_sigterm_handler}
 #[allow(unused_imports)]
 use self::{orphan_recovery::*, restored_state::*, session_gc::*, startup_doctor::*};
 
+struct GatewayLeaseTask {
+    join: tokio::task::JoinHandle<()>,
+    gate: Arc<crate::services::tui_o::ownership::OwnershipGate>,
+    run: u64,
+}
+
 pub(crate) struct RunBotContext {
+    #[cfg(unix)]
+    pub(crate) native_clear_ports:
+        fn() -> adk_discord::services::discord::shared_state::NativeClearPorts,
     pub(crate) replay_restart:
         Option<crate::domain::replay_evidence::recovery::root::OwnedRuntimeRoot>,
     pub(crate) global_active: Arc<std::sync::atomic::AtomicUsize>,
@@ -99,7 +106,6 @@ pub(crate) struct RunBotContext {
     pub(crate) health_registry: Arc<health::HealthRegistry>,
     pub(crate) api_port: u16,
     pub(crate) pg_pool: Option<sqlx::PgPool>,
-    pub(crate) engine: Option<crate::engine::PolicyEngine>,
     /// #3805 P2: two-message panel rollout gate (default OFF). Scaffolding —
     /// threaded from config into shared UI state, not read by any path in PR-A.
     pub(crate) two_message_panel_enabled: bool,
@@ -112,52 +118,6 @@ pub(super) fn discord_gateway_intents() -> serenity::GatewayIntents {
         | serenity::GatewayIntents::MESSAGE_CONTENT
 }
 
-/// #5254 D4④ (P2-3 disposition Δ28): the in-process commit latch's storage.
-///
-/// Both builds run the same `OnceLock` set/get, but what the cfg splits is the
-/// *scope*, not merely the location: production keeps one process-global cell,
-/// a test binary keeps one per thread. `OnceLock` cannot be reset in-process,
-/// so a single global cell would make every commit case in the binary
-/// order-dependent and libtest's parallel threads would decide that order;
-/// `cargo test` gives each test a thread, so thread-local storage is exactly
-/// the isolation unit.
-///
-/// The honest cost is larger than "no unit test observes the production cell".
-/// Two of D4④'s three read sites — the guard `Drop` and the non-final provider
-/// loop — exist precisely to read the latch from a task *other* than the one
-/// that committed (§11-4), and under the test twin such a cross-task read is
-/// unreproducible in principle: each thread opens its own cell, so the
-/// process-global one-shot those callers depend on is not what any test
-/// observes. `spawns_tests` covers what can be covered from both sides — a
-/// subprocess test drives the real commit path in a dedicated process, and a
-/// source assertion pins the shape below. ERRATUM §E8.1 is what keeps that gap
-/// from being load-bearing: no rollback site treats a `None` latch as a
-/// conclusion any more.
-#[cfg(not(test))]
-fn with_commit_latch<R>(scope: impl FnOnce(&std::sync::OnceLock<String>) -> R) -> R {
-    static COMMIT_LATCH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    scope(&COMMIT_LATCH)
-}
-
-#[cfg(test)]
-fn with_commit_latch<R>(scope: impl FnOnce(&std::sync::OnceLock<String>) -> R) -> R {
-    thread_local! {
-        static COMMIT_LATCH: std::sync::OnceLock<String> = const { std::sync::OnceLock::new() };
-    }
-    COMMIT_LATCH.with(|latch| scope(latch))
-}
-
-/// Record `nonce` as this process's committed restart. `true` for the first
-/// caller only; the point of no return happens once, so the latch is one-shot.
-pub(super) fn latch_commit(nonce: &str) -> bool {
-    with_commit_latch(|latch| latch.set(nonce.to_owned()).is_ok())
-}
-
-/// The nonce this process committed, if it has passed the point of no return.
-pub(super) fn committed_nonce() -> Option<String> {
-    with_commit_latch(|latch| latch.get().cloned())
-}
-
 fn bot_boot_settings() -> crate::config::Config {
     crate::config::runtime_config()
 }
@@ -166,15 +126,51 @@ fn bot_boot_settings() -> crate::config::Config {
 #[path = "runtime_bootstrap/snapshot_reader_tests.rs"]
 mod snapshot_reader_tests;
 
+#[cfg(unix)]
+fn agy_imessage_writer(
+    provider: &ProviderKind,
+    destination: u64,
+    logical_channel: u64,
+) -> Option<crate::services::imsg_reply::agy_input::WriterGate> {
+    use crate::services::imsg_reply::agy_input::{WriterGate, WriterSelection};
+    use crate::services::tui_o::{cutover, ownership, writer::agy_delivery::idle_scan_complete};
+    let enabled = crate::services::agy_acp::ENABLED.load(std::sync::atomic::Ordering::Relaxed);
+    if !crate::services::agy_acp::plan::allows_input(enabled, provider, false) {
+        return None;
+    }
+    crate::services::turn_host::recorded_endpoint(destination, logical_channel)?;
+    let ready = || {
+        let target = cutover::boot_snapshot()?.agy_target(destination)?;
+        let root = crate::config::runtime_root()?;
+        if !idle_scan_complete(&root) {
+            return None;
+        }
+        let generation =
+            std::num::NonZeroU64::new(ownership::gate(provider.as_str()).current().epoch()?)?;
+        Some(WriterSelection {
+            root,
+            destination,
+            logical_channel: target.logical_channel(),
+            generation,
+        })
+    };
+    Some(WriterGate::from_selection(destination, ready()))
+}
+
 /// Entry point: start the Discord bot
 pub(crate) async fn run_bot(token: &str, provider: ProviderKind, context: RunBotContext) {
-    crate::services::legacy_body_census::ensure_ready().await;
+    #[cfg(unix)]
+    if provider == ProviderKind::Antigravity {
+        crate::services::imsg_reply::agy_input::install_writer_lookup(agy_imessage_writer);
+    }
     if crate::services::codex::codex_source_mode_snapshot()
         == crate::services::codex::CodexSourceMode::Invalid
     {
         tracing::error!("invalid Codex source mode; new Codex launches are refused");
     }
     let RunBotContext {
+        #[cfg(unix)]
+        native_clear_ports,
         replay_restart,
         global_active,
         global_finalizing,
@@ -184,7 +180,6 @@ pub(crate) async fn run_bot(token: &str, provider: ProviderKind, context: RunBot
         health_registry,
         api_port,
         pg_pool,
-        engine,
         two_message_panel_enabled,
     } = context;
 
@@ -294,7 +289,6 @@ pub(crate) async fn run_bot(token: &str, provider: ProviderKind, context: RunBot
         restored_fast_mode_enabled_channels_for_provider(&bot_settings, &provider);
     let restored_fast_mode_reset_entries = restored_fast_mode_reset_entries(&bot_settings);
     let restored_fast_mode_reset_channels = restored_fast_mode_reset_channels(&bot_settings);
-    let restored_codex_goals_channels = restored_codex_goals_enabled_channels(&bot_settings);
     let restored_codex_goals_reset_channels = restored_codex_goals_reset_channels(&bot_settings);
 
     owner_execution::prepare(&provider, pg_pool.as_ref()).await;
@@ -307,7 +301,6 @@ pub(crate) async fn run_bot(token: &str, provider: ProviderKind, context: RunBot
             api_port,
             health_registry: health_registry.clone(),
             pg_pool,
-            engine,
         },
         ProcessLifecycleCounters {
             global_active,
@@ -323,7 +316,6 @@ pub(crate) async fn run_bot(token: &str, provider: ProviderKind, context: RunBot
             fast_mode_channels: &restored_fast_mode_channels,
             fast_mode_reset_entries: &restored_fast_mode_reset_entries,
             fast_mode_reset_channels: &restored_fast_mode_reset_channels,
-            codex_goals_channels: &restored_codex_goals_channels,
             codex_goals_reset_channels: &restored_codex_goals_reset_channels,
         },
     );
@@ -335,7 +327,14 @@ pub(crate) async fn run_bot(token: &str, provider: ProviderKind, context: RunBot
     // passes here after the generation is allocated and before any mint surface.
     // Only the utility branch leaves earlier: it builds no runtime or mint surface. Its
     // doctor handles only health-registered runtimes, which register after their reaper.
-    if !queued_recovery::prepare_native_boot(&shared, &provider).await {
+    if !queued_recovery::prepare_native_boot(
+        &shared,
+        &provider,
+        #[cfg(unix)]
+        native_clear_ports,
+    )
+    .await
+    {
         return;
     }
     // Turn mode is fixed before the relay restores pending starts for the channels it confirms.
@@ -361,6 +360,7 @@ pub(crate) async fn run_bot(token: &str, provider: ProviderKind, context: RunBot
         // REST workers persist the same mailbox state as Gateway runtimes.
         // Restore it before polling new intake; never replay Discord history.
         queued_recovery::restore_worker_queues(&shared, &provider).await;
+        super::tui_prompt_relay::restore_pending_starts(&shared);
         run_bot_maybe_spawn_intake_worker(&shared, &provider);
         run_startup_diagnostic_after_reconcile_barrier_for_provider(
             &provider,
@@ -404,6 +404,7 @@ pub(crate) async fn run_bot(token: &str, provider: ProviderKind, context: RunBot
         GatewayLeaseOutcome::Proceed(Some(acquired)) => (Some(acquired.lease), acquired.waiter),
         GatewayLeaseOutcome::Proceed(None) => (None, None),
         GatewayLeaseOutcome::Standby => {
+            super::tui_prompt_relay::restore_pending_starts(&shared);
             start_standby_runtime(
                 &health_registry,
                 &provider,
@@ -500,6 +501,74 @@ pub(in crate::services::discord) async fn register_standby_and_settle_reconcile(
 mod bootstrap_tests {
     use super::*;
     use std::collections::{HashMap, HashSet, VecDeque};
+
+    #[cfg(unix)]
+    #[test]
+    fn boot_pending_start_claims_after_watcher_restore() {
+        use crate::services::discord::dl_tmux_watcher_test_host::watcher_install_fixture::fixture;
+        use crate::services::discord::task_supervisor::watcher_spawn_observation::Scope;
+        use crate::services::discord::tmux::watcher_install_fixture::isolated;
+        use crate::services::discord::tui_direct_pending_start as pending;
+        use crate::test_support::wait::{WAIT_CAP, poll_within};
+
+        if !isolated(
+            module_path!(),
+            "boot_pending_start_claims_after_watcher_restore",
+        ) {
+            return;
+        }
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let (fixture, _discord) = fixture(ProviderKind::Claude, 632_520_107).await;
+                let shared = &fixture.shared;
+                let submitted = Scope::new(shared);
+                let channel = fixture.channel.get();
+                let record = pending::TuiDirectPendingStart {
+                    provider: "claude".into(),
+                    channel_id: channel,
+                    tmux_session_name: fixture.session.clone(),
+                    prompt_text: "continue".into(),
+                    anchor_message_id: 632_520_108,
+                    lease_relay_owner: "bridge_adapter".into(),
+                    lease_runtime_kind: Some("claude_tui".into()),
+                    lease_turn_id: Some("deferred-boot".into()),
+                    attempt_count: pending::PENDING_START_MAX_CLAIM_ATTEMPTS,
+                    ..Default::default()
+                };
+                pending::persist(&record).unwrap();
+                tui_prompt_relay::spawn_tui_prompt_relay(shared.clone(), fixture.provider.clone());
+                tokio::task::yield_now().await;
+                assert!(shared.tmux_watchers.is_empty());
+                assert!(pending::pending_synthetic_start_blocks_idle_kickoff(
+                    "claude", channel
+                ));
+                recovery_flush::restore_watchers_and_pending_starts(&fixture.http, shared).await;
+                assert_eq!(submitted.submissions(), 1);
+                let row = poll_within(
+                    async || {
+                        if pending::pending_synthetic_start_present("claude", channel) {
+                            return Err("pending start still held".into());
+                        }
+                        inflight::load_inflight_state_read_only(&fixture.provider, channel)
+                            .ok_or_else(|| "missing deferred turn".to_owned())
+                    },
+                    WAIT_CAP,
+                    "restored watcher claims the deferred turn",
+                )
+                .await
+                .unwrap();
+                assert_eq!(row.user_msg_id, record.anchor_message_id);
+                assert_eq!(
+                    row.effective_relay_owner_kind(),
+                    inflight::RelayOwnerKind::Watcher
+                );
+                assert!(pending::records_for_channel("claude", channel).is_empty());
+                assert_eq!(submitted.cancel_and_join_all().await.len(), 1);
+            });
+    }
 
     fn sorted_channel_ids(channels: Vec<ChannelId>) -> Vec<u64> {
         channels
@@ -613,14 +682,6 @@ mod bootstrap_tests {
         settings
             .channel_fast_mode_reset_pending
             .insert("bad-reset-entry".to_string());
-        settings.channel_codex_goals.insert("70".to_string(), true);
-        settings.channel_codex_goals.insert("600".to_string(), true);
-        settings
-            .channel_codex_goals
-            .insert("800".to_string(), false);
-        settings
-            .channel_codex_goals
-            .insert("bad-goals".to_string(), true);
         settings
             .channel_codex_goals_reset_pending
             .insert("900".to_string());
@@ -650,10 +711,6 @@ mod bootstrap_tests {
         assert_eq!(
             sorted_channel_ids(restored_fast_mode_reset_channels(&settings)),
             vec![400, 500]
-        );
-        assert_eq!(
-            sorted_channel_ids(restored_codex_goals_enabled_channels(&settings)),
-            vec![70, 600]
         );
         assert_eq!(
             sorted_channel_ids(restored_codex_goals_reset_channels(&settings)),
@@ -850,7 +907,7 @@ mod bootstrap_tests {
             .join("discord_handoff")
             .join("codex");
         std::fs::create_dir_all(&handoff_root).unwrap();
-        std::fs::write(handoff_root.join("1486333430516945008.json"), "{}").unwrap();
+        std::fs::write(handoff_root.join("1485729474715000000.json"), "{}").unwrap();
 
         purge_legacy_durable_handoffs();
 
@@ -991,7 +1048,6 @@ mod restart_lifecycle_characterization_tests {
                 api_port: 9,
                 health_registry,
                 pg_pool: None,
-                engine: None,
             },
             ProcessLifecycleCounters {
                 global_active: Arc::new(AtomicUsize::new(0)),
@@ -1007,7 +1063,6 @@ mod restart_lifecycle_characterization_tests {
                 fast_mode_channels: &[],
                 fast_mode_reset_entries: &[],
                 fast_mode_reset_channels: &[],
-                codex_goals_channels: &[],
                 codex_goals_reset_channels: &[],
             },
         )

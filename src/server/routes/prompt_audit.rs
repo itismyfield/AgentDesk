@@ -1,7 +1,7 @@
 use axum::{
     Json,
     extract::{Path, Query, State},
-    http::{StatusCode, header},
+    http::header,
     response::IntoResponse,
 };
 use serde::Deserialize;
@@ -60,13 +60,6 @@ async fn binding(
     .await
     .map_err(|(status, _)| AppError::new(status, ErrorCode::Config, "agent binding unavailable"))?;
     let provider = target.provider;
-    if !matches!(provider, ProviderKind::Claude | ProviderKind::Codex) {
-        return Err(AppError::new(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            ErrorCode::Config,
-            "prompt audit supports Claude and Codex",
-        ));
-    }
     let channel = target.channel_id;
     let current = if let Some(shared) = match state.health_registry.as_ref() {
         Some(registry) => {

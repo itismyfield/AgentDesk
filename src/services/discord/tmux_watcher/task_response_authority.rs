@@ -7,7 +7,6 @@ use super::*;
 use crate::services::agent_protocol::TaskNotificationKind;
 use crate::services::discord::SharedData;
 use crate::services::discord::inflight::opt_message_id;
-use crate::services::discord::outbound::body_census::{BodyOffer, BodySource};
 use crate::services::discord::task_notification_delivery as task_delivery;
 use crate::services::provider::ProviderKind;
 use crate::services::tui_o::cutover::{BodyClaim, BodySend, BodySite};
@@ -29,7 +28,7 @@ pub enum PrepareWatcherTaskResponseError {
 
 pub(super) struct WatcherTaskResponseLocals<'a> {
     pub(super) inflight: Option<&'a InflightTurnState>,
-    pub(super) census_source: BodySource,
+
     pub(super) placeholder_msg_id: &'a mut Option<MessageId>,
     pub(super) placeholder_from_restored_inflight: &'a mut bool,
     pub(super) last_edit_text: &'a mut String,
@@ -317,7 +316,7 @@ pub(super) async fn apply_watcher_task_response(
 ) -> WatcherTaskResponseOutcome {
     let WatcherTaskResponseLocals {
         inflight,
-        census_source,
+
         placeholder_msg_id,
         placeholder_from_restored_inflight,
         last_edit_text,
@@ -330,26 +329,21 @@ pub(super) async fn apply_watcher_task_response(
     let mut direct_send_delivered = false;
     // Only the saved execution kind can retire the watcher POST. O delivers from its transcript.
     let allow_legacy_body = !inflight.is_some_and(InflightTurnState::has_confirmed_tui_runtime);
-    match BodySource::inherited()
-        .observe(
-            BodySite::WatcherTaskResponse,
-            BodyOffer::NonBody,
-            Box::pin(prepare_watcher_task_response(
-                http,
-                shared,
-                provider,
-                channel_id,
-                tmux_session_name,
-                kind,
-                context,
-                response_turn_key,
-                turn_started_at,
-                turn_start_offset,
-                turn_end_offset,
-                allow_legacy_body,
-            )),
-        )
-        .await
+    match Box::pin(prepare_watcher_task_response(
+        http,
+        shared,
+        provider,
+        channel_id,
+        tmux_session_name,
+        kind,
+        context,
+        response_turn_key,
+        turn_started_at,
+        turn_start_offset,
+        turn_end_offset,
+        allow_legacy_body,
+    ))
+    .await
     {
         Err(PrepareWatcherTaskResponseError::Transient(error)) => {
             tracing::warn!(
@@ -433,24 +427,17 @@ pub(super) async fn apply_watcher_task_response(
                         // The response is the body: its first chunk post claims the channel.
                         let body = BodyClaim::tmux(channel_id.get(), Some(tmux_session_name));
                         let claimed = task_delivery::claim_at_post(&response_transport, body)
-                            .observing(census_source.clone(), BodySite::WatcherTaskResponse);
-                        let sent = census_source
-                            .clone()
-                            .observe(
-                                BodySite::WatcherTaskResponse,
-                                BodyOffer::Body,
-                                Box::pin(
-                                    task_delivery::send_task_response_chunks_with_card_repair(
-                                        shared.pg_pool.as_ref(),
-                                        &prepared.clients,
-                                        &card_transport,
-                                        &claimed,
-                                        &prepared.event,
-                                        claim,
-                                        relay_text,
-                                    ),
-                                ),
-                            )
+                            .at_site(BodySite::WatcherTaskResponse);
+                        let sent =
+                            Box::pin(task_delivery::send_task_response_chunks_with_card_repair(
+                                shared.pg_pool.as_ref(),
+                                &prepared.clients,
+                                &card_transport,
+                                &claimed,
+                                &prepared.event,
+                                claim,
+                                relay_text,
+                            ))
                             .await;
                         let send_result = match claimed.settle(sent) {
                             Ok(BodySend::Sent(result)) => result,
@@ -565,7 +552,3 @@ pub(super) async fn apply_watcher_task_response(
             && external_input_lease_before_relay,
     }
 }
-
-#[cfg(test)]
-#[path = "task_response_authority_tests.rs"]
-mod tests;

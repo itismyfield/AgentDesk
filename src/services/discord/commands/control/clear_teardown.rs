@@ -8,7 +8,7 @@ use poise::serenity_prelude as serenity;
 use tokio::sync::OwnedMutexGuard;
 
 use super::super::super::SharedData;
-use super::{ClearReport, ManagedSessionClearBehavior, managed_session_clear_behavior};
+use super::ClearReport;
 use crate::db::session_transcripts::{
     PreviousProviderSession, RecentContextBoundary, RecentContextBoundaryKind,
     record_recent_context_boundary,
@@ -17,6 +17,8 @@ use crate::services::provider::{CancelToken, ProviderKind};
 
 #[cfg(unix)]
 mod clear_end_record;
+#[cfg(unix)]
+pub(super) use clear_end_record::record_herdr_clear;
 #[cfg(all(test, unix))]
 mod clear_end_record_tests;
 #[cfg(unix)]
@@ -50,21 +52,6 @@ pub(super) async fn write_boundary(
     report.attempt("pg_boundary", write).await;
 }
 
-/// Forgets the stored provider session so the next launch starts fresh instead of resuming it.
-pub(super) async fn forget_selector(shared: &SharedData, key: &str, report: &mut ClearReport) {
-    use super::super::super::adk_session;
-    let Some(pool) = shared.pg_pool.as_ref() else {
-        // Without a pool the API clear stays best-effort; the skipped boundary already warns.
-        adk_session::clear_provider_session_id(key, shared.api_port).await;
-        return;
-    };
-    let forget = || async {
-        let cleared = adk_session::clear_provider_session_id_pg(pool, key).await;
-        cleared.map_err(anyhow::Error::msg)
-    };
-    report.attempt("session_selector", forget).await;
-}
-
 /// Ends a live Herdr execution's provider CLI through the terminate service, otherwise the managed
 /// process and tmux; the clear's transition guard is held until then (terminate takes its own).
 /// Unless the host is tmux, the stored Herdr row is ended first; a held host ends nothing else.
@@ -74,7 +61,10 @@ pub(super) async fn end_session(
     channel_id: serenity::ChannelId,
     (tmux, session_key): (Option<&str>, Option<&str>),
     mut transition: Option<OwnedMutexGuard<()>>,
-    clear_epoch: &crate::services::herdr_launch::clear_epoch::ClearGuard,
+    (clear_epoch, stopped_turn): (
+        &crate::services::herdr_launch::clear_epoch::ClearGuard,
+        bool,
+    ),
     report: &mut ClearReport,
 ) {
     let host = crate::services::discord::admin_host_guard::host_decision_of;
@@ -82,13 +72,28 @@ pub(super) async fn end_session(
     let herdr = decision.is_herdr();
     #[cfg(unix)]
     if decision.tmux_refusal().is_some() {
+        use crate::services::session_host::thread_host::{PolicyHost, parent_policy};
+        if !herdr
+            && matches!(
+                parent_policy(channel_id.get()),
+                PolicyHost::Herdr {
+                    via_parent: Some(_),
+                    ..
+                }
+            )
+        {
+            report.end_unconfirmed = true;
+            return;
+        }
         drop(transition.take());
         clear_epoch.wait_idle().await;
         match end_herdr(
             shared,
+            provider,
             (channel_id.get(), session_key),
             &mut transition,
             report,
+            None,
         )
         .await
         {
@@ -110,8 +115,8 @@ pub(super) async fn end_session(
         &mut transition,
         clear_epoch,
     );
-    let managed = managed_session_clear_behavior(provider);
-    if let (ManagedSessionClearBehavior::ResetManagedProcess, Some(name)) = (managed, tmux) {
+    let mut row_end_confirmed = !provider.uses_managed_tmux_backend();
+    if let Some(name) = tmux.filter(|_| !row_end_confirmed) {
         use crate::services::tui_prompt_dedupe::clear_relaunch;
         let captured = if matches!(provider, ProviderKind::Codex) && !herdr {
             match clear_relaunch::capture(name) {
@@ -131,6 +136,7 @@ pub(super) async fn end_session(
         let codex_end =
             codex_end_record::capture_for(provider, (channel_id.get(), herdr), name, &transition);
         let ended = super::managed_reset::end_managed_process_session(name);
+        row_end_confirmed = !ended.tmux_unconfirmed;
         if ended.tmux_unconfirmed {
             tracing::warn!(tmux_session = name, "clear could not confirm its tmux end");
             report.end_unconfirmed = true;
@@ -162,13 +168,44 @@ pub(super) async fn end_session(
             Err(error) => report.fail("codex_retirement_capture", &error),
         }
     }
-    drop(transition);
+    if let Some(key) = session_key {
+        let close_row = stopped_turn && row_end_confirmed && transition.is_some() && !herdr;
+        let finish = super::super::super::adk_session::finish_provider_reset;
+        report
+            .attempt("session_selector", || async {
+                finish(shared.pg_pool.as_ref(), shared.api_port, key, close_row)
+                    .await
+                    .map_err(anyhow::Error::msg)
+            })
+            .await;
+    } else {
+        report.fail(
+            "session_selector",
+            "no session key resolved for the channel",
+        );
+    }
+}
+
+#[cfg(unix)]
+fn record_herdr_end(
+    channel: u64,
+    record: &crate::db::dispatched_sessions::hosted_execution::HostedExecution,
+) -> Result<(), String> {
+    use crate::db::dispatched_sessions::hosted_execution::HostedState;
+    use crate::services::codex_tui::execution_end::herdr as codex_end;
+
+    record_herdr_clear(channel, record);
+    if record.state == HostedState::Retired {
+        codex_end::clear_retired(channel, record)
+    } else {
+        codex_end::record_clear(channel, record)
+    }
 }
 
 /// What a clear's end found stored for a Herdr execution.
 #[cfg(unix)]
 #[derive(Debug, PartialEq, Eq)]
-enum HerdrEnd {
+pub(super) enum HerdrEnd {
     /// The execution was ended or its retired selector handled (its result is reported).
     Ended,
     /// A legacy row or none: no Herdr execution is stored (it grants no tmux end by itself).
@@ -180,55 +217,95 @@ enum HerdrEnd {
 /// Terminates the channel's stored Herdr execution; an execution it cannot read warns and ends
 /// nothing.
 #[cfg(unix)]
-async fn end_herdr(
+pub(super) async fn end_herdr(
     shared: &Arc<SharedData>,
+    provider: &ProviderKind,
     (channel, session_key): (u64, Option<&str>),
     transition: &mut Option<OwnedMutexGuard<()>>,
     report: &mut ClearReport,
+    expected_child: Option<&crate::db::dispatched_sessions::hosted_execution::HostedObservation>,
 ) -> HerdrEnd {
     use super::super::super::herdr_terminate::{
-        OperatorTerminate, TerminationResult, terminate_explicit_herdr,
+        OperatorTerminate, TerminationResult, root_replaced, terminate_explicit_herdr,
     };
     use crate::db::dispatched_sessions::hosted_execution::http_force::clear_retired_selector_pg;
     use crate::db::dispatched_sessions::hosted_execution::{
         HostedLookup, HostedLookupKey, HostedRecord, HostedState, load_hosted_execution_pg,
     };
-    use crate::services::codex_tui::execution_end::herdr as codex_end;
     let (Some(pool), Some(key)) = (shared.pg_pool.as_ref(), session_key) else {
         tracing::warn!("herdr clear has no pool or session key to end its execution with");
         report.end_unconfirmed = true;
         return HerdrEnd::Unconfirmed;
     };
-    let lookup = load_hosted_execution_pg(pool, HostedLookupKey::SessionKey(key)).await;
-    let nonce = match lookup {
-        HostedLookup::Found(row) => match (row.session_id(), row.record) {
-            (id, HostedRecord::Known(record)) if record.state != HostedState::Retired => {
-                Some((id, record.execution_nonce))
-            }
-            (id, HostedRecord::Known(record)) => {
-                if let Err(reason) = codex_end::clear_retired(channel, &record) {
-                    report.fail("codex_retirement_capture", &reason);
-                }
-                drop(transition.take());
-                let cleared = clear_retired_selector_pg(pool, id, &record).await;
-                note_retired_selector(cleared, report);
-                report.execution = Some(super::clear_report::ExecutionCleanup::Retired);
-                return HerdrEnd::Ended;
-            }
-            (_, HostedRecord::Legacy) => return HerdrEnd::NoExecution,
-            (_, HostedRecord::Unknown(_)) => None,
-        },
-        HostedLookup::Missing => return HerdrEnd::NoExecution,
-        HostedLookup::Unknown(_) | HostedLookup::Conflict(_) => None,
-    };
-    let Some((session_id, execution_nonce)) = nonce else {
-        tracing::warn!(
-            session_key = key,
-            "herdr clear cannot read the execution to end"
-        );
+    use crate::services::session_host::thread_host::{PolicyHost, parent_policy};
+    let unconfirmed = |report: &mut ClearReport| {
         report.end_unconfirmed = true;
-        return HerdrEnd::Unconfirmed;
+        HerdrEnd::Unconfirmed
     };
+    let transition = match transition.take() {
+        Some(guard) => guard,
+        None => {
+            let Ok(guard) = shared
+                .session_transition_locks
+                .acquire(serenity::ChannelId::new(channel))
+                .await
+            else {
+                return unconfirmed(report);
+            };
+            guard
+        }
+    };
+    let parent = match parent_policy(channel) {
+        PolicyHost::Herdr { via_parent, .. } => via_parent,
+        PolicyHost::Unknown(_) => return unconfirmed(report),
+        PolicyHost::Tmux => None,
+    };
+    if expected_child.is_some() && parent.is_none() {
+        return unconfirmed(report);
+    }
+    let row = match load_hosted_execution_pg(pool, HostedLookupKey::SessionKey(key)).await {
+        HostedLookup::Found(row) if expected_child.is_none_or(|expected| *expected == row) => row,
+        HostedLookup::Missing if parent.is_none() => return HerdrEnd::NoExecution,
+        _ => return unconfirmed(report),
+    };
+    let session_id = row.session_id();
+    let record = match &row.record {
+        HostedRecord::Known(record)
+            if record.owner.channel_id == channel.to_string()
+                && record.owner.provider == provider.as_str()
+                && record.owner.discord_token_hash == shared.token_hash =>
+        {
+            record
+        }
+        HostedRecord::Legacy if parent.is_none() => return HerdrEnd::NoExecution,
+        HostedRecord::Legacy
+            if expected_child.is_none()
+                && row
+                    .claude_session_id()
+                    .is_some_and(|id| id.is_none_or(|id| id.trim().is_empty())) =>
+        {
+            return HerdrEnd::Ended;
+        }
+        _ => return unconfirmed(report),
+    };
+    if let Some(parent) = parent {
+        if let Err(reason) =
+            root_replaced::check_child_clear(&shared.token_hash, pool, &row, parent).await
+        {
+            tracing::warn!(session_key = key, %reason, "child end unconfirmed");
+            return unconfirmed(report);
+        }
+    } else if record.state == HostedState::Retired {
+        if let Err(reason) = record_herdr_end(channel, record) {
+            report.fail("codex_retirement_capture", &reason);
+        }
+        let cleared = clear_retired_selector_pg(pool, session_id, record).await;
+        note_retired_selector(cleared, report);
+        report.execution = Some(super::clear_report::ExecutionCleanup::Retired);
+        return HerdrEnd::Ended;
+    }
+    let execution_nonce = record.execution_nonce.clone();
+    let child = parent.map(|_| (key.to_owned(), record.clone()));
     // The keyed selector clear skips hosted rows: the retired execution's own is forgotten here,
     // inside the terminate's exclusion, so no successor can start in between.
     let (answer, forgotten) = tokio::sync::oneshot::channel();
@@ -239,12 +316,19 @@ async fn end_herdr(
     }
     .after_retire(move |exclusion| async move {
         if let Some(record) = exclusion.execution() {
+            if let Some((key, mut expected)) = child {
+                if record != &expected {
+                    return TerminationResult::Refused("child execution changed".into());
+                }
+                expected.state = HostedState::Retired;
+                let reread = load_hosted_execution_pg(&selector_pool, HostedLookupKey::SessionKey(&key)).await;
+                if !matches!(reread, HostedLookup::Found(row)
+                    if row.session_id() == session_id && row.record == HostedRecord::Known(expected)) {
+                    return TerminationResult::Refused("retired child execution changed".into());
+                }
+            }
             let channel = exclusion.channel().get();
-            let end = if record.state == HostedState::Retired {
-                codex_end::clear_retired(channel, record)
-            } else {
-                codex_end::record_clear(channel, record)
-            };
+            let end = record_herdr_end(channel, record);
             let cleared = clear_retired_selector_pg(&selector_pool, session_id, record).await;
             let _ = answer.send((cleared, end));
         }
@@ -252,13 +336,17 @@ async fn end_herdr(
         TerminationResult::Retired
     })
     .for_clear();
-    drop(transition.take());
+    drop(transition);
     let result = terminate_explicit_herdr(request, shared.clone(), pool).await;
+    let mut settled = false;
     if let Ok((cleared, end)) = forgotten.await {
-        note_retired_selector(cleared, report);
+        settled = note_retired_selector(cleared, report) && end.is_ok();
         if let Err(reason) = end {
             report.fail("codex_retirement_capture", &reason);
         }
+    }
+    if parent.is_some() && (!settled || result != TerminationResult::Retired) {
+        return unconfirmed(report);
     }
     if result == TerminationResult::Retired {
         // A retired execution's reply then names what its cleanup left behind, not a fresh session.

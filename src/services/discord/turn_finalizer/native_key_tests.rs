@@ -18,9 +18,10 @@ enum Order {
 }
 
 async fn key_and_bind(order: Order) {
+    let root = crate::config::TestRuntimeRootGuard::new();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    let f = Fixture::with_pool(Some(pool.clone())).await;
+    let f = Fixture::with_pool(root, Some(pool.clone())).await;
     f.pin().await;
     let episode = f.ticket.owning_episode.as_ref().unwrap();
     let channel = f.ticket.channel_id;

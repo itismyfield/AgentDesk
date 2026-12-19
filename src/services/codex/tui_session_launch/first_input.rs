@@ -86,6 +86,7 @@ pub(in crate::services::codex) fn create(input: Create<'_>) -> Result<Submitted,
         end_observation,
     } = input;
     let CodexTuiLaunchScript {
+        permit,
         fence,
         prepared,
         script_path,
@@ -93,6 +94,7 @@ pub(in crate::services::codex) fn create(input: Create<'_>) -> Result<Submitted,
         rollout_modified_since,
         handoff,
     } = launch;
+    permit.verify(prepared.context.channel_id, ProviderKind::Codex)?;
     fence.validate_tmux_publisher(tmux_session_name)?;
     end_observation.prepare(&prepared.context);
     crate::services::tui_o::cutover::attach_codex_first(&prepared.context, prompt, turn_nonce);
@@ -267,15 +269,13 @@ pub(in crate::services::codex) fn publish_codex_tui_launch_script(
         &crate::services::provider_auth_profile::ProviderAuthOverlay,
         PreparedIncarnation,
         crate::services::tmux_common::runtime_hint_fence::RuntimeHintFence,
+        crate::services::herdr_launch::TmuxCreatePermit,
     ),
 ) -> Result<CodexTuiLaunchScript, String> {
     let (report_channel_id, report_provider) = report;
-    use crate::services::herdr_launch::{HERDR_NOT_ADMITTED, herdr_configured_for_tui_launch};
-    // Refused before any launch I/O; a Herdr channel never gets a tmux session.
-    if herdr_configured_for_tui_launch(report_channel_id) {
-        return Err(HERDR_NOT_ADMITTED.to_string());
-    }
-    let (auth_overlay, prepared, fence) = launch;
+    let (auth_overlay, prepared, fence, permit) = launch;
+    permit.verify(report_channel_id, ProviderKind::Codex)?;
+    permit.verify(prepared.context.channel_id, ProviderKind::Codex)?;
     let (codex_home, unpinned) = codex_tui_home(auth_overlay)?;
     fence.validate_tmux_publisher(tmux_session_name)?;
     let policy = prepared
@@ -387,6 +387,7 @@ pub(in crate::services::codex) fn publish_codex_tui_launch_script(
         prompt,
     );
     Ok(CodexTuiLaunchScript {
+        permit,
         fence,
         prepared,
         script_path,

@@ -88,10 +88,6 @@ impl CompletionAdmission {
 }
 
 pub(super) fn publish_claimed_queue_eligible(shared: &SharedData, entry: &mut LedgerEntry) -> bool {
-    // A refused Codex turn confirmation leaves the claim for the reconcile tick to retry.
-    if entry.completion_admission.claimable() && !codex_turn_confirmed(entry) {
-        return false;
-    }
     if !entry.completion_admission.claim_queue_eligible() {
         return false;
     }
@@ -126,34 +122,6 @@ pub(super) fn publish_claimed_queue_eligible(shared: &SharedData, entry: &mut Le
     true
 }
 
-/// Whether a selected Codex channel O took over may wake its queue: turn mode is confirmed now or
-/// was never awaited. A first confirmation registers the channel's turn presence.
-fn codex_turn_confirmed(entry: &LedgerEntry) -> bool {
-    use super::super::tui_direct_pending_start::turn_retirement::codex;
-    let channel = entry.turn_key.channel_id.get();
-    if entry.provider != ProviderKind::Codex {
-        return true;
-    }
-    let Some(turn) = crate::services::tui_o::cutover::codex_turn_awaited(channel) else {
-        return true;
-    };
-    match codex::confirm_current(channel, &turn) {
-        codex::Confirmation::Confirmed => {
-            super::super::turn_presence::supervisor::register(&ProviderKind::Codex, &[channel]);
-            true
-        }
-        codex::Confirmation::Unselected => true,
-        codex::Confirmation::Retry(detail) => {
-            tracing::info!(
-                channel,
-                detail,
-                "[tui_o] Codex turn mode waits; the queue stays held"
-            );
-            false
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -178,43 +146,28 @@ mod tests {
 
     #[test]
     fn terminal_projection_success_or_failure_share_one_settled_edge_4888() {
-        for _delivery_succeeded in [true, false] {
-            let mut admission =
-                CompletionAdmission::new(CompletionAdmissionPlan::AfterTerminalProjectionSettled);
-            admission.note_mailbox_released();
-            admission.note_terminal_projection_settled(true);
-            assert!(admission.claim_queue_eligible());
-            assert!(!admission.claim_queue_eligible());
-            admission.note_mailbox_released();
-            admission.note_terminal_projection_settled(true);
-            assert!(!admission.claim_queue_eligible());
-        }
+        let mut admission =
+            CompletionAdmission::new(CompletionAdmissionPlan::AfterTerminalProjectionSettled);
+        admission.note_mailbox_released();
+        admission.note_terminal_projection_settled(true);
+        assert!(admission.claim_queue_eligible());
+        assert!(!admission.claim_queue_eligible());
+        admission.note_mailbox_released();
+        admission.note_terminal_projection_settled(true);
+        assert!(!admission.claim_queue_eligible());
     }
 
     #[test]
     fn watcher_projection_cannot_publish_before_bridge_disposition_4888() {
-        let mut admission = CompletionAdmission::new(
-            CompletionAdmissionPlan::AfterTerminalProjectionAndDispositionSettled,
-        );
-        admission.note_mailbox_released();
-        admission.note_terminal_projection_settled(true);
-        assert!(!admission.claim_queue_eligible());
-        admission.note_terminal_disposition_settled(false);
-        assert!(!admission.claim_queue_eligible());
-    }
-
-    #[test]
-    fn normal_bridge_disposition_releases_after_watcher_projection_4888() {
-        let mut admission = CompletionAdmission::new(
-            CompletionAdmissionPlan::AfterTerminalProjectionAndDispositionSettled,
-        );
-        admission.note_mailbox_released();
-        admission.note_terminal_projection_settled(true);
-        admission.note_terminal_disposition_settled(true);
-        assert!(admission.claim_queue_eligible());
+        for disposition in [false, true] {
+            let mut admission = CompletionAdmission::new(
+                CompletionAdmissionPlan::AfterTerminalProjectionAndDispositionSettled,
+            );
+            admission.note_mailbox_released();
+            admission.note_terminal_projection_settled(true);
+            assert!(!admission.claim_queue_eligible());
+            admission.note_terminal_disposition_settled(disposition);
+            assert_eq!(admission.claim_queue_eligible(), disposition);
+        }
     }
 }
-
-#[cfg(test)]
-#[path = "completion_admission_codex_tests.rs"]
-mod codex_tests;

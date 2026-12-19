@@ -22,7 +22,7 @@ pub async fn recover(
     .await
 }
 
-pub(crate) async fn recover_owner(
+pub async fn recover_owner(
     handle: &ChannelMailboxHandle,
     (path, namespace): (std::path::PathBuf, String),
     history: Option<Registry>,

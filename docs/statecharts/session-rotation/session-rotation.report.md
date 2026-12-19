@@ -1,3 +1,4 @@
+<!-- doc-path-refs: removed src/engine/ops/exec_ops.rs -->
 # #8472 세션 회전 모형 검증
 
 제품 코드 기준 `59a4a5d6576a8517e72f0fbd1bd96a1a42d719f2`, 설계 4판과 독립 리뷰 P0=0·P1=0·P2=5. [상태 차트](session-rotation.chart.mmd) · [구현 조각 및 지원 근거](../../design/8472-session-rotation.slices.md)

@@ -19,13 +19,13 @@ if __package__:
     from .ci.rust_test_sources import walk, workspace_lib_roots
     from .crate_split.extract_cfg_test_attach import item_end
     from .generate_inventory_docs import scan_balanced
-    from .rust_cfg import cfg_requires_test
+    from .rust_cfg import cfg_requires_test, cfg_test_evidence
     from .rust_lex import CODE, COMMENT, LITERAL, ParseError, StripState, blank_segments, cfg_item_end, lex_segments
 else:
     from ci.rust_test_sources import walk, workspace_lib_roots
     from crate_split.extract_cfg_test_attach import item_end
     from generate_inventory_docs import scan_balanced
-    from rust_cfg import cfg_requires_test
+    from rust_cfg import cfg_requires_test, cfg_test_evidence
     from rust_lex import CODE, COMMENT, LITERAL, ParseError, StripState, blank_segments, cfg_item_end, lex_segments
 
 
@@ -106,7 +106,7 @@ def target_start(code: str, after: int) -> int:
     return after
 
 
-def target_end(code: str, start: int, item: re.Match | None) -> int:
+def target_end(source: str, code: str, start: int, item: re.Match | None) -> int:
     if item and item["head"] not in {"use", "const", "static", "type"}:
         cursor = start
         while match := HEADER_DELIMITER.search(code, cursor):
@@ -114,7 +114,10 @@ def target_end(code: str, start: int, item: re.Match | None) -> int:
                 return match.start()
             cursor = end_group(code, match.start())
     try:
-        return cfg_item_end(code, start, scan_balanced)
+        end = cfg_item_end(source, start)
+        if item and code[end - 1] == ";" and code[start:end - 1].rstrip().endswith("}"):
+            return end - 1
+        return end
     except ParseError:
         next_line = code.find("\n", start)
         return len(code) if next_line < 0 else next_line
@@ -188,7 +191,7 @@ def file_findings(path: str, source: str):
             else:
                 item = ITEM.match(code, start)
                 kind = "cfg-not-test" if negated else "cfg-test-item" if item else "cfg-test-statement"
-                target = normalized(comments_removed[start:target_end(code, start, item)])
+                target = normalized(comments_removed[start:target_end(source, code, start, item)])
                 if kind == "cfg-test-item" and item["head"] in {"fn", "const", "static", "struct", "enum", "type", "use"}:
                     stop = item_end(code, item, HEADER_DELIMITER, end_group)
                     digest = sha256(source[match.start():stop].encode()).hexdigest()
@@ -276,10 +279,244 @@ def check(root: Path, found: dict[str, Finding], base_ref: str, *, prune: bool =
     return int(failed)
 
 
+PRODUCTION_BASELINE = "scripts/production_cfg_baseline.json"
+INITIAL_PRODUCTION_SHA256 = "fc231a04f8fb3683183fe1bdce3c12aaddbad41d1dea5af8ee21d9e8766c3dde"
+PREVIOUS_PRODUCTION_SHA256 = "94ba32f50a39959cc3b04692b0fc95f22b178729ca6674c73e3fea2cd696f14f"
+SCOPE = re.compile(rf"\b(?:mod|impl|trait|struct|union|enum|fn|static|const)\s+({IDENT})|[][(){{}};]")
+OUTER_VIS = re.compile(r"\s*(pub\b(?:\s*\([^)]*\))?)?\s*")
+BOUNDARY = re.compile(r"::<|[<[({,;>)\]}]")
+
+
+def scoped_candidates(code: str):
+    scopes = [(0, "")]
+    tokens = iter(SCOPE.finditer(code))
+    token = next(tokens, None)
+    pending = ""
+    for match in CANDIDATE.finditer(code):
+        while token and token.start() < match.start():
+            if token[1]:
+                pending = token[1]
+            elif token[0] in "([{":
+                scopes.append((token.start(), pending))
+                if token[0] == "{":
+                    pending = ""
+            elif token[0] == ";":
+                pending = ""
+            elif len(scopes) > 1:
+                _, pending = scopes.pop()
+                if token[0] == "}":
+                    pending = ""
+            token = next(tokens, None)
+        names = dict.fromkeys(name for _, name in scopes if name)
+        yield match, scopes[-1][0], "::".join(names) or "<file>"
+
+
+def branch_end(code: str, start: int, item: re.Match | None, *, through: int = 0) -> int:
+    if item:
+        return item_end(code, item, HEADER_DELIMITER, end_group)
+    binding = re.match(r"\s*let\b", code[start:])
+    field = re.match(r"\s*" + VISIBILITY + IDENT + r"\s*:(?!:)", code[start:])
+    cursor, generics = start, 0
+    while token := BOUNDARY.search(code, cursor):
+        char, cursor = token[0], token.end()
+        if char in CLOSER:
+            cursor = end_group(code, token.start())
+            if char == "{" and cursor > through and not binding and not re.match(
+                r"\s*(?:else\b|if\b|=>|[.?+*/%&^<>-]|as\b|==|!=)", code[cursor:]
+            ):
+                return cursor
+        elif char == "::<" or char == "<" and (field or generics):
+            generics += 1
+        elif char == ">" and generics:
+            generics -= 1
+        elif char in ")]}":
+            return token.start()
+        elif char == ";" or char == "," and not generics:
+            return cursor
+    return len(code)
+
+
+def outer_attributes_start(code: str, start: int) -> int:
+    cursor = start
+    while cursor and code[cursor - 1].isspace():
+        cursor -= 1
+    while cursor and code[cursor - 1] == "]":
+        depth = 1
+        cursor -= 1
+        while depth and cursor:
+            cursor -= 1
+            depth += (code[cursor] == "]") - (code[cursor] == "[")
+        while cursor and code[cursor - 1].isspace():
+            cursor -= 1
+        if not cursor or code[cursor - 1] != "#":
+            break
+        cursor -= 1
+        start = cursor
+        while cursor and code[cursor - 1].isspace():
+            cursor -= 1
+    return start
+
+
+def production_sites(source: str):
+    if not HAS_CFG.search(source) or not TEST_WORD.search(source):
+        return
+    code, visible = blank_segments(source, {COMMENT, LITERAL}, {COMMENT})
+    positives, candidates = {}, []
+    skip = 0
+    for match, parent, symbol in scoped_candidates(code):
+        if match.start() < skip:
+            continue
+        opening = match.end() - 1
+        end = end_group(code, opening)
+        if match["macro"] == "stringify":
+            skip = end
+            continue
+        raw = visible[opening + 1:end - 1]
+        evidence = cfg_test_evidence(raw)
+        if evidence is None:
+            continue
+        negative = evidence.production_loss
+        key = evidence.pair_key or ""
+        condition = f"not({key})" if negative and key else key or normalized(raw)
+        label = f"not({key})" if negative and key else f"cfg({condition})"
+        if match["macro"]:
+            if not (negative or evidence.test_gain):
+                continue
+            start = max(code.rfind(c, 0, match.start()) for c in ";{}") + 1
+            stop = branch_end(code, start, None, through=end)
+            body = normalized(visible[start:match.start()] + " cfg!(" + (key or condition) + ")" + visible[end:stop])
+            if not (negative and key):
+                label = f"cfg!({condition})"
+            visibility = None
+        elif match["inner"]:
+            stop = end_group(code, parent) - 1 if code[parent] == "{" else len(code)
+            if not evidence.production_reachable:
+                skip = stop
+            if not negative:
+                continue
+            body, visibility = "#![cfg] " + normalized(visible[end:stop]), None
+        else:
+            after = ATTR_END.match(code, end)
+            if not after:
+                continue
+            start = target_start(code, after.end())
+            item = ITEM.match(code, start)
+            stop = branch_end(code, start, item)
+            vis = OUTER_VIS.match(code, start)
+            visibility = normalized(vis[1] or "")
+            prefix = outer_attributes_start(code, match.start())
+            attributes = visible[prefix:match.start()] + visible[after.end():start]
+            body = normalized(attributes + " " + visible[vis.end():stop])
+            if not evidence.production_reachable:
+                if key and evidence.test_gain:
+                    positives.setdefault((parent, key, body), set()).add(visibility)
+                skip = stop
+            if not negative:
+                continue
+            if item and (name := re.compile(IDENT).search(code, item.end(), stop)):
+                symbol = name[0] if symbol == "<file>" else f"{symbol}::{name[0]}"
+        candidates.append((match.start(), parent, symbol, key, label, body, visibility))
+
+    for offset, parent, symbol, key, label, body, visibility in candidates:
+        peers = positives.get((parent, key, body), set()) if key else set()
+        kind = "behavior"
+        proof = visibility or ""
+        if visibility is not None and len(peers) == 1 and visibility not in peers:
+            kind = "visibility"
+            proof = f"{visibility or 'private'} ↔ {next(iter(peers)) or 'private'}"
+        if len(body) > 120:
+            body = body[:110] + "… sha256:" + sha256(body.encode()).hexdigest()
+        signature = " ".join(filter(None, (label, proof, body)))
+        yield (symbol, signature, kind), source.count("\n", 0, offset) + 1
+
+
+def production_inventory(root: Path):
+    found = {}
+    for path in sorted(crate_sources(root).union((root / "src").rglob("*.rs"))):
+        for identity, line in production_sites(path.read_text(encoding="utf-8")):
+            found.setdefault((path.relative_to(root).as_posix(), *identity), []).append(line)
+    return found
+
+
+def production_text(counts: Counter) -> str:
+    grouped = {}
+    for (path, symbol, signature, kind), count in sorted(counts.items()):
+        grouped.setdefault(path, []).append(dict(symbol=symbol, signature=signature, kind=kind, count=count))
+    rows = (json.dumps(path) + ": " + json.dumps(items, ensure_ascii=False) for path, items in grouped.items())
+    return "{\n" + ",\n".join("  " + row for row in rows) + "\n}\n"
+
+
+def production_rows(text: str) -> Counter:
+    counts = Counter()
+    data = json.loads(text)
+    if not isinstance(data, dict):
+        raise ValueError("invalid production baseline")
+    for path, rows in data.items():
+        if not isinstance(rows, list):
+            raise ValueError("invalid production baseline rows")
+        for row in rows:
+            if (not isinstance(row, dict) or row.get("kind") not in ("behavior", "visibility")
+                    or not all(isinstance(row.get(k), str) for k in ("symbol", "signature"))
+                    or type(row.get("count")) is not int or row["count"] < 1):
+                raise ValueError("invalid production baseline entry")
+            counts[path, row["symbol"], row["signature"], row["kind"]] += row["count"]
+    if text != production_text(counts):
+        raise ValueError("production baseline must match sorted, unique --production --snapshot format")
+    return counts
+
+
+def production_gate(root: Path, args) -> int:
+    found = production_inventory(root)
+    counts = Counter({k: len(lines) for k, lines in found.items()})
+    if args.snapshot:
+        print(production_text(counts), end="")
+        return 0
+    if args.list:
+        for (path, symbol, signature, kind), lines in sorted(found.items()):
+            for line in lines:
+                print(f"PRODUCTION_CFG {path}:{line} {kind} {symbol} {signature}")
+        return 0
+    path = root / PRODUCTION_BASELINE
+    text = path.read_text(encoding="utf-8")
+    baseline = production_rows(text)
+    base = git(root, "rev-parse", "--verify", f"{args.base_ref}^{{commit}}").strip()
+    initial = sha256(text.encode()).hexdigest() == INITIAL_PRODUCTION_SHA256
+    if git(root, "ls-tree", "--name-only", base, "--", PRODUCTION_BASELINE):
+        previous = git(root, "show", f"{base}:{PRODUCTION_BASELINE}")
+        approved = production_rows(previous)
+        if initial and sha256(previous.encode()).hexdigest() == PREVIOUS_PRODUCTION_SHA256:
+            approved = baseline
+    elif initial:
+        approved = baseline
+    else:
+        print("PRODUCTION_CFG_FAIL initial baseline differs from approved snapshot")
+        return 1
+    growth = baseline - approved
+    for key in sorted(growth):
+        print(f"PRODUCTION_CFG_BASELINE_FAIL added {growth[key]} {key}")
+    new = 0
+    for key, amount in (counts - (baseline & approved)).items():
+        file, symbol, signature, kind = key
+        if kind == "behavior":
+            new += amount
+            for line in found[key][-amount:]:
+                print(f"PRODUCTION_CFG_NEW {file}:{line} {symbol} {signature}")
+    stale = (baseline - counts).total()
+    behavior = sum(n for k, n in counts.items() if k[-1] == "behavior")
+    print(f"PRODUCTION_CFG_SUMMARY paths={len({k[0] for k in counts})} behavior={behavior} "
+          f"visibility={counts.total() - behavior} new={new} growth={growth.total()} stale={stale}")
+    if new or growth:
+        return 1
+    if args.prune and stale:
+        path.write_text(production_text(baseline & counts), encoding="utf-8")
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=Path.cwd(), help="worktree or source archive to scan")
     parser.add_argument("--base-ref", default="HEAD^1", help="Git base for the no-growth check")
+    parser.add_argument("--production", action="store_true", help="check production-only behavior in src and dependencies")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--list", action="store_true", help="list all findings without a baseline")
     mode.add_argument("--snapshot", action="store_true", help="print baseline keys without editing the baseline")
@@ -287,6 +524,8 @@ def main() -> int:
     args = parser.parse_args()
     try:
         root = args.root.resolve()
+        if args.production:
+            return production_gate(root, args)
         found = scan(root)
         if args.snapshot:
             for row in sorted(found):

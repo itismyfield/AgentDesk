@@ -109,8 +109,7 @@ pub(crate) async fn install_observation_hosts(
         true,
     )
     .await;
-    crate::config::session_hosts::install_selected(selection);
-    Ok(())
+    crate::config::session_hosts::install_selected(selection).map_err(|error| error.to_string())
 }
 
 #[cfg(unix)]

@@ -1,8 +1,7 @@
 use super::*;
 use crate::domain::replay_evidence::recovery::root::OwnedRuntimeRoot;
 use crate::services::discord::{
-    queue_dispatch::persistence_context,
-    turn_finalizer::native_effects::{ChannelOwner, ChannelOwners},
+    native_owners::ChannelOwner, queue_dispatch::persistence_context, shared_state::ChannelOwners,
 };
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::tui_input::human_frame::history::v2::native::{Episode, Intent};
@@ -105,11 +104,13 @@ async fn reserve(
 
 impl Fixture {
     async fn new() -> Self {
-        Self::with_pool(None).await
+        Self::with_pool(crate::config::TestRuntimeRootGuard::new(), None).await
     }
 
-    async fn with_pool(pool: Option<sqlx::PgPool>) -> Self {
-        let root = crate::config::TestRuntimeRootGuard::new();
+    async fn with_pool(
+        root: crate::config::TestRuntimeRootGuard,
+        pool: Option<sqlx::PgPool>,
+    ) -> Self {
         let base = root.path().canonicalize().unwrap();
         let singleton =
             adk_runtime::services::dcserver_singleton::acquire_for_tests(&base).unwrap();
@@ -363,6 +364,11 @@ async fn native_8148_coldsource_binding_ack_refines_a_still_live_head_without_an
     let f = Fixture::new().await;
     f.pin().await;
     f.transcript();
+    std::fs::write(
+        f.store_path().with_file_name("42.json"),
+        b"unrelated unreadable channel",
+    )
+    .unwrap();
     f.bind().await.unwrap();
     assert!(matches!(f.phase().await, AttemptPhase::Bound { .. }));
     f.mailbox()
@@ -572,7 +578,7 @@ async fn native_8148_coldsource_pending_successor_is_untouched() {
         row_before
     );
     assert!(f.saved().await.source.is_none());
-    assert!(f.intent().await.selected.is_none());
+    assert!(f.intent().await.unwrap().selected.is_none());
 }
 
 #[tokio::test]
@@ -647,7 +653,7 @@ async fn native_8148_coldsource_owner_only_and_unflushed_history_recover_after_r
         }
         let f = f.reopen().await;
         f.owners()
-            .recover_source_grants_for_tests(f.ticket.channel_id, &f.owner)
+            .recover_source_grants(f.ticket.channel_id, &f.owner)
             .await
             .unwrap();
         f.bind().await.unwrap();
@@ -732,7 +738,7 @@ async fn native_8148_coldsource_cap_preserves_debt_and_reclaims_only_after_ack()
 
 #[tokio::test]
 async fn native_8148_coldsource_actual_o_empty_owner_boot_receipt_cleans_row_pg() {
-    use crate::services::discord::runtime_bootstrap::legacy_quiescent;
+    use crate::services::discord::turn_finalizer::native_prepare::legacy_quiescent;
     use crate::services::turn_orchestrator::{native_settlement::StoreError, v2_queue};
 
     let runtime = crate::config::TestRuntimeRootGuard::new();

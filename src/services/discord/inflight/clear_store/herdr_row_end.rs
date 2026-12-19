@@ -33,7 +33,7 @@ impl InflightTurnState {
             || !InflightEpisodePin::from_state(self).matches_state(&fresh)
             || expected.is_unnameable()
             || !expected.matches_state(&fresh)
-            || super::reconcile_gate::row_is_current_generation(&fresh, current_generation)
+            || fresh.born_in_generation(current_generation)
             || fresh.tui_terminal_kind.is_some()
             || fresh.output_path.as_deref().is_some_and(|p| !p.is_empty())
             || fresh.restart_mode == Some(InflightRestartMode::HotSwapHandoff)

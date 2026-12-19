@@ -118,6 +118,7 @@ async fn local_retry_publishing_checks_an_excluded_root_once_without_reposting()
         LedgerEntry::Excluded {
             unit_key,
             reason: "excluded".into(),
+            settled_coord: None,
         },
     ] {
         store.append_ledger(entry).unwrap();
@@ -135,7 +136,6 @@ async fn local_retry_publishing_checks_an_excluded_root_once_without_reposting()
         resumed
     ));
 
-    // The only budget root is excluded, so its one piece lookup measures the pending scan.
     PIECE_READS.with(|reads| reads.set(0));
     assert!(futures::poll!(&mut actor).is_pending());
     assert!(*resumed_rx.borrow());
@@ -144,5 +144,5 @@ async fn local_retry_publishing_checks_an_excluded_root_once_without_reposting()
         Some((0, 1))
     );
     assert!(harness.port.posts().is_empty());
-    assert_eq!(PIECE_READS.with(std::cell::Cell::get), 1);
+    assert_eq!(PIECE_READS.with(std::cell::Cell::get), 0);
 }

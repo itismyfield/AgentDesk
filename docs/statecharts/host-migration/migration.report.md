@@ -101,11 +101,11 @@ Command for a mutant: copy a config, set `Mut = "<name>"`, and run the command b
 
 | ID | Rule, path | Replay | Verdict |
 |---|---|---|---|
-| C1 | RecordMatchesProcesses, `HostMigration.cfg` steps 1-3 | Restart with the Herdr mapping; shutdown keeps tmux (`runtime_bootstrap/shutdown.rs`). First input → `for_turn` Herdr → `launched_source`: `resumed_session` answers `None` (`herdr_turn.rs:499-511`), a fresh id (`:540-543`), no `end_by_exit` (`:544`), launch (`:571`). Nothing else ends the legacy tmux: the reaper kills dead panes only (`tmux_reaper.rs:406-410`). | Confirmed by code. Already in main (main never ended the legacy tmux); not new in #7503 |
+| C1 | RecordMatchesProcesses, `HostMigration.cfg` steps 1-3 | Restart with the Herdr mapping; shutdown keeps tmux (`runtime_bootstrap/shutdown.rs`). First input → `for_turn` Herdr → `launched_source`: `resumed_session` answers `None` (`herdr_turn.rs:499-511`), a fresh id (`:540-543`), no `end_by_exit` (`:544`), launch (`:571`). Nothing else ends the legacy tmux: the reaper kills dead panes only (`tmux_reaper.rs` (removed; former lines 406-410)). | Confirmed by code. Already in main (main never ended the legacy tmux); not new in #7503 |
 | C2 | NoDeadlock, `HostMigration.cfg` steps 4-7 | Continuing C1: attach (`herdr_turn.rs:576`), restart without the mapping, accepted for a Bound row (`migration.rs:223-234`). Each input: `for_turn` → `Return` (`turn_host.rs:157-162`) → `herdr_return.rs:66-68` `tmux {logical} still runs`, an error before any effect. No step ever ends that tmux (see C1). The only way out is to put the Herdr mapping back or end the tmux Claude by hand. | Confirmed by code. New in #7503. Reviews A1/A3 covered "a fresh launch skips `/exit`" but not this Return block |
 | C3 | NoDeadlock, `HostMigrationIdOnly.cfg` steps 5-7 | Id-only registration; after a restart `core.sessions` has no name; `build_adk_session_key` returns `None` (`adk_session.rs:68-82`), so `returns_to_tmux` sees no row and plans no Return (`nameless_gate.rs`, lines 184-195 on the branch), and the gate keeps holding (`:22-26,33`). | Confirmed by code. Same as review B2 P1-1 (repair B-2, not in `db99888121`) |
 | C4 | (as a mutant only) ResumesSameSession without `herdr_return.rs:113-117` | With the guard: a fresh Herdr session B whose first turn did not write back before the mapping went (`channel_writeback.rs:218-222` runs only at completion). The auth record names B (`herdr_turn.rs:562-564`), so Return refuses A on every turn (`herdr_return.rs:113-117`). | Not checked: whether inflight restart recovery finishes that turn and writes B back is not read. Not counted |
-| — | `auth_session` record wiped by the reaper before Return | Rejected: the reaper's teardown gate keeps a session whose row is Herdr (`host_teardown_gate.rs:20-27`, `tmux_reaper.rs:447-458`) | Model too broad (not in the final model) |
+| — | `auth_session` record wiped by the reaper before Return | Rejected: the reaper's teardown gate keeps a session whose row is Herdr (`host_teardown_gate.rs:20-27`, `tmux_reaper.rs` (removed; former lines 447-458)) | Model too broad (not in the final model) |
 
 ## Run
 
@@ -146,10 +146,10 @@ stateDiagram-v2
 | 운영 진입점 | 승인 투영을 선택하는 경로 |
 |---|---|
 | `dcserver` 정상 부팅 | `src/cli/dcserver.rs:1175` → `src/bootstrap.rs:123`, `:106`, `:86` → `select` 쓰기 허용, PG 행 및 consent hold 조회 → `src/bootstrap.rs:73` 적용 |
-| `runserver` 정상 부팅 | `src/launch.rs:52`, `:89` → `src/bootstrap.rs:106`, `:86` → `dcserver`와 같은 쓰기 허용 경로 |
+| `runserver` 정상 부팅 | `src/launch.rs:52`, `:76` → `src/bootstrap.rs:106`, `:86` → `dcserver`와 같은 쓰기 허용 경로 |
 | `herdr status`, `herdr retire` | `src/cli/herdr.rs:137`, `:104` → `select` 읽기 전용 → `:112`에서 관측용 투영 설치. `retire`의 실행 행 처리는 별도로 `:140`에서 시작한다. |
 | `herdr terminate`, `herdr probe-user-default` | `src/cli/herdr.rs:63`, `:67`에서 각각 서버 API와 서버 소켓 검사로 분기한다. 프로세스의 승인 투영을 이 경로에서 새로 선택하는 일은 없다. |
-| `doctor`, `doctor --fix` | `src/cli/doctor/orchestrator.rs:1244`, `:1237` → `src/cli/doctor/orchestrator/managed_herdr_config.rs:80`, `:52` → `:30`에서 설치된 투영 사용. 설치된 투영이 없으면 `:36`에서 `select` 읽기 전용 호출. |
+| `doctor`, `doctor --fix` (은퇴한 전용 경로) | [과거 관리 설정 doctor](https://github.com/itismyfield/AgentDesk/blob/e7cd90cf22c13bb05f2e0e4e3fa630dfb843ed1f/src/cli/doctor/orchestrator/managed_herdr_config.rs#L30-L80)는 설치 투영을 사용하고, 없으면 `select`를 읽기 전용 호출했다. #8705 이후 이 배선은 없다. |
 | `config audit` | `src/services/discord_config_audit.rs:155`에서 TUI 호스트 정책 유효성을 확인한다. 승인 투영 선택은 정상 부팅에 맡긴다. |
 
 ```sh

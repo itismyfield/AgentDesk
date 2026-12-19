@@ -367,7 +367,6 @@ fn legacy_interrupt_supersession_preserves_barrier_and_cancelled_range() {
     let (mut blocked, id, _) = receipted(&pending.ticket, [own, end]);
     commit(&mut blocked, &id, RecordBarrier(prompt.clone())).unwrap();
     for command in [
-        superseded(outcome.range),
         CommitOutcome(cancelled),
         CommitControl(Control::Cancelled { row: None }),
     ] {
@@ -376,6 +375,10 @@ fn legacy_interrupt_supersession_preserves_barrier_and_cancelled_range() {
     let phase = &blocked.attempt(&id).unwrap().phase;
     assert!(matches!(phase, AttemptPhase::Barriered { .. }));
     assert_eq!(phase.barrier(), Some(&prompt));
+    commit(&mut blocked, &id, superseded(outcome.range)).unwrap();
+    let verified = &blocked.attempt(&id).unwrap().phase;
+    assert_eq!(verified.outcome(), Some(cancelled));
+    assert!(matches!(verified.barrier(), Some(Barrier::Superseded(_))));
 
     let (mut channel, id, file) = receipted(&saved.ticket, [own, end]);
     commit(&mut channel, &id, RecordBarrier(barrier.clone())).unwrap();
@@ -444,14 +447,6 @@ pub(super) fn on(nonce: &str, command: Command) -> SettlementEvent {
     SettlementEvent::Attempt {
         attempt: native_id(nonce),
         command,
-    }
-}
-
-fn legacy_cancel(range: [u64; 2]) -> native::Outcome {
-    native::Outcome {
-        disposition: native::Disposition::Cancelled,
-        range: Some(range),
-        extra: Default::default(),
     }
 }
 
@@ -601,11 +596,143 @@ async fn p4_uncertain_reservation_cannot_be_reissued_without_key_history() {
         .unwrap();
     store.authorize_first_key(&id).await.unwrap();
     let before = store.settlement().attempt(&id).unwrap().clone();
-    assert!(store.restart_holds_ingress());
     drop(store);
     let mut store = open_native(&root, channel);
     assert_eq!(store.settlement().attempt(&id), Some(&before));
-    assert!(store.restart_holds_ingress());
+    assert!(store.has_pending_recovery());
     assert_eq!(before.attribution.unwrap().followers[0].primary, 43);
     rejected_replays(&root, channel, &mut store, KeyAlreadyIssued).await;
+}
+
+#[tokio::test]
+async fn keyed_native_refusal_cannot_cross_a_committed_clear_fence() {
+    let (_dir, root, _) = owned_root();
+    let _env = crate::config::set_agentdesk_root_for_test(&root.1);
+    let channel = 905411;
+    let (mailbox, key, item) = reserve_sources(&root, channel, "covered", &[42]).await;
+    let mut store = open_native(&root, channel);
+    let epoch = store.settlement().epoch();
+    store
+        .with_first_key(epoch, &mailbox, &key, &item, |_, _, _| ())
+        .await
+        .unwrap();
+    let attempt = native_id("covered");
+    let owner = store.settlement().attempt(&attempt).unwrap();
+    let attribution = owner.attribution.as_ref().unwrap();
+    let episode = ClearEpisode {
+        attempt: attempt.clone(),
+        episode: attribution.owning_episode.clone().unwrap(),
+        target: attribution.key.attempt.target.clone(),
+    };
+    let fence = ClearFence {
+        request: uuid::Uuid::new_v4(),
+        epoch,
+        revision: store.settlement().revision(),
+        episode: Some(episode),
+        targets: ClearTargets::default(),
+        selector: SelectorExpectation::VerifiedAbsent,
+        queue: None,
+        host: None,
+    };
+    fixtures::commit(
+        &mut store,
+        SettlementEvent::Clear(ClearEvent::Fence(Box::new(fence))),
+    )
+    .unwrap();
+    assert_eq!(
+        fixtures::commit(
+            &mut store,
+            SettlementEvent::ConfirmNativeRefusal(NativeRefusal {
+                attempt: attempt.clone(),
+                reason: "no first key".into(),
+            })
+        ),
+        Err(Refused(ControlMismatch)),
+    );
+    assert!(matches!(
+        store.settlement().attempt(&attempt).unwrap().phase,
+        AttemptPhase::Keyed { .. }
+    ));
+}
+
+#[test]
+fn inode_address_reuse_preserves_old_identity_and_refuses_live_alias() {
+    use std::os::unix::fs::MetadataExt;
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let lease = adk_runtime::services::dcserver_singleton::acquire_for_tests(&base).unwrap();
+    let active =
+        super::super::boot::ActivationRoot::activate(&lease, &base, "claude/token", || Ok(()))
+            .unwrap();
+    let old = base.join("old.jsonl");
+    let new = base.join("new.jsonl");
+    std::fs::write(&old, "").unwrap();
+    std::fs::hard_link(&old, &new).unwrap();
+    let meta = new.metadata().unwrap();
+    let source = |path: &std::path::Path| super::super::SourceId {
+        path: path.to_str().unwrap().to_owned(),
+        ino: meta.ino(),
+    };
+    let binding = |session: &str, channel| super::super::SourceBinding {
+        namespace: "claude/token".into(),
+        channel,
+        logical: session.into(),
+        nonce: session.into(),
+        ordinal: channel,
+        session: session.into(),
+        file: [meta.dev(), meta.ino()],
+        start: 0,
+    };
+    active
+        .pin_source_address(&source(&old), meta.dev(), &binding("old", 1), 1)
+        .unwrap();
+    assert!(
+        active
+            .pin_source_address(&source(&new), meta.dev(), &binding("new", 2), 1)
+            .is_err()
+    );
+    std::fs::remove_file(&old).unwrap();
+    active
+        .pin_source_address(&source(&new), meta.dev(), &binding("new", 2), 1)
+        .unwrap();
+    assert!(
+        active
+            .source_route(&source(&new), meta.dev(), "new")
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        active
+            .source_route(&source(&old), meta.dev(), "old")
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn only_confirmed_originals_retry_after_receipt_and_restart() {
+    use DeliveryEvent::{Ack, Import, Receipt as Committed};
+    let (_dir, root, _) = owned_root();
+    let mut store = fixtures::open(&root, Budget::default()).unwrap();
+    let run = Delivery {
+        channel: CHANNEL,
+        primary: 101,
+        execution: "current".into(),
+        evidence: "confirmed".into(),
+        messages: [101, 102].into(),
+    };
+    store.delivery_event(Import(run.clone())).await.unwrap();
+    assert!(store.pending_reactions().is_empty());
+    assert!(store.delivery_event(Ack(run.clone(), 101)).await.is_err());
+    store.delivery_event(Committed(run.clone())).await.unwrap();
+    store.delivery_event(Ack(run.clone(), 101)).await.unwrap();
+    drop(store);
+    let mut restored = fixtures::open(&root, Budget::default()).unwrap();
+    restored.delivery_event(Import(run.clone())).await.unwrap();
+    assert_eq!(restored.pending_reactions(), [(run.clone(), 102)]);
+    let mut changed = run.clone();
+    changed.messages.insert(103);
+    assert!(restored.delivery_event(Committed(changed)).await.is_err());
+    fixtures::commit(&mut restored, fixtures::planned("next", 104)).unwrap();
+    restored.delivery_event(Ack(run, 102)).await.unwrap();
+    assert!(restored.pending_reactions().is_empty());
 }

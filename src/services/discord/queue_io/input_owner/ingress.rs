@@ -5,23 +5,73 @@ use super::admission::AdmissionTicket;
 use crate::services::cluster::intake_turn::IntakeExecution;
 use crate::services::discord::{Intervention, MailboxEnqueueOutcome, SharedData};
 use crate::services::provider::ProviderKind;
+use crate::services::tui_o::ownership::{GatewayOwnership, OwnershipGate};
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, PendingQueueItem};
 use poise::serenity_prelude::{ChannelId, MessageId};
 use serde_json::json;
 use sha2::{Digest, Sha256};
+
+pub struct EnqueueCustody {
+    pub transaction: sqlx::Transaction<'static, sqlx::Postgres>,
+    pub gateway: std::sync::Arc<OwnershipGate>,
+    pub execution: Option<std::sync::Arc<OwnershipGate>>,
+    pub needs_gateway: bool,
+}
+
+impl EnqueueCustody {
+    pub fn current(&self) -> bool {
+        let gateway = self.gateway.current();
+        gateway != GatewayOwnership::Lost
+            && (!self.needs_gateway || matches!(gateway, GatewayOwnership::Owned { .. }))
+            && self
+                .execution
+                .as_ref()
+                .is_none_or(|gate| gate.current() != GatewayOwnership::Lost)
+    }
+
+    pub(in crate::services::discord::queue_io) async fn release(self) {
+        if let Err(error) = self.transaction.rollback().await {
+            tracing::warn!(%error, "could not release writer custody transaction");
+        }
+    }
+}
+
+pub(in crate::services::discord::queue_io) async fn commit_in_custody<T: Send + 'static>(
+    custody: Option<EnqueueCustody>,
+    write: impl std::future::Future<Output = T> + Send + 'static,
+) -> Result<T, tokio::sync::oneshot::error::RecvError> {
+    let Some(tx) = custody else {
+        return Ok(write.await);
+    };
+    let (reply, done) = tokio::sync::oneshot::channel();
+    drop(crate::services::discord::task_supervisor::spawn_observed(
+        "writer_custody_enqueue",
+        async move {
+            if reply.is_closed() || !tx.current() {
+                tx.release().await;
+                return;
+            }
+            let result = write.await;
+            tx.release().await;
+            let _ = reply.send(result);
+        },
+    ));
+    done.await
+}
 
 tokio::task_local! { static EXISTING_RETRY: bool; static NOTICE_CLAIMED: bool; }
 #[cfg(any(test, feature = "test-support"))]
 #[path = "ingress_hook_test_support.rs"]
 mod ingress_hook_tests;
 #[cfg(any(test, feature = "test-support"))]
-pub use ingress_hook_tests::{ADOPTS, BEFORE_INGRESS_HOLD, BEFORE_RESUME};
+pub use ingress_hook_tests::{ADOPTS, BEFORE_RESUME, DEFAULT_ADOPTION};
 
 /// Whether a local TUI channel's seams adopt its queue: always in production.
 fn adopts() -> bool {
     #[cfg(any(test, feature = "test-support"))]
-    return ADOPTS.try_with(|adopts| *adopts).unwrap_or(false);
-    #[cfg(not(any(test, feature = "test-support")))]
+    if let Some(enabled) = ingress_hook_tests::adoption_override() {
+        return enabled;
+    }
     true
 }
 
@@ -36,7 +86,7 @@ pub async fn notice_claimed<F: std::future::Future>(claimed: bool, future: F) ->
 }
 
 /// The one Pending contract; code, tests and the report state it in these words.
-pub const PENDING_CONTRACT: &str = "Pending은 Accepted·Consumed·재접수 가능한 일반 오류가 아니다. 재호출·복구에서 원 입력과 identity를 유지한다.";
+const PENDING_CONTRACT: &str = "Pending은 Accepted·Consumed·재접수 가능한 일반 오류가 아니다. 재호출·복구에서 원 입력과 identity를 유지한다.";
 
 /// The owner has not confirmed this ticket's admission; see [`PENDING_CONTRACT`].
 #[derive(Debug, PartialEq, Eq)]
@@ -90,7 +140,9 @@ impl Intake {
 pub enum Hold {
     #[cfg(any(unix, test, feature = "test-support"))]
     SessionSwitch,
+    #[cfg(any(unix, test, feature = "test-support"))]
     RestartRecovery,
+    #[cfg(any(unix, test, feature = "test-support"))]
     Uploads,
     #[cfg(any(unix, test, feature = "test-support"))]
     ScreenMissing,
@@ -103,6 +155,8 @@ pub enum Hold {
     /// A dialog, such as a permission prompt, covers the composer until someone answers it.
     #[cfg(any(unix, test, feature = "test-support"))]
     Dialog,
+    #[cfg(any(unix, test, feature = "test-support"))]
+    Draft,
 }
 
 pub const TRANSIENT_HELD: &str = "NotSent(\"intake_transient_held\")";
@@ -112,7 +166,7 @@ const DIALOG_NOTICE: &str = "큐에 들어갔습니다 · 승인 창 응답 대�
 
 impl Hold {
     #[cfg(any(test, feature = "test-support"))]
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::SessionSwitch,
         Self::RestartRecovery,
         Self::Uploads,
@@ -121,6 +175,7 @@ impl Hold {
         Self::ScreenContention,
         Self::OwnerChange,
         Self::Dialog,
+        Self::Draft,
     ];
 
     pub fn notice(self) -> String {
@@ -131,6 +186,13 @@ impl Hold {
         }
     }
 
+    pub fn waits_for_person(self) -> bool {
+        #[cfg(any(unix, test, feature = "test-support"))]
+        return matches!(self, Self::Dialog | Self::Modal | Self::Draft);
+        #[cfg(not(any(unix, test, feature = "test-support")))]
+        false
+    }
+
     /// Whether a posted text is a hold notice, whatever hold posted it.
     pub fn is_notice(text: &str) -> bool {
         [QUEUE_NOTICE, DIALOG_NOTICE].contains(&text.trim())
@@ -138,57 +200,87 @@ impl Hold {
 
     /// Only a refusal proven to precede any content can owe a queue-hold notice.
     #[cfg(unix)]
-    pub fn from_refusal(error: &str) -> Option<Self> {
-        if !error.starts_with("NotSent(") {
+    pub fn from_refusal(refusal: super::refusal::Refusal) -> Option<Self> {
+        use super::refusal::{Cause, Refusal};
+        let Refusal::BeforeKey(cause) = refusal else {
             return None;
+        };
+        match cause {
+            Cause::SessionSwitch => Some(Self::SessionSwitch),
+            Cause::RestartRecovery => Some(Self::RestartRecovery),
+            Cause::Uploads => Some(Self::Uploads),
+            Cause::DraftUnproven => Some(Self::Draft),
+            Cause::Dialog => Some(Self::Dialog),
+            Cause::Modal => Some(Self::Modal),
+            Cause::WriterBusy | Cause::PhysicalWriterBusy => Some(Self::ScreenContention),
+            Cause::FrontChanged
+            | Cause::TurnChanged
+            | Cause::TurnReroute
+            | Cause::TurnUnknown
+            | Cause::PaneMoved
+            | Cause::OwnerRefused => Some(Self::OwnerChange),
+            Cause::PaneUnavailable
+            | Cause::SourceAuthorityBusy
+            | Cause::TranscriptUnavailable
+            | Cause::ComposerUnread
+            | Cause::NotBusy
+            | Cause::NotSteerable
+            | Cause::CopyMode
+            | Cause::BufferUnavailable
+            | Cause::LedgerUnavailable
+            | Cause::PriorPending
+            | Cause::IdleUnobserved => Some(Self::ScreenMissing),
+            Cause::CustodyRetry
+            | Cause::BootstrapWaiting
+            | Cause::WriterBoot
+            | Cause::RemotePlacement
+            | Cause::ProviderUnsupported
+            | Cause::InvalidPrompt
+            | Cause::OutputNotReady
+            | Cause::DeadBoundReobserve
+            | Cause::DeadBoundRetry
+            | Cause::PendingUnplaced
+            | Cause::PendingUnstarted
+            | Cause::PendingUnproven
+            | Cause::OwnLaunchTimeout
+            | Cause::StartFailed
+            | Cause::TargetChanged
+            | Cause::RootRecoveryHeld
+            | Cause::ClaudeHandoffHeld
+            | Cause::EffortContinuationBarrier
+            | Cause::HandoffNotReady
+            | Cause::DecisionClosed
+            | Cause::DecisionNotApproved
+            | Cause::DecisionStoreUnavailable
+            | Cause::FrameMismatch
+            | Cause::LaunchNotOwned
+            | Cause::Other => None,
         }
-        let error = error.to_ascii_lowercase();
-        Some(if error.contains("session_transition") {
-            Self::SessionSwitch
-        } else if error.contains("restart_recovery") {
-            Self::RestartRecovery
-        } else if error.contains("upload_materialization") {
-            Self::Uploads
-        } else if error.contains("waits(modal)") {
-            Self::Dialog
-        } else if error.contains("modal") {
-            Self::Modal
-        } else if error.contains("lockcontended") || error.contains("physical writer busy") {
-            Self::ScreenContention
-        } else if error.contains("front_not_granted")
-            || error.contains("turnchanged")
-            || error.contains("turnunknown")
-            || error.contains("pane_moved")
-            || error.contains("owner_refused")
-            || error.contains("owner_front_not_admitted")
-        {
-            Self::OwnerChange
-        } else if error.contains("unobserved")
-            || error.contains("unavailable")
-            || error.contains("unread")
-            || error.contains("draft")
-            || error.contains("notbusy")
-            || error.contains("notsteerable")
-            || error.contains("copymode")
-            || error.contains("loadfailed")
-            || error.contains("ledgerfull")
-            || error.contains("ambiguousidenticalpending")
-        {
-            Self::ScreenMissing
-        } else {
-            return None;
-        })
     }
 }
 
-/// The holds an ingress seam can see itself; the rest come from the owner's preparation.
-pub fn ingress_hold(shared: &SharedData, uploads_pending: bool) -> Option<Hold> {
+pub fn restart_held(shared: &SharedData, channel: ChannelId) -> bool {
     use std::sync::atomic::Ordering::Relaxed;
-    let restart = &shared.restart;
-    if !restart.reconcile_done.load(Relaxed) || restart.restart_pending.load(Relaxed) {
-        return Some(Hold::RestartRecovery);
+    shared
+        .restart
+        .restoring_inputs
+        .load(std::sync::atomic::Ordering::Acquire)
+        || shared.channel_restart_recovery_pending(channel)
+        || shared.restart.restart_pending.load(Relaxed)
+}
+
+#[cfg(unix)]
+pub fn owed_notice(
+    shared: &SharedData,
+    channel: ChannelId,
+    error: super::refusal::Refusal,
+) -> Option<Hold> {
+    match error {
+        super::refusal::Refusal::BeforeKey(super::refusal::Cause::WriterBoot) => {
+            restart_held(shared, channel).then_some(Hold::RestartRecovery)
+        }
+        _ => Hold::from_refusal(error),
     }
-    uploads_pending.then_some(Hold::Uploads)
 }
 
 /// A real handoff refused this front: notify each still-unattempted original in its merged unit.
@@ -252,6 +344,7 @@ pub async fn held(
     held_once(shared, handle, channel, original, hold).await
 }
 
+#[cfg(any(unix, test, feature = "test-support"))]
 async fn held_once(
     shared: &SharedData,
     handle: &ChannelMailboxHandle,
@@ -298,12 +391,14 @@ impl Original {
         super::admission::admit(handle, &self.item, self.ticket.clone()).await
     }
 
-    /// Resumes the stored original by its stable ticket. Reports the first observed commit
-    /// and whether that admission opened an idle head.
-    async fn admit_first(&mut self, handle: &ChannelMailboxHandle) -> (Intake, bool, bool) {
+    async fn admit_first(
+        &self,
+        handle: &ChannelMailboxHandle,
+        history: bool,
+        custody: Option<EnqueueCustody>,
+    ) -> (Intake, Option<u64>, bool) {
         use super::admission::AdmissionState;
-        let before = super::admission::status(handle, &self.ticket).await;
-        let first = before.is_ok_and(|state| state != AdmissionState::Committed);
+        use crate::services::turn_orchestrator::queued_head::v2::source_admission::Admitted;
         let ticket = self.ticket.as_str().to_string();
         #[cfg(any(test, feature = "test-support"))]
         if let Ok(Some((entered, release))) =
@@ -312,28 +407,40 @@ impl Original {
             let _ = entered.send(());
             let _ = release.await;
         }
-        match handle
-            .v2_resume_ticket_at_head(self.item.clone(), ticket, same_input)
-            .await
-        {
-            Ok((_, stored, idle_head)) => {
-                self.item = stored;
-                (Intake::Accepted, first, idle_head)
-            }
+        let actor = handle.clone();
+        let item = self.item.clone();
+        let result = commit_in_custody(custody, async move {
+            actor
+                .v2_resume_ticket_at_head(item, ticket, same_input, history)
+                .await
+        })
+        .await;
+        let Ok(result) = result else {
+            return (
+                Intake::Pending(OwnerPending(self.ticket.clone())),
+                None,
+                false,
+            );
+        };
+        match result {
+            Ok((admission, item, idle_head)) => (
+                Intake::Accepted,
+                (admission == Admitted::Queued).then_some(item.queued_generation),
+                idle_head,
+            ),
             Err(error) if error.is_pending() => (
                 Intake::Pending(OwnerPending(self.ticket.clone())),
-                false,
+                None,
                 false,
             ),
             Err(error) => {
-                // A committed Discord ticket survives delivery removing its stored original.
                 let committed = super::admission::status(handle, &self.ticket)
                     .await
                     .is_ok_and(|state| state == AdmissionState::Committed);
                 if committed {
-                    (Intake::Accepted, false, false)
+                    (Intake::Accepted, None, false)
                 } else {
-                    (Intake::Rejected(error.into()), false, false)
+                    (Intake::Rejected(error.into()), None, false)
                 }
             }
         }
@@ -426,7 +533,6 @@ pub async fn intake(
     request: &crate::services::cluster::intake_turn::IntakeRequest,
     uploads: crate::services::cluster::attachment_transfer::uploads::PendingUploads,
     source: IntakeSource,
-    uploads_pending: bool,
 ) -> Option<Intake> {
     if EXISTING_RETRY.try_with(|value| *value).unwrap_or(false) {
         return None;
@@ -454,8 +560,9 @@ pub async fn intake(
         provider,
         request.channel_id,
         &raw,
-        uploads_pending,
         live,
+        false,
+        &mut None,
     )
     .await
 }
@@ -465,9 +572,11 @@ async fn admit_raw(
     provider: &ProviderKind,
     channel: ChannelId,
     raw: &Intervention,
-    uploads_pending: bool,
     live: bool,
+    history: bool,
+    custody: &mut Option<EnqueueCustody>,
 ) -> Option<Intake> {
+    let commit = crate::logging::intake_stage::Span::start(raw.message_id.get(), "owner_commit");
     let admission = shared
         .mailboxes
         .with_current_mailbox(channel, |handle| async move {
@@ -479,33 +588,40 @@ async fn admit_raw(
                 .role_overrides
                 .get(&channel)
                 .map(|value| value.get());
-            let mut original = original(provider, channel, role, raw)?;
-            let admitted = original.admit_first(&handle).await;
-            Ok(Some((handle, original, admitted)))
+            let original = original(provider, channel, role, raw)?;
+            Ok(Some(
+                original.admit_first(&handle, history, custody.take()).await,
+            ))
         })
         .await;
-    let (handle, original, (intake, first, idle_head)) = match admission {
-        Ok(row) => row?,
-        Err(error) => return Some(Intake::Rejected(error)),
-    };
-    let hold = ingress_hold(shared, uploads_pending);
-    if first && let Some(hold) = hold {
-        #[cfg(any(test, feature = "test-support"))]
-        if let Ok(Some((entered, release))) =
-            BEFORE_INGRESS_HOLD.try_with(|pause| pause.borrow_mut().take())
-        {
-            let _ = entered.send(());
-            let _ = release.await;
+    let (intake, queued, idle_head) = match admission {
+        Ok(Some(row)) => row,
+        Ok(None) => {
+            commit.finish("not_owned");
+            return None;
         }
-        held_once(shared, &handle, channel, &original, hold).await;
-    }
+        Err(error) => {
+            commit.finish("owner_unavailable");
+            return Some(Intake::Rejected(error));
+        }
+    };
+    commit.finish(match &intake {
+        Intake::Accepted if idle_head => "committed_idle_head",
+        Intake::Accepted if queued.is_some() => "committed_queued",
+        Intake::Accepted => "already_committed",
+        Intake::Pending(_) => "pending",
+        Intake::Rejected(_) => "rejected",
+    });
     #[cfg(not(unix))]
-    let _ = (live, idle_head);
+    let _ = live;
     #[cfg(unix)]
     if intake == Intake::Accepted {
         crate::logging::intake_timing::mark(crate::logging::intake_timing::Stage::Owner);
-        if live && idle_head && hold.is_none() && super::early_pending::eligible(raw) {
-            super::early_pending::note(shared, channel, raw.message_id).await;
+        if let Some(generation) = queued.filter(|_| {
+            live && !restart_held(shared, channel) && super::early_pending::eligible(raw)
+        }) {
+            super::early_pending::note(shared, channel, raw.message_id, generation, idle_head)
+                .await;
         }
         (shared.router_ports.owner_wake)(shared, channel);
     }
@@ -514,7 +630,7 @@ async fn admit_raw(
 
 /// The ticket a Discord original derives from its provider, channel and sources, so every
 /// re-entry of the same message, after Pending or a restart, names the same admission.
-pub fn discord_ticket(
+fn discord_ticket(
     provider: &ProviderKind,
     channel: ChannelId,
     message: u64,
@@ -593,7 +709,27 @@ pub async fn enqueue(
     channel: ChannelId,
     intervention: &Intervention,
 ) -> Option<MailboxEnqueueOutcome> {
-    let intake = admit_raw(shared, provider, channel, intervention, false, false).await?;
+    enqueue_ordered(shared, provider, channel, intervention, false, &mut None).await
+}
+
+pub(in crate::services::discord::queue_io) async fn enqueue_ordered(
+    shared: &std::sync::Arc<SharedData>,
+    provider: &ProviderKind,
+    channel: ChannelId,
+    intervention: &Intervention,
+    history: bool,
+    custody: &mut Option<EnqueueCustody>,
+) -> Option<MailboxEnqueueOutcome> {
+    let intake = admit_raw(
+        shared,
+        provider,
+        channel,
+        intervention,
+        false,
+        history,
+        custody,
+    )
+    .await?;
     let owner_pending = matches!(intake, Intake::Pending(_));
     let (enqueued, persistence_error) = match intake {
         Intake::Accepted => (true, None),

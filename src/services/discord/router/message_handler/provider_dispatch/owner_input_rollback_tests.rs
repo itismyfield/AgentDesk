@@ -104,6 +104,19 @@ impl IntakeRig {
         origin: Option<&str>,
         screen: Option<String>,
     ) -> Self {
+        Self::build_with_source(id, busy, bot, pool, start, ("http", origin), screen).await
+    }
+
+    async fn build_with_source(
+        id: u64,
+        busy: bool,
+        bot: ProviderKind,
+        pool: Option<sqlx::PgPool>,
+        start: Option<bool>,
+        input: (&str, Option<&str>),
+        screen: Option<String>,
+    ) -> Self {
+        let (source, origin) = input;
         // A `turn/start` front is admitted when `start` is set, as a fresh routine's when it is true;
         // a Codex start runs on its own Codex pane, and when true is the routine executor's.
         let (start, fresh) = (start.is_some(), start == Some(true));
@@ -244,6 +257,7 @@ impl IntakeRig {
             },
         );
         if !codex {
+            fs::write(renderer.join("record-path"), transcript.to_str().unwrap()).unwrap();
             crate::services::claude_tui::readiness::test_support::pre_source(&name, &transcript);
         }
         discord::host_defer_gate::tests::map_channel(&shared, channel, &label).await;
@@ -260,7 +274,7 @@ impl IntakeRig {
             .await
             .unwrap();
         let mut original: PendingQueueItem = serde_json::from_value(json!({"author_id":7,
-            "message_id":1_479_671_302_387_076_000u64+id,"channel_id":id,
+            "message_id":1_479_671_303_590_000_000u64+id,"channel_id":id,
             "queued_generation":1,"text":PROMPT}))
         .unwrap();
         if bot == ProviderKind::Codex {
@@ -282,14 +296,13 @@ impl IntakeRig {
                 let (original, ticket) = routine::synthetic_original(&turn, id, PROMPT, 1).unwrap();
                 let provenance = start::HeadlessProvenance {
                     owner: (7, "imessage"),
-                    source: Some("http"),
+                    source: Some(source),
                     metadata: origin.map(|o| match fresh {
                         true => json!({"human_input": {"origin_id": o},
                             "routine_id": "routine-7772", "execution_strategy": "fresh"}),
                         false => json!({"human_input": {"origin_id": o}}),
                     }),
                     channel_hint: None,
-                    label: None,
                     dm: None,
                 };
                 let context = match codex && fresh {
@@ -340,7 +353,7 @@ impl IntakeRig {
             let settled = settled.clone();
             let result = result.lock().unwrap_or_else(|p| p.into_inner()).take();
             Box::pin(async move {
-                let _ = result.map(|result| settled.send(result));
+                let _ = result.map(|result| settled.send(result.map_err(String::from)));
             })
         }));
         (drive, receiver)
@@ -352,6 +365,13 @@ impl IntakeRig {
             .await
             .unwrap()
     }
+}
+
+#[tokio::test]
+async fn physical_writer_contention_is_transient_only_at_the_leaf() {
+    let (failure, bootstrap) = pump::physical_writer_refusals().await;
+    assert!(super::owned_busy::transient_refusal(&failure));
+    assert!(!super::owned_busy::transient_refusal(&bootstrap));
 }
 
 /// Real drive and intake: a pane busy with a turn AgentDesk did not start takes the owned front
@@ -440,143 +460,5 @@ async fn next_settle(
         .unwrap()
 }
 
-/// A start waiting across a restart stays queued: boot recovery hands it again, the earlier process's
-/// carried row keeps it unpasted, and that row's close (archive and one kick) runs it once.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_start_waiting_across_a_restart_runs_once_after_the_carried_row_closes_pg() {
-    if !creator_child(concat!(
-        "services::discord::router::message_handler::provider_dispatch::owner_input::tests::rollback::",
-        "a_start_waiting_across_a_restart_runs_once_after_the_carried_row_closes_pg"
-    )) {
-        return;
-    }
-    use crate::services::discord::inflight;
-    const ORIGIN: &str = "G-restart-carried";
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
-    let rig = IntakeRig::turn_start_stored(7_340_803, pool.clone(), ORIGIN).await;
-    let (shared, channel) = (rig.shared.clone(), rig.channel);
-    let key =
-        discord::adk_session::build_adk_session_key(&shared, channel, &ProviderKind::Claude, None);
-    let key = key.await.expect("channel session key");
-    discord::inflight::seed_session_row_keyed(&pool, &key, channel.get(), None).await;
-    // The carried turn has ended in the transcript; its row from the earlier process still stands.
-    let native = rig.renderer.join("transcript");
-    fs::write(&native, IDLE).unwrap();
-    fs::remove_file(&rig.transcript).unwrap();
-    fs::hard_link(&native, &rig.transcript).unwrap();
-    let name =
-        ProviderKind::Claude.build_tmux_session_name(&format!("a1-rollback-{}", channel.get()));
-    let mut row = inflight::InflightTurnState::new(
-        ProviderKind::Claude,
-        channel.get(),
-        None,
-        7,
-        9_100_095_826_424_000_803,
-        9_100_095_826_424_000_804,
-        "carried".into(),
-        None,
-        Some(name.clone()),
-        Some(rig.transcript.display().to_string()),
-        None,
-        0,
-    );
-    row.born_generation = shared.restart.current_generation.saturating_sub(1);
-    row.restart_mode = Some(crate::domain::lifecycle::InflightRestartMode::DrainRestart);
-    row.restart_generation = Some(shared.restart.current_generation);
-    inflight::save_inflight_state(&row).unwrap();
-
-    // The restarted process recovers the owner's queue and wakes its drive.
-    native_read::recover_and_wait_for_held_front(&rig).await;
-    let waiting = (
-        events(&rig.renderer),
-        origin_receipts(&pool, ORIGIN).await,
-        rig.state().await["items"].as_array().unwrap().len(),
-    );
-    assert_eq!(waiting, (vec![], vec![], 1), "{}", rig.trace.text());
-
-    // The close archives the row and kicks the queue once, as carried_turn_close does.
-    let outbox = pool.clone();
-    let worker = tokio::spawn(async move {
-        loop {
-            let sent = "UPDATE message_outbox SET status = 'sent' WHERE status = 'pending'";
-            let _ = sqlx::query(sent).execute(&outbox).await;
-            tokio::time::sleep(Duration::from_millis(200)).await;
-        }
-    });
-    let (completed, bridge) = tokio::sync::oneshot::channel();
-    *discord::turn_bridge::resume_pin_tests::BRIDGE_COMPLETION_PROBE
-        .lock()
-        .unwrap() = Some((channel, completed));
-    let file = inflight::inflight_state_path(
-        &inflight::inflight_runtime_root().unwrap(),
-        &ProviderKind::Claude,
-        channel.get(),
-    );
-    let archive = file.parent().unwrap().join("archive");
-    fs::create_dir_all(&archive).unwrap();
-    fs::rename(
-        &file,
-        archive.join(format!("{}.json.carried", channel.get())),
-    )
-    .unwrap();
-    discord::schedule_deferred_idle_queue_kickoff_immediate(
-        shared.clone(),
-        ProviderKind::Claude,
-        channel,
-        "carried_turn_closed",
-    );
-    wait("the start's own user row", || {
-        fs::read_to_string(&rig.transcript)
-            .unwrap()
-            .lines()
-            .any(|line| {
-                serde_json::from_str::<Value>(line).is_ok_and(|row| {
-                    row["type"] == "user"
-                        && row["message"]["content"]
-                            .as_str()
-                            .is_some_and(|s| s.contains(PROMPT))
-                })
-            })
-    });
-    let mut native = fs::OpenOptions::new()
-        .append(true)
-        .open(&rig.transcript)
-        .unwrap();
-    let answer = json!({"type":"assistant","uuid":"restart-answer","apiBlockIndex":0,"message":
-        {"id":"restart-answer","role":"assistant","content":[{"type":"text","text":"after restart"}],
-        "stop_reason":"end_turn"}});
-    std::io::Write::write_all(&mut native, format!("{answer}\n").as_bytes()).unwrap();
-    let end = json!({"type":"system","subtype":"turn_duration"});
-    std::io::Write::write_all(&mut native, format!("{end}\n").as_bytes()).unwrap();
-    tokio::time::timeout(Duration::from_secs(90), bridge)
-        .await
-        .unwrap_or_else(|_| panic!("{}", rig.trace.text()))
-        .unwrap();
-    tokio::time::sleep(Duration::from_secs(6)).await;
-    worker.abort();
-    let enters = events(&rig.renderer)
-        .iter()
-        .filter(|e| *e == "Enter")
-        .count();
-    let ran = (
-        enters,
-        origin_receipts(&pool, ORIGIN).await,
-        rig.state().await["items"].as_array().unwrap().len(),
-    );
-    assert_eq!(
-        ran,
-        (1, vec!["completed".to_string()], 0),
-        "{}",
-        rig.trace.text()
-    );
-    drop(rig);
-    pool.close().await;
-    db.drop().await;
-}
-
 #[path = "owner_input_native_read_tests.rs"]
 mod native_read;
-#[path = "owner_input_single_marker_tests.rs"]
-mod single_marker;

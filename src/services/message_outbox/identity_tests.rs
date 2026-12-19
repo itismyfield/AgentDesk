@@ -95,30 +95,43 @@ fn content_dedupe_key_keeps_content_identity_without_reason_code() {
 #[test]
 fn dm_session_routes_outbox_delivery_through_provider_bot() {
     let bot = delivery_bot_for_target_session(
-        "channel:1479662682909966490",
+        "channel:900000000084780100",
         "announce",
         Some("claude/tok/mac-mini:AgentDesk-claude-dm-343742347"),
     );
 
     assert_eq!(bot.as_ref(), "claude");
     let notify_bot = delivery_bot_for_target_session(
-        "channel:1479662682909966490",
+        "channel:900000000084780100",
         "notify",
         Some("claude/tok/mac-mini:AgentDesk-claude-dm-343742347"),
     );
     assert_eq!(notify_bot.as_ref(), "claude");
     let raw_tmux_bot = delivery_bot_for_target_session(
-        "channel:1479662682909966490",
+        "channel:900000000084780100",
         "announce",
         Some("AgentDesk-claude-dm-343742347"),
     );
     assert_eq!(raw_tmux_bot.as_ref(), "claude");
+    for (key, expected) in [
+        ("codex/tok/host:dm-100000000000000081", "codex"),
+        (
+            "codex/tok/host:AgentDesk-claude-dm-100000000000000081",
+            "announce",
+        ),
+        ("host:dm-100000000000000081", "announce"),
+    ] {
+        assert_eq!(
+            delivery_bot_for_target_session("channel:900000000084780100", "announce", Some(key)),
+            expected
+        );
+    }
 }
 
 #[test]
 fn guild_session_keeps_configured_announce_bot() {
     let bot = delivery_bot_for_target_session(
-        "channel:1504455726595051591",
+        "channel:900000000084780200",
         "announce",
         Some("claude/tok/mac-mini:AgentDesk-claude-adk-cc"),
     );
@@ -129,7 +142,7 @@ fn guild_session_keeps_configured_announce_bot() {
 #[test]
 fn notify_guild_delivery_keeps_info_only_bot() {
     let bot = delivery_bot_for_target_session(
-        "channel:1504455726595051591",
+        "channel:900000000084780200",
         "notify",
         Some("codex/tok/mac-mini:AgentDesk-codex-adk-cc"),
     );

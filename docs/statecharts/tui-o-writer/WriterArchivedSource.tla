@@ -201,4 +201,123 @@ VerifiedArchiveOnlyProgress ==
      /\ ~detail.real /\ detail.owner = "owned") ~> ready
 \* Reappearing/replaced paths retain the real reopen guard; old missing-only liveness stays in Spec.
 BootNewBindingProgress == (newBound /\ detail.race # "original") ~> attached
+
+ReplayFrame == <<fd,end,pending,archive,phase,retired,ready,restarted,attached,
+                 newBound,retried,parked,attachPermit>>
+ReplayFault == BootFault
+MaxCrashes == 2
+ReplayLegacy == {1, 3}
+ReplayInit ==
+    /\ fd = FALSE /\ end = 3 /\ pending = FALSE /\ archive = FALSE
+    /\ phase = "replay" /\ retired = FALSE /\ ready = FALSE /\ restarted = FALSE
+    /\ attached = FALSE /\ newBound = FALSE /\ retried = FALSE
+    /\ parked = FALSE /\ attachPermit = FALSE
+    /\ \E native \in BOOLEAN:
+        detail = [stage |-> "recover", native |-> native, seeded |-> FALSE,
+                  deferred |-> FALSE, debt |-> "none",
+                  crashes |-> 0, bootOpened |-> FALSE,
+                  sourceEnd |-> 3, watch |-> FALSE, resumed |-> FALSE,
+                  captured |-> 1..3, owed |-> {}, prepared |-> {},
+                  outcomes |-> ReplayLegacy, excluded |-> {3}, coords |-> {},
+                  through |-> 0, holes |-> {},
+                  postCount |-> [i \in {1, 2, 3, 4} |-> IF i = 1 THEN 1 ELSE 0]]
+
+ReplayThrough == 1..detail.through
+ReplayRead ==
+    (detail.captured \ ReplayThrough) \cup
+      (IF ReplayFault = "hole" THEN {} ELSE detail.holes)
+ReplayRecover ==
+    /\ detail.stage = "recover"
+    /\ detail' = [detail EXCEPT !.stage = "backfill",
+                    !.bootOpened = @ \/ (ReplayFault = "before" /\ detail.native /\ ~detail.resumed),
+                    !.seeded = detail.native /\ detail.resumed,
+                    !.deferred = detail.native /\ ~detail.resumed /\ ReplayFault # "seed",
+                    !.watch = ~detail.resumed,
+                    !.owed = ReplayRead \ detail.outcomes]
+ReplayBackfill ==
+    /\ detail.stage = "backfill"
+    /\ detail' = [detail EXCEPT !.stage = "online",
+                    !.through = IF @ = 0 THEN 3 ELSE @,
+                    !.holes = IF detail.through # 0 THEN @
+                              ELSE IF ReplayFault = "backfill" THEN {}
+                              ELSE (1..3) \ detail.outcomes]
+ReplayNativeDebt == detail.debt \in {"registration", "barrier"}
+ReplaySnapshot ==
+    /\ detail.native /\ detail.stage = "online" /\ detail.debt = "none"
+    /\ \E kind \in {"registration", "barrier"}: detail' = [detail EXCEPT !.debt = kind]
+ReplayRestoreSeed ==
+    /\ detail.stage = "online" /\ detail.deferred /\ ReplayNativeDebt
+    /\ detail' = [detail EXCEPT !.deferred = FALSE, !.seeded = TRUE]
+ReplaySettleNative ==
+    /\ detail.stage = "online" /\ detail.seeded /\ ReplayNativeDebt
+    /\ detail' = [detail EXCEPT !.debt = "settled"]
+ReplayGrow ==
+    /\ detail.sourceEnd = 3
+    /\ detail' = [detail EXCEPT !.sourceEnd = 4]
+ReplayReopenVerified ==
+    /\ detail.stage = "online" /\ detail.watch /\ detail.sourceEnd = 4
+    /\ ReplayFault # "watch" /\ (~detail.native \/ detail.seeded \/ detail.deferred)
+    /\ detail' = [detail EXCEPT !.watch = FALSE, !.resumed = TRUE,
+                    !.deferred = FALSE, !.seeded = detail.native]
+ReplayCaptureSync ==
+    /\ detail.stage = "online" /\ detail.resumed /\ 4 \notin detail.captured
+    /\ detail' = [detail EXCEPT !.captured = @ \cup {4}, !.owed = @ \cup {4}]
+ReplayPrepare(i) ==
+    /\ detail.stage = "online" /\ i \in detail.owed \ detail.prepared
+    /\ detail' = [detail EXCEPT !.prepared = @ \cup {i}]
+ReplayRemotePost(i) ==
+    /\ detail.stage = "online" /\ i \in detail.prepared
+    /\ detail.postCount[i] = 0
+    /\ detail' = [detail EXCEPT !.postCount[i] = @ + 1]
+ReplayCommit(i, exclude) ==
+    /\ detail.stage = "online" /\ i \in detail.prepared
+    /\ detail.postCount[i] = (IF exclude THEN 0 ELSE 1)
+    /\ detail' = [detail EXCEPT !.outcomes = @ \cup {i},
+                    !.excluded = IF exclude THEN @ \cup {i} ELSE @,
+                    !.coords = IF ReplayFault = "split" THEN @ ELSE @ \cup {i},
+                    !.owed = @ \ {i}, !.prepared = @ \ {i}]
+ReplayCommitSettled(i) == ReplayCommit(i, FALSE) \/ ReplayCommit(i, TRUE)
+ReplayCrash ==
+    /\ detail.stage = "online" /\ detail.crashes < MaxCrashes
+    /\ detail' = [detail EXCEPT !.stage = "recover",
+                    !.crashes = @ + 1, !.watch = FALSE, !.seeded = FALSE,
+                    !.deferred = FALSE, !.owed = {}, !.prepared = {}]
+ReplayPrepareAny == \E i \in {2, 4}: ReplayPrepare(i)
+ReplayRemotePostAny == \E i \in {2, 4}: ReplayRemotePost(i)
+ReplayCommitAny == \E i \in {2, 4}: ReplayCommitSettled(i)
+ReplayNext ==
+    /\ UNCHANGED ReplayFrame
+    /\ (ReplayRecover \/ ReplayBackfill \/ ReplayGrow \/ ReplayReopenVerified
+        \/ ReplaySnapshot \/ ReplayRestoreSeed \/ ReplaySettleNative
+        \/ ReplayCaptureSync \/ ReplayPrepareAny \/ ReplayRemotePostAny
+        \/ ReplayCommitAny \/ ReplayCrash \/ UNCHANGED detail)
+ReplaySpec ==
+    /\ ReplayInit /\ [][ReplayNext]_vars
+    /\ WF_vars(ReplayRecover /\ UNCHANGED ReplayFrame)
+    /\ WF_vars(ReplayBackfill /\ UNCHANGED ReplayFrame)
+    /\ WF_vars(ReplayRestoreSeed /\ UNCHANGED ReplayFrame)
+    /\ WF_vars(ReplaySettleNative /\ UNCHANGED ReplayFrame)
+    /\ WF_vars(ReplayReopenVerified /\ UNCHANGED ReplayFrame)
+    /\ WF_vars(ReplayCaptureSync /\ UNCHANGED ReplayFrame)
+    /\ \A i \in {2, 4}:
+         /\ WF_vars(ReplayPrepare(i) /\ UNCHANGED ReplayFrame)
+         /\ WF_vars(ReplayRemotePost(i) /\ UNCHANGED ReplayFrame)
+         /\ WF_vars(ReplayCommitSettled(i) /\ UNCHANGED ReplayFrame)
+
+NoHalfSettlement == detail.coords = (detail.outcomes \ ReplayLegacy)
+NoLostDebt ==
+    /\ (ReplayThrough \ detail.holes) \subseteq detail.outcomes
+    /\ (detail.stage = "online" =>
+        /\ (detail.captured \ detail.outcomes) \subseteq detail.owed
+        /\ (ReplayNativeDebt => (detail.deferred \/ detail.seeded))
+        /\ (detail.native /\ detail.resumed => detail.seeded))
+NoDuplicatePost ==
+    \A i \in DOMAIN detail.postCount:
+        detail.postCount[i] <= (IF i \in detail.excluded THEN 0 ELSE 1)
+NoRetiredBootOpen == ~detail.bootOpened /\ (detail.seeded => (detail.resumed \/ detail.debt # "none"))
+NativeDebtEventuallySettles == ReplayNativeDebt ~> (detail.debt = "settled")
+TailEventuallyOwed ==
+    (detail.resumed /\ detail.sourceEnd = 4) ~>
+        (4 \in detail.owed \/ 4 \in detail.outcomes)
+RetiredGrowthEventuallyResumes == (detail.sourceEnd = 4) ~> detail.resumed
 =============================================================================

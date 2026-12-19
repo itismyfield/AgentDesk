@@ -1,60 +1,57 @@
 //! O refines cold source tickets using pre-key custody and that execution's immutable binding.
 use super::*;
+use crate::domain::provider::ProviderKind;
 use crate::services::claude_tui::source_verify::{
     Observation as FileObservation, PinJudgment, is_top_level_transcript, judge_pin,
     observe_transcript,
 };
-use crate::services::discord::SharedData;
+use crate::services::discord::native_owners::ChannelOwner;
+use crate::services::discord::queue_io::input_owner::refusal::NoKey;
+use crate::services::discord::{SharedData, shared_state::ChannelOwners};
 use crate::services::tui_input::human_frame::history::v2::native::Ticket;
 use crate::services::tui_o::shadow::{ShadowProvider, SourceId};
-use crate::services::tui_o::writer::binding::{BindingEvent, ChannelBindingLog};
+use crate::services::tui_o::writer::binding::{
+    BindingEvent, BindingRecord, BindingTarget, ChannelBindingLog,
+};
 use crate::services::tui_prompt_dedupe::{self as dedupe, binding_context};
 use crate::services::turn_orchestrator::PreKeyPin;
+use crate::services::turn_orchestrator::native_settlement::{
+    AttemptId, SourceBinding, SourceGrant, SourceId as OwnedSourceId, SourceRelease,
+};
 use crate::services::{session_host, tui_input::human_frame::history::v2::Source};
 use serenity::model::id::ChannelId;
 use std::io::{Read, Seek, SeekFrom};
 use std::sync::Arc;
 
-async fn pin_source(
-    shared: &Arc<SharedData>,
-    namespace: &str,
-    ticket: &Ticket,
-) -> Result<(), String> {
-    if ticket.source.is_some() {
-        return Ok(());
-    }
-    if namespace != format!("claude/{}", shared.token_hash)
-        || ticket.key["attempt"]["provider"] != "claude"
-    {
-        return Err("cold source domain changed".into());
-    }
-    let events = ChannelBindingLog::new(ticket.channel_id, ShadowProvider::Claude)
-        .binding_history(ticket.channel_id)?;
+fn channel_owners(shared: &SharedData) -> Result<&ChannelOwners, &'static str> {
+    shared
+        .restart
+        .native_channel_owners
+        .get()
+        .ok_or("native channel owner inactive")
+}
+
+fn claude_pin(ticket: &Ticket, events: &[BindingEvent]) -> Result<PreKeyPin, NoKey> {
     let target = &ticket.key["attempt"]["target"];
-    let event = events
+    let (event, new) = events
         .iter()
         .rev()
-        .find(|e| {
-            e.tmux_session == target["owner"] && matches!(e.record, BindingRecord::Bound { .. })
+        .find_map(|event| match &event.record {
+            BindingRecord::Bound { new, .. } if event.tmux_session == target["owner"] => {
+                Some((event, new))
+            }
+            _ => None,
         })
         .ok_or("cold source binding not recorded")?;
     if event.execution_nonce != target["execution_nonce"] {
         return Err("cold source execution changed".into());
     }
-    let (session, path) = match &event.record {
-        BindingRecord::Bound {
-            new:
-                BindingTarget::Pending {
-                    payload_session_id,
-                    payload_transcript_path,
-                },
-            ..
+    let (session, path) = match new {
+        BindingTarget::Pending {
+            payload_session_id,
+            payload_transcript_path,
         } => (payload_session_id.clone(), payload_transcript_path.clone()),
-        BindingRecord::Bound {
-            new: BindingTarget::Source(source),
-            ..
-        } => (source.session_id.clone(), source.path.clone()),
-        _ => return Err("cold source binding unavailable".into()),
+        BindingTarget::Source(source) => (source.session_id.clone(), source.path.clone()),
     };
     let context = binding_context::execution_context("claude", &event.execution_nonce)?;
     if context.tmux_session != event.tmux_session
@@ -66,140 +63,193 @@ async fn pin_source(
     {
         return Err("cold source launch path changed".into());
     }
-    let expected = &ticket.key["attempt"]["source"];
-    if expected["kind"] != "pre_source"
-        || expected["expected_session_id"]
-            .as_str()
-            .is_some_and(|s| s != session)
-        || expected["expected_transcript"]
-            .as_str()
-            .is_some_and(|s| std::path::Path::new(s) != path)
-    {
-        return Err("cold source expectation changed".into());
-    }
-    let (offset, file) = boundary(&path)?;
-    if let Some([dev, ino]) = file.filter(|_| offset != 0) {
-        verify_source(&SourceId {
-            session_id: session.clone(),
-            path: path.clone(),
-            dev,
-            ino,
-        })?;
-    }
-    let pin = PreKeyPin {
+    let (offset, file) = if let Some(source) = &ticket.source {
+        source.validate(&ticket.key)?;
+        if source.session_id != session || source.transcript != path {
+            return Err("native live source authority changed".into());
+        }
+        (source.offset, Some(source.file))
+    } else {
+        let expected = &ticket.key["attempt"]["source"];
+        if expected["kind"] != "pre_source"
+            || expected["expected_session_id"]
+                .as_str()
+                .is_some_and(|s| s != session)
+            || expected["expected_transcript"]
+                .as_str()
+                .is_some_and(|s| std::path::Path::new(s) != path)
+        {
+            return Err("cold source expectation changed".into());
+        }
+        let (offset, file) = boundary(&path)?;
+        if let Some([dev, ino]) = file.filter(|_| offset != 0) {
+            verify_source(&SourceId {
+                session_id: session.clone(),
+                path: path.clone(),
+                dev,
+                ino,
+            })?;
+        }
+        (offset, file)
+    };
+    Ok(PreKeyPin {
         binding_seq: event.seq,
         session_id: session,
         transcript: path,
         offset,
         file,
         owner_root: context.owner_runtime_root,
-    };
-    let mailbox = shared.mailbox(ChannelId::new(ticket.channel_id));
-    let ticket = ticket.clone();
-    mailbox
-        .v2_request(move |slot| {
-            slot.as_mut()
-                .ok_or("cold source owner missing")?
-                .pin_source(ticket, pin)
-        })
-        .await
+    })
 }
 
 pub(in crate::services::discord) async fn pin_channel_source(
     shared: &Arc<SharedData>,
     namespace: &str,
     ticket: &Ticket,
-    owner: &crate::services::discord::turn_finalizer::native_effects::ChannelOwner,
-) -> Result<(), String> {
-    let id = channel_attempt(namespace, ticket)?;
-    if owner
-        .lock()
-        .await
-        .native_ticket(&id)
-        .as_ref()
-        .is_none_or(|known| known.key != ticket.key)
+    owner: &ChannelOwner,
+) -> Result<(), NoKey> {
+    if namespace != format!("{}/{}", shared.provider.as_str(), shared.token_hash)
+        || ticket.key["attempt"]["provider"] != shared.provider.as_str()
     {
-        return Err("native live original changed".into());
-    }
-    let Some(source) = ticket.source.as_ref() else {
-        pin_source(shared, namespace, ticket).await?;
-        let bindings = ChannelBindingLog::new(ticket.channel_id, ShadowProvider::Claude);
-        return bind_channel_pending(shared, &bindings, &id, ticket, true).await;
-    };
-    if source.provider != "claude" || namespace != format!("claude/{}", shared.token_hash) {
         return Err("native source domain changed".into());
     }
-    source.validate(&ticket.key)?;
-    let binding = ChannelBindingLog::new(ticket.channel_id, ShadowProvider::Claude);
-    let events = binding.binding_history(ticket.channel_id)?;
-    let target = &ticket.key["attempt"]["target"];
-    let selected = events
-        .iter()
-        .rev()
-        .find(|event| {
-            target["owner"] == event.tmux_session
-                && matches!(event.record, BindingRecord::Bound { .. })
-        })
-        .ok_or("native live source binding not recorded")?;
-    let context = binding_context::execution_context("claude", &selected.execution_nonce)?;
-    if context.channel_id != Some(ticket.channel_id)
-        || context.tmux_session != selected.tmux_session
-        || !context.provider_root.as_ref().is_some_and(|root| {
-            is_top_level_transcript(root, &source.transcript, &source.session_id)
-        })
-    {
-        return Err("native live source authority changed".into());
+    let id = channel_attempt(namespace, ticket)?;
+    let original = owner.lock().await.native_ticket(&id);
+    if original.is_none_or(|known| known.key != ticket.key) {
+        return Err("native live original changed".into());
     }
-    let pin = PreKeyPin {
-        binding_seq: selected.seq,
-        session_id: source.session_id.clone(),
-        transcript: source.transcript.clone(),
-        offset: source.offset,
-        file: Some(source.file),
-        owner_root: context.owner_runtime_root,
+    if shared.provider == ProviderKind::Codex {
+        let bindings = ChannelBindingLog::new(ticket.channel_id, ShadowProvider::Codex);
+        return bind_codex(shared, &bindings, &id, ticket, true)
+            .await
+            .map_err(NoKey::from);
+    }
+    let bindings = ChannelBindingLog::new(ticket.channel_id, ShadowProvider::Claude);
+    let events = bindings.binding_history(ticket.channel_id)?;
+    let pin = claude_pin(ticket, &events)?;
+    let Some(source) = ticket.source.as_ref() else {
+        let mailbox = shared.mailbox(ChannelId::new(ticket.channel_id));
+        let wanted = ticket.clone();
+        mailbox
+            .v2_request(move |slot| {
+                slot.as_mut()
+                    .ok_or("cold source owner missing")?
+                    .pin_source(wanted, pin)
+            })
+            .await?;
+        return bind_channel_pending(shared, &bindings, &id, ticket, true)
+            .await
+            .map_err(NoKey::from);
     };
     let verified = bound_source(&events, ticket, &pin)?;
     verify_source(&verified)?;
-    shared
-        .restart
-        .native_channel_owners
-        .get()
-        .ok_or("native channel owner inactive")?
+    channel_owners(shared)?
         .bind_source(ticket.channel_id, &id, source.clone(), pin.binding_seq)
         .await
+        .map_err(NoKey::from)
 }
 
 pub(in crate::services::discord::turn_finalizer) fn channel_attempt(
     namespace: &str,
     ticket: &Ticket,
-) -> Result<crate::services::turn_orchestrator::native_settlement::AttemptId, String> {
+) -> Result<AttemptId, String> {
     let key = ticket.key["attempt"]["nonce"]
         .as_str()
         .filter(|nonce| !nonce.is_empty())
         .ok_or("native source attempt missing")?;
-    Ok(
-        crate::services::turn_orchestrator::native_settlement::AttemptId {
-            namespace: namespace.to_owned(),
-            key: key.to_owned(),
-        },
-    )
+    Ok(AttemptId {
+        namespace: namespace.to_owned(),
+        key: key.to_owned(),
+    })
+}
+
+async fn bind_codex(
+    shared: &Arc<SharedData>,
+    bindings: &dyn BindingEvents,
+    id: &AttemptId,
+    ticket: &Ticket,
+    before_key: bool,
+) -> Result<(), String> {
+    let channel = ticket.channel_id;
+    let target = &ticket.key["attempt"]["target"];
+    let logical = target["owner"]
+        .as_str()
+        .ok_or("Codex source owner missing")?;
+    let nonce = target["execution_nonce"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or("Codex execution missing")?;
+    let context = binding_context::execution_context("codex", nonce)?;
+    if context.channel_id != Some(channel) || context.tmux_session != logical {
+        return Err("Codex launch owner changed".into());
+    }
+    if before_key && ticket.source.is_none() {
+        if ticket.key["attempt"]["source"]["kind"] != "pre_source" {
+            return Err("Codex source expectation missing".into());
+        }
+        return Ok(());
+    }
+    let events = bindings.binding_history(channel)?;
+    let event = events
+        .iter()
+        .rev()
+        .find(|event| {
+            event.tmux_session == logical && matches!(event.record, BindingRecord::Bound { .. })
+        })
+        .ok_or("Codex binding absent")?;
+    if event.provider != ShadowProvider::Codex
+        || event.channel_id != channel
+        || event.execution_nonce != nonce
+    {
+        return Err("Codex binding changed".into());
+    }
+    let (bound, _) = event
+        .resolved_source(&events)?
+        .ok_or("Codex rollout unresolved")?;
+    let source = if let Some(source) = &ticket.source {
+        source.clone()
+    } else {
+        let (startup, offset) =
+            crate::services::codex::herdr_turn::verified_start(channel, logical, nonce)?;
+        if startup != *bound {
+            return Err("Codex startup binding changed".into());
+        }
+        Source {
+            target: target.clone(),
+            provider: "codex".into(),
+            session_id: startup.session_id,
+            transcript: startup.path,
+            file: [startup.dev, startup.ino],
+            offset,
+            binding_watermark: None,
+        }
+    };
+    if source.session_id != bound.session_id
+        || source.transcript != bound.path
+        || source.file != [bound.dev, bound.ino]
+    {
+        return Err("Codex rollout identity changed".into());
+    }
+    source.validate(&ticket.key)?;
+    channel_owners(shared)?
+        .bind_source(channel, id, source, event.seq)
+        .await
 }
 
 pub(in crate::services::discord::turn_finalizer) async fn bind_channel_pending(
     shared: &Arc<SharedData>,
     bindings: &dyn BindingEvents,
-    id: &crate::services::turn_orchestrator::native_settlement::AttemptId,
+    id: &AttemptId,
     ticket: &Ticket,
     before_key: bool,
 ) -> Result<(), String> {
+    if shared.provider == ProviderKind::Codex {
+        return bind_codex(shared, bindings, id, ticket, before_key).await;
+    }
     let channel = ticket.channel_id;
     let id_channel = ChannelId::new(channel);
     let mailbox = shared.mailbox(id_channel);
-    let persistence = crate::services::discord::queue_dispatch::persistence_context(
-        shared,
-        &ProviderKind::Claude,
-        id_channel,
-    );
+    let persistence = shared.queue_persistence_context(&ProviderKind::Claude, id_channel);
     mailbox.v2_ensure_channel(&persistence, id_channel).await?;
     let wanted = ticket.clone();
     let Some(intent) = mailbox
@@ -212,11 +262,7 @@ pub(in crate::services::discord::turn_finalizer) async fn bind_channel_pending(
     else {
         return Ok(());
     };
-    let owners = shared
-        .restart
-        .native_channel_owners
-        .get()
-        .ok_or("native channel owner inactive")?;
+    let owners = channel_owners(shared)?;
     let owner = owners
         .existing(channel)
         .await?
@@ -254,7 +300,7 @@ pub(in crate::services::discord::turn_finalizer) async fn bind_channel_pending(
     let source = if let Some(source) = committed {
         source
     } else {
-        if before_key && intent.pin.file.is_none() {
+        if before_key && intent.pin.offset == 0 {
             return Ok(());
         }
         resolve_pending(channel, bindings, &intent.ticket, &intent.pin)?;
@@ -484,3 +530,222 @@ mod hook_test_support;
 mod tests;
 #[cfg(any(test, feature = "test-support"))]
 pub use hook_test_support::BindingRoot;
+
+impl ChannelOwners {
+    pub(in crate::services::discord) async fn bind_source(
+        &self,
+        channel: u64,
+        attempt: &AttemptId,
+        source: crate::domain::human_input::native_source::Source,
+        ordinal: u64,
+    ) -> Result<(), String> {
+        use crate::services::tui_o::shadow::capture::SourceCapture;
+        let root = self.activation_root();
+        let key = OwnedSourceId {
+            path: source
+                .transcript
+                .to_str()
+                .ok_or("native source path is not UTF-8")?
+                .to_owned(),
+            ino: source.file[1],
+        };
+        let logical = source.target["owner"]
+            .as_str()
+            .ok_or("native source owner missing")?;
+        let nonce = source.target["execution_nonce"]
+            .as_str()
+            .ok_or("native source nonce missing")?;
+        if attempt.namespace != root.namespace() {
+            return Err("native source namespace changed".into());
+        }
+        let binding = SourceBinding {
+            namespace: attempt.namespace.clone(),
+            channel,
+            logical: logical.into(),
+            nonce: nonce.into(),
+            ordinal,
+            session: source.session_id.clone(),
+            file: source.file,
+            start: source.offset,
+        };
+        let owner = self.channel(channel).await?;
+        if owner
+            .lock()
+            .await
+            .source_route(&key)
+            .is_some_and(|route| route.release.is_none())
+        {
+            return owner
+                .lock()
+                .await
+                .bind_exact_source(
+                    attempt,
+                    source,
+                    ordinal,
+                    binding.start,
+                    Some((binding, None)),
+                )
+                .await
+                .map_err(|error| format!("{error:?}"));
+        }
+        let attempt = attempt.clone();
+        let device = binding.file[0];
+        let lock_key = root.source_lock_key(&key);
+        let runtime = tokio::runtime::Handle::current();
+        let prior = {
+            let root = root.clone();
+            let key = key.clone();
+            let lock_key = lock_key.clone();
+            let session = binding.session.clone();
+            tokio::task::spawn_blocking(move || {
+                session_host::with_session_temp_source_authority(&lock_key, || {
+                    root.source_route(&key, device, &session)
+                })
+                .map_err(|error| format!("{error:?}"))
+            })
+            .await
+            .map_err(|error| error.to_string())??
+        };
+        let predecessor = match &prior {
+            Some((_, route)) if route.binding.namespace != attempt.namespace => {
+                return Err("native source is owned by another token namespace".into());
+            }
+            Some((_, route)) if route.binding.channel != channel => {
+                Some(self.channel(route.binding.channel).await?)
+            }
+            _ => None,
+        };
+        tokio::task::spawn_blocking(move || {
+            session_host::with_session_temp_source_authority(&lock_key, move || {
+                let newest = root
+                    .source_route(&key, binding.file[0], &binding.session)
+                    .map_err(|error| format!("{error:?}"))?;
+                if prior != newest {
+                    return Err("native source ownership changed".into());
+                }
+                runtime.block_on(async move {
+                    let first = newest.is_none();
+                    if let Some((old_key, old)) = newest {
+                        if old.binding.channel == channel {
+                            if old_key != key || old.release.is_some() {
+                                return Err(
+                                    "native source cannot reenter its closed ownership".into()
+                                );
+                            }
+                        } else {
+                            let predecessor =
+                                predecessor.ok_or("native predecessor unavailable")?;
+                            let sealed =
+                                old.seal.ok_or("native source predecessor is still open")?;
+                            let release = SourceRelease {
+                                serial: old.serial,
+                                from: old.binding.clone(),
+                                to: binding.clone(),
+                                to_attempt: attempt.clone(),
+                                through: sealed.through,
+                                digest: sealed.digest,
+                            };
+                            if old.release.as_ref().is_some_and(|saved| saved != &release)
+                                || source.offset < release.through
+                            {
+                                return Err("native source handoff coordinate changed".into());
+                            }
+                            let witness = crate::services::tui_o::shadow::SourceId {
+                                session_id: source.session_id.clone(),
+                                path: source.transcript.clone(),
+                                dev: source.file[0],
+                                ino: source.file[1],
+                            };
+                            SourceCapture::reopen(witness, release.through, &release.digest)
+                                .map_err(|error| error.to_string())?;
+                            predecessor
+                                .lock()
+                                .await
+                                .check_source_release(&old_key, &release)
+                                .map_err(|error| format!("{error:?}"))?;
+                            root.pin_source_address(
+                                &key,
+                                binding.file[0],
+                                &old.binding,
+                                old.serial,
+                            )
+                            .map_err(|error| format!("{error:?}"))?;
+                            owner
+                                .lock()
+                                .await
+                                .stage_source_grant(
+                                    &attempt,
+                                    SourceGrant {
+                                        source: source.clone(),
+                                        release: release.clone(),
+                                    },
+                                )
+                                .await
+                                .map_err(|error| format!("{error:?}"))?;
+                            predecessor
+                                .lock()
+                                .await
+                                .release_source(old_key, release.clone())
+                                .await
+                                .map_err(|error| format!("{error:?}"))?;
+                            return owner
+                                .lock()
+                                .await
+                                .bind_exact_source(
+                                    &attempt,
+                                    source,
+                                    ordinal,
+                                    binding.start,
+                                    Some((binding, Some(release))),
+                                )
+                                .await
+                                .map_err(|error| format!("{error:?}"));
+                        }
+                    }
+                    if first {
+                        root.pin_source_address(&key, binding.file[0], &binding, 1)
+                            .map_err(|error| format!("{error:?}"))?;
+                    }
+                    owner
+                        .lock()
+                        .await
+                        .bind_exact_source(
+                            &attempt,
+                            source,
+                            ordinal,
+                            binding.start,
+                            Some((binding, None)),
+                        )
+                        .await
+                        .map_err(|error| format!("{error:?}"))
+                })
+            })
+        })
+        .await
+        .map_err(|error| error.to_string())?
+    }
+
+    pub async fn recover_source_grants(
+        &self,
+        channel: u64,
+        owner: &ChannelOwner,
+    ) -> Result<(), String> {
+        let staged = owner.lock().await.staged_source_grants();
+        for (attempt, grant) in staged {
+            self.bind_source(channel, &attempt, grant.source, grant.release.to.ordinal)
+                .await?;
+        }
+        Ok(())
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn bind_source_for_tests(
+        &self,
+        channel: u64,
+        attempt: &AttemptId,
+        source: crate::domain::human_input::native_source::Source,
+        ordinal: u64,
+    ) -> Result<(), String> {
+        self.bind_source(channel, attempt, source, ordinal).await
+    }
+}

@@ -1,6 +1,6 @@
 # Health Port Unification Checklist
 
-AgentDesk prompt/skill/memory assets should follow these rules after the `/api/discord/send` and `/api/discord/send-dm` routes were folded into the main axum API:
+AgentDesk prompt/skill/memory assets should follow these rules after the `/api/discord/send` route was folded into the main axum API:
 
 - [x] Do not hardcode port `8798` in prompts, skills, docs, or memory notes.
 - [x] Use the active `server.port` value for local API calls such as `http://127.0.0.1:<port>/api/discord/send`.
@@ -8,7 +8,7 @@ AgentDesk prompt/skill/memory assets should follow these rules after the `/api/d
 - [x] Use `credential/announce_bot_token` and `credential/notify_bot_token` as the bot-token source for agent-to-agent routing.
 - [x] Use `POST /api/discord/bot-tokens/reload` after rotating `credential/announce_bot_token` or `credential/notify_bot_token`; each bot response has a `status` such as `reloaded` or `missing_or_invalid` plus a `previous_client_kept` boolean without exposing token material. The response includes `report.scopes.utility_rest_clients.restart_required=false`.
 - [x] Treat provider runtime bot tokens as restart-scoped: `SharedData.cached_bot_token` is a `OnceCell`, so this reload endpoint does not rotate gateway/provider bots until dcserver restarts. Check `report.scopes.provider_runtime_cached_token.restart_required=true`, `report.scopes.provider_gateway_session.restart_required=true`, or `/api/health/detail` `bot_token_reload_scopes.*.restart_required`.
-- [x] Treat `/api/health`, `/api/discord/send`, and `/api/discord/send-dm` as endpoints on the same axum server.
+- [x] Treat `/api/health` and `/api/discord/send` as endpoints on the same axum server.
 
 ## Bot Token Rotation Procedure
 
@@ -52,6 +52,6 @@ Provider runtime / gateway bot rotation:
 
 - `/api/health` on 8791: 200 OK, healthy
 - `/api/discord/send` on 8791: `{"ok": true}` (channel:example-channel)
-- `/api/discord/send-dm` on 8791: endpoint responds correctly (Discord-level DM restriction)
+- `/api/discord/send-dm` on 8791: responded with a Discord-level restriction at the time. This endpoint was later removed in #8813.
 - `AGENTDESK_HEALTH_PORT` removed from both LaunchAgent plists
 - Bot tokens: all code paths use `credential::read_bot_token()`, no yaml token dependency

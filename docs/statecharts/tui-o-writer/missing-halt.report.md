@@ -92,3 +92,21 @@ The module-layer audit against `4ce8652b89` identified these four paths. The pro
 | `ab8c9008d193` | `codex::absence_launch` → `tui_o::writer::host` | The same tmux check reads current writer readiness in the host. |
 | `ebbc2c398fc6` | `codex::absence_launch` → `turn_host` | The tmux create boundary calls `codex::fresh_start::tmux_writer_refusal`. |
 | `b82c5ecb6643` | `codex::herdr_turn` → `turn_host` | The Herdr launch fence and turn planner share `codex::fresh_start::writer_refusal`. |
+
+## #9299 fixed Claude source loss
+
+A verified fresh successor now authorizes retiring the old, exactly missing cursor under the same writer claim. The replayed ledger must have no unresolved POST; a known unread tail still prevents retirement. The old cursor's retained spool and ledger remain readable, including after a restart. Producer presence changes or a Pending hook alone do not authorize this retirement.
+
+The existing cycle configurations now also check `MissingCursorNeedsSuccessor` and `DurableFreshResume`. The first requires the bound replacement and fresh admission before cursor retirement. The second prevents the new actor from reopening a known-missing retired input dependency. `OwnerOnlyEffects` covers the retirement. The model treats proof of file identity, channel and pane as external facts, and Rust checks them at the store and bind boundaries.
+
+TLC passed all 14 WriterMissingHalt configurations with their existing expected failures. Removing only the restart prerequisite broke `DurableFreshResume`; removing only the verified-successor prerequisite broke `MissingCursorNeedsSuccessor`.
+
+## #9559 Dormant Claude source cleanup
+
+For a verified Claude Herdr pin, `WriterMissingHaltDormant.cfg` checks an alternative to the successor path. A missing file, an absent producer, a readable binding history with no successor, and a settled ledger with no unread tail allow the host to retire the cursor and resume under its original claim without starting another session. Pending, unreadable and bound successors do not take this transition. The existing #9299 configurations still require their verified replacement.
+
+`DormantRetirementSafe` guards retirement; `DormantResumes` requires readiness without a POST. The model treats the metadata, binding log and producer sample as stable inputs. In Rust, `ClaudeMissing::retire` checks ownership, file absence, binding history and settlement again under source authority. Disabling dormant cleanup violated progress; dropping either the binding or the producer guard violated safety. Scoped TLC matched all 15 expected configurations. These checks do not measure live channel recovery or exercise PostgreSQL.
+
+The runtime loss path now keeps the missing-writer launch claim private until the first stable observation rules out dormant cleanup. Once the host publishes this claim for a successor, it cannot switch to dormant retirement on a later retry. In the dormant case the host retires the cursor before restarting the actor; queued input waits for normal readiness. The PG regression checks both placement and claimed input while the producer sample is in flight and again after the actor resumes.
+
+`WriterMissingHaltDormantRace.cfg` checks admission and retirement with concurrent fresh launch, owner loss and host stop. The progress configuration keeps the owner stable. Allowing early publication in the race model violates `DormantAdmissionSafe` and permits a fresh start before cursor retirement, violating `DormantRetirementSafe`. Scoped TLC matched all 16 expected configurations, including the existing counterexamples.

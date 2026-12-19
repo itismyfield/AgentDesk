@@ -1,5 +1,6 @@
 //! Explicit producer intent survives cold launch; the scope observes keys before it unwinds.
 use super::*;
+use crate::services::discord::queue_io::input_owner::refusal::NoKey;
 use crate::services::discord::turn_finalizer::{TurnKey, native_prepare};
 use crate::services::tui_input::human_frame::history::v2::native::{Episode, Intent};
 use std::sync::Arc;
@@ -75,7 +76,7 @@ impl Producer {
     fn wrap_channel(
         self: &Arc<Self>,
         leaf: effect::Leaf,
-        owner: Arc<crate::services::discord::turn_finalizer::native_effects::ChannelOwner>,
+        owner: Arc<adk_discord::services::discord::native_owners::ChannelOwner>,
     ) -> effect::Leaf {
         let producer = self.clone();
         Box::new(move |frame| {
@@ -93,7 +94,7 @@ impl Producer {
                                 .ok_or("native original missing")?,
                         )?
                 {
-                    return Err("native input owner changed".into());
+                    return Err(NoKey::from("native input owner changed"));
                 }
                 tokio::runtime::Handle::current().block_on(native_prepare::prepare_channel_input(
                     &producer.shared,
@@ -105,8 +106,8 @@ impl Producer {
                 ))
             })();
             if let Err(error) = prepared {
-                scope::vetoed(&error);
-                return Err(effect::unsent(error));
+                scope::vetoed(error.as_str());
+                return Ok(effect::Completion::NotSent(error));
             }
             leaf(frame)
         })
@@ -119,18 +120,18 @@ impl Producer {
         prepared: PreparedPayload,
         clock: Clock,
         leaf: effect::Leaf,
-    ) -> Result<Completion, String> {
+    ) -> Result<effect::Completion, Failure> {
         let producer = Arc::new(self);
         let owners = producer
             .shared
             .restart
             .native_channel_owners
             .get()
-            .ok_or_else(|| effect::unsent("native channel owner not active".into()))?;
+            .ok_or_else(|| Failure::before_key("native channel owner not active"))?;
         let owner = owners
             .channel(producer.key.channel_id.get())
             .await
-            .map_err(effect::unsent)?;
+            .map_err(Failure::before_key)?;
         let completion = pump::submit_channel_front(
             mailbox,
             front,
@@ -141,7 +142,7 @@ impl Producer {
             owner,
         )
         .await?;
-        if matches!(completion, Completion::NotSent(_)) {
+        if matches!(completion, effect::Completion::NotSent(_)) {
             producer.unwind().await;
         }
         Ok(completion)
@@ -153,7 +154,7 @@ pub(super) fn for_front(
     claim: &FrontClaim,
     primary: bool,
 ) -> Option<Producer> {
-    if *turn.provider != ProviderKind::Claude
+    if !matches!(turn.provider, ProviderKind::Claude | ProviderKind::Codex)
         || !crate::services::tui_o::writer::host::channel_accepts(turn.channel_id)
     {
         return None;
@@ -164,11 +165,12 @@ pub(super) fn for_front(
         claim.front().1.message_id,
         shared.restart.current_generation,
     );
-    Some(Producer::at(
-        shared,
-        key,
-        primary.then(|| turn.cancel.clone()),
-    ))
+    let mut producer = Producer::at(shared, key, primary.then(|| turn.cancel.clone()));
+    if let (Intent::Primary(episode), Some(context)) = (&mut producer.intent, &turn.native_context)
+    {
+        episode.extra.insert("execution".into(), context.clone());
+    }
+    Some(producer)
 }
 
 pub(super) fn submit(
@@ -177,17 +179,14 @@ pub(super) fn submit(
     prepared: PreparedPayload,
     leaf: effect::Leaf,
     native: Option<Producer>,
-) -> Result<(), String> {
+) -> Attempt {
     let completion = match native {
         Some(native) => tokio::runtime::Handle::current()
             .block_on(native.submit_front(mailbox, front, prepared, clock, leaf))?,
         None => tokio::runtime::Handle::current()
             .block_on(pump::submit_front(mailbox, front, prepared, clock, leaf))?,
     };
-    match completion {
-        Completion::Submitted => Ok(()),
-        other => Err(format!("{other:?}")),
-    }
+    completion.for_handoff()
 }
 
 #[cfg(test)]
@@ -202,7 +201,7 @@ pub(super) async fn recover(shared: &Shared, channel: ChannelId) {
     let queue = crate::services::turn_orchestrator::v2_queue;
     let queue = queue(&persistence(shared, &shared.provider, channel), channel);
     let now = chrono::Utc::now().timestamp_millis().max(0) as u64;
-    let native = shared.provider == ProviderKind::Claude
+    let native = matches!(shared.provider, ProviderKind::Claude | ProviderKind::Codex)
         && (crate::services::tui_o::writer::host::channel_accepts(channel.get())
             || shared
                 .restart

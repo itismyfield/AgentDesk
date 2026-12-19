@@ -3,9 +3,9 @@ use super::{Fixture, SupplyCapture, b2b_active, b2b_row, b2b_shared, supply_rows
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::domain::replay_evidence::recovery::root::OwnedRuntimeRoot;
 use crate::services::discord::{
-    SharedData,
+    SharedData, shared_state::ChannelOwners,
     turn_completion_events::subscribe_turn_completion_events,
-    turn_finalizer::native_effects::{ChannelOwner, ChannelOwners, port_for_tests},
+    turn_finalizer::native_effects::port_for_tests,
 };
 use crate::services::tui_input::human_frame::history::v2::{Registry, Source};
 use crate::services::tui_o::{
@@ -16,6 +16,7 @@ use crate::services::turn_orchestrator::{
     native_settlement::{AttemptId, AttemptPhase, Disposition, boot::ActivationRoot},
     queued_head::v2_types::AttemptRef,
 };
+use adk_discord::services::discord::native_owners::ChannelOwner;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{io::Write, os::unix::fs::MetadataExt, path::Path, sync::Arc};
@@ -97,25 +98,6 @@ impl Rig {
         }
     }
 
-    fn origin(&self) -> NoticeOrigin {
-        let source = self.fixture.ticket.source.as_ref().unwrap();
-        NoticeOrigin {
-            record: SourceRange {
-                source: SourceId {
-                    session_id: source.session_id.clone(),
-                    path: source.transcript.clone(),
-                    dev: source.file[0],
-                    ino: source.file[1],
-                },
-                start: 0,
-                end: 0,
-            },
-            logical_session: "fixture-pane".into(),
-            binding_seq: 1,
-            execution_nonce: "incarnation-1".into(),
-        }
-    }
-
     async fn phase(&self) -> AttemptPhase {
         self.owner
             .lock()
@@ -140,6 +122,25 @@ impl Rig {
     }
 }
 
+pub(super) fn origin(fixture: &Fixture, end: u64) -> NoticeOrigin {
+    let source = fixture.ticket.source.as_ref().unwrap();
+    NoticeOrigin {
+        record: SourceRange {
+            source: SourceId {
+                session_id: source.session_id.clone(),
+                path: source.transcript.clone(),
+                dev: source.file[0],
+                ino: source.file[1],
+            },
+            start: 0,
+            end,
+        },
+        logical_session: "fixture-pane".into(),
+        binding_seq: 1,
+        execution_nonce: "incarnation-1".into(),
+    }
+}
+
 async fn poll(capture: &mut SupplyCapture, port: &NativePort) {
     capture.sources.follow(&mut capture.writer).unwrap();
     capture
@@ -148,6 +149,45 @@ async fn poll(capture: &mut SupplyCapture, port: &NativePort) {
         .unwrap();
     capture.sources.tend(&mut capture.writer).unwrap();
     capture.sources.offer_native(port).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn idle_native_retries_skip_the_mailbox_observation_without_custody() {
+    use crate::services::tui_o::{shadow::ShadowProvider, writer::binding::ChannelBindingLog};
+    use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
+    use poise::serenity_prelude::ChannelId;
+
+    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let root = runtime.path().canonicalize().unwrap();
+    let (singleton, shared) = activate(&root, None);
+    let channel = ChannelId::new(73369830);
+    let owner = shared
+        .restart
+        .native_channel_owners
+        .get()
+        .unwrap()
+        .channel(channel.get())
+        .await
+        .unwrap();
+    let revision = owner.lock().await.settlement().revision();
+    assert!(owner.lock().await.settlement().attempts().next().is_none());
+    drop(shared.mailbox(channel));
+    let mut barrier = shared.mailboxes.install_health_barrier_for_test(channel);
+    await_within(shared.mailbox(channel).try_snapshot(), WAIT_CAP)
+        .await
+        .unwrap();
+    barrier.first_answered().await;
+
+    let bindings = ChannelBindingLog::new(channel.get(), ShadowProvider::Claude);
+    let port = port_for_tests(channel.get(), shared, Arc::new(bindings));
+    for _ in 0..2 {
+        await_within(port.inner.retry(), WAIT_CAP).await;
+    }
+    assert_eq!(owner.lock().await.settlement().revision(), revision);
+    drop(port);
+    drop(barrier);
+    drop(owner);
+    drop(singleton);
 }
 
 #[tokio::test]
@@ -282,11 +322,14 @@ async fn the_ports_registry_generation_holds_while_idle_and_moves_on_a_write() {
     let (_singleton, shared) = activate(&root, None);
     let channel = 83_850_061;
     let rig = Rig::new(&root, &shared, channel, false).await;
-    let origin = rig.origin();
+    let origin = origin(&rig.fixture, 0);
     let initial = rig.port.inner.snapshot(origin.clone()).await.unwrap();
     assert_eq!(initial.registrations.len(), 1);
     assert_eq!(initial.registry_revisions.len(), 1);
     let known = Some(initial.registry_revisions.as_slice());
+    let work_stamp = || rig.port.inner.work_stamp();
+    let first = std::task::Poll::Ready(Some(initial.registry_revisions[0]));
+    assert_eq!(work_stamp(), first);
     for _ in 0..3 {
         assert!(
             rig.port
@@ -300,6 +343,7 @@ async fn the_ports_registry_generation_holds_while_idle_and_moves_on_a_write() {
 
     let other = Rig::new(&root, &shared, channel + 1, false).await;
     r3_keyed(&shared, channel + 1, &other.id, &other.key).await;
+    assert_eq!(work_stamp(), first);
     assert!(
         rig.port
             .inner
@@ -310,6 +354,16 @@ async fn the_ports_registry_generation_holds_while_idle_and_moves_on_a_write() {
     );
 
     r3_keyed(&shared, channel, &rig.id, &rig.key).await;
+    let owner = shared
+        .restart
+        .native_channel_owners
+        .get()
+        .unwrap()
+        .opened(channel)
+        .unwrap();
+    let lock = owner.lock().await;
+    assert!(work_stamp().is_pending());
+    drop(lock);
     let next = rig
         .port
         .inner
@@ -318,6 +372,10 @@ async fn the_ports_registry_generation_holds_while_idle_and_moves_on_a_write() {
         .unwrap()
         .expect("this channel has new committed evidence");
     assert_ne!(next.registry_revisions, initial.registry_revisions);
+    assert_eq!(
+        work_stamp(),
+        std::task::Poll::Ready(Some(next.registry_revisions[0]))
+    );
     assert_eq!(next.registrations.len(), 1);
     assert_eq!(next.registrations[0].ticket, rig.fixture.ticket);
 }

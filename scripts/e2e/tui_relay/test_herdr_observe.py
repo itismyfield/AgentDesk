@@ -14,35 +14,12 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import run_tui_relay as driver
-from tui_relay import herdr, herdr_restart, http_auth
+from scripts.e2e.tests.herdr_support import HerdrCase, arguments, driver, health, herdr, row, status
+from tui_relay import herdr_restart, http_auth
 
 real_run_scenario = driver.run_scenario
 real_boot_clock = herdr_restart.boot_clock
 CLOCK = "CLOCK_MONOTONIC"
-
-
-def health():
-    return {"status": "healthy", "fully_recovered": True, "degraded_reasons": [], "uptime_secs": 12,
-            "herdr": {"admission": "open", "restart_required": False, "configured_channels": ["41"],
-                      "endpoints": {"test": {"local": True}}, "input_holds": 0,
-                      "reconnect": dict(channels=0, published=0, withheld=0, unknown=0, pending=0)}}
-
-
-def row():
-    return dict(channel="41", provider="claude", state="bound", nonce="same", pane="provider_running",
-                launch_evidence="recorded", input_hold=None)
-
-
-def status(rows=None):
-    return {"executions": [row()] if rows is None else rows, "other_input_holds": []}
-
-
-def arguments(*extra):
-    with patch.object(sys, "argv", ["driver", "--cell", "claude-herdr", "--channel-id", "41",
-                                   "--base-url", "http://127.0.0.1:8797", "--herdr-endpoint", "test", *extra]):
-        return driver.parse_args()
 
 
 class Response:
@@ -60,15 +37,7 @@ class Response:
         pass
 
 
-class HerdrObserve(unittest.TestCase):
-    def setUp(self):
-        self.args = arguments()
-        self.http = self.enterContext(patch("urllib.request.urlopen", side_effect=AssertionError("offline only")))
-        self.cli = self.enterContext(patch.object(herdr.subprocess, "run", return_value=Namespace(stdout=json.dumps(status()))))
-        self.client = Mock()
-        self.client.send_control.return_value = {"id": "100"}
-        self.client.fetch_messages.return_value = []
-
+class HerdrObserve(HerdrCase):
     def run_scenario(self):
         scenario = dict(id="E-1", agent_mode="real_live", coverage_class="live",
                         steps=[{"send_prompt": "hello"}], assertions=[])
@@ -284,7 +253,7 @@ class HerdrDegradedWaiver(unittest.TestCase):
                 self.assertEqual(readiness["ignored_degraded_reasons"], [])
 
     def test_waived_reasons_without_a_channel_id_are_marked_unattributed(self):
-        other = "relay_verdict_unknown_codex_1509350490565180999"
+        other = "relay_verdict_unknown_codex_1511723586207000000"
         aggregate = ["provider:claude:pending_queue_depth:1", "tui_o:content_transform",
                      "global_active_counter_out_of_bounds:raw=18446744073709551615:provider_active_turns=0:global_finalizing=0"]
         self.args = arguments(*WAIVE, "--herdr-allowed-degraded-reason", "global_active_counter_out_of_bounds*")
@@ -461,7 +430,7 @@ def bot(message_id, content, **extra):
 
 
 class HerdrProviderHold(unittest.TestCase):
-    PROVIDERS = {"claude": "1474932782395293736", "codex": "1479425196824989758"}
+    PROVIDERS = {"claude": "1473005761602000000", "codex": "1479126287172000000"}
     OUR = "900000000000000018"
     OK, LATE = "[E2E:E18:OK]", "[E2E:E18:LATE]"
 
@@ -525,7 +494,7 @@ class HerdrProviderHold(unittest.TestCase):
         for provider in self.PROVIDERS:
             for author in ("notify", "announce", self.PROVIDERS["codex" if provider == "claude" else "claude"]):
                 with self.subTest(provider=provider, author=author):
-                    rows = self.capture(provider) + [bot(1562545294149943328, self.LATE,
+                    rows = self.capture(provider) + [bot(1609444000000000001, self.LATE,
                                                         author={"id": author, "bot": True})]
                     self.assert_reaches_cancel(self.run_hold(provider, rows))
 
@@ -535,7 +504,7 @@ class HerdrProviderHold(unittest.TestCase):
                 with self.subTest(provider=provider, separate=separate):
                     rows = self.capture(provider)
                     if separate:
-                        rows.append(bot(1562545294149943328, self.LATE,
+                        rows.append(bot(1609444000000000001, self.LATE,
                                         author={"id": self.PROVIDERS[provider], "bot": True}))
                     else:
                         rows[-1]["content"] += "\n" + self.LATE
@@ -557,7 +526,7 @@ class HerdrProviderHold(unittest.TestCase):
     def test_real_wait_observes_same_poll_late_before_cancel(self):
         for provider in self.PROVIDERS:
             with self.subTest(provider=provider):
-                rows = self.capture(provider) + [bot(1562545294149943328, self.LATE,
+                rows = self.capture(provider) + [bot(1609444000000000001, self.LATE,
                                                     author={"id": self.PROVIDERS[provider], "bot": True})]
                 result = self.run_hold(provider, rows, real_wait=True)
                 self.assertEqual(self.cancel.call_count, 0,
@@ -595,7 +564,7 @@ class HerdrTextClear(unittest.TestCase):
         # The send response shape of POST /api/discord/send; the !clear message id bounds its replies.
         self.client.send.return_value = sent if sent is not None else {"ok": True, "message_id": "160" if before else "101"}
         steps = [*({"wait_for_raw_discord_text": "READY", "timeout_s": 5} for _ in before),
-                 {"send_discord_prompt": "!clear [E2E:CLEAR]"}, {"wait_for_raw_discord_text": CLEARED, "timeout_s": 20},
+                 {"send_discord_prompt": "!clear"}, {"wait_for_raw_discord_text": CLEARED, "timeout_s": 20},
                  {"send_discord_prompt": "Reply with [E2E:AFTER]"}, {"wait_for_discord_text": "[E2E:AFTER]"}]
         self.client.fetch_messages.side_effect = [*before, *fetches] + [list(fetches[-1])] * 20 if fetches else [*before] + [[]] * 20
         scenario = dict(id="E-50", agent_mode="real_live", coverage_class="live", steps=steps, assertions=[])
@@ -608,7 +577,7 @@ class HerdrTextClear(unittest.TestCase):
                 self.client.reset_mock()
                 self.sleep.reset_mock()
                 self.client.send_control.return_value = {"id": "100"}
-                result = self.run_clear([bot(101, "!clear [E2E:CLEAR]"), bot(102, refusal)])
+                result = self.run_clear([bot(101, "!clear"), bot(102, refusal)])
                 self.assertEqual(result["status"], "fail", result)
                 self.assertIn(f"text !clear refused by the server: {refusal}", result["reason"])
                 self.assertEqual(self.client.send.call_count, 1)
@@ -616,7 +585,7 @@ class HerdrTextClear(unittest.TestCase):
                 self.sleep.assert_not_called()
 
     def test_completion_reply_continues_to_the_next_turn(self):
-        result = self.run_clear([bot(101, "!clear [E2E:CLEAR]"), bot(102, CLEARED)])
+        result = self.run_clear([bot(101, "!clear"), bot(102, CLEARED)])
         self.assertEqual(result["status"], "pass", result)
         self.assertEqual(self.client.send.call_args.args[1], "Reply with [E2E:AFTER]")
 

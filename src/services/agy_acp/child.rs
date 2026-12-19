@@ -7,8 +7,6 @@ use std::process::{ChildStdin, Command, Stdio};
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
 
-use serde::{Deserialize, Serialize};
-
 use crate::services::platform::apply_binary_resolution;
 use crate::services::process::reaping::CommandReapExt;
 use crate::services::process::stream_child::StreamChild;
@@ -17,9 +15,8 @@ use crate::services::provider::CancelToken;
 
 use super::Launch;
 use super::actor::Event;
+use super::child_record::{Record, read_record};
 use super::rpc;
-
-pub(super) const RECORD: &str = "child.json";
 
 pub(super) struct Owned {
     pub stdin: Option<ChildStdin>,
@@ -41,14 +38,6 @@ impl Drop for Owned {
     }
 }
 
-#[derive(Serialize, Deserialize)]
-struct Record {
-    pid: u32,
-    pgid: u32,
-    starttime: Option<u128>,
-    macos_lstart_hash: Option<u128>,
-}
-
 /// Lines and exit are reported as `incarnation` events so a later child never reads them; the
 /// actor removes the record on its own child's exit.
 pub(super) fn spawn(
@@ -57,17 +46,8 @@ pub(super) fn spawn(
     incarnation: u64,
     events: Sender<Event>,
 ) -> Result<Owned, String> {
-    let mut command = Command::new(&launch.program);
-    if let Some(resolution) = &launch.resolution {
-        apply_binary_resolution(&mut command, resolution);
-    }
+    let mut command = launch.provider_command()?;
     configure_child_process_group(&mut command);
-    for key in &launch.unset_env {
-        command.env_remove(key);
-    }
-    command.envs(launch.env.iter().map(|(key, value)| (key, value)));
-    crate::config::test_instance::environment::configure_child_command(&mut command)?;
-    command.args(&launch.args);
     let transcript_profile = transcript_profile(&command);
     let mut child = command
         .current_dir(&launch.cwd)
@@ -110,6 +90,26 @@ pub(super) fn spawn(
     })
 }
 
+impl Launch {
+    fn provider_command(&self) -> Result<Command, String> {
+        let mut command = Command::new(&self.program);
+        if let Some(resolution) = &self.resolution {
+            apply_binary_resolution(&mut command, resolution);
+        }
+        for key in &self.unset_env {
+            command.env_remove(key);
+        }
+        command.envs(self.env.iter().map(|(key, value)| (key, value)));
+        crate::config::test_instance::environment::configure_child_command(&mut command)?;
+        command.args(&self.args);
+        Ok(command)
+    }
+
+    pub(super) fn transcript_profile(&self) -> Option<PathBuf> {
+        transcript_profile(&self.provider_command().ok()?)
+    }
+}
+
 fn transcript_profile(command: &Command) -> Option<PathBuf> {
     if !command.get_args().eq(super::ACP_ARGS) {
         return None;
@@ -143,12 +143,23 @@ fn write_record(path: &Path, pid: u32) -> Result<(), String> {
         pgid: pid,
         starttime: identity.persisted_starttime(),
         macos_lstart_hash: identity.persisted_macos_lstart_hash(),
+        conversation: None,
     })
     .map_err(|error| error.to_string())?;
     crate::domain::atomic_write::prepare(path, &body)
         .and_then(|prepared| prepared.publish())
         .map(drop)
         .map_err(|error| format!("{error:?}"))
+}
+
+pub(super) fn record_session(path: &Path, conversation: uuid::Uuid) -> std::io::Result<()> {
+    let mut record = read_record(path)?;
+    record.conversation = Some(conversation);
+    let body = serde_json::to_string(&record)?;
+    crate::domain::atomic_write::prepare(path, &body)
+        .and_then(|prepared| prepared.publish())
+        .map(drop)
+        .map_err(|error| std::io::Error::other(format!("{error:?}")))
 }
 
 pub(super) fn forget(path: &Path) -> Result<(), String> {

@@ -56,6 +56,7 @@ type Scripted = Arc<Mutex<Option<Value>>>;
 pub(super) struct PlacedWorkspace {
     pub(super) label: String,
     pub(super) token: Option<String>,
+    pub(super) child_with_parent: Option<bool>,
 }
 
 /// Answers by method, one request per connection, like Herdr.
@@ -143,7 +144,25 @@ fn reply(
             "tab_id": "w1:1", "focused": false, "agent_status": "idle", "revision": 7}),
         );
     }
-    if let Some(workspace) = workspace {
+    let mut tabs = Vec::new();
+    if let Some(child) = workspace.filter(|ws| ws.child_with_parent.is_some()) {
+        if !gone {
+            tabs.push(
+                json!({"workspace_id":"w1","tab_id":"w1:1","label":child.label,"pane_count":1}),
+            );
+        }
+        if child.child_with_parent == Some(true) {
+            for other in ["parent", "sibling"] {
+                let pane = format!("w1-{other}");
+                let tab = format!("w1:{other}");
+                tabs.push(json!({"workspace_id":"w1","tab_id":tab,"label":other,"pane_count":1}));
+                panes.push(json!({"pane_id":pane,"workspace_id":"w1","tab_id":tab,"revision":7}));
+            }
+        }
+        if !tabs.is_empty() {
+            workspaces.push(json!({"workspace_id":"w1","label":"parent","pane_count":panes.len(),"tab_count":tabs.len()}));
+        }
+    } else if let Some(workspace) = workspace {
         if !gone {
             workspaces.push(json!({
                 "workspace_id": "w1", "label": workspace.label, "pane_count": 1, "tab_count": 1,
@@ -176,7 +195,7 @@ fn reply(
             }})
         }
         "session.snapshot" => json!({"type": "session_snapshot", "snapshot": {
-            "version": "0.9.3", "protocol": 22, "workspaces": workspaces, "tabs": [], "layouts": [],
+            "version": "0.9.3", "protocol": 22, "workspaces": workspaces, "tabs": tabs, "layouts": [],
             "agents": [], "panes": panes
         }}),
         // A launch's root pane opens where it was asked to.

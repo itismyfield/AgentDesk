@@ -237,32 +237,30 @@ fn restart_restores_native_and_relay_checkpoints_in_their_own_namespaces() {
 
 #[test]
 fn append_failure_cannot_publish_proof_runtime_or_marker() {
-    for phase in ["write", "sync"] {
+    for phase in ["write", "sync", "marker"] {
         let h = Fixture::new("fresh", None);
         h.header(ID, false);
-        binding_events::APPEND_FAULT.with(|f| f.set(Some(phase)));
+        if phase == "marker" {
+            fs::create_dir_all(h.marker()).unwrap();
+        } else {
+            binding_events::APPEND_FAULT.with(|f| f.set(Some(phase)));
+        }
         let outcome = h.send("session-start", ID, Value::Null, None);
         binding_events::APPEND_FAULT.with(|f| f.set(None));
         assert!(outcome.refused_for_test(), "{phase}: {outcome:?}");
-        assert!(h.fold().verified.is_none());
-        h.absent();
+        if phase == "marker" {
+            let before = h.fold();
+            assert!(before.verified.is_some());
+            assert!(h.raw().is_none());
+            fs::remove_dir(h.marker()).unwrap();
+            codex_verified::resolve_registered_claims();
+            h.assert_proof();
+            assert_eq!(h.fold(), before);
+        } else {
+            assert!(h.fold().verified.is_none());
+            h.absent();
+        }
     }
-}
-
-#[test]
-fn marker_failure_retains_durable_proof_and_retry_does_not_append() {
-    let h = Fixture::new("fresh", None);
-    h.header(ID, false);
-    fs::create_dir_all(h.marker()).unwrap();
-    let outcome = h.send("session-start", ID, Value::Null, None);
-    assert!(outcome.refused_for_test(), "{outcome:?}");
-    assert!(h.fold().verified.is_some());
-    assert!(h.raw().is_none());
-    let before = h.fold();
-    fs::remove_dir(h.marker()).unwrap();
-    codex_verified::resolve_registered_claims();
-    h.assert_proof();
-    assert_eq!(h.fold(), before);
 }
 
 #[test]

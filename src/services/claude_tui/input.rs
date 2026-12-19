@@ -131,27 +131,9 @@ pub enum TuiInputAction {
 }
 
 pub fn plan_prompt_submit(prompt: &str) -> Result<Vec<TuiInputAction>, String> {
-    let normalized_prompt;
-    let prompt = if prompt.contains('\r') {
-        normalized_prompt = prompt.replace("\r\n", "\n").replace('\r', "\n");
-        normalized_prompt.as_str()
-    } else {
-        prompt
-    };
-    plan_submit_bytes(prompt)
-}
-
-/// The plan for an approved Decision opinion: its frame's bytes go out with no line-ending rewrite.
-pub fn plan_preserved_submit(
-    frame: &crate::services::tui_input::human_frame::PreservedFrame,
-) -> Result<Vec<TuiInputAction>, String> {
-    plan_submit_bytes(frame.as_str())
-}
-
-fn plan_submit_bytes(prompt: &str) -> Result<Vec<TuiInputAction>, String> {
     validate_prompt_text(prompt)?;
     validate_prompt_not_empty(prompt)?;
-    let mut actions = if prompt.contains('\n') {
+    let mut actions = if prompt.contains(['\n', '\r']) {
         vec![TuiInputAction::PasteBuffer(prompt.to_string())]
     } else {
         split_literal_chunks(prompt, DEFAULT_LITERAL_CHUNK_CHARS)
@@ -161,27 +143,6 @@ fn plan_submit_bytes(prompt: &str) -> Result<Vec<TuiInputAction>, String> {
     };
     actions.push(TuiInputAction::Enter);
     Ok(actions)
-}
-
-// #3034: test-only — pins the Escape cancel-key plan; production cancel now
-// routes through the orchestrator, not this helper.
-#[allow(dead_code)]
-pub fn plan_cancel() -> Vec<TuiInputAction> {
-    vec![TuiInputAction::Escape]
-}
-
-pub fn send_followup_prompt(
-    session_name: &str,
-    prompt: &str,
-    cancel_token: Option<&CancelToken>,
-) -> Result<(), String> {
-    send_prompt_with_readiness(
-        session_name,
-        prompt,
-        PromptReadinessKind::Followup,
-        cancel_token,
-    )
-    .map_err(SubmissionError::into_legacy)
 }
 
 pub fn is_prompt_ready_timeout_error(error: &str) -> bool {
@@ -306,13 +267,6 @@ fn prompt_draft_cleanup_actions(snapshot: &PromptReadinessSnapshot) -> Vec<TuiIn
 
 pub(crate) fn claude_prompt_draft_backspace_budget_from_tail(pane_tail: &str) -> Option<usize> {
     crate::services::tmux_common::tmux_capture_claude_tui_prompt_draft_backspace_budget(pane_tail)
-}
-
-// #3034: test-only thin wrapper retained to pin the tmux_common backspace
-// budget contract from this module's test suite.
-#[allow(dead_code)]
-pub(crate) fn claude_prompt_draft_backspace_budget_from_line(line: &str) -> Option<usize> {
-    crate::services::tmux_common::claude_tui_prompt_draft_backspace_budget_from_line(line)
 }
 
 fn check_prompt_cancel(cancel_token: Option<&CancelToken>) -> Result<(), String> {
@@ -468,7 +422,10 @@ pub(super) fn prompt_marker_confirms_prompt_ready(
 ) -> bool {
     snapshot.prompt_marker_detected
         && !snapshot.prompt_draft_detected
-        && snapshot_allows_prompt_readiness(snapshot)
+        && (!snapshot.capture_available
+            || !crate::services::tmux_common::tmux_capture_indicates_claude_tui_busy(
+                &snapshot.pane_tail,
+            ))
 }
 
 /// A live, captured pane whose marker passes the follow-up send's draft and busy vetoes.
@@ -476,17 +433,6 @@ pub fn final_prompt_ready(snapshot: &PromptReadinessSnapshot) -> bool {
     snapshot.tmux_pane_alive
         && snapshot.capture_available
         && prompt_marker_confirms_prompt_ready(PromptReadinessKind::Followup, snapshot)
-}
-
-/// Draft and live busy evidence veto this shared renderer used by adjacent UI paths. An
-/// MCP auth banner is no veto; the submit's own receipt window settles a dropped prompt unconfirmed.
-fn snapshot_allows_prompt_readiness(snapshot: &PromptReadinessSnapshot) -> bool {
-    !snapshot.prompt_draft_detected
-        && !crate::services::claude_tui::prompt_readiness::pane_has_foreground_busy_evidence(
-            &snapshot.pane_tail,
-            snapshot.capture_available,
-            None,
-        )
 }
 
 /// Whether a readiness timeout considers clearing a stranded follow-up composer draft

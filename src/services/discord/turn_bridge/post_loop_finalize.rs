@@ -79,12 +79,9 @@ pub(super) struct PostLoopFinalizeOutput {
     pub(super) api_friction_reports: Vec<crate::services::api_friction::ApiFrictionReport>,
     pub(super) claude_tui_followup_pre_submit_requeue_candidate: bool,
     pub(super) tui_error_classification: TuiErrorClassification,
-    pub(super) review_dispatch_warning: Option<String>,
     pub(super) is_prompt_too_long: bool,
     pub(super) bridge_relay_delegated_to_watcher: bool,
     pub(super) bridge_output_owner: Option<BridgeOutputOwner>,
-    pub(super) should_complete_work_dispatch_after_delivery: bool,
-    pub(super) should_fail_dispatch_after_delivery: bool,
     pub(super) final_session_status: &'static str,
     pub(super) can_chain_locally: bool,
     pub(super) has_queued_turns: bool,
@@ -339,27 +336,6 @@ pub(super) async fn run_post_loop_finalize(
         inflight_state.full_response = full_response.clone();
     }
     let is_prompt_too_long = full_response.contains("__prompt too long__");
-    let review_dispatch_warning = if !cancelled && !is_prompt_too_long {
-        guard_review_dispatch_completion(
-            shared_owned.api_port,
-            dispatch_id.as_deref(),
-            &full_response,
-            provider.as_str(),
-        )
-        .await
-    } else {
-        None
-    };
-    if review_dispatch_warning.is_some() {
-        crate::services::observability::emit_guard_fired(
-            provider.as_str(),
-            channel_id.get(),
-            dispatch_id.as_deref(),
-            adk_session_key.as_deref(),
-            Some(turn_id.as_str()),
-            "review_dispatch_pending",
-        );
-    }
     let terminal_error_path = cancelled || is_prompt_too_long || transport_error || recovery_retry;
     // A bridge rebuilt from durable state must honor the row's existing relay
     // owner while that exact entry epoch remains current. A later handoff
@@ -415,15 +391,6 @@ pub(super) async fn run_post_loop_finalize(
         tmux_last_offset,
         inflight_state.turn_start_offset,
     );
-
-    // Explicitly complete implementation/rework dispatches only after the
-    // terminal Discord delivery commits. Completing here used to let
-    // dispatch followups / auto-queue slot release race ahead of the final
-    // message edit, so an archived/deleted thread could strand the turn
-    // while the queue already advanced.
-    let should_complete_work_dispatch_after_delivery =
-        !cancelled && !is_prompt_too_long && !transport_error && bridge_output_owner.is_none();
-    let should_fail_dispatch_after_delivery = transport_error && !cancelled;
 
     let final_session_status = if active_background_child_session_ids.is_empty() {
         IDLE
@@ -501,14 +468,6 @@ pub(super) async fn run_post_loop_finalize(
     let has_queued_turns = if synthetic_actor.is_some() {
         false
     } else if bridge_relay_delegated_to_watcher {
-        // #1452 (Codex P1): the actual `mailbox_finalize_owed.store(true,
-        // Release)` happens EARLIER, at the watcher-unpause site in the
-        // `TmuxReady` branch (~line 1980). Doing it there guarantees we
-        // win any race with a fast watcher whose terminal `swap(false,
-        // AcqRel)` could otherwise execute before this late delegation
-        // decision and leave stale debt that would clear the next turn's
-        // cancel_token.
-        //
         // Here we only verify the invariant: the single-authority finalizer
         // ledger still holds a live (non-`Finalized`) watcher-owned Pending
         // entry for this turn's channel/generation. If it does not, the
@@ -643,12 +602,9 @@ pub(super) async fn run_post_loop_finalize(
         api_friction_reports,
         claude_tui_followup_pre_submit_requeue_candidate,
         tui_error_classification,
-        review_dispatch_warning,
         is_prompt_too_long,
         bridge_relay_delegated_to_watcher,
         bridge_output_owner,
-        should_complete_work_dispatch_after_delivery,
-        should_fail_dispatch_after_delivery,
         final_session_status,
         can_chain_locally,
         has_queued_turns,

@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Prompt correction evaluation record",
+  "type": "object",
+  "required": ["id", "surface", "input", "user_correction", "must_follow", "must_avoid", "tags"],
+  "additionalProperties": false,
+  "properties": {
+    "id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}(?![\\s\\S])" },
+    "agent_id": { "$ref": "#/properties/id" },
+    "source_turn_id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,179}(?![\\s\\S])" },
+    "surface": { "enum": ["system_prompt", "runtime_guide", "skill"] },
+    "input": { "$ref": "#/$defs/text" },
+    "user_correction": { "$ref": "#/$defs/text" },
+    "must_follow": { "$ref": "#/$defs/texts" },
+    "must_avoid": { "$ref": "#/$defs/texts" },
+    "tags": { "$ref": "#/$defs/texts" },
+    "prompt_path": {
+      "type": "string",
+      "pattern": "^(?!.*(?:^|/)\\.{1,2}(?:/|$))[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*(?![\\s\\S])"
+    }
+  },
+  "anyOf": [
+    { "properties": { "must_follow": { "minItems": 1 } } },
+    { "properties": { "must_avoid": { "minItems": 1 } } }
+  ],
+  "$defs": {
+    "text": { "type": "string", "pattern": "\\S" },
+    "texts": { "type": "array", "items": { "$ref": "#/$defs/text" }, "uniqueItems": true }
+  }
+}

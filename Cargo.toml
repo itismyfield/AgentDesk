@@ -6,7 +6,7 @@ description = "AI agent orchestration platform"
 license = "MIT"
 
 [workspace]
-members = ["crates/adk-base", "crates/adk-discord", "crates/adk-engine", "crates/adk-runtime", "crates/adk-store", "crates/adk-test-support", "crates/adk-upper-relay"]
+members = ["crates/adk-base", "crates/adk-discord", "crates/adk-engine", "crates/adk-failure-policy", "crates/adk-runtime", "crates/adk-store", "crates/adk-test-support", "crates/adk-upper-relay"]
 resolver = "3"
 
 [lib]
@@ -48,6 +48,7 @@ test-support = ["adk-discord/test-support", "adk-engine/test-support", "adk-runt
 adk-base = { path = "crates/adk-base" }
 adk-discord = { path = "crates/adk-discord" }
 adk-engine = { path = "crates/adk-engine" }
+adk-failure-policy = { path = "crates/adk-failure-policy" }
 adk-runtime = { path = "crates/adk-runtime" }
 adk-test-support = { path = "crates/adk-test-support", optional = true }
 adk-store = { path = "crates/adk-store" }
@@ -76,6 +77,7 @@ clap = { version = "4", features = ["derive"] }
 # Config
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+handlebars = "6.4.4"
 serde_yaml = "0.9"
 toml_edit = { version = "=0.25.17", default-features = false, features = ["parse"] }
 
@@ -140,10 +142,12 @@ windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Secur
 plist = "1.8"
 
 [dev-dependencies]
+tokio-tungstenite = "0.29"
+ts-rs = { version = "=12.0.1", features = ["chrono-impl", "serde-json-impl", "uuid-impl"] }
 adk-base = { path = "crates/adk-base", features = ["test-support"] }
 adk-discord = { path = "crates/adk-discord", features = ["test-support"] }
-adk-engine = { path = "crates/adk-engine", features = ["test-support"] }
-adk-runtime = { path = "crates/adk-runtime", features = ["test-support"] }
+adk-engine = { path = "crates/adk-engine", features = ["test-support", "dashboard-ts"] }
+adk-runtime = { path = "crates/adk-runtime", features = ["test-support", "dashboard-ts"] }
 adk-test-support = { path = "crates/adk-test-support" }
 flate2 = "1"
 filetime = "0.2"

@@ -168,10 +168,8 @@ async fn send_resolved_with_origin<C: ManualOutboundClient>(
             tracing::warn!("  [{ts}] ⚠ ROUTE: failed to send to channel {channel_id}: {detail}");
             (
                 send_result.failure_status(),
-                format!(
-                    r#"{{"ok":false,"error":"Discord send failed: {}"}}"#,
-                    detail
-                ),
+                serde_json::json!({"ok": false, "error": format!("Discord send failed: {detail}")})
+                    .to_string(),
             )
         }
     }
@@ -200,17 +198,7 @@ pub(in crate::services::discord::outbound) async fn send_authorized_manual_messa
                 options.trusted_internal_outbox,
                 request.notification.source,
             ));
-    let request_source = request.notification.source;
-    let send = send_resolved_with_origin(client, dedup, request, Some(options));
-    if options.trusted_internal_outbox {
-        let tag = crate::services::message_outbox::body_census::delivery_tag(
-            request_source,
-            options.body_census.clone(),
-        );
-        crate::services::legacy_body_census::request_context::census_scope(Some(tag), send).await
-    } else {
-        send.await
-    }
+    send_resolved_with_origin(client, dedup, request, Some(options)).await
 }
 
 #[cfg(test)]
@@ -257,9 +245,6 @@ mod origin_tests {
             self.release.notified().await;
             self.done.store(true, Ordering::SeqCst);
             Ok("99".into())
-        }
-        async fn resolve_dm_channel(&self, _: &str) -> Result<String, DispatchMessagePostError> {
-            unreachable!()
         }
     }
     impl ManualOutboundClient for Client {

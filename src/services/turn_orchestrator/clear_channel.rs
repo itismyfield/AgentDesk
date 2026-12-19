@@ -486,27 +486,33 @@ mod merge_tests {
             state.active_user_message_id = Some(MessageId::new(100));
             state.active_turn_nonce = Some("turn".into());
             if adopted_first {
-                state.queued_head.v2 =
-                    Some(queued_head::v2::Owner::adopt(path.clone(), namespace).unwrap());
+                state.queued_head.set_v2_for_test(Some(
+                    queued_head::v2::Owner::adopt(path.clone(), namespace).unwrap(),
+                ));
             }
-            let before = std::fs::read(&path).unwrap();
+            let held = |path: &std::path::Path| {
+                let saved: queued_head::v2_types::SnapshotV2 =
+                    serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+                json!([saved.items, saved.head_injection])
+            };
+            let before = held(&path);
             let signal = super::super::turn_finished_signal(channel);
             signal.reset();
 
             let refused = clear_and_signal(&mut state, channel, context(), ActivePolicy::Release);
             assert_eq!(refused.persistence.failed, ["native_input"]);
             assert!(refused.removed_token.is_none());
-            assert_eq!(std::fs::read(&path).unwrap(), before);
+            assert_eq!(held(&path), before);
             assert!(Arc::ptr_eq(state.cancel_token.as_ref().unwrap(), &actor));
             assert!(signal.wait().now_or_never().is_none());
             let preserved =
                 clear_and_signal(&mut state, channel, context(), ActivePolicy::Preserve);
             assert_eq!(preserved.persistence.failed, ["native_input"]);
-            assert_eq!(std::fs::read(&path).unwrap(), before);
+            assert_eq!(held(&path), before);
 
             snapshot["head_injection"] = serde_json::Value::Null;
             std::fs::write(&path, serde_json::to_vec(&snapshot).unwrap()).unwrap();
-            state.queued_head.v2 = None;
+            state.queued_head.set_v2_for_test(None);
             let cleared = clear_and_signal(&mut state, channel, context(), ActivePolicy::Release);
             assert!(cleared.persistence.failed.is_empty());
             assert!(Arc::ptr_eq(&cleared.removed_token.unwrap(), &actor));

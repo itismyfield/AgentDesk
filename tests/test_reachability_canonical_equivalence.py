@@ -33,6 +33,7 @@ def _mirror_sources() -> tuple[tuple[Path, ...], tuple[tuple[Path, bytes], ...]]
         *map(Path, GATE.ALLOWED_TREE_REFERENCES),
         *map(Path, GATE.SANCTIONED_TREE_CONSUMERS),
         *map(Path, GATE.JUDGMENT_TREE_CONSUMERS),
+        *map(Path, GATE.DESTRUCTIVE_CONSUMER_OBSERVATION_CAPS),
     }
     directories = {path.parent for path in files}
 
@@ -74,7 +75,7 @@ SANCTIONED_PROBE_REL = "src/services/discord/health/divergence_probe.rs"
 # A real judgment consumer (#5071 T4-B6) the judgment-contract cases overwrite.
 # Named literally rather than via `sorted(...)`: if it ever leaves the set, the
 # overwrite trips "grew a consumer" and the case fails loudly.
-JUDGMENT_CONSUMER_REL = "src/services/discord/health/snapshot.rs"
+JUDGMENT_CONSUMER_REL = "src/services/discord/health/mailbox.rs"
 
 
 def _run(root: Path) -> list[str]:
@@ -559,6 +560,60 @@ class SyntheticRootTests(unittest.TestCase):
             self.assertProblem(
                 GATE.check_no_judgment_authority(root), "an empty scan is not a clean scan"
             )
+
+    def test_a_destructive_consumer_reading_the_observation_is_reported(self):
+        with TemporaryDirectory() as tmp:
+            root = _mirror_repo(tmp)
+            rel = "src/services/discord/health/recovery/watchdog_pass.rs"
+            _patch(
+                root / rel,
+                "let should_clean = !o_owned\n",
+                "let should_clean = !o_owned\n"
+                "            && snapshot.reachability_observation().is_none()\n",
+            )
+            self.assertProblem(_run(root), f"{rel}: destructive consumer names")
+
+    def test_the_snapshot_cannot_republish_the_observation(self):
+        mutations = (
+            (
+                "#[derive(Clone, Serialize)]\npub struct WatcherStateSnapshot {",
+                "#[derive(Clone, Debug, Serialize)]\npub struct WatcherStateSnapshot {",
+                "must exist without `Debug`",
+            ),
+            (
+                "impl WatcherStateSnapshot {\n",
+                "impl WatcherStateSnapshot {\n"
+                "    fn relay_lost(&self) -> bool {\n"
+                "        self.reachability_observation.is_some()\n"
+                "    }\n",
+                "expected exactly one read of the field, found 2",
+            ),
+        )
+        for before, after, needle in mutations:
+            with self.subTest(needle=needle), TemporaryDirectory() as tmp:
+                root = _mirror_repo(tmp)
+                _patch(root / GATE.SNAPSHOT_REL, before, after)
+                self.assertProblem(_run(root), needle)
+
+    def test_a_destructive_consumer_cannot_route_through_side_paths(self):
+        rel = "src/services/discord/router/intake_gate/stale_turn.rs"
+        for body, name in (
+            ("axis_b_observation_report(snapshot)", "axis_b_observation_report"),
+            ('format!("{snapshot:?}")', 'format!("{snapshot:?}")'),
+            ('format!("{:?}", snapshot)', 'format!("{:?}", snapshot)'),
+        ):
+            with self.subTest(name=name), TemporaryDirectory() as tmp:
+                root = _mirror_repo(tmp)
+                with (root / rel).open("a", encoding="utf-8") as target:
+                    target.write(f"\nfn routed() {{ {body}; }}\n")
+                self.assertProblem(_run(root), f"{rel}: destructive consumer routes")
+
+    def test_a_missing_boundary_file_fails_closed(self):
+        for rel in (GATE.SNAPSHOT_REL, *GATE.DESTRUCTIVE_CONSUMER_OBSERVATION_CAPS):
+            with self.subTest(rel=rel), TemporaryDirectory() as tmp:
+                root = _mirror_repo(tmp)
+                (root / rel).unlink()
+                self.assertProblem(_run(root), f"{rel}: ")
 
 
 class LiveRepoTests(unittest.TestCase):

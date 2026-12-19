@@ -21,7 +21,7 @@ use crate::domain::session_identity::PaneEpoch;
 use serde::{Deserialize, Serialize};
 
 pub(crate) mod cold_source;
-pub mod effort_restart;
+pub(crate) mod effort_restart;
 #[cfg(any(test, feature = "test-support"))]
 #[path = "v2/owner_tests/fixtures/previous_v2_reader.rs"]
 pub mod previous_v2;
@@ -282,6 +282,19 @@ pub(crate) struct NoticeIntent {
     pub(crate) enqueued: bool,
 }
 
+impl NoticeIntent {
+    const CLEARED: &'static str = "cleared";
+
+    pub(crate) fn is_cleared(&self) -> bool {
+        self.kind == Self::CLEARED
+    }
+
+    pub(crate) fn mark_cleared(&mut self) {
+        self.enqueued = true;
+        self.kind = Self::CLEARED.into();
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct TerminalIdentity {
     pub(crate) identity: QueueIdentity,
@@ -307,6 +320,7 @@ pub enum StartFailureKind {
     EndpointNotLocal,
     ExecutorNotWired,
     HostedHerdrUnconfigured,
+    ThreadSessionMissing,
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct StartFailureDetail {

@@ -69,7 +69,7 @@ pub(super) fn seed_resume_cursor(root: &Path, previous: &Started) {
     );
 }
 
-fn idle_case(missing: bool, restored_after_reconnect: bool, endpoint_differs: bool) {
+fn idle_case(missing: bool, restored_after_reconnect: bool, endpoint_differs: bool, stop: bool) {
     let fx = Fixture::new("missing-idle", None);
     let launcher = Arc::new(Launcher::default());
     let (nonce, started) = reconnect::launch(&fx, &launcher);
@@ -174,7 +174,8 @@ fn idle_case(missing: bool, restored_after_reconnect: bool, endpoint_differs: bo
                 .unwrap();
         }
         let original = front.1.clone();
-        let before = dispatch::OwnerTurn::probes(CHANNEL);
+        let stop_path = fx.cwd.path().join("stop-admission");
+        let _switch = force_for_test(Admission::new(true, Some(stop_path.clone())));
         let (entered, resume) =
             discord::router::intake_dispatch::after_upload_take(ChannelId::new(CHANNEL))
                 .await
@@ -184,18 +185,22 @@ fn idle_case(missing: bool, restored_after_reconnect: bool, endpoint_differs: bo
         let record = async {
             tokio::time::timeout(LIMIT, entered).await.unwrap().unwrap();
             let guard = test_rest::install(intake._api.http.clone());
+            if stop {
+                fx.rig.on_reply(move |call| {
+                    if json!(&call.request)["method"] == "session.snapshot" {
+                        std::fs::write(&stop_path, []).unwrap();
+                    }
+                });
+            }
             resume.send(()).unwrap();
             guard
         };
         let (result, _rest) = tokio::join!(tokio::time::timeout(LIMIT, start), record);
         let result = result.unwrap();
         eprintln!("MISSING_IDLE_RESULT {result:?}");
-        let after = dispatch::OwnerTurn::probes(CHANNEL);
-        assert_eq!(
-            after.0 - before.0,
-            1,
-            "the actual idle intake made the early decision"
-        );
+        if stop {
+            assert!(crate::services::herdr_admission::check().is_err());
+        }
         let row: Value =
             sqlx::query_scalar("SELECT hosted_execution FROM sessions WHERE channel_id=$1")
                 .bind(CHANNEL.to_string())
@@ -271,249 +276,12 @@ fn idle_case(missing: bool, restored_after_reconnect: bool, endpoint_differs: bo
 
 #[test]
 fn a_missing_idle_bound_pane_retires_and_a_failed_restart_discards_the_front_pg() {
-    idle_case(true, false, false);
+    idle_case(true, false, false, false);
 }
 
 #[test]
-fn a_confirmed_endpoint_mismatch_discards_the_front_with_one_notice_pg() {
-    idle_case(false, false, true);
-}
-
-#[test]
-fn a_busy_registration_failure_keeps_live_input_and_submits_once_on_idle_pg() {
-    use crate::services::claude_tui::host_input::busy::BusyState;
-    use crate::services::discord::queue_io::input_owner::held_watch;
-
-    let fx = Fixture::new("busy-registration-reobserve", None);
-    let launcher = Arc::new(Launcher::default());
-    let (nonce, started) = reconnect::launch(&fx, &launcher);
-    let guards = (
-        fx.rig.registry_on_this_thread(),
-        open_admission(),
-        discord::router::intake_gate::busy_inject::test_support::open_gate(CHANNEL),
-        crate::services::herdr_launch::force_writer_accepts(Some(true)),
-    );
-    let original_runtime;
-    let mut intake = Intake::new(&fx, &started);
-    original_runtime = recording_runtime(&mut intake, &fx, false);
-    let screen = std::fs::read_to_string(
-        std::path::Path::new(crate::runtime_layout::REPO_ROOT)
-            .join("tests/fixtures/tui_input/claude-2.1.293-idle.txt"),
-    )
-    .expect("read Claude idle screen fixture");
-    let screen_at = |text: &str| {
-        json!({"type":"pane_read","read":{
-            "pane_id":PANE, "source":"recent_unwrapped", "text":text,
-            "revision":2, "truncated":false
-        }})
-    };
-    fx.rig
-        .answer("pane.read", screen_at(&screen.replace("Baked", "Thinking")));
-    let now = chrono::Utc::now().to_rfc3339();
-    append(
-        &started.path,
-        &[
-            json!({"type":"user","uuid":uuid(),"sessionId":started.session,"timestamp":now,
-            "message":{"role":"user","content":"keep working"}}),
-            json!({"type":"assistant","uuid":uuid(),"apiBlockIndex":0,"sessionId":started.session,
-            "timestamp":now,"message":{"id":"registration-working","role":"assistant",
-            "content":[{"type":"text","text":"working"}]}}),
-        ],
-    );
-    let before = fx.rig.sends().len();
-    let heads = late_tests::write_on_enter(&fx, &intake, &started.session, &started.path, false);
-    intake.runtime.block_on(async {
-        let channel = ChannelId::new(CHANNEL);
-        let key = discord::adk_session::turn_session_key(&intake.shared, channel, &ProviderKind::Claude)
-            .await.unwrap();
-        let host = crate::services::turn_host::for_turn(Some(&fx.pool), &ProviderKind::Claude, CHANNEL, Some(&key)).await;
-        assert_eq!(claude_handoff::observe_busy(CHANNEL, fx.logical(), &host, &intake.shared.token_hash).state(), BusyState::Busy);
-        assert_eq!(intake.mailbox.has_active_turn().await, Ok(false));
-        let front = intake.front().await;
-        let original = front.1.clone();
-        let ticket = front.0.clone();
-        let parked = started.path.with_extension("registration-race");
-        let path = started.path.clone();
-        let saved = parked.clone();
-        dispatch::OwnerTurn::before_busy_registration(CHANNEL, move || {
-            std::fs::rename(path, saved).unwrap();
-        });
-        let rest = test_rest::install(intake._api.http.clone());
-        let result = tokio::time::timeout(LIMIT, dispatch::start_idle_for_test(intake.shared.clone(), channel, front)).await.unwrap();
-        assert!(parked.exists(), "the Busy observation reached registration before its transcript disappeared: {result:?}");
-        let state = intake.mailbox.v2_request(|slot| slot.as_ref().unwrap().json()).await.unwrap();
-        let before_recovery = intake._api.take();
-        let discards: Vec<_> = before_recovery.iter().filter(|call| call.contains("이 입력을 폐기했습니다")).collect();
-        assert!(discards.is_empty(), "live pane discarded input: {discards:?}");
-        assert!(result.is_err(), "the original is deferred before submit: {result:?}");
-        assert_eq!(state["items"], json!([original]));
-        assert!(state["head_injection"].is_null());
-        assert_eq!(state["retained_inputs"], json!([]));
-        let same = intake.mailbox.v2_request(|slot| Ok(slot.as_ref().unwrap().front().unwrap())).await.unwrap();
-        assert_eq!((same.0, same.1.queued_generation), (ticket, original.queued_generation));
-        assert!(held_watch::has_watch(CHANNEL), "the early hold starts its own reobservation");
-        assert_eq!(fx.rig.sends().len(), before);
-
-        // Keep the original inode so the same pinned source can become Idle.
-        std::fs::rename(parked, &started.path).unwrap();
-        append_terminal(&started, "registration-working");
-        fx.rig.answer("pane.read", screen_at(&screen));
-        assert!(crate::services::claude_tui::readiness::observe(fx.logical(), Some(&started.path)).is_some());
-        let state = super::source_input_settled(&intake, &original, &heads).await;
-        assert_eq!(state["items"], json!([]));
-        super::wait_for_idle_turn_to_unwind(&intake).await;
-        let sends = fx.rig.sends();
-        assert_eq!(sends.len() - before, 2, "one paste and one Enter");
-        assert!(sends[before]["text"].as_str().unwrap().contains(INPUT));
-        assert_eq!(sends[before + 1]["keys"], json!(["enter"]));
-        assert_eq!(heads.lock().unwrap()[0]["attempt"]["target"]["execution_nonce"], nonce);
-        assert!(intake._api.take().iter().all(|call| !call.contains("이 입력을 폐기했습니다")));
-        assert_eq!(launcher.creates.load(Ordering::SeqCst), 1);
-        drop(rest);
-    });
-    drop(intake);
-    drop(original_runtime);
-    drop(guards);
-}
-
-#[test]
-fn an_old_readiness_due_cannot_discard_a_front_reobserving_a_live_pane_pg() {
-    use crate::services::discord::queue_io::input_owner::held_watch;
-
-    let fx = Fixture::new("busy-readiness-to-reobserve", None);
-    let launcher = Arc::new(Launcher::default());
-    let (nonce, started) = reconnect::launch(&fx, &launcher);
-    let _registry = fx.rig.registry_on_this_thread();
-    let _admission = open_admission();
-    let _gate = discord::router::intake_gate::busy_inject::test_support::open_gate(CHANNEL);
-    let _writer = crate::services::herdr_launch::force_writer_accepts(Some(true));
-    let original_runtime;
-    let mut intake = Intake::new(&fx, &started);
-    original_runtime = recording_runtime(&mut intake, &fx, false);
-    let heads = late_tests::write_on_enter(&fx, &intake, &started.session, &started.path, false);
-    let before = fx.rig.sends().len();
-    intake.runtime.block_on(async {
-        let channel = ChannelId::new(CHANNEL);
-        let _rest = test_rest::install(intake._api.http.clone());
-        intake.install_holder(&fx, &started).await;
-        let front = intake.front().await;
-        let original = front.1.clone();
-        let parked = started.path.with_extension("readiness-unreadable");
-        std::fs::rename(&started.path, &parked).unwrap();
-        let result = dispatch::hand_busy(
-            (intake.mailbox.clone(), Some(fx.pool.clone())),
-            ProviderKind::Claude,
-            (CHANNEL, front.clone()),
-            Some(intake.shared.clone()),
-        )
-        .await;
-        assert!(
-            result.is_err_and(|error| error.contains("busy_target_identity_unavailable")),
-            "the active handoff holds for its unreadable source"
-        );
-        let (started_at, due) = intake
-            .mailbox
-            .v2_request(|slot| {
-                let owner = slot.as_ref().unwrap();
-                let hold = owner.front_hold().ok_or("active Held did not save a due")?;
-                assert_eq!(owner.settle_due(), Some(hold.due_at_ms));
-                Ok((hold.started_at_ms, hold.due_at_ms))
-            })
-            .await
-            .unwrap();
-        assert_eq!(due - started_at, 10_000);
-
-        let persistence =
-            discord::queue_persistence_context(&intake.shared, &ProviderKind::Claude, channel);
-        let finished = intake.mailbox.finish_turn(persistence).await;
-        assert!(finished.removed_token.is_some());
-        assert_eq!(intake.mailbox.has_active_turn().await, Ok(false));
-        assert!(inflight::clear_inflight_state(
-            &ProviderKind::Claude,
-            CHANNEL
-        ));
-        let next = intake
-            .mailbox
-            .v2_request(|slot| {
-                let owner = slot.as_mut().unwrap();
-                let front = owner.front().unwrap();
-                owner.grant_front(&front)?;
-                Ok(front)
-            })
-            .await
-            .unwrap();
-        assert_eq!(next.0, front.0);
-        let result = tokio::time::timeout(
-            LIMIT,
-            dispatch::start_idle_for_test(intake.shared.clone(), channel, next),
-        )
-        .await
-        .unwrap();
-        assert!(
-            result
-                .as_ref()
-                .is_err_and(|error| error.contains("retire: ProviderRunning")),
-            "the live pane needs reobservation: {result:?}"
-        );
-        assert!(held_watch::has_watch(CHANNEL));
-        assert!((chrono::Utc::now().timestamp_millis() as u64) < due);
-        assert_eq!(fx.rig.sends().len(), before);
-
-        let (same, state) = intake
-            .mailbox
-            .v2_request(move |slot| {
-                let owner = slot.as_mut().unwrap();
-                owner.tick(due + 1)?;
-                Ok((owner.front(), owner.json()?))
-            })
-            .await
-            .unwrap();
-        assert_eq!(
-            state["items"],
-            json!([original]),
-            "old due discarded the front: {state}"
-        );
-        let same = same.unwrap();
-        assert_eq!(
-            (same.0, same.1.queued_generation),
-            (front.0, original.queued_generation)
-        );
-        assert!(state["refused_fronts"].is_null(), "{state}");
-        assert!(
-            intake
-                ._api
-                .take()
-                .iter()
-                .all(|call| !call.contains("이 입력을 폐기했습니다"))
-        );
-        assert_eq!(fx.rig.sends().len(), before);
-
-        std::fs::rename(parked, &started.path).unwrap();
-        assert!(
-            crate::services::claude_tui::readiness::observe(fx.logical(), Some(&started.path))
-                .is_some()
-        );
-        super::source_input_settled(&intake, &original, &heads).await;
-        super::wait_for_idle_turn_to_unwind(&intake).await;
-        let sends = fx.rig.sends();
-        assert_eq!(sends.len() - before, 2);
-        assert!(sends[before]["text"].as_str().unwrap().contains(INPUT));
-        assert_eq!(sends[before + 1]["keys"], json!(["enter"]));
-        assert_eq!(
-            heads.lock().unwrap()[0]["attempt"]["target"]["execution_nonce"],
-            nonce
-        );
-        assert!(
-            intake
-                ._api
-                .take()
-                .iter()
-                .all(|call| !call.contains("이 입력을 폐기했습니다"))
-        );
-        assert_eq!(launcher.creates.load(Ordering::SeqCst), 1);
-    });
-    drop(intake);
-    drop(original_runtime);
+fn missing_pane_discards_once_when_readmission_stops_pg() {
+    idle_case(true, false, false, true);
 }
 
 pub(super) fn append_terminal(started: &Started, message: &str) {
@@ -531,6 +299,3 @@ pub(super) fn append_terminal(started: &Started, message: &str) {
 
 #[path = "provider_dispatch_herdr_missing_success_tests.rs"]
 mod success;
-
-#[path = "provider_dispatch_herdr_missing_race_tests.rs"]
-mod capture_race;

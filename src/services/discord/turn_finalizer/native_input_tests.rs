@@ -1,7 +1,7 @@
+use crate::services::discord::SharedData;
 use crate::services::discord::turn_finalizer::{
     FinalizeContext, FinalizeOutcome, TerminalEvent, TurnKey, actor_state::LedgerEntry,
 };
-use crate::services::discord::{SharedData, inflight::RelayOwnerKind};
 use crate::services::provider::{CancelToken, ProviderKind};
 use poise::serenity_prelude::ChannelId;
 use std::{collections::HashMap, sync::Arc};
@@ -134,8 +134,8 @@ async fn b2b_active(f: &Fixture, shared: &Arc<SharedData>) -> (TurnKey, Arc<Canc
     (key, actor)
 }
 
-#[test]
-fn native_8148_b2b2_runtime_witness_rejects_nonce_aba_under_row_lock() {
+#[tokio::test]
+async fn native_8148_b2b2_runtime_witness_rejects_nonce_aba_under_row_lock() {
     use crate::services::discord::inflight;
     let runtime = crate::config::TestRuntimeRootGuard::new();
     let f = Fixture::at(runtime.path().join("runtime/frames.json"), 8148964, true);
@@ -150,10 +150,44 @@ fn native_8148_b2b2_runtime_witness_rejects_nonce_aba_under_row_lock() {
     let bytes = serde_json::to_vec(&replacement).unwrap();
     std::fs::write(&path, &bytes).unwrap();
     let root = runtime.path().canonicalize().unwrap();
+    let shared = b2b_shared(None);
+    let (outcome, reason) = shared.retire_native_row(&ProviderKind::Claude, &captured, false);
+    assert_eq!(outcome, inflight::GuardedClearOutcome::UserMsgMismatch);
+    assert_eq!(reason, "native_runtime_changed");
     let effect = blake3::hash(b"fixture captured projection effect");
-    let result = super::native_effects::projection::stage(&root, &captured, effect);
+    let result =
+        crate::services::discord::turn_finalizer::native_effects::stage_projection_for_tests(
+            &shared, &root, &captured, effect,
+        );
     assert!(matches!(result, Err(reason) if reason == "native_runtime_changed"));
     assert_eq!(std::fs::read(path).unwrap(), bytes);
+}
+
+#[tokio::test]
+async fn native_projection_retires_after_heartbeat_and_replays_its_retirement() {
+    use crate::services::discord::{inflight, turn_finalizer::native_effects};
+    use crate::services::turn_orchestrator::native_settlement::EffectConfirmation;
+
+    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let f = Fixture::at(runtime.path().join("runtime/frames.json"), 8148978, true);
+    let captured = b2b_row(&f);
+    let path = inflight::inflight_state_path(
+        &inflight::inflight_runtime_root().unwrap(),
+        &ProviderKind::Claude,
+        captured.channel_id,
+    );
+    let mut heartbeat = captured.clone();
+    heartbeat.save_generation += 1;
+    heartbeat.updated_at = "2026-01-01T00:00:01Z".into();
+    std::fs::write(&path, serde_json::to_vec(&heartbeat).unwrap()).unwrap();
+    let root = runtime.path().canonicalize().unwrap();
+    let shared = b2b_shared(None);
+    let effect = blake3::hash(b"heartbeat projection effect");
+    for _ in 0..2 {
+        let result = native_effects::stage_projection_for_tests(&shared, &root, &captured, effect);
+        assert!(matches!(result, Ok(EffectConfirmation::ProjectionRetired)));
+        assert!(!path.exists());
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -335,7 +369,7 @@ async fn native_8148_review_v1_partial_release_keeps_terminal_accounting() {
                     provider.clone(),
                     crate::services::discord::inflight::RelayOwnerKind::None,
                     None,
-                    crate::services::discord::turn_finalizer::completion_admission::CompletionAdmissionPlan::Immediate,
+                    crate::services::discord::turn_finalizer::CompletionAdmissionPlan::Immediate,
                     None,
                 ),
             )]);
@@ -468,7 +502,6 @@ impl SupplyCapture {
         let dev = f.ticket.source.as_ref().unwrap().file[0];
         Self::resume_at_dev(f, root, enabled, (through, prefix_hash), dev)
     }
-    /// Binds the fixture transcript under `dev`, as a writer that stored it before a renumber.
     fn resume_at_dev(
         f: &Fixture,
         root: &std::path::Path,
@@ -503,6 +536,11 @@ impl SupplyCapture {
             },
         };
         let s = ticket.source.as_ref().unwrap();
+        let provider = match s.provider.as_str() {
+            "claude" => ShadowProvider::Claude,
+            "codex" => ShadowProvider::Codex,
+            other => panic!("unsupported native provider {other}"),
+        };
         let source = SourceId {
             session_id: s.session_id.clone(),
             path: s.transcript.clone(),
@@ -513,7 +551,7 @@ impl SupplyCapture {
         let event = BindingEvent {
             seq: 1,
             channel_id: channel,
-            provider: ShadowProvider::Claude,
+            provider,
             tmux_session: logical.into(),
             execution_nonce: execution.into(),
             committed_at: chrono::Utc::now(),
@@ -568,14 +606,11 @@ impl SupplyCapture {
             writer,
             sources: crate::services::tui_o::writer::rotation::Sources::new(
                 channel,
-                ShadowProvider::Claude,
+                provider,
                 bindings.clone(),
             )
             .with_native_inputs(enabled),
-            deriver: crate::services::tui_o::writer::pieces::UnitDeriver::new(
-                channel,
-                ShadowProvider::Claude,
-            ),
+            deriver: crate::services::tui_o::writer::pieces::UnitDeriver::new(channel, provider),
             owed: Default::default(),
             bindings,
             posts,
@@ -591,24 +626,17 @@ impl SupplyCapture {
         rig
     }
     async fn poll(&mut self, shared: &Arc<SharedData>) {
-        let port = crate::services::discord::turn_finalizer::native_effects::port_for_tests(
-            self.writer.channel(),
-            shared.clone(),
-            self.bindings.clone(),
-        );
-        self.poll_port(&port).await;
-    }
-
-    async fn poll_port(
-        &mut self,
-        port: &crate::services::tui_o::writer::actor::native_input::NativePort,
-    ) {
         self.sources.follow(&mut self.writer).unwrap();
         self.sources
             .capture(&mut self.writer, &mut self.deriver, &mut self.owed)
             .unwrap();
         self.sources.tend(&mut self.writer).unwrap();
-        self.sources.offer_native(port).await;
+        let port = crate::services::discord::turn_finalizer::native_effects::port_for_tests(
+            self.writer.channel(),
+            shared.clone(),
+            self.bindings.clone(),
+        );
+        self.sources.offer_native(&port).await;
     }
 }
 
@@ -714,35 +742,46 @@ async fn native_8148_receipt_actual_o_capture_settles_without_fixture_receipt_pg
     let pool = db.connect_and_migrate().await;
     let singleton = adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
     let shared = r3_boot(&root, &singleton, &pool, 1);
-    let channel = 81489888;
-    let (fixture, id, key, turn) = bound_fixture(&shared, &dir, channel).await;
-    r3_keyed(&shared, channel, &id, &key).await;
-    let owner = r3_channel(&shared, channel).await;
-    assert!(
-        owner
-            .lock()
-            .await
-            .settlement()
-            .attempt(&id)
-            .unwrap()
-            .phase
-            .receipts()
-            .is_none()
-    );
-    let capture = SupplyCapture::new(&fixture, &dir.join("writer-actual-receipt"), true);
-    assert_eq!(deliver_fixture(&shared, capture, &id).await, Ok(true));
-    let state = owner.lock().await;
-    let attempt = state.settlement().attempt(&id).unwrap();
-    assert_eq!(attempt.phase.receipts().unwrap().len(), 1);
-    drop(state);
-    let completed: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM turns WHERE turn_id=$1 AND terminal_outcome='completed'",
-    )
-    .bind(crate::db::turns::discord_turn_id(channel, turn.user_msg_id))
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(completed, 1);
+    for (channel, existing_receipt) in [(81489888, false), (81489889, true)] {
+        let (fixture, id, key, turn) = bound_fixture(&shared, &dir, channel).await;
+        r3_keyed(&shared, channel, &id, &key).await;
+        let owner = r3_channel(&shared, channel).await;
+        assert!(
+            owner
+                .lock()
+                .await
+                .settlement()
+                .attempt(&id)
+                .unwrap()
+                .phase
+                .receipts()
+                .is_none()
+        );
+        if existing_receipt {
+            let source = fixture.ticket.source.as_ref().unwrap();
+            let bytes = std::fs::read(&source.transcript).unwrap();
+            let end = bytes.iter().position(|byte| *byte == b'\n').unwrap() + 1;
+            terminal::exact_member(&owner, &id, &fixture, end as u64, bytes.len() as u64).await;
+        }
+        let capture = SupplyCapture::new(
+            &fixture,
+            &dir.join(format!("writer-actual-receipt-{channel}")),
+            true,
+        );
+        assert_eq!(deliver_fixture(&shared, capture, &id).await, Ok(true));
+        let state = owner.lock().await;
+        let attempt = state.settlement().attempt(&id).unwrap();
+        assert_eq!(attempt.phase.receipts().unwrap().len(), 1);
+        drop(state);
+        let completed: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM turns WHERE turn_id=$1 AND terminal_outcome='completed'",
+        )
+        .bind(crate::db::turns::discord_turn_id(channel, turn.user_msg_id))
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(completed, 1);
+    }
     pool.close().await;
     db.drop().await;
 }
@@ -760,31 +799,97 @@ mod memo_port;
 
 mod native_redesign_red {
     use super::*;
+    use crate::services::discord::runtime_store::durable_publish::flush_probe::{
+        Gate, Plan, Step, Watch,
+    };
     use crate::services::discord::{
-        runtime_store::durable_publish::flush_probe::{Plan, Watch},
         turn_completion_events::subscribe_turn_completion_events,
-        turn_finalizer::{
-            native_effects::port_for_tests,
-            terminal_handler::native_supply::acceptance_probe::{
-                PublicationPause, ReceiptProbe, legacy_input, pending_retry, phase,
-                published_snapshots, seed_passive, take_wakes,
-            },
-        },
+        turn_finalizer::native_effects::port_for_tests,
     };
     use crate::services::tui_input::human_frame::history::v2::Registry;
-    use crate::services::turn_orchestrator::pending_queue_persistence::pending_queue_file_path;
+    use crate::services::turn_orchestrator::pending_queue_file_path;
     use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
     use serde_json::{Value, json};
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
 
     const NS: &str = "native-fixture";
     const FRAME: &str = "한국어 원본 입력";
     const PASSIVE: usize = 6_816;
 
+    struct ReleasePublish(Arc<Gate>);
+
+    impl Drop for ReleasePublish {
+        fn drop(&mut self) {
+            self.0.release();
+        }
+    }
+
     fn file_id(path: &Path) -> [u64; 2] {
         use std::os::unix::fs::MetadataExt;
         let meta = std::fs::metadata(path).unwrap();
         [meta.dev(), meta.ino()]
+    }
+
+    fn attempt_input(dir: &Path, channel: u64, message: u64, execution: &str) -> Value {
+        let transcript = dir.join(format!("{channel}-{message}-{execution}.jsonl"));
+        if !transcript.exists() {
+            std::fs::write(&transcript, "native input\n").unwrap();
+        }
+        json!({"identity":{"primary":message,"sources":[{"message_id":message,"queued_generation":1}]},
+            "attempt":{"nonce":format!("attempt-{channel}-{message}-{execution}"),"provider":"claude",
+                "target":{"host":"herdr","owner":"fixture-pane","execution_nonce":execution},
+                "source":{"kind":"existing","session_id":"native","transcript":transcript,
+                    "file":file_id(&transcript),"offset":0}},
+            "original":{"author_id":7},"payload":{"frame":FRAME}})
+    }
+
+    fn seed_passive(history: &Registry, dir: &Path, count: usize) {
+        let mut input = attempt_input(dir, 1, 1, "other");
+        for start in (0..count).step_by(64) {
+            let namespace = format!("other-{start}");
+            let mut terminal = Vec::new();
+            for id in start..count.min(start + 64) {
+                input["identity"]["primary"] = json!(id + 1);
+                input["identity"]["sources"][0]["message_id"] = json!(id + 1);
+                input["attempt"]["nonce"] = json!(format!("other-{id}"));
+                history.prepare(&namespace, &input).unwrap();
+                terminal.push(json!({"identity":input["identity"]}));
+            }
+            history
+                .project(&json!({"namespace":namespace,"terminal_identities":terminal}))
+                .unwrap();
+        }
+    }
+
+    fn latch(path: &Path) -> (Arc<Gate>, Watch, ReleasePublish) {
+        let gate = Arc::new(Gate::default());
+        let watch = Watch::new(
+            path,
+            Plan {
+                block: Some(gate.clone()),
+                ..Plan::default()
+            },
+        );
+        (gate.clone(), watch, ReleasePublish(gate))
+    }
+
+    async fn entered(gate: &Arc<Gate>) -> bool {
+        let gate = gate.clone();
+        await_within(
+            tokio::task::spawn_blocking(move || gate.wait_entered(WAIT_CAP)),
+            WAIT_CAP,
+        )
+        .await
+        .unwrap()
+    }
+
+    fn published_bytes(watch: &Watch) -> usize {
+        watch
+            .events()
+            .iter()
+            .filter(|event| event.step == Step::ParentSync && event.ok)
+            .map(|event| event.target_bytes.as_ref().map_or(0, String::len))
+            .sum()
     }
 
     pub(super) async fn bound_fixture(
@@ -896,6 +1001,29 @@ mod native_redesign_red {
         Ok(())
     }
 
+    async fn completed(pool: &sqlx::PgPool, turn: &TurnKey) -> bool {
+        sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM turns WHERE turn_id=$1 AND terminal_outcome='completed')",
+        )
+        .bind(crate::db::turns::discord_turn_id(
+            turn.channel_id.get(),
+            turn.user_msg_id,
+        ))
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    }
+
+    async fn deliver_once(capture: &mut SupplyCapture, shared: &Arc<SharedData>) {
+        capture.poll(shared).await;
+        publish(capture).await.unwrap();
+        let posts = capture.posts.to(capture.writer.channel());
+        assert!(
+            matches!(posts.as_slice(), [reply] if reply.contains("fixture reply")),
+            "{posts:?}"
+        );
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn r1_shared_history_publish_latch_of_one_channel_holds_no_other_channel() {
         let runtime = crate::config::TestRuntimeRootGuard::new();
@@ -908,66 +1036,48 @@ mod native_redesign_red {
             adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
         let channel = |n: u64| 9_050_100 + n;
         let previous = r3_boot(&root, &singleton, &pool, 1);
-        let (a, a_id, a_key, _) = bound_fixture(&previous, &dir, channel(0)).await;
-        r3_keyed(&previous, channel(0), &a_id, &a_key).await;
+        let (a, id, key, turn) = bound_fixture(&previous, &dir, channel(0)).await;
+        r3_keyed(&previous, channel(0), &id, &key).await;
         drop(previous);
         let shared = r3_boot(&root, &singleton, &pool, 2);
+        r3_channel(&shared, channel(0)).await;
         let mut wakes = subscribe_turn_completion_events(&shared);
-        let a_path = dir.join(format!(
+        let path = dir.join(format!(
             "native-settlement/claude~{}/{}.json",
             shared.token_hash,
             channel(0)
         ));
-        let a_owner = r3_channel(&shared, channel(0)).await;
-        assert!(phase(&a_owner, &a_id).await.receipts().is_none());
-        let pause = PublicationPause::new(&a_path);
+        let (gate, watch, release) = latch(&path);
         let mut recovered = SupplyCapture::new(&a, &dir.join("r1-a"), true);
-        let (port, a_receipt) = ReceiptProbe::observe(
-            channel(0),
-            port_for_tests(channel(0), shared.clone(), recovered.bindings.clone()),
-        );
-        let follow = port.clone();
-        let latched = tokio::spawn(async move { recovered.poll_port(&port).await });
-        assert!(pause.entered(WAIT_CAP).await);
-        assert_eq!(a_receipt.receipt_counts(), (1, 0));
-        let same_channel = pending_retry(follow, WAIT_CAP).await;
-        let peers = |n| {
-            let (shared, dir, pool) = (shared.clone(), dir.clone(), pool.clone());
+        let port = port_for_tests(channel(0), shared.clone(), recovered.bindings.clone());
+        let latched = {
+            let shared = shared.clone();
+            tokio::spawn(async move { deliver_once(&mut recovered, &shared).await })
+        };
+        assert!(entered(&gate).await);
+        let mut follow = port.inner.retry();
+        let peer = |n| {
+            let (shared, dir, pool) = (shared.clone(), dir.join(format!("pane-{n}")), pool.clone());
             tokio::spawn(async move {
+                std::fs::create_dir_all(&dir).unwrap();
                 let (fixture, id, key, turn) = bound_fixture(&shared, &dir, channel(n)).await;
-                let mut capture = SupplyCapture::new(&fixture, &dir.join(format!("r1-{n}")), true);
-                let (port, receipt) = ReceiptProbe::observe(
-                    channel(n),
-                    port_for_tests(channel(n), shared.clone(), capture.bindings.clone()),
-                );
                 r3_keyed(&shared, channel(n), &id, &key).await;
-                capture.poll_port(&port).await;
-                let owner = r3_channel(&shared, channel(n)).await;
-                assert!(matches!(
-                    phase(&owner, &id).await,
-                    crate::services::turn_orchestrator::native_settlement::AttemptPhase::Retired { .. }
-                ));
-                assert_eq!(receipt.receipt_counts(), (1, 1));
-                publish(&mut capture).await.unwrap();
-                assert_eq!(capture.posts.to(channel(n)).len(), 1);
-                let completed: i64 = sqlx::query_scalar(
-                    "SELECT count(*) FROM turns WHERE turn_id=$1 AND terminal_outcome='completed'",
-                )
-                .bind(crate::db::turns::discord_turn_id(
-                    channel(n),
-                    turn.user_msg_id,
-                ))
-                .fetch_one(&pool)
-                .await
-                .unwrap();
-                assert_eq!(completed, 1);
-                (capture, port, receipt)
+                let mut capture = SupplyCapture::new(&fixture, &dir.join(format!("r1-{n}")), true);
+                deliver_once(&mut capture, &shared).await;
+                assert!(completed(&pool, &turn).await);
+                capture
             })
         };
         let clear = async {
             r3_channel(&shared, channel(3)).await;
+            crate::services::discord::host_defer_gate::tests::map_channel(
+                &shared,
+                ChannelId::new(channel(3)),
+                "r1-clear",
+            )
+            .await;
             let report = crate::services::discord::commands::clear_channel_session_state(
-                &Arc::new(serenity::Http::new("")),
+                &Arc::new(poise::serenity_prelude::Http::new("")),
                 &shared,
                 &ProviderKind::Claude,
                 ChannelId::new(channel(3)),
@@ -978,26 +1088,42 @@ mod native_redesign_red {
             assert!(report.confirmed());
             assert_eq!(report.discarded_count(), Some(0));
         };
-        let (b, c, ()) =
-            await_within(async { tokio::join!(peers(1), peers(2), clear) }, WAIT_CAP).await;
-        let (mut b, port, receipt) = b.unwrap();
+        let (b, c, ()) = tokio::select! {
+            biased;
+            () = &mut follow => panic!("A overtook its unconfirmed receipt"),
+            result = await_within(async { tokio::join!(peer(1), peer(2), clear) }, WAIT_CAP) => result,
+        };
+        let mut b = b.unwrap();
         c.unwrap();
-        assert!(!pause.flushed());
-        assert_eq!(a_receipt.calls().acknowledgements, 0);
-        assert_eq!(take_wakes(&mut wakes, channel(1)), 1);
-        drop(pause);
+        let mut eligible = || {
+            use tokio::sync::broadcast::error::TryRecvError;
+            let mut channels = Vec::new();
+            loop {
+                match wakes.try_recv() {
+                    Ok(event)
+                        if event.queue_is_eligible()
+                            && (channel(0)..=channel(2)).contains(&event.channel_id.get()) =>
+                    {
+                        channels.push(event.channel_id.get())
+                    }
+                    Ok(_) => {}
+                    Err(TryRecvError::Empty) => break,
+                    Err(error) => panic!("completion lost: {error}"),
+                }
+            }
+            channels.sort_unstable();
+            channels
+        };
+        assert!(watch.flushed(Step::ParentSync).is_empty());
+        assert!(!completed(&pool, &turn).await);
+        assert_eq!(eligible(), [channel(1), channel(2)]);
+        drop(release);
+        await_within(follow, WAIT_CAP).await;
         await_within(latched, WAIT_CAP).await.unwrap();
-        await_within(same_channel, WAIT_CAP).await.unwrap();
-        assert_eq!(a_receipt.calls().acknowledgements, 1);
-        let b_owner = r3_channel(&shared, channel(1)).await;
-        let revision = b_owner.lock().await.settlement().revision();
-        let _ = receipt.replay_receipt().await;
-        assert_eq!(b_owner.lock().await.settlement().revision(), revision);
-        b.poll_port(&port).await;
-        publish(&mut b).await.unwrap();
-        assert_eq!(b.posts.to(channel(1)).len(), 1);
-        assert_eq!(receipt.calls().submissions, 1);
-        assert_eq!(take_wakes(&mut wakes, channel(1)), 0);
+        assert!(completed(&pool, &turn).await);
+        assert_eq!(eligible(), [channel(0)]);
+        deliver_once(&mut b, &shared).await;
+        assert!(eligible().is_empty());
         pool.close().await;
         db.drop().await;
     }
@@ -1049,7 +1175,7 @@ mod native_redesign_red {
         pool: Option<sqlx::PgPool>,
         generation: u64,
     ) -> Arc<SharedData> {
-        use crate::services::discord::turn_finalizer::native_effects::ChannelOwners;
+        use crate::services::discord::shared_state::ChannelOwners;
         use crate::services::turn_orchestrator::native_settlement::boot::ActivationRoot;
         let mut shared = b2b_shared(pool);
         let data = Arc::get_mut(&mut shared).unwrap();
@@ -1059,22 +1185,22 @@ mod native_redesign_red {
         assert!(
             data.restart
                 .native_channel_owners
-                .set(ChannelOwners::new(root).unwrap())
+                .set(ChannelOwners::new(root).unwrap().with_clear_ports(
+                    crate::services::discord::commands::control::native::clear_ports(),
+                ))
                 .is_ok()
         );
         shared
     }
 
-    fn r3_owners(
-        shared: &SharedData,
-    ) -> &crate::services::discord::turn_finalizer::native_effects::ChannelOwners {
+    fn r3_owners(shared: &SharedData) -> &crate::services::discord::shared_state::ChannelOwners {
         shared.restart.native_channel_owners.get().unwrap()
     }
 
     pub(super) async fn r3_channel(
         shared: &SharedData,
         channel: u64,
-    ) -> Arc<crate::services::discord::turn_finalizer::native_effects::ChannelOwner> {
+    ) -> Arc<adk_discord::services::discord::native_owners::ChannelOwner> {
         r3_owners(shared).channel(channel).await.unwrap()
     }
 
@@ -1089,7 +1215,7 @@ mod native_redesign_red {
         r3_reserve_at(
             shared,
             channel,
-            channel + 1,
+            (channel + 1, FRAME, None),
             nonce,
             source,
             primary,
@@ -1101,7 +1227,7 @@ mod native_redesign_red {
     pub(super) async fn r3_reserve_at(
         shared: &Arc<SharedData>,
         channel: u64,
-        message: u64,
+        (message, text, context): (u64, &str, Option<serde_json::Value>),
         nonce: &str,
         source: &R3Source,
         primary: bool,
@@ -1114,11 +1240,11 @@ mod native_redesign_red {
         use sha2::{Digest, Sha256};
         let item: PendingQueueItem = serde_json::from_value(json!({
             "author_id": 7, "message_id": message, "channel_id": channel,
-            "text": FRAME, "queued_generation": 1
+            "text": text, "queued_generation": 1
         }))
         .unwrap();
         let attempt = serde_json::from_value(json!({
-            "nonce": nonce, "provider": "claude", "target": source.target,
+            "nonce": nonce, "provider": source.provider, "target": source.target,
             "source": {"kind": "existing", "session_id": source.session_id,
                 "transcript": source.transcript, "file": source.file, "offset": source.offset}
         }))
@@ -1128,7 +1254,10 @@ mod native_redesign_red {
                 user_message_id: message,
                 generation: shared.restart.current_generation,
                 turn_nonce: format!("episode-{channel}"),
-                extra: Default::default(),
+                extra: context
+                    .into_iter()
+                    .map(|v| ("execution".to_owned(), v))
+                    .collect(),
             })
         } else {
             Intent::Follower
@@ -1136,7 +1265,7 @@ mod native_redesign_red {
         let mailbox = shared.mailbox(ChannelId::new(channel));
         let persistence = crate::services::discord::queue_dispatch::persistence_context(
             shared,
-            &ProviderKind::Claude,
+            &shared.provider,
             ChannelId::new(channel),
         );
         mailbox
@@ -1144,6 +1273,7 @@ mod native_redesign_red {
             .await
             .unwrap();
         let original = item.clone();
+        let frame = text.to_owned();
         let key = mailbox
             .v2_request(move |slot| {
                 let owner = slot.as_mut().unwrap();
@@ -1153,8 +1283,8 @@ mod native_redesign_red {
                 owner.reserve(
                     attempt,
                     PreparedPayload {
-                        frame: FRAME.into(),
-                        digest: hex::encode(Sha256::digest(FRAME.as_bytes())),
+                        digest: hex::encode(Sha256::digest(frame.as_bytes())),
+                        frame,
                         attribution: intent.attribution(&[]),
                         followers: Vec::new(),
                     },
@@ -1197,6 +1327,201 @@ mod native_redesign_red {
 
     pub(super) async fn r3_poll(capture: &mut SupplyCapture, shared: &Arc<SharedData>) {
         capture.poll(shared).await;
+    }
+
+    #[tokio::test]
+    async fn contested_old_receipt_does_not_block_new_primary_done_pg() {
+        use crate::services::turn_orchestrator::native_settlement::{AttemptPhase, Disposition};
+        let runtime = crate::config::TestRuntimeRootGuard::new();
+        let root = runtime.path().canonicalize().unwrap();
+        let dir = root.join("runtime");
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let singleton =
+            adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
+        let shared = r3_boot(&root, &singleton, &pool, 1);
+        let channel = 9_054_720;
+        let transcript = dir.join("contested.jsonl");
+        let user = |id: &str, text: &str| json!({"type":"user", "uuid":id, "sessionId":"native", "message":{"content":text}});
+        let old = [
+            user("old", FRAME),
+            user("old-stop", "[Request interrupted by user]"),
+        ]
+        .map(|row| format!("{row}\n"))
+        .concat();
+        std::fs::write(&transcript, &old).unwrap();
+        let mut source = R3Source {
+            target: json!({"host":"herdr","root":dir,"owner":"fixture-pane","execution_nonce":"incarnation-1"}),
+            provider: "claude".into(),
+            session_id: "native".into(),
+            file: file_id(&transcript),
+            transcript: transcript.clone(),
+            offset: 0,
+            binding_watermark: None,
+        };
+        let mut attempts = Vec::new();
+        for (message, text, offset, primary) in [
+            (channel + 1, FRAME, 0, false),
+            (channel + 2, FRAME, 0, false),
+            (channel + 3, "new input", old.len() as u64, true),
+        ] {
+            source.offset = offset;
+            let nonce = format!("attempt-{message}");
+            let (id, key) = r3_reserve_at(
+                &shared,
+                channel,
+                (message, text, None),
+                &nonce,
+                &source,
+                primary,
+                true,
+            )
+            .await;
+            r3_owners(&shared)
+                .bind_source_for_tests(channel, &id, source.clone(), 1)
+                .await
+                .unwrap();
+            r3_keyed(&shared, channel, &id, &key).await;
+            attempts.push(id);
+        }
+        let owner = r3_channel(&shared, channel).await;
+        let ticket = owner.lock().await.native_ticket(&attempts[2]).unwrap();
+        let fixture = Fixture {
+            history: Registry::at(dir.join("injected_frames.json")),
+            ticket,
+            input: Value::Null,
+        };
+        b2b_active(&fixture, &shared).await;
+        b2b_row(&fixture);
+        let mut capture = SupplyCapture::new(&fixture, &dir.join("contested-writer"), true);
+        r3_poll(&mut capture, &shared).await;
+        let rows = [
+            user("new", "new input"),
+            json!({"type":"assistant", "uuid":"answer", "sessionId":"native", "apiBlockIndex":0,
+                "message":{"id":"answer", "role":"assistant", "stop_reason":"end_turn",
+                    "content":[{"type":"text", "text":"new reply"}]}}),
+            json!({"type":"system", "subtype":"turn_duration"}),
+        ]
+        .map(|row| format!("{row}\n"))
+        .concat();
+        std::fs::write(&transcript, format!("{old}{rows}")).unwrap();
+        r3_poll(&mut capture, &shared).await;
+        r3_poll(&mut capture, &shared).await;
+        let state = owner.lock().await;
+        let phases: Vec<_> = attempts
+            .iter()
+            .map(|id| state.settlement().attempt(id).unwrap().phase.clone())
+            .collect();
+        drop(state);
+        pool.close().await;
+        db.drop().await;
+        assert!(
+            matches!(
+                phases[2],
+                AttemptPhase::Retired {
+                    disposition: Disposition::Executed,
+                    ..
+                }
+            ),
+            "{phases:?}"
+        );
+        assert!(
+            phases[..2].iter().all(|phase| phase.unresolved()),
+            "{phases:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn closed_episode_completes_once_after_its_row_lock_was_refused_pg() {
+        use crate::services::discord::{
+            inflight, turn_completion_events::subscribe_turn_completion_events,
+            turn_finalizer::native_effects::NativeEffectPorts,
+        };
+        use crate::services::turn_orchestrator::native_settlement::{AttemptPhase, Disposition};
+        use std::sync::atomic::Ordering::SeqCst;
+        let runtime = crate::config::TestRuntimeRootGuard::new();
+        let root = runtime.path().canonicalize().unwrap();
+        let dir = root.join("runtime");
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let singleton =
+            adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
+        let shared = r3_boot(&root, &singleton, &pool, 1);
+        let channel = 9_054_730;
+        let (_, id, key, turn) = bound_fixture(&shared, &dir, channel).await;
+        r3_keyed(&shared, channel, &id, &key).await;
+        shared.restart.global_active.store(2, SeqCst);
+        let owner = r3_channel(&shared, channel).await;
+        let mailbox = shared.mailbox(turn.channel_id);
+        let actor = mailbox.snapshot().await.cancel_token.unwrap();
+        let row = inflight::load_inflight_state_read_only(&ProviderKind::Claude, channel).unwrap();
+        let revision = owner.lock().await.settlement().revision();
+        owner
+            .release_closed(
+                &shared,
+                (&id, revision + 1),
+                &row,
+                [0, 8],
+                || -> Result<(), String> { panic!("a changed channel must not be released") },
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            owner
+                .lock()
+                .await
+                .settlement()
+                .attempt(&id)
+                .unwrap()
+                .phase
+                .unresolved()
+        );
+
+        let path = inflight::inflight_state_path(
+            &inflight::inflight_runtime_root().unwrap(),
+            &ProviderKind::Claude,
+            channel,
+        );
+        let lock = path.with_extension("json.lock");
+        std::fs::remove_file(&lock).unwrap();
+        std::fs::create_dir(&lock).unwrap();
+        let mut events = subscribe_turn_completion_events(&shared);
+        owner
+            .release_closed(&shared, (&id, revision), &row, [0, 8], || Ok(()))
+            .await
+            .unwrap_err();
+        assert!(mailbox.snapshot().await.cancel_token.is_some());
+        assert!(path.is_file() && events.try_recv().is_err());
+        std::fs::remove_dir(&lock).unwrap();
+        let ports = NativeEffectPorts::new(&shared);
+        assert_eq!(ports.drive(&owner, &id).await, Ok(true));
+        assert_eq!(ports.drive(&owner, &id).await, Ok(true));
+        let mut eligible = 0;
+        while let Ok(event) = events.try_recv() {
+            eligible += usize::from(event.queue_is_eligible());
+        }
+        assert_eq!(eligible, 1);
+        assert!(mailbox.snapshot().await.cancel_token.is_none());
+        assert!(actor.is_completion_cleanup() && !path.exists());
+        assert_eq!(shared.restart.global_active.load(SeqCst), 1);
+        assert!(matches!(
+            owner.lock().await.settlement().attempt(&id).unwrap().phase,
+            AttemptPhase::Retired {
+                disposition: Disposition::ClosedEpisode,
+                ..
+            }
+        ));
+        let receipt: String =
+            sqlx::query_scalar("SELECT terminal_outcome FROM turns WHERE turn_id = $1")
+                .bind(crate::db::turns::discord_turn_id(channel, turn.user_msg_id))
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(receipt, "completed");
+        pool.close().await;
+        db.drop().await;
     }
 
     #[tokio::test]
@@ -1436,7 +1761,7 @@ mod native_redesign_red {
                 .await
                 .unwrap();
             r3_owners(&shared)
-                .recover_source_grants_for_tests(b, &owner)
+                .recover_source_grants(b, &owner)
                 .await
                 .unwrap();
             let mut store = owner.lock().await;
@@ -1499,6 +1824,7 @@ mod native_redesign_red {
         let mut absorbed = queue("remove");
         absorbed["content"] = json!(pasted);
         absorbed["reason"] = json!("absorbed_mid_turn");
+        absorbed["commandUuid"] = json!("absorption-input");
         let rows = [
             queue("enqueue"),
             queue("dequeue"),
@@ -1512,6 +1838,11 @@ mod native_redesign_red {
                     "content":[{"type":"text", "text":"the absorbed answer"}]}}),
             json!({"type":"system", "subtype":"turn_duration"}),
         ];
+        let absorbed_start = end
+            + rows[..4]
+                .iter()
+                .map(|row| format!("{row}\n").len() as u64)
+                .sum::<u64>();
         let absorbed_row = end
             + rows[..5]
                 .iter()
@@ -1588,6 +1919,78 @@ mod native_redesign_red {
             count, 1,
             "Observe must not create or repeat a primary receipt"
         );
+        use crate::services::tui_o::{
+            shadow::SourceRange,
+            writer::{actor::native_input::NoticeOwner, input_notices::NoticeOrigin},
+        };
+        let origin = NoticeOrigin {
+            logical_session: "successor-pane".into(),
+            execution_nonce: "incarnation-2".into(),
+            binding_seq: 1,
+            record: SourceRange {
+                source: SourceId {
+                    path: transcript.clone(),
+                    session_id: "native".into(),
+                    dev: file[0],
+                    ino: file[1],
+                },
+                start: absorbed_start,
+                end: absorbed_row,
+            },
+        };
+        let make_port = |shared: &Arc<SharedData>, channel| {
+            crate::services::discord::turn_finalizer::native_effects::port_for_tests(
+                channel,
+                shared.clone(),
+                right_writer.bindings.clone(),
+            )
+        };
+        {
+            let locked = right_owner.lock().await;
+            assert!(matches!(
+                make_port(&shared, b)
+                    .inner
+                    .notice_owner(&origin, FRAME, "absorption-input", None),
+                Ok(NoticeOwner::Busy),
+            ));
+            drop(locked);
+        }
+        drop(right_owner);
+        drop(a_owner);
+        drop(shared);
+        let shared = r3_boot(&root, &singleton, &pool, 5);
+        assert!(matches!(
+            make_port(&shared, b + 1000).inner.notice_owner(
+                &origin,
+                FRAME,
+                "absorption-input",
+                None
+            ),
+            Ok(NoticeOwner::Unowned),
+        ));
+        let native = make_port(&shared, b);
+        assert!(matches!(
+            native
+                .inner
+                .notice_owner(&origin, FRAME, "absorption-input", None),
+            Ok(NoticeOwner::Pending),
+        ));
+        r3_channel(&shared, b).await;
+        assert!(matches!(
+            native
+                .inner
+                .notice_owner(&origin, FRAME, "absorption-input", None),
+            Ok(NoticeOwner::Injected),
+        ));
+        let mut other = origin;
+        other.record.start = absorbed_row;
+        other.record.end = absorbed_row + 1;
+        assert!(matches!(
+            native
+                .inner
+                .notice_owner(&other, FRAME, "different-human", None),
+            Ok(NoticeOwner::Unowned),
+        ));
         assert!(!legacy.exists());
         pool.close().await;
         db.drop().await;
@@ -1595,7 +1998,9 @@ mod native_redesign_red {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn handler_cost_and_latch_are_independent_of_another_channels_passive() {
+        use crate::services::tui_o::writer::actor::native_input::NoticeOwner;
         use std::io::Write;
+
         let source_dir = tempfile::tempdir().unwrap();
         let channel = 9_050_401;
         let mut work = Vec::new();
@@ -1609,33 +2014,23 @@ mod native_redesign_red {
             let (fixture, id, key, _) = bound_fixture(&shared, source_dir.path(), channel).await;
             let source = fixture.ticket.source.as_ref().unwrap().transcript.clone();
             let raw = std::fs::read(&source).unwrap();
+            let end = raw.iter().position(|byte| *byte == b'\n').unwrap() + 1;
             std::fs::write(&source, []).unwrap();
-            let legacy = runtime.path().join("runtime/injected_frames.json");
             let history = Registry::runtime().unwrap();
-            seed_passive(&history, &legacy, source_dir.path(), passive);
-            let pause = PublicationPause::new(&legacy);
-            let external = legacy_input(source_dir.path(), 2);
-            let legacy_write =
-                tokio::task::spawn_blocking(move || history.prepare("foreign-writer", &external));
-            assert!(pause.entered(WAIT_CAP).await);
+            seed_passive(&history, source_dir.path(), passive);
+            let external = attempt_input(source_dir.path(), 2, 2, "foreign");
+            let legacy = runtime.path().join("runtime/injected_frames.json");
+            let (gate, publishing, release) = latch(&legacy);
+            let writer = tokio::task::spawn_blocking(move || {
+                history.prepare("foreign-writer", &external).unwrap();
+                history
+            });
+            assert!(entered(&gate).await);
             let old = std::fs::read(&legacy).unwrap();
-            assert_eq!(
-                serde_json::from_slice::<Value>(&old).unwrap()["passive"]
-                    .as_array()
-                    .unwrap()
-                    .len(),
-                passive
-            );
             let job = tokio::spawn(async move {
                 let mut capture = SupplyCapture::new(&fixture, &root.join("writer"), true);
-                let (port, receipt) = ReceiptProbe::observe(
-                    channel,
-                    port_for_tests(channel, shared.clone(), capture.bindings.clone()),
-                );
-                for _ in 0..2 {
-                    capture.poll_port(&port).await;
-                }
-                assert_eq!(receipt.calls().submissions, 0);
+                let port = port_for_tests(channel, shared.clone(), capture.bindings.clone());
+                capture.poll(&shared).await;
                 r3_keyed(&shared, channel, &id, &key).await;
                 let queue = pending_queue_file_path(
                     &ProviderKind::Claude,
@@ -1649,42 +2044,45 @@ mod native_redesign_red {
                     shared.token_hash
                 ));
                 let watch = Watch::new(&path, Plan::default());
-                let end = raw.iter().position(|byte| *byte == b'\n').unwrap() + 1;
                 std::fs::OpenOptions::new()
                     .append(true)
                     .open(source)
                     .unwrap()
                     .write_all(&raw[..end])
                     .unwrap();
-                for _ in 0..2 {
-                    capture.poll_port(&port).await;
-                }
-                let snapshots = published_snapshots(&watch);
-                assert_eq!(snapshots.len(), 1);
-                assert!(!snapshots[0].contains("seed-passive-"));
-                let calls = receipt.calls();
-                assert_eq!(
-                    (
-                        calls.submissions,
-                        calls.acknowledgements,
-                        calls.foreign_registrations
-                    ),
-                    (1, 1, 0)
+                capture.poll(&shared).await;
+                let origin = memo_port::origin(&fixture, end as u64);
+                assert!(matches!(
+                    port.inner.notice_owner(&origin, FRAME, "own", None),
+                    Ok(NoticeOwner::Injected)
+                ));
+                let view = port.inner.snapshot(origin).await.unwrap();
+                assert!(
+                    view.registrations
+                        .iter()
+                        .any(|row| row.ticket == fixture.ticket)
                 );
-                let owner = r3_channel(&shared, channel).await;
-                assert_eq!(
-                    owner.lock().await.native_ticket(&id).as_ref(),
-                    Some(&fixture.ticket)
+                assert!(
+                    view.registrations
+                        .iter()
+                        .all(|row| row.ticket.channel_id == channel)
                 );
-                assert_eq!(phase(&owner, &id).await.receipts().unwrap().len(), 1);
+                let bytes = published_bytes(&watch);
+                assert!(bytes > 0);
+                capture.poll(&shared).await;
+                assert_eq!(published_bytes(&watch), bytes);
                 assert_eq!(std::fs::read(queue).unwrap(), original);
-                (calls.snapshots, calls.registrations, snapshots[0].len())
+                (view.registrations.len(), bytes)
             });
             work.push(await_within(job, WAIT_CAP).await.unwrap());
-            assert_eq!(std::fs::read(&legacy).unwrap(), old);
-            assert!(!pause.flushed());
-            drop(pause);
-            await_within(legacy_write, WAIT_CAP).await.unwrap().unwrap();
+            assert_eq!(std::fs::read(legacy).unwrap(), old);
+            assert!(publishing.flushed(Step::ParentSync).is_empty());
+            drop(release);
+            let history = await_within(writer, WAIT_CAP).await.unwrap();
+            assert_eq!(
+                history.json().unwrap()["passive"].as_array().unwrap().len(),
+                passive
+            );
         }
         assert_eq!(work[0], work[1]);
     }
@@ -1794,8 +2192,7 @@ mod renumber {
                 .attempt(&attempt)
                 .unwrap()
                 .phase
-                .outcome()
-                .is_none()
+                .unresolved()
         );
         let event = repin(channel, &old, &current);
         capture.bindings.events.lock().unwrap().push(event);
@@ -1810,11 +2207,13 @@ mod renumber {
             .unwrap()
             .phase
             .clone();
-        assert!(matches!(&saved, AttemptPhase::Retired { .. }));
-        assert_eq!(
-            saved.outcome().unwrap().disposition,
-            DurableDisposition::Executed
-        );
+        assert!(matches!(
+            &saved,
+            AttemptPhase::Retired {
+                disposition: DurableDisposition::Executed,
+                ..
+            }
+        ));
         r3_poll(&mut capture, &shared).await;
         assert_eq!(
             owner

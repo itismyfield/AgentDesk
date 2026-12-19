@@ -256,56 +256,10 @@ pub(in crate::services::discord::turn_bridge) enum BodyMutationSite {
     ///
     /// This looked like a bridge-authored replacement and is not. On the
     /// TUI-direct path the `Done` frame is SYNTHESISED FROM THE WATCHER'S OWN
-    /// OUTPUT FILE: `tui_prompt_relay/claude_idle_bridge.rs` builds an
-    /// `IdleTerminalSource` whose `transcript_path` is the canonicalised
-    /// `output_path` it also hands to
-    /// `WatcherClaimIncarnation::capture_for_source`, so it is by construction
-    /// the file the tmux watcher tails; the terminal frame travels as
-    /// `StreamMessage::ClaudeTuiTerminalDone`, and
-    /// `inflight/save_store/identity_gate/runtime_stamp.rs` re-validates that
-    /// path against the row before converting it to `StreamMessage::Done {
-    /// result, .. }` and writing the SAME bytes to `fresh.full_response`. So
-    /// both halves of the #5938 double-write can be this one byte string.
-    ///
-    /// Two further reasons it cannot stay silent. `resolve_done_response`'s
-    /// first arm fires when the streamed body is blank, and
-    /// `idle_stream_message_is_content` documents a terminal `Done` as a
-    /// legitimate sole carrier of a turn body — so a whole turn can arrive
-    /// through here with no other record at all. And
-    /// `done_result_supersedes_streamed_partial` triggers on
-    /// `terminal.starts_with(streamed) || terminal.ends_with(streamed)` with
-    /// `terminal.len() > streamed.len()`, which is exactly the superset shape a
-    /// doubled body has; because `record_from_parts` evaluates
-    /// [`body_is_exact_self_duplicate`] only when a record is built, an
-    /// unrecorded adoption here meant the #5938 fingerprint never looked at the
-    /// body that was about to be delivered.
-    ///
-    /// Correlation is [`BodyMutationCorrelation::unavailable`] for the same
-    /// reason the streamed append site uses it: the only production caller sits
-    /// in `stream_loop/content_arms.rs`, which is at its 635-line
-    /// `scripts/audit_maintainability_config.toml` cap with zero headroom, so a
-    /// fifth argument would add a line there. The enclosing `discord_turn_bridge`
-    /// span still carries the keys on the tracing line.
     AdoptTerminalDoneResult,
     /// `bridge_entry_persist::seed_bridge_local_body` — the bridge-local body
     /// being BORN from `TurnBridgeContext.full_response` at `turn_bridge/mod.rs`.
     ///
-    /// Two of the five production `TurnBridgeContext` constructions seed it from
-    /// a durable inflight row —
-    /// `recovery_engine/restore_inflight.rs` (`state.full_response.clone()`,
-    /// restart recovery) and `tui_prompt_relay/claude_idle_bridge.rs`
-    /// (`claim.row.full_response.clone()`, TUI-direct idle continuation, which
-    /// its own guard shows is expected to be non-empty whenever
-    /// `start_offset >= claim.row.last_offset`). That is a durable-row adoption
-    /// by any reading, and it happens BEFORE the bridge task exists, so no
-    /// reconcile ever reports it: the shared adopter's `local == durable` no-op
-    /// skip guarantees the first `ReconcileFromInflightState` after such a seed
-    /// is silent. Recording the birth is what makes those bytes visible at all.
-    ///
-    /// Recorded from `before = ""` because that is literally true — there was no
-    /// bridge-local body a moment earlier — and skipped entirely for an empty
-    /// seed, which is not an adoption and is what the other three construction
-    /// sites pass.
     SeedFromTurnBridgeContext,
 }
 

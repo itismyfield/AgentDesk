@@ -598,7 +598,9 @@ async fn load_db_channel(
         &ProviderKind::Claude,
         tmux_session_name,
         None,
-    ) else {
+    )
+    .await
+    else {
         return (None, None);
     };
     for session_key in candidates {

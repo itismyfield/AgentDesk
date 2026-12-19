@@ -1,12 +1,15 @@
 use super::*;
+use crate::services::discord::adk_session::build_namespaced_session_key;
 use crate::services::discord::inflight::RelayOwnerKind;
 use crate::services::discord::queue_io::input_owner::admission::{AdmissionTicket, admit};
+use crate::services::discord::queue_io::input_owner::effect::Completion;
+use crate::services::discord::queue_io::input_owner::refusal::{Cause, NoKey};
 use crate::services::session_host;
 use crate::services::turn_orchestrator::native_settlement::AttemptPhase;
 use crate::test_support::wait::{WAIT_CAP, await_within};
 
 fn activate(shared: &Shared, root: &std::path::Path) {
-    use crate::services::discord::turn_finalizer::native_effects::ChannelOwners;
+    use crate::services::discord::shared_state::ChannelOwners;
     use crate::services::turn_orchestrator::native_settlement::boot::ActivationRoot;
     let root = root.canonicalize().unwrap();
     let singleton = crate::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
@@ -24,7 +27,7 @@ fn activate(shared: &Shared, root: &std::path::Path) {
 async fn native_owner(
     shared: &Shared,
     channel: ChannelId,
-) -> Arc<crate::services::discord::turn_finalizer::native_effects::ChannelOwner> {
+) -> Arc<adk_discord::services::discord::native_owners::ChannelOwner> {
     shared
         .restart
         .native_channel_owners
@@ -36,6 +39,7 @@ async fn native_owner(
 }
 
 fn row_for_test(
+    shared: &Shared,
     key: TurnKey,
     turn_nonce: Option<&str>,
     logical: &str,
@@ -57,6 +61,11 @@ fn row_for_test(
         None,
         0,
     );
+    row.session_key = Some(build_namespaced_session_key(
+        &shared.token_hash,
+        &ProviderKind::Claude,
+        logical,
+    ));
     row.turn_nonce = turn_nonce.map(str::to_owned);
     row.born_generation = key.generation;
     row.hosted_execution_nonce = Some(execution.into());
@@ -165,7 +174,7 @@ fn first_claude_input_after_clear_reaches_the_new_tmux_execution() {
         registration,
         prompt.into(),
         (scope::Lineage::Created, Some(name.into())),
-        (None, reply_once(None)),
+        (None, reply_once(None), LaunchAttempt::default()),
     );
     frame_renderer(
         &fixture,
@@ -372,6 +381,7 @@ async fn native_8148_b2b2_created_primary_and_follower_ack_before_key() {
         });
         if primary {
             let row = row_for_test(
+                &shared,
                 key,
                 token.turn_nonce(),
                 attempt["target"]["owner"].as_str().unwrap(),
@@ -487,7 +497,10 @@ async fn native_8148_b2b2_created_primary_and_follower_ack_before_key() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_8148_b2b2_no_key_keeps_original_and_disarms_native_custody() {
     let result = no_key_round(8148963).await;
-    assert_eq!(result, Completion::NotSent("fixture refusal".into()));
+    assert_eq!(
+        result,
+        Completion::NotSent(NoKey::new(Cause::Other, "fixture refusal"))
+    );
 }
 
 async fn no_key_round(channel: u64) -> Completion {
@@ -538,6 +551,7 @@ async fn no_key_round(channel: u64) -> Completion {
     let _ = admit(&mailbox, &item, AdmissionTicket::new()).await;
     let (attempt, transcript, _) = cold_attempt(&root, channel.get());
     let row = row_for_test(
+        &shared,
         key,
         token.turn_nonce(),
         attempt["target"]["owner"].as_str().unwrap(),
@@ -554,7 +568,10 @@ async fn no_key_round(channel: u64) -> Completion {
     let leaf: effect::Leaf = Box::new(move |_| {
         assert_eq!(scope::key_attempted(), Some(false));
         scope::vetoed("fixture refusal");
-        Ok(Completion::Held("fixture refusal".into()))
+        Ok(Completion::Held(NoKey::new(
+            Cause::Other,
+            "fixture refusal",
+        )))
     });
     let result = await_within(
         producer.submit_front(&mailbox, None, prepared, Arc::new(|| 10_000), leaf),
@@ -603,7 +620,12 @@ mod pre_key_row {
 
     const HELD: &str = "NotSent(\"held: PreparationHold { phase: BeforePayload }\")";
 
-    fn row(channel: ChannelId, id: u64, token: &CancelToken) -> InflightTurnState {
+    fn row(
+        channel: ChannelId,
+        id: u64,
+        token: &CancelToken,
+        owner: &crate::db::dispatched_sessions::hosted_execution::HostedOwner,
+    ) -> InflightTurnState {
         let mut row = InflightTurnState::new(
             ProviderKind::Claude,
             channel.get(),
@@ -618,6 +640,11 @@ mod pre_key_row {
             None,
             0,
         );
+        row.session_key = Some(build_namespaced_session_key(
+            &owner.discord_token_hash,
+            &ProviderKind::Claude,
+            &owner.logical_key,
+        ));
         row.turn_nonce = token.turn_nonce().map(str::to_string);
         row
     }
@@ -676,7 +703,7 @@ mod pre_key_row {
             let _ = admit(&mailbox, &item, AdmissionTicket::new()).await;
             let attempt = cold_attempt(&root, channel.get()).0;
             // A Herdr turn's row names the execution its first input goes to.
-            let mut first = row(channel, id, &token);
+            let mut first = row(channel, id, &token, &owner);
             first.hosted_execution_nonce = attempt["target"]["execution_nonce"]
                 .as_str()
                 .map(Into::into);
@@ -693,7 +720,10 @@ mod pre_key_row {
                 assert!(state.prepare_input(&mut input));
                 state.finish_input(&mut input, HerdrSubmission::Unsubmitted, true);
                 scope::vetoed("composer running");
-                Ok(Completion::Held("composer running".into()))
+                Ok(Completion::Held(NoKey::new(
+                    Cause::Other,
+                    "composer running",
+                )))
             });
             // The owner's claim goes to the pump as the launch hook hands it on.
             let granted = mailbox.v2_request(|slot| {
@@ -708,7 +738,10 @@ mod pre_key_row {
             let clock = std::sync::Arc::new(|| 10_000);
             let submitted = producer.submit_front(&mailbox, Some(claim), prepared, clock, leaf);
             let submitted = await_within(submitted, WAIT_CAP).await.unwrap();
-            assert_eq!(submitted, Completion::NotSent("composer running".into()));
+            assert_eq!(
+                submitted,
+                Completion::NotSent(NoKey::new(Cause::Other, "composer running"))
+            );
             assert!(
                 token.is_completion_cleanup()
                     && token.cancelled.load(std::sync::atomic::Ordering::Acquire)
@@ -719,6 +752,8 @@ mod pre_key_row {
             let watch = row_removed::watch(&ProviderKind::Claude, channel.get());
             let host = TurnHost::Tmux;
             let turn = StreamingTurn {
+                #[cfg(unix)]
+                native_context: None,
                 pool: None,
                 registration_origin: None,
                 agy_foreground: None,
@@ -746,13 +781,14 @@ mod pre_key_row {
                 force_fresh: false,
                 submission: None,
             };
-            assert_eq!(
-                failure.finish(&turn, watch, Err(HELD.into())),
-                Err(HELD.into())
-            );
+            let failure = failure
+                .finish_attempt(&turn, watch, Err(Failure::before_key(HELD)), None)
+                .unwrap_err();
+            assert!(failure.proof().surely_unsent());
+            assert_eq!(failure.as_str(), HELD);
 
             let retry = std::sync::Arc::new(CancelToken::new());
-            let mut next = row(channel, id, &retry);
+            let mut next = row(channel, id, &retry, &owner);
             next.set_followup_requeue_context(None, false, false, Vec::new(), true);
             let create =
                 |state: &mut InflightTurnState| inflight::save_inflight_state_create_new(state);

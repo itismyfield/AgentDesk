@@ -1,4 +1,6 @@
 use super::*;
+#[cfg(unix)]
+use crate::services::discord::inflight;
 #[path = "policy_commit.rs"]
 mod policy_commit;
 pub(super) use policy_commit::PolicyCommit;
@@ -31,7 +33,7 @@ pub async fn handle_terminal(
         key
     };
     #[cfg(unix)]
-    if super::native_prepare::holds_finalizer(shared, &provider, key) {
+    if shared.holds_native_finalizer(&provider, key) {
         return FinalizeOutcome::Deferred;
     }
 
@@ -330,5 +332,87 @@ pub(super) fn native_row_matches(
 }
 
 #[cfg(unix)]
+pub fn withdrawal_notice_expired(message_id: u64, now_ms: i64) -> bool {
+    use crate::db::session_transcripts::discord_message_started_at_millis;
+    use crate::services::discord::reaction_lifecycle::is_real_discord_message_id_value;
+    use serenity::model::id::MessageId;
+
+    is_real_discord_message_id_value(message_id)
+        && discord_message_started_at_millis(Some(MessageId::new(message_id)))
+            .is_some_and(|created_ms| now_ms.saturating_sub(created_ms) > 86_400_000)
+}
+
+#[cfg(unix)]
 #[path = "native_supply.rs"]
 pub mod native_supply;
+
+#[cfg(unix)]
+impl SharedData {
+    pub(super) fn stage_native_placeholder(
+        &self,
+        provider: &ProviderKind,
+        current: &inflight::InflightTurnState,
+        anchor: &mut Option<u64>,
+    ) -> bool {
+        let id = current.current_msg_id;
+        if provider != &ProviderKind::Claude
+            || current.provider != provider.as_str()
+            || current
+                .hosted_execution_nonce
+                .as_deref()
+                .is_none_or(str::is_empty)
+            || current.anchorless_turn_mode
+            || current.terminal_delivery_completed()
+            || !crate::services::tui_input::input_key::is_discord_key(id)
+            || current.user_msg_id == id
+            || current.source_message_ids.contains(&id)
+            || current.injected_prompt_message_id == Some(id)
+            || current.status_message_id == Some(id)
+            || current.stop_notice_message_id == Some(id)
+        {
+            return true;
+        }
+        *anchor = Some(id);
+        self.enqueue_native_placeholder(current.channel_id, id)
+            && super::super::busy_followup_retry_store::release_notice_if_matches(
+                provider,
+                current.channel_id,
+                current,
+                Some(id),
+            )
+    }
+
+    pub fn try_pin_native_row(
+        &self,
+        channel: u64,
+    ) -> Result<(impl Drop + Send + use<>, inflight::InflightTurnState), String> {
+        let provider = &ProviderKind::Claude;
+        let root = inflight::inflight_runtime_root().ok_or("native runtime root missing")?;
+        let path = inflight::inflight_state_path(&root, provider, channel);
+        let pin = inflight::try_lock_inflight_state_path(&path)?;
+        let row = inflight::load_inflight_state_read_only_result(provider, channel)?
+            .filter(|row| row.born_generation == self.restart.current_generation)
+            .ok_or("native row missing")?;
+        Ok((pin, row))
+    }
+
+    pub fn retire_native_row(
+        self: &Arc<Self>,
+        provider: &ProviderKind,
+        row: &inflight::InflightTurnState,
+        committed: bool,
+    ) -> (inflight::GuardedClearOutcome, &'static str) {
+        use inflight::GuardedClearOutcome;
+        let mut anchor = None;
+        let (cleared, detail) =
+            GuardedClearOutcome::retire_native_snapshot(provider, row, committed, |current| {
+                self.stage_native_placeholder(provider, current, &mut anchor)
+            });
+        if cleared == GuardedClearOutcome::Cleared
+            && let Some(id) = anchor
+        {
+            self.retry_native_placeholder(row.channel_id, id);
+        }
+        (cleared, detail.reason)
+    }
+}

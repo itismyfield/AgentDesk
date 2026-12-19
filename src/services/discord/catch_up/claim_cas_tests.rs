@@ -24,11 +24,11 @@ pub(super) async fn absorb_and_end(
     discord::mailbox_finish_turn(shared, provider, channel_id).await;
 }
 
-async fn queued_ids(fx: &Fixture, channel_id: ChannelId) -> Vec<Vec<MessageId>> {
+async fn queued_ids(fx: &Fixture, channel_id: ChannelId) -> Vec<MessageId> {
     let snapshot = discord::mailbox_snapshot(&fx.shared, channel_id).await;
     let queue = snapshot.intervention_queue.iter();
     queue
-        .map(|entry| entry.source_message_ids.clone())
+        .flat_map(|entry| entry.source_message_ids.iter().copied())
         .collect()
 }
 
@@ -51,63 +51,16 @@ async fn assert_refused_then_reclassified(
     api: &StrictApi,
     (channel_id, h, p): (ChannelId, MessageId, MessageId),
     rerun: &[MessageId],
-    queued: &[&[MessageId]],
 ) {
     let mut expected = vec![(h.get(), false, CLAIMED), (p.get(), false, CLAIMED)];
     expected.extend(rerun.iter().map(|id| (id.get(), true, None)));
     assert_eq!(api.enqueue_log(), expected);
-    let queue = queued_ids(fx, channel_id).await;
-    assert_eq!(
-        queue,
-        queued.iter().map(|ids| ids.to_vec()).collect::<Vec<_>>()
-    );
+    assert_eq!(queued_ids(fx, channel_id).await, rerun);
 
     let history = race_history(channel_id, (id(1, 600), h, p));
     let retry = StrictApi::new(&fx.shared).with_history(channel_id, history);
     fx.retry_sweep(&retry, channel_id).await;
     assert_eq!(accepted(&retry), Vec::<u64>::new(), "offered twice");
-}
-
-/// P absorbs, claims and delivers unknown H before H's enqueue lands: P is never
-/// requeued; H is re-offered once (alias settlement is out of scope).
-async fn t_f2a_delivered_race_is_refused_and_p_settles_on_its_row_case(
-    with_dispatch_evidence: bool,
-) {
-    let fx = Fixture::new().await;
-    let channel_id = ChannelId::new(4_603_561);
-    let _failure = (!with_dispatch_evidence).then(|| {
-        crate::services::discord::inject_disposition::dispatched::fail_writes_for_tests(
-            &fx.provider,
-            channel_id,
-        )
-    });
-    let ids @ (checkpoint, h, p) = (id(1, 600), id(2, 200), id(3, 120));
-    fx.seed_checkpoint(channel_id, checkpoint);
-    let delivered = Hook::AbsorbAndEnd {
-        primary: p,
-        delivered: true,
-    };
-    let api = StrictApi::new(&fx.shared)
-        .with_history(channel_id, race_history(channel_id, ids))
-        .with_hooks(h, &[delivered]);
-
-    fx.sweep(&api).await;
-
-    if with_dispatch_evidence {
-        assert_refused_then_reclassified(&fx, &api, (channel_id, h, p), &[], &[]).await;
-        assert!(
-            !completed_turn_ledger::settled_user_msg_ids(&fx.provider, channel_id.get())
-                .contains(&h.get())
-        );
-    } else {
-        assert_refused_then_reclassified(&fx, &api, (channel_id, h, p), &[h], &[&[h]]).await;
-    }
-}
-
-/// Without durable dispatch evidence the original race/recovery expectation remains.
-#[tokio::test(flavor = "current_thread")]
-async fn t_f2a_delivered_race_is_refused_and_p_settles_on_its_row() {
-    t_f2a_delivered_race_is_refused_and_p_settles_on_its_row_case(false).await;
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -122,51 +75,40 @@ async fn delivered_nonce_race_is_refused_then_both_sources_settle() {
 
     fx.sweep(&api).await;
 
-    assert_refused_then_reclassified(&fx, &api, (channel_id, h, p), &[], &[]).await;
+    assert_refused_then_reclassified(&fx, &api, (channel_id, h, p), &[]).await;
     assert_eq!(fx.surfaces(channel_id), (Some(p.get()), Some(p.get())));
     assert_eq!(fx.pending(channel_id), None);
 }
 
-/// The same race, but P ends undelivered; the fresh snapshot recovers
-/// both ids instead of refusing them again.
-async fn t_f2b_undelivered_race_is_recovered_from_a_fresh_snapshot_case(
-    with_dispatch_evidence: bool,
-) {
-    let fx = Fixture::new().await;
-    let channel_id = ChannelId::new(4_603_562);
-    let _failure = (!with_dispatch_evidence).then(|| {
-        crate::services::discord::inject_disposition::dispatched::fail_writes_for_tests(
-            &fx.provider,
-            channel_id,
-        )
-    });
-    let ids @ (checkpoint, h, p) = (id(1, 600), id(2, 200), id(3, 120));
-    fx.seed_checkpoint(channel_id, checkpoint);
-    let undelivered = Hook::AbsorbAndEnd {
-        primary: p,
-        delivered: false,
-    };
-    let api = StrictApi::new(&fx.shared)
-        .with_history(channel_id, race_history(channel_id, ids))
-        .with_hooks(h, &[undelivered]);
-
-    fx.sweep(&api).await;
-
-    if with_dispatch_evidence {
-        assert_refused_then_reclassified(&fx, &api, (channel_id, h, p), &[], &[]).await;
-        assert!(
-            !completed_turn_ledger::settled_user_msg_ids(&fx.provider, channel_id.get())
-                .contains(&h.get())
-        );
-    } else {
-        assert_refused_then_reclassified(&fx, &api, (channel_id, h, p), &[h, p], &[&[h, p]]).await;
-    }
-}
-
-/// Without durable dispatch evidence the original race/recovery expectation remains.
 #[tokio::test(flavor = "current_thread")]
 async fn t_f2b_undelivered_race_is_recovered_from_a_fresh_snapshot() {
-    t_f2b_undelivered_race_is_recovered_from_a_fresh_snapshot_case(false).await;
+    for (channel_id, delivered) in [(4_603_561, true), (4_603_562, false)] {
+        let fx = Fixture::new().await;
+        let channel_id = ChannelId::new(channel_id);
+        let failure =
+            crate::services::discord::inject_disposition::dispatched::fail_writes_for_tests(
+                &fx.provider,
+                channel_id,
+            );
+        let ids @ (checkpoint, h, p) = (id(1, 600), id(2, 200), id(3, 120));
+        fx.seed_checkpoint(channel_id, checkpoint);
+        let api = StrictApi::new(&fx.shared)
+            .with_history(channel_id, race_history(channel_id, ids))
+            .with_hooks(
+                h,
+                &[Hook::AbsorbAndEnd {
+                    primary: p,
+                    delivered,
+                }],
+            );
+
+        fx.sweep(&api).await;
+
+        let sources = [h, p];
+        let rerun = if delivered { &sources[..1] } else { &sources };
+        assert_refused_then_reclassified(&fx, &api, (channel_id, h, p), rerun).await;
+        drop(failure);
+    }
 }
 
 async fn purge(shared: &Arc<SharedData>, channel_id: ChannelId) {

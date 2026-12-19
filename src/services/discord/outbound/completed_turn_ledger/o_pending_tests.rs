@@ -636,6 +636,7 @@ async fn v10_at_key_cap_settles_with_local_and_runner_receipts_pg() {
         assert_eq!(work.len(), 256);
         let scope = run("o_shared_cap");
         if loses_response {
+            fixture.port.use_fast_settlement();
             let turn = ChannelTurn::<RepostHttp>::new(
                 Runner::new(pool.clone(), 42, scope.clone()),
                 Box::new(|| None),

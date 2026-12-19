@@ -19,22 +19,23 @@ pub struct Snapshot {
 pub type Terminal = Result<super::super::input_facts::native::terminal::RawWitness, String>;
 
 #[cfg(unix)]
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum NoticeOwner {
-    Other,
-    Pending,
-    Injected,
+pub use super::super::input_notices::ownership::NoticeOwner;
+
+#[cfg(unix)]
+impl NativePort {
+    pub(super) fn notice_lookup(
+        &self,
+    ) -> super::super::input_notices::ownership::Lookup<super::super::input_notices::NoticeOrigin>
+    {
+        let port = Arc::clone(&self.inner);
+        Arc::new(move |origin, prompt, input_uuid, command_uuid| {
+            port.notice_owner(origin, prompt, input_uuid, command_uuid)
+        })
+    }
 }
 
 #[cfg(unix)]
 pub trait EvidencePort: Send + Sync {
-    fn notice_registrations(
-        &self,
-        _origin: &super::super::input_notices::NoticeOrigin,
-    ) -> Result<Option<Vec<super::super::input_facts::native::Registration>>, String> {
-        Ok(None)
-    }
-
     fn notice_owner(
         &self,
         _origin: &super::super::input_notices::NoticeOrigin,
@@ -45,6 +46,17 @@ pub trait EvidencePort: Send + Sync {
         Ok(NoticeOwner::Other)
     }
 
+    fn work_stamp(&self) -> std::task::Poll<Option<u64>> {
+        std::task::Poll::Ready(None)
+    }
+    fn quiet_revisions(
+        &self,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<Vec<u64>>> + Send + '_>> {
+        Box::pin(async { None })
+    }
+    fn retry_pending(&self) -> bool {
+        false
+    }
     fn snapshot(
         &self,
         origin: super::super::input_notices::NoticeOrigin,
@@ -84,7 +96,8 @@ pub trait EvidencePort: Send + Sync {
         _observed: super::super::input_facts::native::Observation,
         _current: super::super::input_facts::native::Observation,
         _origin: super::super::input_notices::NoticeOrigin,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + '_>> {
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<bool, String>> + Send + '_>>
+    {
         Box::pin(async { Err("native receipt unavailable".into()) })
     }
     /// Proves the unterminated `tail` is the ended execution's whole strict closer for `ticket`.
@@ -150,7 +163,24 @@ pub(in crate::services::tui_o::writer) fn hold(
     channel: u64,
     detail: &str,
 ) {
-    tracing::error!(channel, detail, "[tui_o] writer host held the channel");
+    use adk_failure_policy::{Failure, resolve};
+    let _ = resolve(Failure::IntegrityUnproved, |policy_alarm| {
+        hold_after_policy(alarms, channel, detail, policy_alarm);
+    });
+}
+
+pub(in crate::services::tui_o::writer) fn hold_after_policy(
+    alarms: &impl AlarmSink,
+    channel: u64,
+    detail: &str,
+    policy_alarm: adk_failure_policy::Alarm,
+) {
+    tracing::error!(
+        channel,
+        detail,
+        ?policy_alarm,
+        "[tui_o] writer host held the channel"
+    );
     let detail = format!("writer host: {detail}");
     alarms.raise(channel, WriterAlarm::Halted { detail });
 }

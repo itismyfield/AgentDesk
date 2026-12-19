@@ -7,21 +7,29 @@ use crate::utils::api::clamp_api_limit;
 impl RoutineStore {
     pub async fn list_runs(&self, routine_id: &str, limit: i64) -> Result<Vec<RoutineRunRecord>> {
         let limit = clamp_api_limit(usize::try_from(limit).ok()) as i64;
-        sqlx::query_as(concat!(
+        sqlx::query_as(
             r#"
             SELECT id, routine_id, status, action, turn_id, lease_expires_at,
                    retry_count, next_retry_at, attempts,
                    result_json, error, discord_log_status, discord_log_error,
                    discord_message_id, discord_log_sections, run_spec, started_at,
-                   finished_at, created_at, updated_at, "#,
-            failure_incident_projection!(),
-            r#"
+                   finished_at, created_at, updated_at,
+                   (SELECT CASE
+                        WHEN m.transport_state = 'acked' THEN 'posted_turn_unconfirmed'
+                        WHEN m.transport_state = 'unknown' THEN 'completion_unconfirmed'
+                        WHEN m.transport_state = 'posting' THEN 'posting'
+                        WHEN m.status = 'failed' THEN 'delivery_failed'
+                        ELSE 'reserved' END
+                      FROM message_outbox m
+                      WHERE m.reason_code = 'routine_failure_incident'
+                        AND m.session_key = 'routine:' || routine_runs.routine_id || ':failure_incident:' || routine_runs.id
+                      ORDER BY m.id DESC LIMIT 1) AS failure_incident
             FROM routine_runs
             WHERE routine_id = $1
             ORDER BY started_at DESC, created_at DESC
             LIMIT $2
-            "#
-        ))
+            "#,
+        )
         .bind(routine_id)
         .bind(limit)
         .fetch_all(&*self.pool)

@@ -1,6 +1,5 @@
-import type { Campaign, HomeCampaignNodeSummary, HomeLegacyCampaignSummary } from "../../api/campaigns";
+import type { HomeLegacyCampaignSummary } from "../../api/campaigns";
 import type { RoutineRecord } from "../../api/routines";
-import type { ServerCampaignDocument, ServerCampaignSummary, ServerCampaignView } from "../../api/serverCampaigns";
 import type { HealthResponse, RuntimeConfigResponse } from "../../api/settingsRuntime";
 import { formatRelativeTime } from "../../app/shellFormatting";
 import type { AgentMonitorStep, AgentMonitorStepKind, AgentMonitorStepStatus } from "../../kit/pro/agent-monitor";
@@ -16,29 +15,22 @@ import {
 } from "../../lib/agentObservability";
 import { aggregateDegradedReasons } from "../../lib/healthReasons";
 import { withInferredLinkedAgents } from "../../contexts/session-overlay";
-import type { Agent, DispatchedSession, KanbanCard } from "../../types";
+import type { Agent, DispatchedSession } from "../../types";
 import { parseChannelNameFromSessionKey } from "../agent-manager/discord-routing";
-import { cardTitle, coerceTimestampMs, isOpenKanbanCard } from "../agent-manager/kanban-utils";
-import { campaignProgress } from "../campaigns/campaignModel";
-import { isLedgerHumanApprovalPending } from "../campaigns/campaignOverviewModel";
-import { queueLocationQuery } from "../campaigns/campaignQueueModel";
-import { DISPLAY_LABELS, REASON_LABELS, STAGE_LABELS, campaignLocationQuery, displayText } from "../campaigns/serverCampaignModel";
+import { cardTitle, coerceTimestampMs } from "../agent-manager/kanban-utils";
+import { campaignLocationQuery } from "../campaigns/relationsEditorModel";
 import { formatRateLimitWindowLabel, transformRLProviders, type RawRLProvider } from "../dashboard/MiniRateLimitBarModel";
 import { formatClock, parseTime } from "../dashboard/routineModel";
 
 export type Tr = (ko: string, en: string) => string;
 export type HomeTone = "ok" | "info" | "warn" | "err" | "neutral";
 
-export type HomeLegacyNode = Pick<HomeCampaignNodeSummary, "status"> & Partial<Omit<HomeCampaignNodeSummary, "status">>;
+export type HomeLegacySummary = HomeLegacyCampaignSummary;
 
-export type HomeLegacySummary = Omit<HomeLegacyCampaignSummary, "nodes"> & {
-  nodes: ReadonlyArray<HomeLegacyNode>;
-};
-
-export const QUEUE_PATH = `/campaigns${queueLocationQuery(null)}`;
 export const CAMPAIGNS_PATH = "/campaigns";
 
 const join = (...parts: Array<string | null | undefined | false>) => parts.filter(Boolean).join(" · ");
+const DISPLAY_PROVIDERS = ["claude", "codex", "gemini", "copilot", "antigravity", "api"] as const;
 
 // ── Agents & Unlinked Sessions ──
 
@@ -220,7 +212,7 @@ export function buildHomeAgents(
         id: `dispatched:${session.id}`,
         name: title,
         name_ko: title,
-        cli_provider: session.provider,
+        cli_provider: DISPLAY_PROVIDERS.find((provider) => provider === session.provider),
         avatar_emoji: session.avatar_emoji || "📡",
         personality: null,
         status: working ? "working" : "idle",
@@ -437,11 +429,9 @@ export function buildRunningNowTasks({
 
 // ── To do & 3-Second Triage ──
 
-export type TodoKind = "approve" | "decide" | "deploy" | "other";
-
 export interface TodoItem {
   key: string;
-  kind: TodoKind;
+  kind: "approve";
   tone: HomeTone;
   chip: string;
   title: string;
@@ -477,25 +467,6 @@ export interface TriageAlert {
   reasons?: string[];
 }
 
-const FAILED_STATUS = /(^|_)failed$/;
-const BENIGN_BLOCKED_PREFIXES = ["ci:waiting", "ci:running", "ci:rerunning", "ci:rework", "pr:creating"];
-
-function needsPerson({ review_status, blocked_reason }: KanbanCard): boolean {
-  const reason = blocked_reason ?? "";
-  return review_status === "dilemma_pending" || (reason.trim() !== "" && !BENIGN_BLOCKED_PREFIXES.some((prefix) => reason.startsWith(prefix)));
-}
-
-function repoName(repo: string | null): string | null {
-  return repo ? repo.split("/").pop() || repo : null;
-}
-
-const HUMAN_TODO = new Map<string, Pick<TodoItem, "kind" | "tone"> & { chip: [string, string] }>([
-  ["awaiting_approval", { kind: "approve", tone: "warn", chip: ["승인 대기", "Approval"] }],
-  ["decision_required", { kind: "decide", tone: "err", chip: ["판단 필요", "Decide"] }],
-  ["awaiting_deploy", { kind: "deploy", tone: "info", chip: ["배포 대기", "Deploy"] }],
-]);
-const KIND_ORDER: TodoKind[] = ["approve", "decide", "deploy", "other"];
-
 function formatTodoIssueTitle(rawTitle: string, issueNumber?: string | number | null): string {
   const trimmed = rawTitle.trim();
   const leading = trimmed.match(/^#(\d+)\b[\s:·-]*/);
@@ -509,10 +480,7 @@ function formatTodoIssueTitle(rawTitle: string, issueNumber?: string | number | 
   return clean ? `#${issue} ${clean}` : `#${issue}`;
 }
 
-export function buildTodoItems({ cards, campaigns, documents = [], legacy, tr, isKo }: {
-  cards: KanbanCard[];
-  campaigns: ServerCampaignSummary[] | null;
-  documents?: ServerCampaignDocument[];
+export function buildTodoItems({ legacy, tr, isKo }: {
   legacy?: ReadonlyArray<HomeLegacySummary> | null;
   tr: Tr;
   isKo: boolean;
@@ -522,45 +490,9 @@ export function buildTodoItems({ cards, campaigns, documents = [], legacy, tr, i
     const time = coerceTimestampMs(value);
     return time === null ? null : formatRelativeTime(time, isKo);
   };
-  for (const card of cards.filter(isOpenKanbanCard)) {
-    const cleanCardTitle = cardTitle(card.title);
-    const base = {
-      key: `card:${card.id}`,
-      title: card.github_issue_number ? formatTodoIssueTitle(cleanCardTitle, card.github_issue_number) : cleanCardTitle,
-      to: `/campaigns${queueLocationQuery(card.id)}`,
-      agentId: card.assignee_agent_id ?? card.owner_agent_id ?? null,
-    };
-    if (needsPerson(card)) {
-      items.push({ ...base, kind: "decide", tone: "err", chip: tr("판단 필요", "Decide"), detail: card.blocked_reason?.trim() || tr("사람 판단을 기다려요", "Waiting for a decision") });
-    } else if (FAILED_STATUS.test(card.status)) {
-      items.push({ ...base, kind: "other", tone: "err", chip: tr("실패", "Failed"), detail: join(repoName(card.github_repo), card.latest_dispatch_result_summary ?? ago(card.updated_at)) });
-    }
-  }
-  for (const { definition, view } of documents) {
-    for (const node of view.nodes) {
-      const status = node.runtime.human_status;
-      const human = typeof status === "string" ? HUMAN_TODO.get(status) : undefined;
-      if (!human) continue;
-      const spec = definition.nodes.find((entry) => entry.id === node.id);
-      const issue = spec?.issue_url.match(/\/issues\/(\d+)/)?.[1];
-      const waitedAt = node.runtime.wait_started_at;
-      items.push({
-        key: `node:${view.campaign_id}:${node.id}`,
-        kind: human.kind,
-        tone: human.tone,
-        chip: tr(...human.chip),
-        title: formatTodoIssueTitle(cardTitle(spec?.title ?? node.id), issue),
-        detail: join(definition.title, typeof waitedAt === "string" && ago(waitedAt)),
-        to: `/campaigns${campaignLocationQuery({ mode: "server", campaign: view.campaign_id, node: node.id })}`,
-        agentId: null,
-      });
-    }
-  }
   for (const campaign of legacy ?? []) {
     if (campaign.status === "completed" || campaign.status === "cancelled") continue;
-    for (const node of campaign.nodes) {
-      if (!node.id || node.status === "completed" || node.status === "skipped") continue;
-      if (!isLedgerHumanApprovalPending(node.stage, node.next_action, node.blocker)) continue;
+    for (const node of campaign.pending_approvals) {
       const issue = node.issue_url?.match(/\/issues\/(\d+)/)?.[1];
       items.push({
         key: `legacy:${campaign.id}:${node.id}`,
@@ -574,21 +506,7 @@ export function buildTodoItems({ cards, campaigns, documents = [], legacy, tr, i
       });
     }
   }
-  for (const summary of campaigns ?? []) {
-    const { display, campaign_id } = summary.view;
-    if (display !== "needs_inspection" && display !== "unable_to_progress") continue;
-    items.push({
-      key: `campaign:${campaign_id}`,
-      kind: "other",
-      tone: "err",
-      chip: tr(...DISPLAY_LABELS[display]),
-      title: summary.definition.title,
-      detail: displayText(summary.view, tr),
-      to: `/campaigns${campaignLocationQuery({ mode: "server", campaign: campaign_id, node: null })}`,
-      agentId: null,
-    });
-  }
-  return items.sort((left, right) => KIND_ORDER.indexOf(left.kind) - KIND_ORDER.indexOf(right.kind));
+  return items;
 }
 
 /** Formats epoch ms explicitly in KST (`Asia/Seoul`, +9). */
@@ -626,17 +544,6 @@ export function describeHealthReasons(health: HomeHealth | null | undefined, tr:
       reasons.push(tr(`${provider.name} 재시작 대기 중`, `${provider.name} restart pending`));
     }
   }
-  if (health.dispatch_outbox) {
-    const { permanent_failures, retrying, pending } = health.dispatch_outbox;
-    if (permanent_failures > 0) {
-      reasons.push(tr(`전달 영구 실패 ${permanent_failures}건`, `${permanent_failures} permanent outbox failures`));
-    }
-    if (retrying > 0) {
-      reasons.push(tr(`전달 재시도 중 ${retrying}건`, `${retrying} outbox deliveries retrying`));
-    } else if (pending > 5) {
-      reasons.push(tr(`전달 대기 ${pending}건`, `${pending} outbox deliveries pending`));
-    }
-  }
   if ((health.queue_depth ?? 0) >= 3) {
     reasons.push(tr(`채널 대기열 적체 ${health.queue_depth}건`, `Queue backlog: ${health.queue_depth}`));
   }
@@ -646,15 +553,11 @@ export function describeHealthReasons(health: HomeHealth | null | undefined, tr:
   return [...new Set(reasons)];
 }
 
-/** Dynamic header link for `HomeTodoCard` based on campaign/queue to-dos and triage alerts. */
 export function todoHeaderLink(
   items: ReadonlyArray<TodoItem>,
   alerts: ReadonlyArray<TriageAlert>,
   tr: Tr,
 ): { to: string; label: string } {
-  if (items.length > 0 && items.every((item) => item.to.startsWith("/campaigns?mode=") && !item.key.startsWith("card:"))) {
-    return { to: CAMPAIGNS_PATH, label: tr("캠페인에서 보기", "Open campaigns") };
-  }
   if (items.length === 0 && alerts.length > 0) {
     const first = alerts[0].kind;
     if (first === "quota") return { to: "/stats", label: tr("통계에서 보기", "Open stats") };
@@ -663,7 +566,7 @@ export function todoHeaderLink(
       return { to: "/agents", label: tr("에이전트에서 보기", "Open agents") };
     }
   }
-  return { to: QUEUE_PATH, label: tr("대기열에서 보기", "Open queue") };
+  return { to: CAMPAIGNS_PATH, label: tr("캠페인에서 보기", "Open campaigns") };
 }
 
 /** Promoted 3-second triage alerts: quota danger/warning, degraded server, stalled linked agents, and stalled unlinked sessions. */
@@ -805,7 +708,7 @@ export interface HomeMementoStatus {
 }
 
 export interface SystemRow {
-  key: "server" | "discord" | "memento" | "campaign" | "queue";
+  key: "server" | "discord" | "memento" | "queue";
   label: string;
   value: string;
   tone: HomeTone;
@@ -820,11 +723,9 @@ function uptimeText(seconds: number, tr: Tr): string {
   return tr(`${minutes}분째`, `up ${minutes}m`);
 }
 
-export function buildSystemRows({ health, healthFailed, legacy, documents, memento, tr }: {
+export function buildSystemRows({ health, healthFailed, memento, tr }: {
   health: HomeHealth | null;
   healthFailed: boolean;
-  legacy: ReadonlyArray<HomeLegacySummary> | null;
-  documents: ServerCampaignDocument[];
   memento?: HomeMementoStatus | null;
   tr: Tr;
 }): SystemRow[] {
@@ -855,24 +756,11 @@ export function buildSystemRows({ health, healthFailed, legacy, documents, memen
         ? { value: tr("미설정", "Not configured"), tone: "neutral" }
         : { value: tr("연결 끊김", "Disconnected"), tone: "warn" };
 
-  const campaignParts: string[] = [];
-  let campaignTone: HomeTone = "neutral";
-  if (documents.some(({ view }) => view.execution_readiness === "unavailable")) {
-    campaignParts.push(tr("서버 실행 기능 꺼짐", "Server execution off"));
-    campaignTone = "warn";
-  }
-  if (legacy) {
-    const autoRun = legacy.filter((campaign) => campaign.status === "active" && campaign.auto_queue).length;
-    campaignParts.push(autoRun ? tr(`자동 진행 ${autoRun}개`, `Auto-run on ${autoRun}`) : tr("자동 진행 꺼짐", "Auto-run off"));
-    if (autoRun && campaignTone === "neutral") campaignTone = "ok";
-  }
-
   const queueDepth = detail?.mailbox_observation_failures?.length ? null : detail?.queue_depth;
   return [
     { key: "server", label: tr("서버", "Server"), value: server, tone: serverTone },
     { key: "discord", label: tr("Discord 봇", "Discord bots"), ...discord },
     { key: "memento", label: "Memento", ...mementoRow },
-    { key: "campaign", label: tr("캠페인 실행", "Campaign runs"), value: campaignParts.join(" · ") || unknown, tone: campaignTone },
     {
       key: "queue",
       label: tr("대기열", "Queue"),
@@ -889,8 +777,6 @@ export function systemNeedsAttention(rows: SystemRow[], tr: Tr): boolean {
 
 // ── Campaigns ──
 
-export type StageSegment = "done" | "now" | "fail" | "todo";
-
 export interface CampaignRow {
   key: string;
   live: boolean;
@@ -898,43 +784,14 @@ export interface CampaignRow {
   status: string;
   tone: HomeTone;
   to: string;
-  segments: StageSegment[] | null;
   ratio: number | null;
   line: string;
 }
 
-type Stage = ServerCampaignView["nodes"][number]["runtime"]["stage"];
-const STAGES = (Object.keys(STAGE_LABELS) as Stage[]).filter((stage) => stage !== "complete");
-const CLOSED_DISPLAYS = new Set<ServerCampaignSummary["view"]["display"]>(["succeeded", "stopped"]);
-const LEGACY_ORDER: Campaign["status"][] = ["active", "paused", "planned"];
-
-export function isOpenServerCampaign(summary: ServerCampaignSummary): boolean {
-  return !CLOSED_DISPLAYS.has(summary.view.display);
-}
-
-function serverCampaignRow(summary: ServerCampaignSummary, document: ServerCampaignDocument | undefined, tr: Tr): CampaignRow {
-  const { display, campaign_id, failed_count } = summary.view;
-  const nodes = document?.view.nodes ?? [];
-  const at = nodes.length ? Math.min(...nodes.map(({ runtime }) => (runtime.stage === "complete" ? STAGES.length : STAGES.indexOf(runtime.stage)))) : null;
-  const current: StageSegment = display === "unable_to_progress" || failed_count > 0 ? "fail" : display === "prepared" ? "todo" : "now";
-  const reasons = [...new Set((document?.view.reasons ?? []).map((reason) => reason.code))].slice(0, 2);
-  return {
-    key: `server:${campaign_id}`,
-    live: display !== "prepared",
-    title: summary.definition.title,
-    status: join(displayText(summary.view, tr), nodes.length > 0 && tr(`작업 ${nodes.length}개`, `${nodes.length} tasks`)),
-    tone: display === "running" ? "info" : display === "unable_to_progress" || display === "needs_inspection" ? "err" : "neutral",
-    to: `/campaigns${campaignLocationQuery({ mode: "server", campaign: campaign_id, node: null })}`,
-    segments: at === null ? null : STAGES.map((_, index) => (index < at ? "done" : index === at ? current : "todo")),
-    ratio: null,
-    line: document
-      ? join(at !== null && at < STAGES.length && tr(...STAGE_LABELS[STAGES[at]]), ...reasons.map((code) => tr(...REASON_LABELS[code]))) || summary.definition.goal
-      : tr("단계 확인 불가", "Stages unknown"),
-  };
-}
+const LEGACY_ORDER: HomeLegacySummary["status"][] = ["active", "paused", "planned"];
 
 function legacyCampaignRow(campaign: HomeLegacySummary, tr: Tr): CampaignRow {
-  const { counts, total } = campaignProgress(campaign.nodes);
+  const { node_counts: counts, node_total: total } = campaign;
   const [label, tone]: [string, HomeTone] = campaign.status === "active"
     ? [tr("진행 중", "Active"), "info"]
     : campaign.status === "paused" ? [tr("멈춤", "Paused"), "warn"] : [tr("준비됨", "Planned"), "neutral"];
@@ -945,7 +802,6 @@ function legacyCampaignRow(campaign: HomeLegacySummary, tr: Tr): CampaignRow {
     status: join(label, tr(`작업 ${total}개`, `${total} tasks`)),
     tone,
     to: `/campaigns${campaignLocationQuery({ mode: "legacy", campaign: campaign.id, node: null })}`,
-    segments: null,
     ratio: total ? counts.completed / total : null,
     line: join(
       tr(`${total}개 중 ${counts.completed}개 끝남`, `${counts.completed} of ${total} done`),
@@ -955,22 +811,17 @@ function legacyCampaignRow(campaign: HomeLegacySummary, tr: Tr): CampaignRow {
   };
 }
 
-export function buildCampaignRows({ legacy, summaries, documents, tr, limit }: {
+export function buildCampaignRows({ legacy, tr, limit }: {
   legacy: ReadonlyArray<HomeLegacySummary> | null;
-  summaries: ServerCampaignSummary[] | null;
-  documents: ServerCampaignDocument[];
   tr: Tr;
   limit: number;
 }): { rows: CampaignRow[]; shown: number } {
-  const server = (summaries ?? []).filter(isOpenServerCampaign).map((summary) =>
-    serverCampaignRow(summary, documents.find((document) => document.view.campaign_id === summary.view.campaign_id), tr));
   const ledger = (legacy ?? [])
     .filter((campaign) => LEGACY_ORDER.includes(campaign.status))
     .sort((left, right) => LEGACY_ORDER.indexOf(left.status) - LEGACY_ORDER.indexOf(right.status) || right.updated_at.localeCompare(left.updated_at))
     .map((campaign) => legacyCampaignRow(campaign, tr));
-  const all = [...server, ...ledger];
-  const live = all.filter((row) => row.live);
-  return { rows: [...live, ...all.filter((row) => !row.live)], shown: Math.max(limit, live.length) };
+  const live = ledger.filter((row) => row.live);
+  return { rows: [...live, ...ledger.filter((row) => !row.live)], shown: Math.max(limit, live.length) };
 }
 
 // ── Today's routines ──

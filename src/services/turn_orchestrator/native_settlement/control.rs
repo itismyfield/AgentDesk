@@ -33,9 +33,10 @@ pub enum SelectorResult {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ClearHostResult {
-    Ended(ClearEpisode),
+    Ended(Box<ClearEpisode>),
     VerifiedAbsent,
-    ExactEnd(ClearHostTarget),
+    ExactEnd(Box<ClearHostTarget>),
+    Superseded,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -54,7 +55,7 @@ pub struct ClearFence {
     pub targets: ClearTargets,
     pub selector: SelectorExpectation,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub queue: Option<crate::services::turn_orchestrator::queued_head::v2::NativeQueueClear>,
+    pub queue: Option<crate::services::turn_orchestrator::queued_head::NativeQueueClear>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host: Option<ClearHostTarget>,
 }
@@ -67,6 +68,8 @@ pub struct ClearProgress {
     removed: Option<ClearTargets>,
     selector: Option<SelectorResult>,
     host: Option<ClearHostResult>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    memory_applied: bool,
     #[serde(default)]
     effects_finished: bool,
 }
@@ -83,8 +86,30 @@ impl ClearProgress {
         self.host.as_ref()
     }
 
+    pub fn memory_applied(&self) -> bool {
+        self.memory_applied
+    }
+
     pub fn cancelled(&self) -> bool {
         self.cancelled
+    }
+
+    #[cfg(unix)]
+    pub(super) fn validate_selector_scope(
+        &self,
+        namespace: &str,
+        channel: u64,
+    ) -> Result<(), &'static str> {
+        use crate::db::dispatched_sessions::rotation_selector::SelectorSnapshot;
+        let SelectorExpectation::Captured(value) = &self.fence.selector else {
+            return Ok(());
+        };
+        let selector = serde_json::from_value::<SelectorSnapshot>(value.clone())
+            .map_err(|_| "native boot selector invalid")?;
+        match namespace.split_once('/') {
+            Some((provider, token)) if selector.matches_scope(provider, token, channel) => Ok(()),
+            _ => Err("native boot selector scope mismatch"),
+        }
     }
 
     pub fn selector_result(&self) -> Option<SelectorResult> {
@@ -95,7 +120,8 @@ impl ClearProgress {
         self.removed.is_some()
             && self.selector.is_some()
             && self.host.is_some()
-            && (self.fence.queue.is_none() || self.fence.episode.is_none() || self.effects_finished)
+            && (self.fence.queue.is_none()
+                || self.memory_applied && (self.fence.episode.is_none() || self.effects_finished))
     }
 
     pub(super) fn covers(&self, attempt: &AttemptId) -> bool {
@@ -117,7 +143,7 @@ impl ClearProgress {
 
     pub(super) fn holds_cancel_effect(&self, attempt: &AttemptId) -> bool {
         self.fence.queue.is_some()
-            && self.host.is_none()
+            && !self.memory_applied
             && self
                 .fence
                 .episode
@@ -158,6 +184,7 @@ pub enum ClearAck {
     Removed(ClearTargets),
     Selector(SelectorResult),
     Host(ClearHostResult),
+    MemoryApplied,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -294,6 +321,7 @@ impl ChannelSettlement {
                     removed: None,
                     selector: None,
                     host: None,
+                    memory_applied: false,
                     effects_finished: false,
                 });
                 Ok(true)
@@ -326,7 +354,7 @@ impl ChannelSettlement {
                             return Ok(false);
                         }
                         for id in &targets.reservations {
-                            self.transition(next, id, &Command::MarkAbandoned, Origin::Live)?;
+                            self.transition(next, id, &Command::MarkAbandoned, Origin::Effect)?;
                         }
                         next.controls.exact_queued_cancel.extend(targets.originals);
                         Ok(true)
@@ -352,16 +380,31 @@ impl ChannelSettlement {
                         if !match (&clear.fence.episode, &result) {
                             (None, ClearHostResult::VerifiedAbsent) => clear.fence.host.is_none(),
                             (Some(expected), ClearHostResult::Ended(actual)) => {
-                                expected == actual && clear.fence.host.is_none()
+                                expected == actual.as_ref() && clear.fence.host.is_none()
                             }
                             (_, ClearHostResult::ExactEnd(host)) => {
-                                clear.fence.host.as_ref() == Some(host)
+                                clear.selector != Some(SelectorResult::Superseded)
+                                    && clear.fence.host.as_ref() == Some(host.as_ref())
+                            }
+                            (_, ClearHostResult::Superseded) => {
+                                clear.selector == Some(SelectorResult::Superseded)
+                                    && clear.fence.host.is_some()
                             }
                             _ => false,
                         } {
                             return Err(Refusal::ControlMismatch);
                         }
                         record(&mut clear.host, result)
+                    }
+                    ClearAck::MemoryApplied => {
+                        if clear.fence.queue.is_none()
+                            || clear.host.is_none()
+                            || clear.removed.is_none()
+                            || clear.selector.is_none()
+                        {
+                            return Err(Refusal::ControlMismatch);
+                        }
+                        Ok(!std::mem::replace(&mut clear.memory_applied, true))
                     }
                 }
             }
@@ -468,7 +511,6 @@ mod stop_contract {
             self.exact_queued_cancel.contains(&input)
         }
 
-        #[cfg(unix)]
         pub(in crate::services::turn_orchestrator::native_settlement) fn has_intent(
             &self,
             attempt: &AttemptId,
@@ -540,7 +582,18 @@ mod stop_contract {
             observed: &ControlFence,
             current: &ChannelMailboxSnapshot,
         ) -> Result<(), Refusal> {
-            let valid = owner.clear_fence().is_none_or(|clear| clear.confirmed())
+            (self.holds(owner, observed, current) && owner.pending.is_none())
+                .then_some(())
+                .ok_or(Refusal::ForeignSource)
+        }
+
+        fn holds(
+            &self,
+            owner: &ChannelSettlement,
+            observed: &ControlFence,
+            current: &ChannelMailboxSnapshot,
+        ) -> bool {
+            owner.clear_fence().is_none_or(|clear| clear.confirmed())
                 && *observed == self.fence
                 && self
                     .fence
@@ -548,10 +601,7 @@ mod stop_contract {
                     .is_some_and(|actor| Arc::ptr_eq(actor, &self.actor))
                 && owner
                     .current_claim(&owner.committed, &self.fence, self.claim)
-                    .is_some_and(|intent| intent.kind == self.kind && intent.result.is_none());
-            (valid && owner.pending.is_none())
-                .then_some(())
-                .ok_or(Refusal::ForeignSource)
+                    .is_some_and(|intent| intent.kind == self.kind && intent.result.is_none())
         }
 
         pub fn confirm(self, result: NativeControlResult) -> SettlementEvent {
@@ -570,8 +620,12 @@ mod stop_contract {
             foreground: impl FnOnce(&ControlFence) -> bool,
             effect: impl FnOnce(&ControlFence, NativeControlKind) -> NativeControlResult,
         ) -> Result<SettlementEvent, Refusal> {
-            self.authorize(owner, observed, current)?;
-            let result = if self.kind == NativeControlKind::Stop && !foreground(&self.fence) {
+            if !self.holds(owner, observed, current) {
+                return Err(Refusal::ForeignSource);
+            }
+            let result = if owner.pending.is_some()
+                || (self.kind == NativeControlKind::Stop && !foreground(&self.fence))
+            {
                 NativeControlResult::Unconfirmed
             } else {
                 effect(&self.fence, self.kind)

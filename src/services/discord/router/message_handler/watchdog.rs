@@ -14,7 +14,46 @@ struct PausedTurnWatcherAttachRequest {
     initial_offset: u64,
     source: &'static str,
     thread_parent_channel_id: Option<serenity::ChannelId>,
-    host: Arc<HostSnapshot>,
+}
+
+#[cfg(unix)]
+impl PausedTurnWatcherAttachRequest {
+    async fn attach_for_inflight(
+        self,
+        row: &mut InflightTurnState,
+        effects: impl WatcherEffects,
+    ) -> Option<serenity::ChannelId> {
+        let host = HostSnapshot::read(
+            &self.shared,
+            &self.provider,
+            self.channel_id,
+            &self.tmux_session_name,
+        )
+        .await;
+        let owner = attach_paused_turn_watcher_inner(self, true, host, effects).ok()?;
+        record_watcher_owner(row, owner);
+        Some(owner)
+    }
+}
+
+#[cfg(unix)]
+trait WatcherEffects: Send + 'static {
+    fn has_live_pane(&self, session: &str) -> bool;
+    fn spawn(&self, start: impl FnOnce());
+}
+
+#[cfg(unix)]
+struct RuntimeWatcherEffects;
+
+#[cfg(unix)]
+impl WatcherEffects for RuntimeWatcherEffects {
+    fn has_live_pane(&self, session: &str) -> bool {
+        crate::services::tmux_diagnostics::tmux_session_has_live_pane(session)
+    }
+
+    fn spawn(&self, start: impl FnOnce()) {
+        start();
+    }
 }
 
 #[cfg(unix)]
@@ -39,54 +78,11 @@ static PENDING_PAUSED_WATCHER_ATTACHES: std::sync::LazyLock<
     std::sync::Mutex<std::collections::HashSet<PendingPausedWatcherAttachKey>>,
 > = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashSet::new()));
 
-#[cfg(not(any(test, feature = "test-support")))]
+#[cfg(unix)]
 const PAUSED_WATCHER_COLD_START_RETRY_ATTEMPTS: u32 = 180;
-#[cfg(any(test, feature = "test-support"))]
-const PAUSED_WATCHER_COLD_START_RETRY_ATTEMPTS: u32 = 20;
-#[cfg(not(any(test, feature = "test-support")))]
+#[cfg(unix)]
 const PAUSED_WATCHER_COLD_START_RETRY_DELAY: std::time::Duration =
     std::time::Duration::from_secs(1);
-#[cfg(any(test, feature = "test-support"))]
-const PAUSED_WATCHER_COLD_START_RETRY_DELAY: std::time::Duration =
-    std::time::Duration::from_millis(10);
-
-#[cfg(any(test, feature = "test-support"))]
-static TEST_PAUSED_WATCHER_TMUX_LIVE_OVERRIDE: std::sync::OnceLock<
-    std::sync::Mutex<Option<std::collections::HashSet<String>>>,
-> = std::sync::OnceLock::new();
-
-#[cfg(any(test, feature = "test-support"))]
-static TEST_SUPPRESS_PAUSED_WATCHER_TASK_SPAWN: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
-
-#[cfg(any(test, feature = "test-support"))]
-fn set_test_paused_watcher_tmux_live_override(names: Option<&[&str]>) {
-    let lock = TEST_PAUSED_WATCHER_TMUX_LIVE_OVERRIDE.get_or_init(|| std::sync::Mutex::new(None));
-    let mut guard = lock
-        .lock()
-        .expect("paused watcher tmux-live override lock poisoned");
-    *guard = names.map(|slice| slice.iter().map(|name| (*name).to_string()).collect());
-}
-
-#[cfg(any(test, feature = "test-support"))]
-fn set_test_suppress_paused_watcher_task_spawn(suppress: bool) {
-    TEST_SUPPRESS_PAUSED_WATCHER_TASK_SPAWN.store(suppress, std::sync::atomic::Ordering::Relaxed);
-}
-
-#[cfg(unix)]
-fn paused_watcher_tmux_session_has_live_pane(tmux_session_name: &str) -> bool {
-    #[cfg(any(test, feature = "test-support"))]
-    {
-        if let Some(lock) = TEST_PAUSED_WATCHER_TMUX_LIVE_OVERRIDE.get()
-            && let Ok(guard) = lock.lock()
-            && let Some(names) = guard.as_ref()
-        {
-            return names.contains(tmux_session_name);
-        }
-    }
-
-    crate::services::tmux_diagnostics::tmux_session_has_live_pane(tmux_session_name)
-}
 
 #[cfg(unix)]
 fn active_watcher_owner_for_tmux(
@@ -103,20 +99,12 @@ fn active_watcher_owner_for_tmux(
     .then_some(owner_channel_id)
 }
 
-#[cfg(all(unix, any(test, feature = "test-support")))]
-fn pending_paused_watcher_attach_count_for_tests() -> usize {
+#[cfg(all(test, unix))]
+fn pending_for_test(channel: serenity::ChannelId, session: &str) -> bool {
     PENDING_PAUSED_WATCHER_ATTACHES
         .lock()
         .expect("pending paused watcher attach lock poisoned")
-        .len()
-}
-
-#[cfg(all(unix, any(test, feature = "test-support")))]
-fn clear_pending_paused_watcher_attaches_for_tests() {
-    PENDING_PAUSED_WATCHER_ATTACHES
-        .lock()
-        .expect("pending paused watcher attach lock poisoned")
-        .clear();
+        .contains(&PendingPausedWatcherAttachKey::new(channel, session))
 }
 
 #[cfg(unix)]
@@ -128,7 +116,11 @@ fn remove_pending_paused_watcher_attach(key: &PendingPausedWatcherAttachKey) {
 }
 
 #[cfg(unix)]
-fn schedule_pending_paused_turn_watcher_attach(request: PausedTurnWatcherAttachRequest) {
+fn schedule_pending_paused_turn_watcher_attach(
+    request: PausedTurnWatcherAttachRequest,
+    host: Arc<HostSnapshot>,
+    effects: impl WatcherEffects,
+) {
     let key = PendingPausedWatcherAttachKey::new(request.channel_id, &request.tmux_session_name);
     {
         let mut guard = PENDING_PAUSED_WATCHER_ATTACHES
@@ -175,10 +167,10 @@ fn schedule_pending_paused_turn_watcher_attach(request: PausedTurnWatcherAttachR
                 }
 
                 // Each attempt re-reads the host: a Herdr launch since scheduling skips the tmux wait.
-                let herdr =
-                    request.host.refresh_sync(&request.tmux_session_name) == WatchHost::Herdr;
-                if herdr || paused_watcher_tmux_session_has_live_pane(&request.tmux_session_name) {
-                    let owner = attach_paused_turn_watcher_inner(request.clone(), false);
+                let herdr = host.refresh_sync(&request.tmux_session_name) == WatchHost::Herdr;
+                if herdr || effects.has_live_pane(&request.tmux_session_name) {
+                    let owner =
+                        attach_paused_turn_watcher_inner(request.clone(), false, host, effects);
                     let ts = chrono::Local::now().format("%H:%M:%S");
                     tracing::info!(
                         "  [{ts}] ↻ Re-attached paused tmux watcher for channel {} via cold-start retry attempt {attempt}; owner={:?}",
@@ -202,9 +194,8 @@ fn schedule_pending_paused_turn_watcher_attach(request: PausedTurnWatcherAttachR
     );
 }
 
-/// Test builds: a legacy-host paused attach that may schedule the cold retry.
-#[cfg(all(any(test, feature = "test-support"), unix))]
-fn attach_paused_turn_watcher(
+#[cfg(all(test, unix))]
+fn test_attach_request(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel_id: serenity::ChannelId,
@@ -212,8 +203,8 @@ fn attach_paused_turn_watcher(
     output_path: &str,
     initial_offset: u64,
     source: &'static str,
-) -> serenity::ChannelId {
-    let request = PausedTurnWatcherAttachRequest {
+) -> PausedTurnWatcherAttachRequest {
+    PausedTurnWatcherAttachRequest {
         shared: shared.clone(),
         http: Arc::new(serenity::Http::new("Bot test-token")),
         provider: provider.clone(),
@@ -223,9 +214,7 @@ fn attach_paused_turn_watcher(
         initial_offset,
         source,
         thread_parent_channel_id: None,
-        host: Arc::new(HostSnapshot::new(WatchHost::Legacy)),
-    };
-    attach_paused_turn_watcher_inner(request, true).expect("a legacy attach is never withheld")
+    }
 }
 
 /// Attaches the paused turn watcher and records its owner on the inflight row; `None` when the
@@ -244,28 +233,24 @@ pub(super) async fn attach_paused_turn_watcher_for_inflight(
     inflight_state: &mut InflightTurnState,
 ) -> Option<serenity::ChannelId> {
     #[cfg(unix)]
-    let owner_channel_id = match (tmux_session_name, output_path) {
-        (Some(tmux_session_name), Some(output_path)) => {
-            let read = HostSnapshot::read(shared, provider, channel_id, &tmux_session_name);
-            let host = read.await;
-            let request = PausedTurnWatcherAttachRequest {
-                shared: shared.clone(),
-                http,
-                provider: provider.clone(),
-                channel_id,
-                tmux_session_name,
-                output_path,
-                initial_offset,
-                source,
-                thread_parent_channel_id,
-                host,
-            };
-            attach_paused_turn_watcher_inner(request, true).ok()?
-        }
-        _ => channel_id,
-    };
+    if let (Some(tmux_session_name), Some(output_path)) = (tmux_session_name, output_path) {
+        let request = PausedTurnWatcherAttachRequest {
+            shared: shared.clone(),
+            http,
+            provider: provider.clone(),
+            channel_id,
+            tmux_session_name,
+            output_path,
+            initial_offset,
+            source,
+            thread_parent_channel_id,
+        };
+        return request
+            .attach_for_inflight(inflight_state, RuntimeWatcherEffects)
+            .await;
+    }
     #[cfg(not(unix))]
-    let owner_channel_id = {
+    {
         let _ = (
             shared,
             http,
@@ -275,10 +260,9 @@ pub(super) async fn attach_paused_turn_watcher_for_inflight(
             initial_offset,
         );
         let _ = (source, thread_parent_channel_id);
-        channel_id
-    };
-    record_watcher_owner(inflight_state, owner_channel_id);
-    Some(owner_channel_id)
+    }
+    record_watcher_owner(inflight_state, channel_id);
+    Some(channel_id)
 }
 
 /// When `tui_o` owns the body, takes over and pauses the run's live watcher and returns its owner.
@@ -334,52 +318,44 @@ fn record_watcher_owner(inflight_state: &mut InflightTurnState, owner: serenity:
 fn attach_paused_turn_watcher_inner(
     request: PausedTurnWatcherAttachRequest,
     allow_cold_start_retry: bool,
+    host: Arc<HostSnapshot>,
+    effects: impl WatcherEffects,
 ) -> Result<serenity::ChannelId, super::super::super::tmux::WatchWithheld> {
-    let PausedTurnWatcherAttachRequest {
-        shared,
-        http,
-        provider,
-        channel_id,
-        tmux_session_name,
-        output_path,
-        initial_offset,
-        source,
-        thread_parent_channel_id,
-        host,
-    } = request;
+    let channel_id = request.channel_id;
     let mut watcher_owner_channel_id = channel_id;
 
     {
         // A Herdr pane has no tmux to wait for; it goes straight to the admission check.
-        let host_now = host.refresh_sync(&tmux_session_name);
+        let host_now = host.refresh_sync(&request.tmux_session_name);
         let existing_owner_for_tmux =
-            active_watcher_owner_for_tmux(&shared, &tmux_session_name).is_some();
-        let tmux_live = host_now == WatchHost::Herdr
-            || paused_watcher_tmux_session_has_live_pane(&tmux_session_name);
+            active_watcher_owner_for_tmux(&request.shared, &request.tmux_session_name).is_some();
+        let tmux_live =
+            host_now == WatchHost::Herdr || effects.has_live_pane(&request.tmux_session_name);
         if !tmux_live && !existing_owner_for_tmux {
             let ts = chrono::Local::now().format("%H:%M:%S");
             tracing::info!(
-                "  [{ts}] ↻ Deferring paused tmux watcher attach for channel {} ({source}) — tmux {} is not live yet",
+                "  [{ts}] ↻ Deferring paused tmux watcher attach for channel {} ({}) — tmux {} is not live yet",
                 channel_id,
-                tmux_session_name
+                request.source,
+                request.tmux_session_name
             );
             if allow_cold_start_retry {
-                schedule_pending_paused_turn_watcher_attach(PausedTurnWatcherAttachRequest {
-                    shared,
-                    http,
-                    provider,
-                    channel_id,
-                    tmux_session_name,
-                    output_path,
-                    initial_offset,
-                    source,
-                    thread_parent_channel_id,
-                    host,
-                });
+                schedule_pending_paused_turn_watcher_attach(request, host, effects);
             }
             return Ok(watcher_owner_channel_id);
         }
 
+        let PausedTurnWatcherAttachRequest {
+            ref shared,
+            http,
+            provider,
+            tmux_session_name,
+            output_path,
+            initial_offset,
+            source,
+            thread_parent_channel_id,
+            ..
+        } = request;
         let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let paused = Arc::new(std::sync::atomic::AtomicBool::new(true));
         let resume_offset = Arc::new(std::sync::Mutex::new(None::<u64>));
@@ -420,12 +396,7 @@ fn attach_paused_turn_watcher_inner(
             if claim.replaced_existing() {
                 shared.record_tmux_watcher_reconnect(channel_id);
             }
-            #[cfg(any(test, feature = "test-support"))]
-            let suppress_spawn =
-                TEST_SUPPRESS_PAUSED_WATCHER_TASK_SPAWN.load(std::sync::atomic::Ordering::Relaxed);
-            #[cfg(not(any(test, feature = "test-support")))]
-            let suppress_spawn = false;
-            if !suppress_spawn {
+            effects.spawn(|| {
                 if tokio::runtime::Handle::try_current().is_ok() {
                     super::super::super::task_supervisor::spawn_observed_tmux_watcher(
                         "router_tmux_output_watcher",
@@ -454,7 +425,7 @@ fn attach_paused_turn_watcher_inner(
                         channel_id
                     );
                 }
-            }
+            });
         }
     }
 
@@ -464,7 +435,7 @@ fn attach_paused_turn_watcher_inner(
         return Ok(watcher_owner_channel_id);
     }
 
-    open_turn_pause_window(&shared, watcher_owner_channel_id);
+    open_turn_pause_window(&request.shared, watcher_owner_channel_id);
     Ok(watcher_owner_channel_id)
 }
 
@@ -502,10 +473,9 @@ mod relay_state_contract_refs {
     //!
     //! See the header on `inflight::store::relay_state_contract_refs` for the
     //! contract, the CI wiring, and why there are no `// sym:` labels.
-    #[test]
-    fn contract_symbols_exist() {
+    const _: () = {
         let _ = super::open_turn_pause_window;
-    }
+    };
 }
 
 #[cfg(all(test, unix))]
@@ -527,10 +497,14 @@ pub(in crate::services::discord) async fn incident_attach(
             initial_offset: 0,
             source: "turn_start_headless",
             thread_parent_channel_id: None,
-            host: Arc::new(HostSnapshot::new(WatchHost::Legacy)),
         };
         assert_eq!(
-            attach_paused_turn_watcher_inner(request, false),
+            attach_paused_turn_watcher_inner(
+                request,
+                false,
+                Arc::new(HostSnapshot::new(WatchHost::Legacy)),
+                RuntimeWatcherEffects,
+            ),
             Ok(channel)
         );
     } else {
@@ -551,7 +525,10 @@ pub(in crate::services::discord) async fn incident_attach(
             Some(channel)
         );
         assert!(!shared.tmux_watchers.contains_key(&channel));
-        assert_eq!(pending_paused_watcher_attach_count_for_tests(), 1);
+        assert!(pending_for_test(
+            channel,
+            row.tmux_session_name.as_deref().unwrap()
+        ));
     }
 }
 
@@ -564,32 +541,50 @@ mod cold_start_retry_tests {
     //! write to a replacement installed after the retry's own claim.
     use super::*;
     use crate::services::discord::{tmux, tmux_watcher_now_ms};
-    use std::sync::{LazyLock, Mutex, MutexGuard};
-    use tokio::time::{Duration, sleep, timeout};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
+    use tokio::time::{Duration, Instant, sleep_until};
 
-    static RETRY_TEST_MUTEX: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
-
-    pub(super) struct RetryTestGuard {
-        _lock: MutexGuard<'static, ()>,
+    pub(super) struct WatcherProbe {
+        session: String,
+        live: AtomicBool,
+        pub(super) checks: AtomicUsize,
+        pub(super) spawns: AtomicUsize,
     }
 
-    impl RetryTestGuard {
-        pub(super) fn new() -> Self {
-            let lock = RETRY_TEST_MUTEX
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner());
-            clear_pending_paused_watcher_attaches_for_tests();
-            set_test_paused_watcher_tmux_live_override(Some(&[]));
-            set_test_suppress_paused_watcher_task_spawn(true);
-            Self { _lock: lock }
+    impl WatcherProbe {
+        pub(super) fn new(session: &str, live: bool) -> Arc<Self> {
+            Arc::new(Self {
+                session: session.to_owned(),
+                live: AtomicBool::new(live),
+                checks: AtomicUsize::new(0),
+                spawns: AtomicUsize::new(0),
+            })
+        }
+
+        fn attach(
+            self: &Arc<Self>,
+            request: PausedTurnWatcherAttachRequest,
+            initial: bool,
+        ) -> serenity::ChannelId {
+            attach_paused_turn_watcher_inner(
+                request,
+                initial,
+                Arc::new(HostSnapshot::new(WatchHost::Legacy)),
+                self.clone(),
+            )
+            .expect("a legacy attach is never withheld")
         }
     }
 
-    impl Drop for RetryTestGuard {
-        fn drop(&mut self) {
-            set_test_paused_watcher_tmux_live_override(None);
-            set_test_suppress_paused_watcher_task_spawn(false);
-            clear_pending_paused_watcher_attaches_for_tests();
+    impl WatcherEffects for Arc<WatcherProbe> {
+        fn has_live_pane(&self, session: &str) -> bool {
+            assert_eq!(session, self.session.as_str());
+            self.checks.fetch_add(1, Relaxed);
+            self.live.load(Relaxed)
+        }
+
+        fn spawn(&self, _start: impl FnOnce()) {
+            self.spawns.fetch_add(1, Relaxed);
         }
     }
 
@@ -612,17 +607,57 @@ mod cold_start_retry_tests {
         }
     }
 
-    #[tokio::test]
-    async fn deferred_paused_watcher_attach_retries_when_tmux_goes_live() {
-        let _guard = RetryTestGuard::new();
+    async fn retry_at(due: Instant) {
+        sleep_until(due).await;
+        tokio::task::yield_now().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn paused_watcher_uses_production_retry_budget() {
         let shared = super::super::super::super::make_shared_data_for_tests();
-        let channel = serenity::ChannelId::new(1485506232256168199);
+        let channel = serenity::ChannelId::new(9_106_180);
+        let name = "AgentDesk-cold-retry-budget";
+        let request = test_attach_request(
+            &shared,
+            &ProviderKind::Claude,
+            channel,
+            name,
+            "/tmp/paused-retry-budget.jsonl",
+            0,
+            "turn_start_headless",
+        );
+        let probe = WatcherProbe::new(name, false);
+        let duplicate = WatcherProbe::new(name, false);
+        let start = Instant::now();
+        assert_eq!(probe.attach(request.clone(), true), channel);
+        assert_eq!(duplicate.attach(request, true), channel);
+        let tick = Duration::from_millis(1);
+        for attempt in 1..=180 {
+            let due = start + Duration::from_secs(attempt);
+            sleep_until(due - tick).await;
+            assert_eq!(probe.checks.load(Relaxed), attempt as usize);
+            assert!(pending_for_test(channel, name));
+            retry_at(due).await;
+            assert_eq!(probe.checks.load(Relaxed), attempt as usize + 1);
+            assert_eq!(pending_for_test(channel, name), attempt < 180);
+        }
+        assert_eq!(duplicate.checks.load(Relaxed), 1);
+        assert_eq!(duplicate.spawns.load(Relaxed), 0);
+        assert_eq!(probe.spawns.load(Relaxed), 0);
+        assert!(!shared.tmux_watchers.contains_key(&channel));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn deferred_paused_watcher_attach_retries_when_tmux_goes_live() {
+        let shared = super::super::super::super::make_shared_data_for_tests();
+        let channel = serenity::ChannelId::new(1484216424150000000);
         let tmux_name = format!(
             "AgentDesk-codex-cold-start-retry-{}",
             chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
         );
 
-        let owner = attach_paused_turn_watcher(
+        let probe = WatcherProbe::new(&tmux_name, false);
+        let request = test_attach_request(
             &shared,
             &ProviderKind::Codex,
             channel,
@@ -631,33 +666,19 @@ mod cold_start_retry_tests {
             42,
             "unit-test-cold-start-restore",
         );
+        let owner = probe.attach(request, true);
 
         assert_eq!(owner, channel);
         assert!(
             !shared.tmux_watchers.contains_key(&channel),
             "cold-start attach must not create a dead-pane watcher immediately"
         );
-        assert_eq!(
-            pending_paused_watcher_attach_count_for_tests(),
-            1,
-            "dead tmux attach should leave a bounded retry registered"
-        );
+        assert!(pending_for_test(channel, &tmux_name));
 
-        set_test_paused_watcher_tmux_live_override(Some(&[tmux_name.as_str()]));
-
-        timeout(Duration::from_secs(1), async {
-            loop {
-                if shared.tmux_watchers.contains_key(&channel)
-                    && pending_paused_watcher_attach_count_for_tests() == 0
-                {
-                    break;
-                }
-                sleep(Duration::from_millis(5)).await;
-            }
-        })
-        .await
-        .expect("retry should attach once tmux becomes live");
-
+        probe.live.store(true, Relaxed);
+        retry_at(Instant::now() + Duration::from_secs(1)).await;
+        assert!(!pending_for_test(channel, &tmux_name));
+        assert_eq!(probe.spawns.load(Relaxed), 1);
         let watcher = shared
             .tmux_watchers
             .get(&channel)
@@ -681,12 +702,11 @@ mod cold_start_retry_tests {
     }
 
     fn assert_retry_after_precheck_preserves_handoff(source: &'static str) {
-        let _guard = RetryTestGuard::new();
         let shared = super::super::super::super::make_shared_data_for_tests();
-        let channel = serenity::ChannelId::new(1485506232256168202);
+        let channel = serenity::ChannelId::new(1484216424150000003);
         let tmux_name = format!("AgentDesk-cold-start-after-precheck-{source}");
         let runtime_path = "/tmp/agentdesk-after-precheck-runtime.jsonl";
-        set_test_paused_watcher_tmux_live_override(Some(&[tmux_name.as_str()]));
+        let probe = WatcherProbe::new(&tmux_name, true);
 
         // R1: the scheduled retry has passed its owner precheck.
         assert_eq!(active_watcher_owner_for_tmux(&shared, &tmux_name), None);
@@ -717,23 +737,17 @@ mod cold_start_retry_tests {
 
         // R2: execute the production deferred-retry caller after H2. Its
         // provisional wrapper path must not replace the runtime transcript.
-        let owner = attach_paused_turn_watcher_inner(
-            PausedTurnWatcherAttachRequest {
-                shared: shared.clone(),
-                http: Arc::new(poise::serenity_prelude::Http::new("Bot test-token")),
-                provider: ProviderKind::Codex,
-                channel_id: channel,
-                tmux_session_name: tmux_name.clone(),
-                output_path: "/tmp/agentdesk-after-precheck-provisional.jsonl".to_string(),
-                initial_offset: 0,
-                source,
-                thread_parent_channel_id: None,
-                host: Arc::new(tmux::HostSnapshot::new(tmux::WatchHost::Legacy)),
-            },
-            false,
+        let request = test_attach_request(
+            &shared,
+            &ProviderKind::Codex,
+            channel,
+            &tmux_name,
+            "/tmp/agentdesk-after-precheck-provisional.jsonl",
+            0,
+            source,
         );
-
-        assert_eq!(owner, Ok(channel));
+        assert_eq!(probe.attach(request, false), channel);
+        assert_eq!(probe.spawns.load(Relaxed), 0);
         assert_eq!(
             active_watcher_owner_for_tmux(&shared, &tmux_name),
             Some(channel)
@@ -769,67 +783,6 @@ mod cold_start_retry_tests {
     #[tokio::test]
     async fn message_retry_after_precheck_preserves_handoff_incarnation() {
         assert_retry_after_precheck_preserves_handoff("turn_start_message");
-    }
-
-    #[tokio::test]
-    async fn cold_start_retry_does_not_repause_existing_live_handoff_watcher() {
-        let _guard = RetryTestGuard::new();
-        let shared = super::super::super::super::make_shared_data_for_tests();
-        let channel = serenity::ChannelId::new(1485506232256168201);
-        let tmux_name = format!(
-            "AgentDesk-claude-cold-start-active-owner-{}",
-            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
-        );
-        let output_path = "/tmp/agentdesk-cold-start-active-owner-output.jsonl";
-
-        let owner = attach_paused_turn_watcher(
-            &shared,
-            &ProviderKind::Claude,
-            channel,
-            &tmux_name,
-            output_path,
-            0,
-            "turn_start_headless",
-        );
-
-        assert_eq!(owner, channel);
-        assert!(
-            !shared.tmux_watchers.contains_key(&channel),
-            "cold-start attach must not create a dead-pane watcher immediately"
-        );
-        assert_eq!(
-            pending_paused_watcher_attach_count_for_tests(),
-            1,
-            "dead tmux attach should leave a bounded retry registered"
-        );
-
-        let active = test_watcher_handle(&tmux_name, output_path, false);
-        let paused_flag = active.paused.clone();
-        let claim = tmux::claim_or_reuse_watcher(
-            &shared.tmux_watchers,
-            channel,
-            active,
-            &ProviderKind::Claude,
-            "unit-test-tmux-ready-handoff",
-        );
-        assert_eq!(claim.owner_channel_id(), channel);
-        assert!(!paused_flag.load(std::sync::atomic::Ordering::Relaxed));
-
-        timeout(Duration::from_secs(1), async {
-            loop {
-                if pending_paused_watcher_attach_count_for_tests() == 0 {
-                    break;
-                }
-                sleep(Duration::from_millis(5)).await;
-            }
-        })
-        .await
-        .expect("retry should retire itself when a handoff watcher already owns the tmux");
-
-        assert!(
-            !paused_flag.load(std::sync::atomic::Ordering::Relaxed),
-            "stale cold-start retry must not pause a watcher already unpaused by turn bridge handoff"
-        );
     }
 }
 

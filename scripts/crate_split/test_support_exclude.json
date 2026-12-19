@@ -16,7 +16,6 @@
   {"file": "src/config/runtime_validation.rs", "item": "mod tests", "reason": "test_module", "cfg": ["test"]},
   {"file": "src/config/test_instance.rs", "item": "mod tests", "reason": "test_module", "cfg": ["all(test, unix)"]},
   {"file": "src/config/test_instance/agy_cell.rs", "item": "mod tests", "reason": "test_module", "cfg": ["all(test, unix)"]},
-  {"file": "src/db/auto_queue/entries.rs", "item": "mod tests", "reason": "test_module", "cfg": ["test"]},
   {"file": "src/db/dispatched_sessions.rs", "item": "mod selector_cleanup_tests", "reason": "test_module", "cfg": ["test"]},
   {"file": "src/db/dispatched_sessions/hosted_execution.rs", "item": "mod tests", "reason": "test_module", "cfg": ["test"]},
   {"file": "src/db/intake_outbox.rs", "item": "mod owner_fence_pg_tests", "reason": "test_module", "cfg": ["test"]},

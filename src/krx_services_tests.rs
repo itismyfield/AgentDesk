@@ -13,7 +13,6 @@ mod cluster_intake_worker_replay_hold;
 mod cluster_owner_record_event;
 #[path = "services/discord/session_canonical_identity/krx_services_dl_tests/intake_worker_executor_tests.rs"]
 pub(crate) mod intake_worker_executor_tests;
-mod legacy_body_census_entry_tests;
 #[path = "services/session_forwarding/probe/tests.rs"]
 mod session_forwarding_probe;
 
@@ -98,12 +97,13 @@ fn a_relay_pane_command_starts_the_relay_through_run_from_args() {
     let owner = crate::db::dispatched_sessions::hosted_execution::HostedOwner {
         provider: "antigravity".into(),
         discord_token_hash: "discord_0123456789abcdef".into(),
-        channel_id: "1479671301387059406".into(),
+        channel_id: "1479671299260000006".into(),
         logical_key: "AgentDesk-antigravity-relay".into(),
         owner_node: "test-node".into(),
         runtime_root: root.path().display().to_string(),
     };
     let plan = RecordedStdio {
+        logical_channel: 1_479_671_299_260_000_006,
         endpoint: crate::services::herdr_launch::HerdrLaunchEndpoint {
             execution_node: "test-node".into(),
             config_key: "herdr.default".into(),
@@ -154,4 +154,94 @@ fn a_relay_pane_command_starts_the_relay_through_run_from_args() {
             .unwrap();
         assert!(output.status.success(), "{output:?}");
     });
+}
+
+#[cfg(unix)]
+#[test]
+fn recorded_relay_enters_from_test_instance_herdr_home() {
+    use crate::config::test_instance::{self, test_support};
+    use crate::services::agy_acp::{Launch, plan::RecordedStdio, relay::launch::RelayLaunch};
+    use crate::services::herdr_launch::HerdrLaunchEndpoint;
+    use crate::services::session_host::ServerWitness;
+    const TEST: &str = "krx_services_tests::recorded_relay_enters_from_test_instance_herdr_home";
+    const ROLE: &str = "ADK_RELAY_ENTRY_TEST";
+    match std::env::var(ROLE).as_deref() {
+        Ok("cli") => {
+            assert!(
+                crate::run_from_args()
+                    .unwrap_err()
+                    .to_string()
+                    .contains("test instance host declaration rejected")
+            );
+            return;
+        }
+        Ok("relay") => return crate::run_from_args().unwrap(),
+        Ok("prepare") => test_instance::initialize().unwrap(),
+        _ => {
+            let (_temp, root) = test_support::fixture();
+            for role in ["cli", "prepare"] {
+                let mut child = test_support::command(&root);
+                if role == "cli" {
+                    child.env("HOME", root.join("herdr-home"));
+                }
+                let result = child
+                    .args(["--exact", TEST])
+                    .env(ROLE, role)
+                    .current_dir(&root)
+                    .output()
+                    .unwrap();
+                test_support::assert_single_test_passed(&result, TEST);
+            }
+            return;
+        }
+    }
+    let root = &test_instance::current().unwrap().unwrap().root;
+    let mut owner = crate::db::dispatched_sessions::hosted_execution::test_support::owner("7");
+    owner.provider = "antigravity".into();
+    owner.runtime_root = root.display().to_string();
+    let plan = RecordedStdio {
+        logical_channel: 7,
+        endpoint: HerdrLaunchEndpoint {
+            execution_node: owner.owner_node.clone(),
+            config_key: "test".into(),
+            socket_addr: root.join("runtime/herdr/socket").display().to_string(),
+            herdr_session: "test".into(),
+        },
+        owner,
+        identity:
+            crate::db::dispatched_session_canonical_identity::SessionIdentityKind::DiscordChannel,
+        execution_nonce: uuid::Uuid::new_v4(),
+        witness: ServerWitness::for_test(1),
+    };
+    let provider = Launch {
+        program: "/bin/sh".into(),
+        args: vec!["-c".into(), r#"printf %s "$RELAY_PROOF" > proof"#.into()],
+        cwd: root.clone(),
+        env: vec![("RELAY_PROOF".into(), "served".into())],
+        resolution: None,
+        unset_env: vec![],
+    };
+    let relay = RelayLaunch::prepare(
+        &root.join("ar"),
+        plan,
+        &provider,
+        "test".into(),
+        &std::env::current_exe().unwrap(),
+    )
+    .unwrap();
+    let result = std::process::Command::new("/bin/sh")
+        .arg("-c")
+        .arg(format!("{} --exact {TEST}", relay.command()))
+        .env(ROLE, "relay")
+        .env("HOME", root.join("herdr-home"))
+        .env("XDG_CONFIG_HOME", root.join("herdr-home/.config"))
+        .env("XDG_STATE_HOME", root.join("herdr-home/state"))
+        .env("XDG_DATA_HOME", root.join("herdr-home/data"))
+        .env("XDG_CACHE_HOME", root.join("herdr-home/cache"))
+        .env("XDG_RUNTIME_DIR", root.join("runtime/herdr"))
+        .output()
+        .unwrap();
+    test_support::assert_single_test_passed(&result, TEST);
+    assert!(relay.dir().is_dir());
+    assert_eq!(std::fs::read(root.join("proof")).unwrap(), b"served");
 }

@@ -10,7 +10,7 @@ pub(super) async fn run_publishing<P, L, A, B>(
     bindings: Arc<B>,
     (mut stop, resumed): (watch::Receiver<bool>, watch::Sender<bool>),
     (unsettled, owing): (Unsettled, Owing),
-    (utc, readers, producer_absent, _native): (
+    (utc, readers, producer_absent, native): (
         Option<chrono::DateTime<chrono::Utc>>,
         Option<ReaderConfig>,
         bool,
@@ -28,14 +28,17 @@ where
     B: BindingEvents,
 {
     let mut writer = writer.with_repost_stop(stop.clone());
-    let mut deriver =
-        fresh_resume::configured_deriver(writer.channel(), provider, writer.store().ledger());
-    deriver.native_notices(_native.clone());
-    writer.native_notices = _native.clone();
+    let mut deriver = fresh_resume::configured_writer_deriver(&mut writer, provider);
+    #[cfg(unix)]
+    let native_notices = native.as_ref().map(native_input::NativePort::notice_lookup);
+    #[cfg(not(unix))]
+    let native_notices = None;
+    deriver.native_notices(native_notices.clone());
+    writer.native_notices = native_notices;
     let mut sources = Sources::new(writer.channel(), provider, Arc::clone(&bindings))
         .with_suspension(writer.suspension.clone())
         .with_producer_absent(producer_absent)
-        .with_native_inputs(_native.is_some());
+        .with_native_inputs(native.is_some());
     if let Some(readers) = readers {
         sources = sources.with_readers(readers);
     }
@@ -94,6 +97,7 @@ where
     let mut sources_resumed = false;
     let mut observed_first_drain = false;
     let mut quiescent = false;
+    let mut unsettled_cache = UnsettledCache::default();
     let mut tick = idle::Tick::new(&actor);
     let mut restart_notices = writer::restart_notice::Delivery::default();
     let mut next: Option<Duration> = None;
@@ -126,6 +130,8 @@ where
         actor.writer.retry_cycle = Some(writer::local_retry::RetryCycle::default());
         match actor.rescope() {
             fresh_resume::Rescope::Changed => {
+                tick.rescoped();
+                unsettled_cache = UnsettledCache::default();
                 actor.writer.wake_repost();
                 quiescent = false;
                 sources_resumed = false;
@@ -155,8 +161,16 @@ where
             && !restart_notices.pending()
             && !owing.demand.wanted()
             && !actor.transitions.pending()
-            && !actor.sources.reader_maintenance_due();
-        if !tick.needs_work(actor.writer.store(), provider, can_skip) {
+            && !actor.sources.reader_maintenance_due(actor.writer.store());
+        #[cfg(unix)]
+        let before_sources = actor.sources.native_state();
+        #[cfg(unix)]
+        let native_work = native.as_ref().map(|port| (port, before_sources));
+        #[cfg(not(unix))]
+        let native_work = None;
+        let (needs_work, _offer) =
+            tick.needs_work(actor.writer.store(), provider, can_skip, native_work);
+        if !needs_work {
             let serial = actor.writer.store().ledger().next_serial();
             actor.repost_if_ready().await;
             if actor.writer.store().ledger().next_serial() != serial {
@@ -167,12 +181,7 @@ where
             if !actor.writer.is_stopped() && actor.sources_allowed() {
                 actor.sources.publish_reader_count(&mut actor.writer);
             }
-            #[cfg(unix)]
-            if let Some(port) = &_native {
-                // Native registry revisions and reply anchors can change without a transcript write.
-                actor.sources.offer_native(port).await;
-            }
-            actor.publish_unsettled(&unsettled);
+            actor.publish_unsettled(&unsettled, &mut unsettled_cache);
             continue;
         }
         let restart_ready = match writer::restart_end::refresh(
@@ -207,6 +216,11 @@ where
                 Some(log) => actor.sources.resume(writer, deriver, log),
                 None => actor.sources.resume(writer, deriver, &mut actor.owed),
             };
+            if let Err(alarm @ WriterAlarm::BindingLogUnavailable { .. }) = restored {
+                actor.writer.alarm(alarm);
+                phase.finish_resume("waiting", actor.writer.store().ledger(), &actor.deriver);
+                continue;
+            }
             let restored = restored.and_then(|()| actor.sources.follow(&mut actor.writer));
             if let Err(alarm) = restored {
                 actor.writer.stop(alarm);
@@ -233,7 +247,7 @@ where
                 }
             }
         }
-        actor.prepare_notices(&fresh).await;
+        actor.prepare_notices(&fresh, native.as_ref()).await;
         actor.observe_waiting(false);
         let drain = actor.writer.boot.first_drain();
         let serial_before = drain
@@ -253,7 +267,6 @@ where
                 writer::diagnostics::drain_piece(piece, "local_retry", None);
             }
         }
-        actor.edit_tool_cards().await;
         // A restart-cut episode's one notice goes after this poll's owed pieces.
         let notice_ready =
             sources_resumed && actor.delivery_allowed() && !actor.writer.has_local_retry();
@@ -288,14 +301,26 @@ where
         } else {
             Vec::new()
         };
-        if restart_ready && actor.stage_tool_cards(true) {
+        let card_staged = restart_ready && actor.stage_tool_cards(true);
+        if card_staged {
             next = Some(Duration::ZERO);
         }
         #[cfg(unix)]
-        if let Some(port) = &_native {
-            actor.sources.offer_native(port).await;
+        {
+            let (source_revision, _) = actor.sources.native_state();
+            if _offer.permits(source_revision != before_sources.0)
+                && !actor.writer.is_stopped()
+                && let Some(port) = &native
+            {
+                let retry = tick.retry_input(_offer, source_revision, actor.writer.store());
+                actor.sources.offer_native_since(port, retry).await;
+                tick.native_observed(source_revision);
+            }
         }
-        actor.prepare_notices(&fresh).await;
+        actor.prepare_notices(&fresh, native.as_ref()).await;
+        if !card_staged {
+            actor.edit_tool_cards().await;
+        }
         actor.poll_transition(sources_resumed, &unsettled).await;
         actor.observe_waiting(sources_resumed);
         let position = actor.progress();
@@ -327,7 +352,7 @@ where
             break;
         }
         let channel = actor.writer.channel();
-        let herdr = actor.publish_unsettled(&unsettled);
+        let herdr = actor.publish_unsettled(&unsettled, &mut unsettled_cache);
         // A turn-mode carried turn closes on this read too, and a thread child's store retires on
         // it. Read only while a reader waits on it, so a channel nobody asks about adds no reads.
         if herdr
@@ -357,11 +382,11 @@ where
 }
 
 impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, L, A, B> {
-    fn publish_unsettled(&mut self, unsettled: &Unsettled) -> bool {
+    fn publish_unsettled(&mut self, unsettled: &Unsettled, cache: &mut UnsettledCache) -> bool {
         // Herdr clear uses this projection even when no transcript bytes changed.
         let herdr = crate::services::session_host::thread_host::runs_herdr(self.writer.channel());
         if herdr {
-            unsettled.send_replace(self.unsettled());
+            unsettled.send_replace(self.unsettled_with_cache(cache));
         }
         herdr
     }
