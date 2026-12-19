@@ -123,6 +123,8 @@ mod unwind {
         let watch = row_removed::watch(&ProviderKind::Claude, channel.get());
         let host = TurnHost::Tmux;
         let turn = StreamingTurn {
+            #[cfg(unix)]
+            native_context: None,
             pool: None,
             registration_origin: None,
             agy_foreground: None,

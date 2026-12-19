@@ -35,7 +35,7 @@ impl std::io::Write for Trace {
 
 #[derive(Clone, Copy, Debug)]
 enum Branch {
-    ThreadGuard,
+    AllowedBot,
     DrainMode = 4,
     IdleBacklog,
 }
@@ -393,10 +393,10 @@ async fn live_fixture(
     let mut message = discord_mock::user_message(message_id.get(), "  original live input  ");
     message.channel_id = channel;
     message.guild_id = Some(serenity::GuildId::new(96_326_000_999));
-    if matches!(branch, Branch::ThreadGuard) {
+    if matches!(branch, Branch::AllowedBot) {
         message.content = "DISPATCH: original live input".into();
     }
-    message.author.bot = matches!(branch, Branch::ThreadGuard);
+    message.author.bot = matches!(branch, Branch::AllowedBot);
     let shared = crate::services::discord::make_shared_data_for_tests();
     {
         let mut settings = shared.settings.write().await;
@@ -420,7 +420,6 @@ async fn live_fixture(
 async fn invoke(branch: Branch, root: &Path, trace: &Trace) -> Outcome {
     let (message, shared) = live_fixture(branch, root).await;
     let channel = message.channel_id;
-    let thread = serenity::ChannelId::new(branch.channel() + 1);
     let message_id = message.id;
     shared
         .core
@@ -431,21 +430,7 @@ async fn invoke(branch: Branch, root: &Path, trace: &Trace) -> Outcome {
         .unwrap()
         .pending_uploads = vec!["retained-upload".into()];
     match branch {
-        Branch::ThreadGuard => {
-            assert!(
-                shared
-                    .mailbox(thread)
-                    .try_start_turn(
-                        Arc::new(CancelToken::new()),
-                        message.author.id,
-                        serenity::MessageId::new(thread.get() + 2)
-                    )
-                    .await,
-                "fixture installs a real active-turn claim"
-            );
-            shared.dispatch.thread_parents.insert(channel, thread);
-        }
-        Branch::DrainMode => shared
+        Branch::AllowedBot | Branch::DrainMode => shared
             .restart
             .restart_pending
             .store(true, Ordering::Relaxed),
@@ -591,7 +576,7 @@ async fn invoke(branch: Branch, root: &Path, trace: &Trace) -> Outcome {
     );
     let mut later = new_message.clone();
     later.id = serenity::MessageId::new(message_id.get() + 1);
-    if matches!(branch, Branch::ThreadGuard) {
+    if matches!(branch, Branch::AllowedBot) {
         later.content = format!("DISPATCH: later-{} - follow-up input", later.id);
     } else {
         later.content.push_str(" later");
@@ -616,7 +601,6 @@ async fn invoke(branch: Branch, root: &Path, trace: &Trace) -> Outcome {
     );
     let notices = transport.notices.lock().unwrap().clone();
     shared.mailboxes.remove_fixture_for_test(channel);
-    shared.mailboxes.remove_fixture_for_test(thread);
     transport.http.abort();
     transport.gateway.abort();
     let _ = (&mut transport.http).await;
@@ -738,12 +722,7 @@ fn verify_save_failure(
             outcome.original, outcome.after,
             "{branch:?}: the whole gateway Message stays original"
         );
-        let lost = matches!(branch, Branch::DrainMode | Branch::IdleBacklog);
-        let notice = if lost {
-            "큐에 넣지 못해"
-        } else {
-            "메시지 큐 저장 중 오류"
-        };
+        let notice = "큐에 넣지 못해";
         assert_eq!(
             outcome
                 .notices
@@ -754,8 +733,7 @@ fn verify_save_failure(
             "{branch:?}: exactly one save-failure notice, including later duplicate replay"
         );
         let warned = format!("message_id={}", outcome.message);
-        assert_eq!(
-            lost,
+        assert!(
             outcome.logs.lines().any(|line| line.contains("WARN")
                 && line.contains("input lost")
                 && line.contains(&warned)),
@@ -777,7 +755,7 @@ fn verify_save_failure(
             "{branch:?}: failed save must not log queued: {}",
             outcome.logs
         );
-        assert_eq!(outcome.held, !lost, "the thread guard returns failure");
+        assert!(!outcome.held, "a failed save does not retain the input");
         let kept = |rows: &[Intervention]| rows.iter().all(|row| row.text == "older backlog");
         assert!(
             kept(&outcome.queued) && kept(&outcome.durable),
@@ -864,10 +842,10 @@ fn unrelated_recovery_allows_timed_live_intake_with_and_without_one_upload() {
 }
 
 #[test]
-fn thread_guard_reports_queue_save_failure() {
+fn allowed_bot_reports_queue_save_failure() {
     run(
-        "thread_guard_reports_queue_save_failure",
-        &[Branch::ThreadGuard],
+        "allowed_bot_reports_queue_save_failure",
+        &[Branch::AllowedBot],
     );
 }
 
@@ -1100,6 +1078,10 @@ fn routine_announce_and_authorized_reply_reach_the_same_inherited_thread_intake(
                 registry
                     .set_utility_bot_user_id_for_tests(UtilityBotRole::Announce, announce.get())
                     .await;
+                let notify = serenity::UserId::new(parent.get() + 23);
+                registry
+                    .set_utility_bot_user_id_for_tests(UtilityBotRole::Notify, notify.get())
+                    .await;
                 Arc::get_mut(&mut shared).unwrap().health_registry = (&registry).into();
                 shared.restart.reconcile_done.store(true, Ordering::Release);
                 let transport = Transport::start().await;
@@ -1141,12 +1123,29 @@ fn routine_announce_and_authorized_reply_reach_the_same_inherited_thread_intake(
                 stranger.id = serenity::MessageId::new(first.id.get() + 3);
                 stranger.author.id = serenity::UserId::new(parent.get() + 22);
                 transport.send(&data, stranger).await;
+
+                let mut dispatch = first.clone();
+                dispatch.author.id = notify;
+                dispatch.content = "DISPATCH: verify the thread".into();
+                dispatch.id = serenity::MessageId::new(first.id.get() + 4);
+                transport.send(&data, dispatch.clone()).await;
+                data.shared.settings.write().await.allowed_bot_ids.push(notify.get());
+                let mut alert = dispatch.clone();
+                alert.id = serenity::MessageId::new(first.id.get() + 5);
+                alert.content = crate::domain::outbound::alert_origin::prepend_operational_alert_origin(&dispatch.content);
+                transport.send(&data, alert).await;
+                dispatch.id = serenity::MessageId::new(first.id.get() + 6);
+                transport.send(&data, dispatch.clone()).await;
                 assert!(transport.channel_reads(parent) > 0);
                 let policy = route::observe_intake_channel(&transport.ctx.http, thread).await;
                 assert_eq!(policy.effective_channel_id(), parent);
 
                 let rows = observed.borrow();
-                assert_eq!(rows.len(), 2);
+                let delivered = rows.iter().find(|(_, request)| request.user_msg_id == dispatch.id)
+                    .expect("explicitly allowed driver input must reach the thread");
+                assert_eq!(delivered.1.request_owner, notify);
+                assert_eq!(delivered.1.user_text, dispatch.content);
+                assert_eq!(rows.len(), 3);
                 for (provider, request) in rows.iter() {
                     assert_eq!(provider, &ProviderKind::Claude);
                     assert_eq!(request.channel_id, thread);

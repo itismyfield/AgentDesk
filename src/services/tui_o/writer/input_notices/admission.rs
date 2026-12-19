@@ -52,6 +52,7 @@ pub(crate) fn admit_notice<R>(
     piece: &PieceWork,
     store: &mut ChannelStore,
     owners: Option<&history::notice_owner::Batch>,
+    native: Option<&super::NativeNoticeLookup>,
     coord: Option<&SettledCoord>,
     start: impl FnOnce(&mut ChannelStore) -> R,
 ) -> Result<R, NoticeRefusal> {
@@ -129,35 +130,57 @@ pub(crate) fn admit_notice<R>(
         if input_notice::input_notice_content(&prompt).is_none() {
             return exclude(piece, store, record, coord, INPUT_NOTICE_SOURCE);
         }
-        match observed_notice_attempt(
-            &origin.logical_session,
-            std::slice::from_ref(&prompt),
-            &piece.unit_key.native_key,
-            command_row_uuid.as_deref(),
-            absorbed,
-        )
-        .map_err(withheld)?
-        {
-            NoticeOwnership::Known | NoticeOwnership::KnownCommand => {
-                return exclude(piece, store, record, coord, INPUT_NOTICE_SOURCE);
-            }
-            NoticeOwnership::Pending if absorbed => {
-                if !owners.is_some_and(|owners| owners.absorbed_unowned(origin, &prompt)) {
-                    return Err(NoticeRefusal::OwnershipPending);
+        let mut legacy_lookup = true;
+        if let Some(lookup) = native {
+            use super::ownership::NoticeOwner;
+            match lookup(
+                origin,
+                &prompt,
+                &piece.unit_key.native_key,
+                command_row_uuid.as_deref(),
+            )
+            .map_err(withheld)?
+            {
+                NoticeOwner::Injected => {
+                    return exclude(piece, store, record, coord, INPUT_NOTICE_SOURCE);
                 }
+                NoticeOwner::Pending => return Err(NoticeRefusal::OwnershipPending),
+                NoticeOwner::Busy => return Err(NoticeRefusal::Busy),
+                NoticeOwner::Unowned => legacy_lookup = false,
+                NoticeOwner::Other => {}
             }
-            NoticeOwnership::Pending => {
-                match owners.map(|owners| owners.decision(origin, receipt_uuid, &prompt)) {
-                    Some(history::notice_owner::Decision::Owned) => {
-                        return exclude(piece, store, record, coord, INPUT_NOTICE_SOURCE);
-                    }
-                    Some(history::notice_owner::Decision::Unowned) => {}
-                    Some(history::notice_owner::Decision::Pending(_)) | None => {
+        }
+        if legacy_lookup {
+            match observed_notice_attempt(
+                &origin.logical_session,
+                std::slice::from_ref(&prompt),
+                &piece.unit_key.native_key,
+                command_row_uuid.as_deref(),
+                absorbed,
+            )
+            .map_err(withheld)?
+            {
+                NoticeOwnership::Known | NoticeOwnership::KnownCommand => {
+                    return exclude(piece, store, record, coord, INPUT_NOTICE_SOURCE);
+                }
+                NoticeOwnership::Pending if absorbed => {
+                    if !owners.is_some_and(|owners| owners.absorbed_unowned(origin, &prompt)) {
                         return Err(NoticeRefusal::OwnershipPending);
                     }
                 }
+                NoticeOwnership::Pending => {
+                    match owners.map(|owners| owners.decision(origin, receipt_uuid, &prompt)) {
+                        Some(history::notice_owner::Decision::Owned) => {
+                            return exclude(piece, store, record, coord, INPUT_NOTICE_SOURCE);
+                        }
+                        Some(history::notice_owner::Decision::Unowned) => {}
+                        Some(history::notice_owner::Decision::Pending(_)) | None => {
+                            return Err(NoticeRefusal::OwnershipPending);
+                        }
+                    }
+                }
+                NoticeOwnership::Unowned => {}
             }
-            NoticeOwnership::Unowned => {}
         }
         match session_host::thread_host::current_execution_cached(store.init().channel).endpoint() {
             Some(endpoint) => {

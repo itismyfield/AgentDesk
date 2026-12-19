@@ -308,6 +308,38 @@ fn a_refused_resume_leaves_no_copy_from_another_home_pg() {
             assert!(!path(home).exists(), "{case}: copied before the refusal");
             assert_eq!(binding(&pool).await, "old", "{case}");
         }
+        let _claude = fake_claude(bin, &listing(&[]));
+        let row = crate::db::dispatched_sessions::load_session_rebind_context_pg(&pool, KEY)
+            .await
+            .unwrap()
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO sessions (session_key, provider, channel_id, raw_provider_session_id)
+             VALUES ('other-resume-owner', 'claude', '123', $1)",
+        )
+        .bind(id.to_ascii_uppercase())
+        .execute(&pool)
+        .await
+        .unwrap();
+        let refused = resume(&pool, home, cwd, &id).await.unwrap_err();
+        assert!(matches!(&refused, ResumeRebindError::TargetBoundElsewhere));
+        assert_eq!(refused.into_response().0, axum::http::StatusCode::CONFLICT);
+        assert!(
+            !claude_transcript_path(cwd, &id, Some(home))
+                .unwrap()
+                .exists()
+        );
+        let write = crate::db::dispatched_sessions::rebind_session_provider_by_id_pg(
+            &pool,
+            row.session_id,
+            cwd.to_str().unwrap(),
+            &id,
+            true,
+        )
+        .await
+        .unwrap();
+        assert_eq!(write, None);
+        assert_eq!(binding(&pool).await, "old");
         pool.close().await;
         db.drop().await;
     });

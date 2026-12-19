@@ -3,8 +3,7 @@
 use crate::services::discord::busy_followup_retry_store::RetryClass;
 use crate::services::turn_orchestrator::{Intervention, InterventionMode};
 
-/// Input a typed paste must not carry: commands, mentions and dispatch prefixes.
-const NOT_TYPED_LEAD: [&str; 4] = ["!", "/", "<@", "DISPATCH:"];
+const NOT_TYPED_LEAD: [&str; 3] = ["!", "/", "<@"];
 
 /// Where the automatic walk over a queue stopped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,10 +44,8 @@ pub fn eligible(item: &Intervention) -> bool {
     let segments = item.source_text_segments();
     let lead = item.text.trim_start();
     item.mode == InterventionMode::Soft
-        && !item.author_is_bot
         && source.message_id == id
         && source.queued_generation == item.queued_generation
-        && source.preserve_on_cancel
         && item.source_message_ids == [id]
         && raw_segments
         && matches!(segments.as_slice(), [s] if s.message_id == id && s.text == item.text)

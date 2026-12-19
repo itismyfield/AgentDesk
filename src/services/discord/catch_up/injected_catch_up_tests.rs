@@ -215,7 +215,7 @@ async fn provisional_tenure_defers_catch_up_until_the_preferred_node_is_offline_
 
 #[tokio::test(flavor = "current_thread")]
 async fn provisional_boot_catch_up_does_not_hold_checkpoint_only_channels_pg() {
-    use crate::services::turn_orchestrator::pending_queue_persistence::save_channel_queue;
+    use crate::services::turn_orchestrator::save_channel_queue;
     use discord::runtime_bootstrap::{complete_active_reconcile, register_candidates};
 
     let root = scoped_runtime_root();
