@@ -47,6 +47,7 @@ enum_labels!(
         ClaudeSnapshot => "claude_snapshot_stale",
         CodexModal => "codex_modal",
         CodexQueued => "codex_queued",
+        CodexUnread => "codex_composer_unread",
         CodexVeto => "codex_delivery_veto",
         CodexActiveTurn => "codex_active_turn",
         CodexAgent => "codex_agent_indicator",
@@ -423,12 +424,10 @@ fn codex_composer_idle(capture: &str) -> Result<(), IdleCleanupRefusal> {
     let observed = screen::read(capture);
     require(!observed.modal, CodexModal)?;
     require(!observed.queued, CodexQueued)?;
-    require(screen::delivery_veto(capture).is_none(), CodexVeto)?;
-    let plain = input::strip_ansi_escape_sequences(capture);
-    require(
-        !input::pane_has_codex_active_turn_in_pane(&plain),
-        CodexActiveTurn,
-    )
+    let composer = input::boxed_composer_evidence(capture);
+    require(!composer.modal, CodexVeto)?;
+    require(!composer.active, CodexActiveTurn)?;
+    require(composer.ready, CodexUnread)
 }
 
 #[cfg(test)]

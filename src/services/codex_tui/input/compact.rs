@@ -68,6 +68,6 @@ fn controls_clear(screen: &str, entered: bool) -> bool {
     !overlay
         && !crate::services::codex_tui::busy_inject::screen::read(screen).queued
         && !composer_status::pane_has_interactive_modal(&plain)
-        && !composer_content::submission_modal_in_pane(&plain)
+        && composer_content::submission(&plain).ready
         && !composer_status::pane_has_dismissible_action_banner(&plain)
 }

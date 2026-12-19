@@ -108,8 +108,6 @@ pub(super) mod composer_status;
 mod herdr_cancel;
 pub use herdr_cancel::herdr_turn_in_progress;
 mod inline_banner;
-#[cfg(unix)]
-pub(crate) use composer_content::pane_has_codex_active_turn_in_pane;
 pub use composer_content::{
     BoxedComposerEvidence, boxed_composer_evidence, submission_busy_in_pane,
     submission_modal_in_pane,

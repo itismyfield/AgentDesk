@@ -1,8 +1,7 @@
 use super::composer_status::{
-    SCAN_ROWS, action_banner_above, composer_footer, default_context_footer, guarded_modal,
-    last_prompt, line_is_codex_compact_prompt_marker, line_is_codex_compact_status_line,
-    line_is_codex_fast_context_status, line_is_codex_model_first_status,
-    pane_has_interactive_modal, recent, short_composer_footer,
+    SCAN_ROWS, action_banner_above, composer_footer, guarded_modal, is_composer_status,
+    last_prompt, line_is_codex_compact_prompt_marker, pane_has_interactive_modal, recent,
+    short_composer_footer,
 };
 use crate::services::tui_input::ansi::strip_ansi_escape_sequences;
 
@@ -47,10 +46,6 @@ pub(super) fn recent_codex_active_turn_marker(pane: &str) -> Option<&str> {
     active_turn_marker(&recent(pane, SCAN_ROWS, |line| line.trim_end()))
 }
 
-pub(crate) fn pane_has_codex_active_turn_in_pane(pane: &str) -> bool {
-    recent_codex_active_turn_marker(pane).is_some()
-}
-
 pub struct BoxedComposerEvidence {
     pub boxed: bool,
     pub active: bool,
@@ -73,7 +68,8 @@ pub fn boxed_composer_evidence(pane: &str) -> BoxedComposerEvidence {
                     && body.starts_with('│') && body.ends_with('│')
                     && top.starts_with('╭') && top.ends_with('╮')
     );
-    let active = pane_has_codex_active_turn_in_pane(&plain) || submission_busy_in_pane(&plain);
+    let active =
+        recent_codex_active_turn_marker(&plain).is_some() || submission_busy_in_pane(&plain);
     let state = submission(&plain);
     let modal = state.modal
         || pane_has_interactive_modal(&plain)
@@ -87,24 +83,20 @@ pub fn boxed_composer_evidence(pane: &str) -> BoxedComposerEvidence {
 }
 
 fn compact_composer_prompt(lines: &[&str], end: usize, footer: &str) -> Option<usize> {
-    let clipped = short_composer_footer(footer);
-    if !(clipped
-        || line_is_codex_compact_status_line(footer)
-        || line_is_codex_fast_context_status(footer)
-        || line_is_codex_model_first_status(footer)
-        || default_context_footer(footer).is_some())
-    {
-        return None;
-    }
     let prompt = last_prompt(&lines[..=end])?;
-    if !line_is_codex_compact_prompt_marker(lines[prompt]) {
+    if !line_is_codex_compact_prompt_marker(lines[prompt]) || !is_composer_status(footer) {
         return None;
     }
-    let top = prompt
+    let (top, body_end) = prompt
         .checked_sub(1)
         .filter(|&at| lines[at] == lines[end] && line_is_codex_composer_edge(lines[end]))
-        .unwrap_or(prompt);
-    (!(clipped && action_banner_above(lines, top))).then_some(top)
+        .map_or((prompt, end + 1), |at| (at, end));
+    let body = lines.get(prompt + 1..body_end)?;
+    (body
+        .iter()
+        .all(|line| line.trim().is_empty() || line.starts_with("  "))
+        && !(short_composer_footer(footer) && action_banner_above(lines, top)))
+    .then_some(top)
 }
 
 const EDIT_HINTS: &[&str] = &[
@@ -178,9 +170,8 @@ pub fn submission_busy_in_pane(pane: &str) -> bool {
 }
 
 fn guarded_busy(pane: &str, composer: Option<usize>) -> bool {
-    composer.is_some_and(|composer| {
-        pane_has_codex_active_turn_in_pane(
-            &pane.lines().take(composer).collect::<Vec<_>>().join("\n"),
-        )
-    })
+    let end = composer.map_or(pane.len(), |start| {
+        pane.split_inclusive('\n').take(start).map(str::len).sum()
+    });
+    recent_codex_active_turn_marker(&pane[..end]).is_some()
 }

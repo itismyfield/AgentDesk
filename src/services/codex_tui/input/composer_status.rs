@@ -5,7 +5,7 @@ pub(super) const SCAN_ROWS: usize = 14;
 /// Service-tier slot of the status row; current Codex names the default tier `Standard`.
 const SERVICE_TIER_SLOTS: [&str; 3] = ["Fast on", "Fast off", "Standard"];
 
-pub(super) fn line_is_codex_fast_context_status(line: &str) -> bool {
+fn line_is_codex_fast_context_status(line: &str) -> bool {
     let parts = status_parts(line);
     if parts.len() == 3 && SERVICE_TIER_SLOTS.contains(&parts[0]) {
         return !parts[1].is_empty() && context_percent(parts[2]).is_some();
@@ -13,7 +13,7 @@ pub(super) fn line_is_codex_fast_context_status(line: &str) -> bool {
     model_first_status(&parts)
 }
 
-pub(super) fn line_is_codex_model_first_status(line: &str) -> bool {
+fn line_is_codex_model_first_status(line: &str) -> bool {
     model_first_status(&status_parts(line))
 }
 
@@ -298,7 +298,15 @@ pub(super) fn line_is_codex_compact_prompt_marker(line: &str) -> bool {
     trimmed == "›" || trimmed.starts_with("› ")
 }
 
-pub(super) fn default_context_footer(line: &str) -> Option<bool> {
+pub(super) fn is_composer_status(line: &str) -> bool {
+    line_is_codex_compact_status_line(line)
+        || line_is_codex_fast_context_status(line)
+        || line_is_codex_model_first_status(line)
+        || default_context_footer(line).is_some()
+        || short_composer_footer(line)
+}
+
+fn default_context_footer(line: &str) -> Option<bool> {
     let prefix = line.trim().strip_suffix("% context left")?;
     let (idle, percent) = match prefix.strip_prefix("? for shortcuts  ") {
         Some(percent) => (true, percent.trim_start_matches(' ')),
@@ -310,7 +318,7 @@ pub(super) fn default_context_footer(line: &str) -> Option<bool> {
     .then_some(idle)
 }
 
-pub(super) fn line_is_codex_compact_status_line(line: &str) -> bool {
+fn line_is_codex_compact_status_line(line: &str) -> bool {
     let Some(line) = without_agent_shortcut(line) else {
         return false;
     };
@@ -469,21 +477,24 @@ fn option(line: &str) -> Option<&str> {
 }
 
 pub(super) fn guarded_modal(pane: &str, composer: Option<usize>) -> bool {
-    let Some(composer) = composer else {
-        return pane_has_interactive_modal(pane)
-            || recent(pane, 1, str::trim).first().is_some_and(|line| {
-                line.to_ascii_lowercase()
-                    .ends_with("press enter to continue")
-            });
+    const CONTINUE_HINT: &str = "press enter to continue";
+    let lines: Vec<_> = pane.lines().map(str::trim).collect();
+    let boundary = match composer {
+        Some(start) => start,
+        None if pane_has_interactive_modal(pane) => return true,
+        None => match composer_footer(lines.iter().copied().enumerate().rev()) {
+            Some((_, line)) if line.to_ascii_lowercase().ends_with(CONTINUE_HINT) => return true,
+            Some((at, status)) if is_composer_status(status) => at,
+            _ => return false,
+        },
     };
     let legends = [
         "enter to confirm",
         "esc to cancel",
-        "press enter to continue",
+        CONTINUE_HINT,
         "select an option",
     ];
-    let lines: Vec<_> = pane.lines().take(composer).map(str::trim).collect();
-    let mut blocks = lines.rsplit(|line| line.is_empty());
+    let mut blocks = lines[..boundary].rsplit(|line| line.is_empty());
     let (controls, padded) = match blocks.next().unwrap_or_default() {
         [] => (blocks.next().unwrap_or_default(), true),
         adjacent => (adjacent, false),
