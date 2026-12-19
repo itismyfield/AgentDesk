@@ -130,6 +130,9 @@ fn too_many(alarm: &WriterAlarm) -> bool {
 
 #[tokio::test(start_paused = true)]
 async fn spaced_confirmed_clears_never_exceed_three_readers() {
+    use crate::services::tui_o::writer::boot;
+
+    let mut replayed = Vec::new();
     let _contexts = contexts();
     let (harness, a_path, a, bindings) = started(&row("m0", "before the clears"));
     let t0 = SystemTime::now();
@@ -152,8 +155,29 @@ async fn spaced_confirmed_clears_never_exceed_three_readers() {
             "clear {seq} retires its old source"
         );
         assert!(harness.alarms.readers() <= Some(3), "clear {seq}");
+        while let Some(item) = owed.pop_front() {
+            assert_eq!(writer.deliver(&item).await, Step::Done);
+        }
+        drop((sources, writer, deriver));
+        let recovered = engine(&harness, bindings.clone(), at);
+        assert!(recovered.3.is_empty());
+        drop(recovered);
+        boot::capture();
+        (sources, writer, deriver, owed) = engine(&harness, bindings.clone(), at);
+        assert!(owed.is_empty());
+        let costs = boot::events()
+            .into_iter()
+            .find_map(|event| event.details.resume_replay)
+            .unwrap();
+        replayed.push(costs.sources);
+        eprintln!(
+            "provider=claude clear={seq} resume_replay sources={}",
+            costs.sources
+        );
         (old, ended) = (new, launch);
     }
+    assert_eq!(harness.port.posts(), ["h2", "h3", "h4"]);
+    assert_eq!(replayed, [replayed[0]; 3]);
     assert!(!harness.alarms.taken().iter().any(too_many));
 }
 

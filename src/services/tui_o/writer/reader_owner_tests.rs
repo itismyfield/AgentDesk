@@ -223,8 +223,8 @@ fn replacement_health_reuses_the_committed_checkpoint_without_history_reads() {
     let alarmed = active(&health).contains(&format!("tui_o:too_many_readers:{CHANNEL}"));
     assert_eq!(
         (counts.lock().unwrap().last().copied(), alarmed),
-        (Some(1), false),
-        "a binding notice ahead of the checkpoint must preserve reader health"
+        (Some(ids.len()), true),
+        "reader health must include every open reader until the checkpoint catches up"
     );
     replacement_projection_preserves_full_checkpoint_proof(&ids[0], &ids[1]);
     replacement_projection_at_reported_history_size();
