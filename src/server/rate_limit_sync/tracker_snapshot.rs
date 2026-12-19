@@ -59,10 +59,11 @@ fn valid_reading(key: &str, remaining: Option<f64>, reset: Option<i64>) -> bool 
 impl Account {
     fn valid(&self) -> bool {
         let mut keys = BTreeSet::new();
-        self.captured_at_millis >= 0 && self.windows.iter().all(|w| {
-            valid_reading(&w.key, w.remaining_pct, w.resets_at_millis)
-                && keys.insert(w.key.as_str())
-        })
+        self.captured_at_millis >= 0
+            && self.windows.iter().all(|w| {
+                valid_reading(&w.key, w.remaining_pct, w.resets_at_millis)
+                    && keys.insert(w.key.as_str())
+            })
     }
 }
 
@@ -181,28 +182,99 @@ pub(super) mod fixtures {
         for binary in [true, false] {
             let parsed = parse(&preferences(Some(sample), Some(history), binary)).unwrap();
             assert_eq!(parsed.accounts.len(), 4);
-            let windows: Vec<_> = parsed.accounts.iter().flat_map(|(id, a)| {
-                a.windows.iter().map(move |w| json!([id, a.provider_id, a.captured_at_millis,
-                    w.key, w.remaining_pct, w.resets_at_millis]))
-            }).collect();
-            assert_eq!(json!(windows), json!([
-                ["fixture-a", "claude_code", 1700000000001_i64, "session", 99.75, 1700000009876_i64],
-                ["fixture-a", "claude_code", 1700000000001_i64, "weekly_opus", 83.0, null],
-                ["fixture-b", "claude_code", 1700000000002_i64, "weekly", 0.0, null],
-                ["fixture-c", "claude_code", 1700000000003_i64, "weekly_opus", null, null],
-                ["fixture-d", "codex", 1700000000004_i64, "weekly", 100.0, null],
-            ]));
-            let past: Vec<_> = parsed.history.iter().map(|h| json!([h.account_id, h.window_key,
-                h.captured_at_millis, h.remaining_pct, h.resets_at_millis])).collect();
-            assert_eq!(json!(past), json!([
-                ["fixture-a", "session", 1699999999997_i64, 70.25, 1700000005555_i64],
-                ["fixture-d", "weekly", 1699999999998_i64, 87.5, null]
-            ]));
+            let windows: Vec<_> = parsed
+                .accounts
+                .iter()
+                .flat_map(|(id, a)| {
+                    a.windows.iter().map(move |w| {
+                        json!([
+                            id,
+                            a.provider_id,
+                            a.captured_at_millis,
+                            w.key,
+                            w.remaining_pct,
+                            w.resets_at_millis
+                        ])
+                    })
+                })
+                .collect();
+            assert_eq!(
+                json!(windows),
+                json!([
+                    [
+                        "fixture-a",
+                        "claude_code",
+                        1700000000001_i64,
+                        "session",
+                        99.75,
+                        1700000009876_i64
+                    ],
+                    [
+                        "fixture-a",
+                        "claude_code",
+                        1700000000001_i64,
+                        "weekly_opus",
+                        83.0,
+                        null
+                    ],
+                    [
+                        "fixture-b",
+                        "claude_code",
+                        1700000000002_i64,
+                        "weekly",
+                        0.0,
+                        null
+                    ],
+                    [
+                        "fixture-c",
+                        "claude_code",
+                        1700000000003_i64,
+                        "weekly_opus",
+                        null,
+                        null
+                    ],
+                    [
+                        "fixture-d",
+                        "codex",
+                        1700000000004_i64,
+                        "weekly",
+                        100.0,
+                        null
+                    ],
+                ])
+            );
+            let past: Vec<_> = parsed
+                .history
+                .iter()
+                .map(|h| {
+                    json!([
+                        h.account_id,
+                        h.window_key,
+                        h.captured_at_millis,
+                        h.remaining_pct,
+                        h.resets_at_millis
+                    ])
+                })
+                .collect();
+            assert_eq!(
+                json!(past),
+                json!([
+                    [
+                        "fixture-a",
+                        "session",
+                        1699999999997_i64,
+                        70.25,
+                        1700000005555_i64
+                    ],
+                    ["fixture-d", "weekly", 1699999999998_i64, 87.5, null]
+                ])
+            );
         }
         let absent_history = parse(&preferences(Some(sample), None, true)).unwrap();
         assert!(absent_history.history.is_empty());
-        let error = |snapshot: Option<&[u8]>, history: Option<&[u8]>|
-            parse(&preferences(snapshot, history, true)).err();
+        let error = |snapshot: Option<&[u8]>, history: Option<&[u8]>| {
+            parse(&preferences(snapshot, history, true)).err()
+        };
         let future = br#"{"schemaVersion":2}"#;
         assert_eq!(parse(b"not a plist").err(), Some(Error::InvalidPlist));
         assert_eq!(error(None, Some(history)), Some(Error::MissingSnapshot));
