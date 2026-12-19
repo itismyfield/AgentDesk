@@ -25,7 +25,7 @@ S0는 두 맥의 보존 deploy 로그를 읽기 전용 복사본으로 집계하
 | --- | --- |
 | 테스트 앱 | `Test-ClaudeCode`, `Test-Codex`, `Test-Announce`, `Test-Notify` 네 개. 별도 다섯 번째 Driver 앱 없음 |
 | 용도 | 앞의 둘은 제품 수신/출력, Announce는 시험 입력 REST, Notify는 관측 Gateway·제어 표식·실패 알림. Announce/Notify 역할별 실제 앱 ID를 receipt로 검증 |
-| Discord 영역 | Test category `1570615295284879391`; cc parent `1570615300712566895`, cdx parent `1570615306382999763` |
+| Discord 영역 | Test category `1678870266667000000`; cc parent `1681888800000000000`, cdx parent `1684907333334000000` |
 | 경계 | 시험 인스턴스의 채널 allowlist와 생성한 thread의 parent 확인. 운영 봇 권한은 변경하지 않음. category 권한 변경을 자동 격리 수단으로 삼지 않음 |
 | provider | 일반 작업과 같은 Claude·Codex 계정. HOME/세션/출력 격리와 계정 사용량 격리는 별개이며, 사용량은 공유됨 |
 | 사전 실행 | 권고 증거 수집. 새 머지/배포 게이트 아님 |

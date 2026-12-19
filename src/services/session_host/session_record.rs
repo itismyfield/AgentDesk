@@ -108,38 +108,38 @@ mod tests {
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let key = |name: &str| format!("claude/{TOKEN}/mac-mini:{name}");
-        let foreign = wire(&pending(&owner("1479671301387059999"), "n9"));
+        let foreign = wire(&pending(&owner("1479671299752000000"), "n9"));
         let rows = [
-            ("legacy", "1479671301387059301", None),
+            ("legacy", "1479671299170000001", None),
             (
                 "bound",
-                "1479671301387059302",
+                "1479671299170000002",
                 Some(wire(&record(
-                    &owner("1479671301387059302"),
+                    &owner("1479671299170000002"),
                     "n1",
                     HostedState::Bound,
                 ))),
             ),
             (
                 "retired",
-                "1479671301387059303",
+                "1479671299170000003",
                 Some(wire(&record(
-                    &owner("1479671301387059303"),
+                    &owner("1479671299170000003"),
                     "n2",
                     HostedState::Retired,
                 ))),
             ),
             (
                 "pending",
-                "1479671301387059304",
-                Some(wire(&pending(&owner("1479671301387059304"), "n3"))),
+                "1479671299170000004",
+                Some(wire(&pending(&owner("1479671299170000004"), "n3"))),
             ),
             (
                 "future",
-                "1479671301387059305",
-                Some(future_schema(&owner("1479671301387059305"))),
+                "1479671299170000005",
+                Some(future_schema(&owner("1479671299170000005"))),
             ),
-            ("foreign", "1479671301387059306", Some(foreign)),
+            ("foreign", "1479671299170000006", Some(foreign)),
         ];
         for (name, channel, raw) in rows {
             seed(&pool, &key(name), channel, raw).await;

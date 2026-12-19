@@ -114,7 +114,7 @@ async fn prompt_manifest_save_fetch_round_trip_pg() {
     let test_db = PromptManifestPgDatabase::create().await;
     let pool = test_db.migrate().await;
 
-    let manifest = PromptManifestBuilder::new("turn-round-trip", "1499610614904131594")
+    let manifest = PromptManifestBuilder::new("turn-round-trip", "1498750000025000000")
         .dispatch_id("dispatch-1")
         .profile("project-agentdesk")
         .content_layer(
@@ -147,7 +147,7 @@ async fn prompt_manifest_save_fetch_round_trip_pg() {
 
     assert_eq!(fetched.id, Some(manifest_id));
     assert_eq!(fetched.turn_id, "turn-round-trip");
-    assert_eq!(fetched.channel_id, "1499610614904131594");
+    assert_eq!(fetched.channel_id, "1498750000025000000");
     assert_eq!(fetched.total_input_bytes, manifest.total_input_bytes);
     assert_eq!(fetched.dispatch_id.as_deref(), Some("dispatch-1"));
     assert_eq!(fetched.profile.as_deref(), Some("project-agentdesk"));
@@ -190,7 +190,7 @@ async fn manifest_storage_stats_counts_utf8_bytes_not_chars_pg() {
         "multibyte fixture must distinguish UTF-8 bytes from characters"
     );
 
-    let manifest = PromptManifestBuilder::new("turn-utf8-storage-stats", "1499610614904131594")
+    let manifest = PromptManifestBuilder::new("turn-utf8-storage-stats", "1498750000025000000")
         .content_layer(
             "system",
             true,
@@ -382,7 +382,7 @@ async fn prompt_manifest_save_applies_write_time_cap_via_global_pg() {
     });
 
     let big_body = "B".repeat(8_192);
-    let manifest = PromptManifestBuilder::new("turn-write-cap", "1499610614904131594")
+    let manifest = PromptManifestBuilder::new("turn-write-cap", "1498750000025000000")
         .content_layer(
             "system",
             true,
@@ -432,7 +432,7 @@ async fn prompt_manifest_apply_retention_trims_old_full_content_pg() {
     let pool = test_db.migrate().await;
 
     // Seed a manifest with full content, then back-date it past the horizon.
-    let manifest = PromptManifestBuilder::new("turn-retention", "1499610614904131594")
+    let manifest = PromptManifestBuilder::new("turn-retention", "1498750000025000000")
         .content_layer(
             "system",
             true,

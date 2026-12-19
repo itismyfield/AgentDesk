@@ -153,7 +153,7 @@ async fn a_clear_goes_ahead_on_any_host_while_a_reset_refuses_a_kept_session_pg(
     let shared = shared_on(&pool).await;
     let (provider, http) = (ProviderKind::Claude, Arc::new(Http::new("")));
     for (n, case) in Case::ALL.into_iter().enumerate() {
-        let channel = ChannelId::new(1_479_671_302_387_061_000 + n as u64);
+        let channel = ChannelId::new(1_479_671_302_589_000_000 + n as u64);
         let channel_name = format!("p4c2-clear-{n}");
         let name = provider.build_tmux_session_name(&channel_name);
         map_channel(&shared, channel, &channel_name).await;
@@ -239,7 +239,7 @@ async fn a_nameless_channel_clears_whatever_its_own_row_says_pg() {
     let (provider, http) = (ProviderKind::Claude, Arc::new(Http::new("")));
     let own = shared.token_hash.clone();
     for (n, case) in Nameless::ALL.into_iter().enumerate() {
-        let channel = ChannelId::new(1_479_671_302_387_066_000 + n as u64);
+        let channel = ChannelId::new(1_479_671_302_923_000_000 + n as u64);
         let name = provider.build_tmux_session_name(&format!("p4c2-nameless-{n}"));
         map_channel(&shared, channel, "unnamed").await;
         let mut core = shared.core.lock().await;
@@ -273,7 +273,7 @@ async fn reports_name_a_kept_host_without_probing_tmux_pg() {
     let shared = shared_on(&pool).await;
     let provider = ProviderKind::Claude;
     for (n, case) in Case::ALL.into_iter().enumerate() {
-        let channel = ChannelId::new(1_479_671_302_387_062_000 + n as u64);
+        let channel = ChannelId::new(1_479_671_302_672_000_000 + n as u64);
         let channel_name = format!("p4c2-report-{n}");
         let name = provider.build_tmux_session_name(&channel_name);
         map_channel(&shared, channel, &channel_name).await;
@@ -541,7 +541,7 @@ async fn intake_refuses_a_configured_turn_before_its_runtime_recreate_pg() {
     let shared = shared_on(&pool).await;
     let api = Recorder::start().await;
     let workdir = tempfile::tempdir().unwrap();
-    let base = 1_479_671_302_387_072_000;
+    let base = 1_479_671_303_256_000_000;
     let (unready, ready) = (base, base + 1);
     let runtime_root = crate::config::runtime_root().expect("a runtime root");
     let (store, era) = o_store_for_test(&runtime_root, &[ready]);
@@ -612,8 +612,8 @@ async fn a_configured_channel_refuses_a_turn_before_any_change_pg() {
     let (db, pool) = postgres().await;
     let shared = shared_on(&pool).await;
     let (thread, parent) = (
-        ChannelId::new(1_479_671_302_387_073_001),
-        ChannelId::new(1_479_671_302_387_073_000),
+        ChannelId::new(1_479_671_303_340_000_001),
+        ChannelId::new(1_479_671_303_340_000_000),
     );
     let api = Recorder::start_with(dispatch_api(thread, parent)).await;
     crate::services::discord::internal_api::init(api.port, None);
@@ -689,7 +689,7 @@ async fn headless_refuses_a_configured_turn_before_its_runtime_recreate_pg() {
     let ctx = discord_mock::serenity_context(proxy, gateway).await;
     let workdir = tempfile::tempdir().unwrap();
     for configured in [true, false] {
-        let channel = ChannelId::new(1_479_671_302_387_074_000 + u64::from(configured));
+        let channel = ChannelId::new(1_479_671_303_423_000_000 + u64::from(configured));
         let name = mismatched_live_pane(&shared, &pool, channel, workdir.path()).await;
         let _hosts = configured.then(|| {
             crate::config::session_hosts::force_for_test(
@@ -744,7 +744,7 @@ async fn a_worker_refusal_without_a_session_fails_its_row_with_its_attachments_p
     let agent = "INSERT INTO agents (id, name, provider, discord_channel_id) \
                  VALUES ('agent-h', 'Test', 'claude', 'unused')";
     sqlx::query(agent).execute(&pool).await.unwrap();
-    let channel = 1_479_671_302_387_075_000_u64;
+    let channel = 1_479_671_303_507_000_000_u64;
     let identity = AttachmentMessageIdentity {
         provider: "claude".into(),
         channel_id: channel.to_string(),
@@ -890,7 +890,7 @@ async fn a_configured_thread_refuses_bootstrap_pg() {
     let shared = shared_on(&pool).await;
     let workdir = tempfile::tempdir().unwrap();
     for thread_has_session in [false, true] {
-        let base = 1_479_671_302_387_076_000 + 10 * u64::from(thread_has_session);
+        let base = 1_479_671_303_590_000_000 + 10 * u64::from(thread_has_session);
         let (parent, thread) = (ChannelId::new(base), ChannelId::new(base + 1));
         let api = Recorder::start_with(reuse_api(parent, thread)).await;
         if thread_has_session {
@@ -938,7 +938,7 @@ async fn an_unmanaged_runtime_clear_of_a_configured_channel_resets_it_without_tm
     crate::services::discord::internal_api::init(api.port, None);
     let (provider, http) = (ProviderKind::Antigravity, Arc::new(Http::new("")));
     assert!(!provider.uses_managed_tmux_backend());
-    let channel = ChannelId::new(1_479_671_302_387_077_000);
+    let channel = ChannelId::new(1_479_671_303_674_000_000);
     let _hosts = crate::config::session_hosts::force_for_test(
         Some("mac-mini"),
         &[(channel.get(), "mac-mini")],

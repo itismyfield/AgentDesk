@@ -1855,7 +1855,7 @@ mod tests {
         let owner = ChannelId::new(100_000_000_000_000_053);
         let delivery = ChannelId::new(100_000_000_000_000_053);
         let tmux = "AgentDesk-claude-5154-unknown-incarnation";
-        let pinned_user_msg_id = 1_534_665_637_186_765_043_u64;
+        let pinned_user_msg_id = 1_561_147_466_670_000_000_u64;
 
         let shared = crate::services::discord::make_shared_data_for_tests();
         let coord = shared.tmux_relay_coord(owner);
@@ -1880,7 +1880,7 @@ mod tests {
             Some(tmux),
             (0, 42_675),
             true,
-            Some(1_534_665_637_186_765_044),
+            Some(1_561_147_466_670_000_001),
             Some(delivery.get()),
             Some("confirmed terminal answer"),
             Some(pinned_user_msg_id),

@@ -82,7 +82,7 @@ class PortableOperatorMigrationTests(unittest.TestCase):
             result = subprocess.run(args, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             report = json.loads(output.read_text())
-            self.assertEqual(report["counts"], {"worker-z/E-50/PASS": 1, "worker-z/E-51/SKIPPED": 1})
+            self.assertEqual(report["counts"], {"replay-node-1/E-50/PASS": 1, "replay-node-1/E-51/SKIPPED": 1})
             self.assertEqual(sum(row["attempted"] for row in report["records"]), 1)
             snapshot.write_text("changed")
             bad = subprocess.run(args, capture_output=True, text=True)

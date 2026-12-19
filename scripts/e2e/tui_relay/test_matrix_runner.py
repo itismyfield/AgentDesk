@@ -275,7 +275,7 @@ def _busy_mailbox(channel_id: str = "99", provider: str = "claude") -> dict:
             "agent_turn_status": "active",
             "has_cancel_token": True,
             "queue_depth": 1,
-            "active_user_message_id": 1510404747188768880,
+            "active_user_message_id": 1513677517250000000,
             "inflight_state_present": True,
             "relay_stall_state": "tmux_alive_relay_dead",
         }
@@ -285,9 +285,9 @@ def _busy_mailbox(channel_id: str = "99", provider: str = "claude") -> dict:
             "active_turn": "foreground",
             "bridge_inflight_present": True,
             "mailbox_has_cancel_token": True,
-            "mailbox_active_user_msg_id": 1510404747188768880,
+            "mailbox_active_user_msg_id": 1513677517250000000,
             "queue_depth": 1,
-            "pending_discord_callback_msg_id": 1510408165194203269,
+            "pending_discord_callback_msg_id": 1514328827587000000,
             "desynced": True,
         }
     )

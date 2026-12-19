@@ -1080,7 +1080,7 @@ mod stall_watchdog_respawn_deadlock_tests {
         let _env = crate::config::set_agentdesk_root_for_test(tmp.path());
 
         let provider = ProviderKind::Claude;
-        let channel_id = 1_479_671_298_497_184_007_u64;
+        let channel_id = 1_479_562_296_635_000_000_u64;
         assert!(
             super::inflight::load_inflight_state(&provider, channel_id).is_none(),
             "preflight must observe no existing inflight (the 07-07 shape)"
