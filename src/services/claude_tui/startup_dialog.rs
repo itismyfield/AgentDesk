@@ -1,14 +1,3 @@
-//! Detection and dismissal policy for Claude Code TUI startup dialogs.
-//!
-//! Claude Code 2.1.170 can interpose modal dialogs between TUI launch and the
-//! first usable composer prompt: a "Resume from summary" picker when resuming
-//! a large/old session, a workspace-trust confirmation when the spawn cwd is
-//! not yet trusted, or Claude Code's explicit model-rate-limit fallback picker.
-//! Each renders an option selector whose highlighted row
-//! (`❯ 1. ...`) reads as a composer draft to the prompt-readiness scrape, so
-//! without explicit handling readiness blocks until the full timeout and the
-//! turn fails with `reason=prompt_marker_not_detected`.
-
 use std::path::Path;
 
 /// Footer shared by Claude Code modal dialogs. Selector overlays such as

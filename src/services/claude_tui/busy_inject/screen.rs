@@ -21,13 +21,11 @@ pub enum Screen {
     Unknown,
 }
 
-/// Draft chips whose payload is not measured to survive a stash round trip.
 const UNMEASURED_CHIPS: [&str; 3] = [
     "[Image #",
     "[...Truncated text #",
     "\u{2726} Team setup guide #",
 ];
-const STASHED: &str = "\u{203a} stashed";
 const MIN_BORDER: usize = 10;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -35,13 +33,6 @@ pub(in crate::services::claude_tui) enum Composer {
     Empty,
     /// Rows as typed: the prompt and the two-column continuation indent removed.
     Text(Vec<String>),
-    Unknown,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Stash {
-    Present,
-    AbsentInRecognizedLayout,
     Unknown,
 }
 
@@ -55,13 +46,11 @@ pub(super) enum Footer {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct PaneSnapshot {
     pub(super) composer: Composer,
-    pub(super) stash: Stash,
     pub(super) footer: Footer,
 }
 
 const UNKNOWN: PaneSnapshot = PaneSnapshot {
     composer: Composer::Unknown,
-    stash: Stash::Unknown,
     footer: Footer::Unknown,
 };
 
@@ -150,43 +139,11 @@ fn box_bounds(rows: &[Row]) -> Option<(usize, usize)> {
     (top == rows[bottom].plain.trim_end()).then_some((prompt, bottom))
 }
 
-/// A typed draft C-s may park: not while `› stashed` above the box shows a stash C-s would replace.
-pub(in crate::services::claude_tui) fn parkable(capture: &str) -> bool {
-    let rows: Vec<Row> = capture.lines().map(row).collect();
-    let Some((prompt, bottom)) = box_bounds(&rows) else {
-        return false;
-    };
-    let width = rows[prompt - 1].plain.trim_end().chars().count();
-    let unavailable = prompt.checked_sub(2).is_some_and(|status| {
-        let row = &rows[status].plain;
-        match stash(row, width) {
-            Stash::Present => true,
-            Stash::Unknown => row.trim_end().ends_with(" · /effort"),
-            Stash::AbsentInRecognizedLayout => false,
-        }
-    });
-    !unavailable && matches!(composer(&rows[prompt..bottom]), Composer::Text(_))
-}
-
-/// Unknown never triggers C-s: a faint or incomplete field may hide an old stash toggle.
-pub(in crate::services::claude_tui) fn input_box(capture: &str) -> Composer {
-    let rows: Vec<Row> = capture.lines().map(row).collect();
-    box_bounds(&rows).map_or(Composer::Unknown, |(prompt, bottom)| {
-        composer(&rows[prompt..bottom])
-    })
-}
-
-/// The bottom-most `❯` row between two equal full borders; below, only status-line rows, the
-/// first footer row, then blanks or two-column task rows such as a running agent list.
 pub(super) fn read(capture: &str) -> PaneSnapshot {
     let rows: Vec<Row> = capture.lines().map(row).collect();
     let Some((prompt, bottom)) = box_bounds(&rows) else {
         return UNKNOWN;
     };
-    let Some(status) = prompt.checked_sub(2) else {
-        return UNKNOWN;
-    };
-    let width = rows[prompt - 1].plain.trim_end().chars().count();
     // A box that closes at another width, no footer, or a row between that is no status line
     // (another box, a `!` bash-mode prompt, a blank) is stale or unread.
     let Some(foot) = (bottom + 1..rows.len()).find(|&index| {
@@ -204,17 +161,9 @@ pub(super) fn read(capture: &str) -> PaneSnapshot {
     if !statusline.iter().all(|row| status_line(&row.plain)) || !below.iter().all(task_row) {
         return UNKNOWN;
     }
-    // A cut or unmeasured footer still proves the live box, but leaves stash and footer unread.
     let measured = footer(rows[foot].plain.trim_end());
-    // A stash marker under the box is in no measured layout, so the row above cannot rule it out.
-    let marked = |row: &Row| row.plain.contains('\u{203a}') || row.plain.contains("stash");
     PaneSnapshot {
         composer: composer(&rows[prompt..bottom]),
-        stash: if !measured || statusline.iter().chain(below).any(marked) {
-            Stash::Unknown
-        } else {
-            stash(&rows[status].plain, width)
-        },
         footer: if paste_footer::recognized(rows[foot].plain.trim_end()) {
             Footer::PasteExpand
         } else if measured {
@@ -225,23 +174,6 @@ pub(super) fn read(capture: &str) -> PaneSnapshot {
     }
 }
 
-/// A box with nothing typed and no stash shown above it; an unrecognized status line, footer or
-/// placeholder leaves it empty, and only a recognized stash row counts as a stash.
-pub(super) fn empty_without_stash(capture: &str) -> bool {
-    !shows_stash(capture) && typed(capture) == Some(false)
-}
-
-/// Whether the stash marker shows beside the box, right above it or under it; scrollback above
-/// the box never counts.
-pub(super) fn shows_stash(capture: &str) -> bool {
-    let rows: Vec<Row> = capture.lines().map(row).collect();
-    let Some((prompt, bottom)) = box_bounds(&rows) else {
-        return false;
-    };
-    let above = prompt.checked_sub(2).map(|status| &rows[status]);
-    (rows[bottom + 1..].iter().chain(above)).any(|row| row.plain.contains(STASHED))
-}
-
 /// The composer's text as the owner check reads it, only when no row can be part of a wrapped
 /// longer line: only a lossless body can match a recorded frame.
 pub(super) fn typed_body(capture: &str) -> Option<String> {
@@ -249,7 +181,7 @@ pub(super) fn typed_body(capture: &str) -> Option<String> {
     let Composer::Text(lines) = screen.composer else {
         return None;
     };
-    if screen.footer != Footer::Normal || shows_stash(capture) {
+    if screen.footer != Footer::Normal {
         return None;
     }
     let rows: Vec<Row> = capture.lines().map(row).collect();
@@ -377,13 +309,6 @@ impl<'a> Submission<'a> {
             .enumerate()
             .map(|(index, line)| Layout::Submission.body(index, line))
             .collect()
-    }
-
-    pub(crate) fn empty_when_present(&self, measured: impl FnOnce() -> bool) -> bool {
-        Layout::Submission.prompt(&self.lines).is_none()
-            || self
-                .rows()
-                .is_some_and(|rows| rows.len() == 1 && (rows[0].is_empty() || measured()))
     }
 
     pub(crate) fn without_body(&self) -> Option<String> {
@@ -541,33 +466,7 @@ fn measured_placeholder(raw: &str) -> bool {
     text.is_some_and(|text| !text.trim().is_empty() && !text.contains('\x1b'))
 }
 
-/// Only the row right above the top border counts; scrollback never does.
-fn stash(status: &str, width: usize) -> Stash {
-    let text = status.trim();
-    if text == STASHED || text.ends_with(&format!(" \u{b7} {STASHED}")) {
-        return Stash::Present;
-    }
-    if text.contains('\u{203a}') || text.contains("stash") {
-        return Stash::Unknown;
-    }
-    if text.is_empty() {
-        return Stash::AbsentInRecognizedLayout;
-    }
-    // A right-aligned row drawn whole: padding on the left, its last cell two columns from the edge.
-    let drawn = status.trim_end();
-    // Measured on Claude Code 2.1.309: this effort row uses a one-cell `◉`.
-    let measured_effort = drawn.trim() == "◉ xhigh · /effort";
-    let whole = drawn.starts_with(' ')
-        && (measured_effort || drawn.chars().all(|c| c.is_ascii() || c == '\u{b7}'))
-        && drawn.chars().count() + 2 == width;
-    if whole {
-        Stash::AbsentInRecognizedLayout
-    } else {
-        Stash::Unknown
-    }
-}
-
-pub(super) fn typed(capture: &str) -> Option<bool> {
+pub(crate) fn typed(capture: &str) -> Option<bool> {
     let rows: Vec<Row> = capture.lines().map(row).collect();
     let (prompt, end) = Layout::Typed.bounds(&rows)?;
     Some(has_text(&rows[prompt..end]))

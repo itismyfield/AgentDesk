@@ -92,10 +92,6 @@ pub use crate::services::tui_input::ansi::strip_ansi_escape_sequences;
 use crate::services::tui_input::literal_chunks::split_literal_chunks;
 use tokio::runtime::{Handle, RuntimeFlavor};
 use tokio::sync::Notify;
-
-// #4411: warm follow-up uses the action-plan layer in production. Keeping the
-// final Enter as a distinct action is what lets submission confirmation reason
-// about a visible, still-stranded composer draft without ever double-submitting.
 const DEFAULT_LITERAL_CHUNK_CHARS: usize = 1800;
 
 #[cfg(unix)]
@@ -103,40 +99,29 @@ pub mod compact;
 pub(crate) mod composer_content;
 mod composer_lock;
 pub mod submission;
-#[cfg(any(test, feature = "test-support"))]
-pub use submission::{draft_notice_event_for_test, enqueue_draft_notice_for_test};
 pub use submission::{
-    notify_owned_draft, owned_prompt_plan, prompt_submission_fits_pane,
-    submission_readiness_from_ansi_pane,
+    owned_prompt_plan, prompt_submission_fits_pane, submission_readiness_from_ansi_pane,
 };
 use submission::{prompt_readiness_snapshot_with_pane, submission_snapshot_with_pane};
 pub(super) mod composer_status;
 mod herdr_cancel;
 pub use herdr_cancel::herdr_turn_in_progress;
 mod inline_banner;
-pub(crate) use composer_content::active_composer_visible_prompt_draft_in_pane;
 #[cfg(unix)]
 pub(crate) use composer_content::pane_has_codex_active_turn_in_pane;
 pub use composer_content::{
-    BoxedComposerEvidence, ComposerContent, active_composer_content_in_pane,
-    boxed_composer_evidence, submission_busy_in_pane, submission_draft_in_pane,
+    BoxedComposerEvidence, boxed_composer_evidence, submission_busy_in_pane,
     submission_modal_in_pane,
 };
-use composer_content::{
-    composer_ready, pane_has_codex_prompt_draft, pane_has_dim_composer,
-    recent_codex_active_turn_marker, recent_has_codex_compact_composer,
-};
+use composer_content::{composer_ready, recent_codex_active_turn_marker};
 #[allow(unused_imports)]
 pub use composer_lock::try_with_composer_mutation_lock;
 pub(crate) use composer_lock::with_composer_mutation_lock;
+use composer_status::pane_has_interactive_modal as pane_has_codex_interactive_modal_in_pane;
 pub(crate) use composer_status::pane_shows_codex_interactive_modal;
-use composer_status::{
-    SCAN_ROWS as PROMPT_READY_SCAN_LINES,
-    pane_has_interactive_modal as pane_has_codex_interactive_modal_in_pane,
-};
 
 const PROMPT_SUBMIT_INITIAL_SETTLE: Duration = Duration::from_millis(150);
-const PROMPT_SUBMIT_DRAFT_RECHECK_SETTLE: Duration = Duration::from_millis(250);
+const PROMPT_SUBMIT_RECHECK_SETTLE: Duration = Duration::from_millis(250);
 const PROMPT_READY_CAPTURE_SCROLLBACK: i32 = -80;
 const PROMPT_READY_DEBUG_TAIL_LINES: usize = 24;
 const PROMPT_READY_DEBUG_TAIL_BYTES: usize = 4096;
@@ -214,11 +199,7 @@ impl PromptReadinessKind {
 }
 
 fn screen_ready(snapshot: &PromptReadinessSnapshot) -> bool {
-    snapshot.composer_marker_detected && !snapshot.prompt_draft_detected
-}
-
-fn has_captured_draft(snapshot: &PromptReadinessSnapshot) -> bool {
-    snapshot.capture_available && snapshot.prompt_draft_detected
+    snapshot.composer_marker_detected
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -237,13 +218,10 @@ enum SourceReady {
     Unproven,
 }
 
-/// Judges the pane's bound rollout for a readiness wait. A draft that was read still blocks an
-/// idle pane. A judgment that differs from the pane read is logged once per change and decides.
 fn source_ready(session_name: &str, snapshot: &PromptReadinessSnapshot) -> SourceReady {
     use super::readiness::Verdict;
     let verdict = super::readiness::judge(session_name);
     let judged = match &verdict {
-        Verdict::Idle(_) if has_captured_draft(snapshot) => SourceReady::NotReady,
         Verdict::Idle(_) => SourceReady::Ready,
         Verdict::Busy(_) => SourceReady::NotReady,
         Verdict::Gone => SourceReady::Gone,
@@ -310,12 +288,6 @@ fn decide_rollout_ready_snapshot(
     warm_followup_enabled: bool,
 ) -> RolloutReadySnapshotDecision {
     if !warm_followup_enabled {
-        // Exact pre-#4411 ordering for the kill-switch path: a visible draft
-        // blocks first, then a captured dead pane fails, and an otherwise
-        // uncorroborated rollout-ready envelope is accepted.
-        if has_captured_draft(snapshot) {
-            return RolloutReadySnapshotDecision::Ignore;
-        }
         if snapshot.capture_available && !snapshot.tmux_pane_alive {
             return RolloutReadySnapshotDecision::SessionDead;
         }
@@ -408,7 +380,6 @@ fn rollout_composer_ready_notify() -> Arc<Notify> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PromptReadinessSnapshot {
     pub composer_marker_detected: bool,
-    pub prompt_draft_detected: bool,
     pub tmux_pane_alive: bool,
     pub capture_available: bool,
     pub pane_tail: String,
@@ -459,14 +430,9 @@ pub fn prompt_readiness_snapshot(session_name: &str) -> PromptReadinessSnapshot 
     prompt_readiness_snapshot_with_pane(session_name, false).0
 }
 
-pub(crate) fn prompt_readiness_from_ansi_pane(pane_with_escapes: &str) -> (bool, bool, String) {
+pub(crate) fn prompt_readiness_from_ansi_pane(pane_with_escapes: &str) -> (bool, String) {
     let pane = strip_ansi_escape_sequences(pane_with_escapes);
-    let dim = pane_has_dim_composer(pane_with_escapes, &pane);
-    (
-        composer_ready(&pane, dim),
-        !dim && pane_has_codex_prompt_draft(&pane),
-        prompt_ready_debug_tail(&pane),
-    )
+    (composer_ready(&pane), prompt_ready_debug_tail(&pane))
 }
 
 /// Block until the Codex TUI composer is visible or `timeout` elapses.
@@ -866,18 +832,10 @@ impl FastPathFallback for (HookFastPathOutcome, Option<PromptReadinessSnapshot>)
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PromptSubmitConfirmation {
-    /// Continue by tailing the pinned rollout. This also covers historical
-    /// prompt text with no active-composer draft; it never authorizes replay.
     Submitted,
-    RetrySafeDraft,
     Unconfirmed,
 }
 
-/// Result of the one-shot warm-follow-up submit attempt. Only
-/// `RetrySafeDraft` authorizes the caller to relaunch and submit again: it means
-/// two post-Enter pane snapshots both showed the live composer holding a draft.
-/// `Unconfirmed` is deliberately terminal so an Enter that may have reached
-/// Codex is never replayed.
 #[derive(Debug)]
 pub enum CodexFollowupPromptSubmitOutcome {
     Submitted,
@@ -885,10 +843,6 @@ pub enum CodexFollowupPromptSubmitOutcome {
     /// cold-fallback only if the pinned rollout also remained unchanged.
     NotSubmitted {
         error: String,
-    },
-    RetrySafeDraft {
-        first: PromptReadinessSnapshot,
-        second: PromptReadinessSnapshot,
     },
     Cancelled,
     Unconfirmed {
@@ -901,78 +855,15 @@ pub enum CodexFollowupPromptSubmitOutcome {
     },
 }
 
-fn snapshot_has_retry_safe_prompt_draft(snapshot: &PromptReadinessSnapshot) -> bool {
-    snapshot.tmux_pane_alive
-        && snapshot.capture_available
-        && snapshot.composer_marker_detected
-        && snapshot.prompt_draft_detected
-        && active_composer_visible_prompt_draft(snapshot).is_some()
-}
-
-pub(crate) fn prompt_draft_matches(
-    snapshot: &PromptReadinessSnapshot,
-    expected_prompt: &str,
-) -> bool {
-    if !snapshot_has_retry_safe_prompt_draft(snapshot) {
-        return false;
-    }
-    active_composer_visible_prompt_draft(snapshot)
-        .is_some_and(|draft| draft.trim() == expected_prompt.trim())
-}
-
-/// Return draft text only when it is structurally anchored inside the active,
-/// bottom-most composer. A historical `› prompt` line in scrollback is never
-/// submission-retry evidence.
-fn active_composer_visible_prompt_draft(snapshot: &PromptReadinessSnapshot) -> Option<&str> {
-    active_composer_visible_prompt_draft_in_pane(&snapshot.pane_tail)
-}
-
-fn clear_cancelled_partial_prompt_draft(
-    session_name: &str,
-    expected_prompt: &str,
-    submit: &host_input::PlanRun,
-) {
-    if !submit.composer_mutated || submit.enter_attempted {
-        return;
-    }
-    let snapshot = prompt_readiness_snapshot(session_name);
-    let matches_partial = snapshot_has_retry_safe_prompt_draft(&snapshot)
-        && active_composer_visible_prompt_draft(&snapshot).is_some_and(|draft| {
-            !draft.trim().is_empty() && expected_prompt.trim().starts_with(draft.trim())
-        });
-    if !matches_partial {
-        return;
-    }
-    match host_input::legacy_keys(session_name, &[HostKey::CtrlU]) {
-        Ok(output) if output.status.success() => {}
-        Ok(output) => tracing::warn!(
-            tmux_session_name = session_name,
-            status = %output.status,
-            "failed to clear cancelled Codex TUI partial prompt draft"
-        ),
-        Err(error) => tracing::warn!(
-            tmux_session_name = session_name,
-            error,
-            "failed to clear cancelled Codex TUI partial prompt draft"
-        ),
-    }
-}
-
 fn snapshot_allows_tail_only_no_replay(snapshot: &PromptReadinessSnapshot) -> bool {
-    snapshot.tmux_pane_alive
-        && snapshot.capture_available
-        && !snapshot_has_retry_safe_prompt_draft(snapshot)
+    snapshot.tmux_pane_alive && snapshot.capture_available
 }
 
 fn classify_prompt_submit_confirmation(
     first: &PromptReadinessSnapshot,
     second: &PromptReadinessSnapshot,
 ) -> PromptSubmitConfirmation {
-    if snapshot_has_retry_safe_prompt_draft(first) && snapshot_has_retry_safe_prompt_draft(second) {
-        PromptSubmitConfirmation::RetrySafeDraft
-    } else if snapshot_allows_tail_only_no_replay(first)
-        || snapshot_allows_tail_only_no_replay(second)
-    {
+    if snapshot_allows_tail_only_no_replay(first) || snapshot_allows_tail_only_no_replay(second) {
         PromptSubmitConfirmation::Submitted
     } else {
         PromptSubmitConfirmation::Unconfirmed
@@ -981,10 +872,7 @@ fn classify_prompt_submit_confirmation(
 
 // A submission snapshot already scoped modal and busy evidence to the current composer.
 fn snapshot_allows_guarded_submission(snapshot: &PromptReadinessSnapshot) -> bool {
-    snapshot.tmux_pane_alive
-        && snapshot.capture_available
-        && snapshot.composer_marker_detected
-        && !snapshot.prompt_draft_detected
+    snapshot.tmux_pane_alive && snapshot.capture_available && snapshot.composer_marker_detected
 }
 
 #[cfg(test)]
@@ -992,7 +880,6 @@ fn snapshot_allows_warm_followup_submit(snapshot: &PromptReadinessSnapshot) -> b
     snapshot.tmux_pane_alive
         && snapshot.capture_available
         && snapshot.composer_marker_detected
-        && !snapshot.prompt_draft_detected
         && !composer_status::CODEX_STARTUP_UPDATE_MODAL_MARKERS
             .iter()
             .any(|marker| snapshot.pane_tail.to_ascii_lowercase().contains(marker))
@@ -1001,12 +888,6 @@ fn snapshot_allows_warm_followup_submit(snapshot: &PromptReadinessSnapshot) -> b
 /// Submit one Discord follow-up to an already-live Codex composer.
 ///
 /// The Enter key is sent at most once. A possible delivery error never causes
-/// another Enter. After the action plan finishes, the pane is sampled twice
-/// when the first sample still contains a live draft (or cannot be captured).
-/// This makes relaunch/replay legal only with positive evidence that the prompt
-/// remained in the editor.
-pub(crate) use super::host_input::submit_codex_followup_prompt;
-
 /// The submit plan of `prompt` and the pane bytes of the one snapshot taken before the prompt's
 /// keys; only `dismiss` lets it clear an action banner first. The caller holds the composer lock.
 pub(crate) fn admit_codex_prompt_under_lock(
@@ -1022,9 +903,6 @@ pub(crate) fn admit_codex_prompt_under_lock(
             .map_err(|refused| refused.map_or_else(|prompt| prompt, |veto| format!("{veto:?}")));
     }
     // The warm-flow post-wait probe cannot make the send atomic with tmux.
-    // Take one final canonical snapshot immediately before mutating the
-    // composer so a just-arrived user draft or active turn is never appended
-    // to or submitted as the Discord follow-up.
     let (mut final_snapshot, mut before) = submission_snapshot_with_pane(session_name);
     if dismiss
         && snapshot_allows_guarded_submission(&final_snapshot)
@@ -1117,9 +995,6 @@ pub(super) fn submit_codex_followup_prompt_under_lock(
         .err()
         .is_some_and(|error| is_prompt_ready_cancelled_error(error))
     {
-        if effect.is_none() {
-            clear_cancelled_partial_prompt_draft(session_name, prompt, &submit);
-        }
         return CodexFollowupPromptSubmitOutcome::Cancelled;
     }
     if let Err(error) = action_result.as_ref()
@@ -1135,11 +1010,9 @@ pub(super) fn submit_codex_followup_prompt_under_lock(
         return CodexFollowupPromptSubmitOutcome::Cancelled;
     }
     let first = prompt_readiness_snapshot_with_pane(session_name, true).0;
-    let needs_recheck = snapshot_has_retry_safe_prompt_draft(&first)
-        || !first.tmux_pane_alive
-        || !first.capture_available;
+    let needs_recheck = !first.tmux_pane_alive || !first.capture_available;
     let second = if needs_recheck {
-        std::thread::sleep(PROMPT_SUBMIT_DRAFT_RECHECK_SETTLE);
+        std::thread::sleep(PROMPT_SUBMIT_RECHECK_SETTLE);
         if cancel_requested(cancel_token) {
             return CodexFollowupPromptSubmitOutcome::Cancelled;
         }
@@ -1152,9 +1025,6 @@ pub(super) fn submit_codex_followup_prompt_under_lock(
         action_result,
         classify_prompt_submit_confirmation(&first, &second),
     ) {
-        (_, PromptSubmitConfirmation::RetrySafeDraft) => {
-            CodexFollowupPromptSubmitOutcome::RetrySafeDraft { first, second }
-        }
         (Ok(()), PromptSubmitConfirmation::Submitted) => {
             CodexFollowupPromptSubmitOutcome::Submitted
         }
@@ -1168,7 +1038,7 @@ pub(super) fn submit_codex_followup_prompt_under_lock(
 }
 
 pub fn pane_looks_ready_for_codex_prompt(pane: &str) -> bool {
-    composer_ready(pane, false)
+    composer_ready(pane)
 }
 
 const CODEX_ACTIVE_TURN_SIGNAL_FRESHNESS: std::time::Duration = std::time::Duration::from_secs(90);
@@ -1296,7 +1166,6 @@ fn log_prompt_ready_timeout(
         readiness = readiness.label(),
         timeout_secs = timeout.as_secs(),
         composer_marker_detected = snapshot.composer_marker_detected,
-        prompt_draft_detected = snapshot.prompt_draft_detected,
         previous_tui_turn_still_running =
             snapshot.tmux_pane_alive && !snapshot.composer_marker_detected,
         tmux_pane_alive = snapshot.tmux_pane_alive,
@@ -1342,6 +1211,7 @@ fn validate_prompt_not_empty(input: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    mod startup_update_tests;
 
     fn pane_looks_ready_for_codex_prompt_with_ansi(pane: &str) -> bool {
         prompt_readiness_from_ansi_pane(pane).0
@@ -1443,7 +1313,7 @@ mod tests {
     }
 
     #[test]
-    fn idle_submission_checks_current_owned_draft_before_enter() {
+    fn idle_submission_keeps_busy_and_modal_checks_before_enter() {
         use super::host_input::spy::{SpyGuard, SpyState};
         use crate::services::claude_tui::host_input::{InputRun, StopCause};
         let ready = "╭────────────────────╮\n│ ▌                  │\n╰────────────────────╯\n  Esc to interrupt   Ctrl+J newline   ⏎ send";
@@ -1453,9 +1323,6 @@ mod tests {
             Some(format!("Approval required: Allow command `foo`\n{own}")),
             Some(format!("Do you trust this folder?\n{own}")),
             Some(format!("• Working (1s • esc to interrupt)\n{own}")),
-            Some(own.replace("hello", "foreign")),
-            Some(own.replace("hello", "[Pasted Content 5 chars]")),
-            Some(format!("{own}\nforeign draft")),
             None,
         ] {
             let spy = SpyGuard::install(SpyState {
@@ -1490,7 +1357,7 @@ mod tests {
             assert!(!crate::services::claude_tui::input::is_prompt_ready_timeout_error(&error));
         }
         let spy = SpyGuard::install(SpyState {
-            captures: [ready, own, ready].map(|s| Some(s.to_string())).into(),
+            captures: [own, own, ready].map(|s| Some(s.to_string())).into(),
             assert_composer_lock: Some("idle-submit-own".into()),
             ..SpyState::default()
         });
@@ -1499,56 +1366,6 @@ mod tests {
             CodexFollowupPromptSubmitOutcome::Submitted
         ));
         assert_eq!(spy.calls().iter().filter(|c| *c == "keys:Enter").count(), 1);
-    }
-
-    fn submit_snapshot(
-        pane_alive: bool,
-        capture_available: bool,
-        composer_marker_detected: bool,
-        prompt_draft_detected: bool,
-    ) -> PromptReadinessSnapshot {
-        PromptReadinessSnapshot {
-            composer_marker_detected,
-            prompt_draft_detected,
-            tmux_pane_alive: pane_alive,
-            capture_available,
-            pane_tail: String::new(),
-        }
-    }
-
-    fn active_box_draft_snapshot(prompt: &str) -> PromptReadinessSnapshot {
-        let mut snapshot = submit_snapshot(true, true, true, true);
-        snapshot.pane_tail = format!(
-            "old output\n\
-             ╭────────────────────────────────────────╮\n\
-             │ {prompt} ▌                              │\n\
-             ╰────────────────────────────────────────╯\n\
-               Esc to interrupt   Ctrl+J newline   ⏎ send"
-        );
-        snapshot
-    }
-
-    mod startup_update_tests;
-
-    #[test]
-    fn retry_safe_draft_must_match_the_discord_prompt() {
-        let snapshot = active_box_draft_snapshot("exact Discord prompt");
-
-        assert!(prompt_draft_matches(&snapshot, "exact Discord prompt"));
-        assert!(!prompt_draft_matches(&snapshot, "different prompt"));
-
-        let mut historical_only = submit_snapshot(true, true, true, true);
-        historical_only.pane_tail = "\
-› exact Discord prompt\n\
-╭────────────────────────────────────────╮\n\
-│ ▌                                      │\n\
-╰────────────────────────────────────────╯\n\
-  Esc to interrupt   Ctrl+J newline   ⏎ send"
-            .to_string();
-        assert!(
-            !prompt_draft_matches(&historical_only, "exact Discord prompt"),
-            "a submitted prompt left in scrollback is never fallback evidence"
-        );
     }
 
     // ------------------------------------------------------------------
@@ -1617,30 +1434,26 @@ The documentation example ends with:
   gpt-5.5 · gpt-5.5 xhigh · ~/.adk/release/workspaces/agentdesk · agentdesk · main";
 
         assert!(!pane_looks_ready_for_codex_prompt(pane));
-        assert!(!pane_has_codex_prompt_draft(pane));
     }
 
     #[test]
-    fn codex_box_composer_with_text_is_detected_as_draft() {
+    fn codex_box_composer_with_text_is_ready() {
         let pane = "\
 ╭──────────────────────────────────────────────────────────────╮
 │ hello world ▌                                                │
 ╰──────────────────────────────────────────────────────────────╯
   Esc to interrupt   Ctrl+J newline   ⏎ send";
 
-        assert!(pane_has_codex_prompt_draft(pane));
+        assert!(pane_looks_ready_for_codex_prompt(pane));
     }
 
     #[test]
-    fn current_codex_idle_pane_uses_dim_evidence_to_override_plain_draft() {
+    fn current_codex_idle_pane_accepts_dim_text() {
         let pane = include_str!("../../../tests/fixtures/tui_input/codex-idle-dim.ansi");
-        let plain = strip_ansi_escape_sequences(pane);
-        let (marker, draft, _) = prompt_readiness_from_ansi_pane(pane);
+        let (marker, _) = prompt_readiness_from_ansi_pane(pane);
 
         assert!(marker);
-        assert!(pane_has_codex_prompt_draft(&plain));
         assert!(pane_looks_ready_for_codex_prompt_with_ansi(pane));
-        assert!(!draft);
     }
 
     // ------------------------------------------------------------------

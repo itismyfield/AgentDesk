@@ -1,7 +1,7 @@
 //! A generation-bound compact waits for current terminal evidence and never replays a mutation.
 pub(super) mod completion;
 use super::{evidence, source::Source};
-use crate::services::claude_tui::{busy_inject::screen, composer_lock, host_input, input};
+use crate::services::claude_tui::{composer_lock, host_input, input};
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
@@ -106,15 +106,12 @@ impl Pending {
                     Some(tail.stamp) == proof.stamp && tail.terminal > 0 && !tail.empty
                 })
         });
-        let capture = host_input::observe_draft(session);
-        let empty = capture.as_deref().is_some_and(|capture| {
-            !super::idle::focus_modal(capture)
-                && screen::input_box(capture) == screen::Composer::Empty
-        });
-        if !empty
-            || composer_lock::composer_admission(session, || capture.clone())
-                != composer_lock::ComposerAdmission::Any
-        {
+        let controls_clear = || {
+            crate::services::session_host::TmuxHost
+                .capture_bounded(session, -80, Duration::from_secs(5))
+                .is_some_and(|capture| !super::idle::focus_modal(&capture))
+        };
+        if !controls_clear() {
             return Outcome::Pending;
         }
         let reservation = proof.and_then(super::reserve);
@@ -146,11 +143,7 @@ impl Pending {
         }
         self.finished = true;
         std::thread::sleep(Duration::from_millis(120));
-        let own_control = host_input::observe_draft(session).is_some_and(|capture| {
-            !super::idle::focus_modal(&capture)
-                && screen::input_box(&capture) == screen::Composer::Text(vec!["/compact".into()])
-        });
-        if !own_control
+        if !controls_clear()
             || reservation
                 .as_ref()
                 .is_none_or(|reservation| !reservation.current())

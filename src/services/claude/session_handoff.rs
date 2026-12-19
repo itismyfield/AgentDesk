@@ -29,7 +29,6 @@ pub enum Liveness {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ExitSend {
     Sent,
-    /// Nothing was typed: a draft, a dialog, a busy screen or a refused gate.
     Untouched(String),
     /// Part of it may have been typed.
     Unclear(String),
@@ -115,9 +114,15 @@ impl EarlierExecution for LegacyTmux<'_> {
     }
 
     fn send_exit(&mut self) -> ExitSend {
-        use crate::services::claude_tui::host_input::{capture_draft_with, run_legacy};
+        use crate::services::claude_tui::host_input::run_legacy;
         let session = self.0;
-        let capture = || capture_draft_with("tmux", session, Duration::from_secs(5));
+        let capture = || {
+            crate::services::session_host::TmuxHost.capture_bounded(
+                session,
+                -80,
+                Duration::from_secs(5),
+            )
+        };
         let plan = exit_plan();
         let run = super::herdr_turn::composer::when_ready_to_exit(capture, None, || {
             run_legacy(session, &plan, None)

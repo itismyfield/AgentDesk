@@ -643,33 +643,6 @@ pub(crate) fn run_legacy(
     run_plan(&target, &LegacyTmuxGate, actions, cancel_token)
 }
 
-/// Bounds the draft-protection capture of a pane.
-const DRAFT_CAPTURE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
-
-/// The last 80 rows with `-e`, so a faint placeholder stays apart from typed text; `program` is
-/// tmux outside tests.
-pub(crate) fn capture_draft_with(
-    program: impl AsRef<std::ffi::OsStr>,
-    session: &str,
-    timeout: std::time::Duration,
-) -> Option<String> {
-    TmuxHost.capture_draft_with(program, session, timeout)
-}
-
-/// The legacy tmux session as the draft-protection reader needs it.
-pub fn observe_draft(session_name: &str) -> Option<String> {
-    #[cfg(any(test, feature = "test-support"))]
-    {
-        if let Some(capture) = spy::with(|spy| spy.capture_draft(session_name)) {
-            return capture;
-        }
-        if let Some(program) = spy::draft_route(session_name) {
-            return capture_draft_with(program, session_name, DRAFT_CAPTURE_TIMEOUT);
-        }
-    }
-    capture_draft_with("tmux", session_name, DRAFT_CAPTURE_TIMEOUT)
-}
-
 /// Capture, then liveness, of the legacy tmux session: the order input reads them.
 pub(crate) fn observe_legacy(session_name: &str, scroll_back: i32) -> (Option<String>, bool) {
     #[cfg(any(test, feature = "test-support"))]
@@ -745,7 +718,6 @@ pub enum HostInputOutcome {
     Cleared,
     ReadySameExecution,
     Busy,
-    PersistentDraft,
     UnknownTranscript,
     Refused(InputRefusal),
     Indeterminate {
@@ -819,8 +791,6 @@ pub fn classify(
         || detect_claude_startup_dialog(&snapshot.pane_tail).is_some()
     {
         HostInputOutcome::Busy
-    } else if snapshot.prompt_draft_detected {
-        HostInputOutcome::PersistentDraft
     } else if prompt_marker_confirms_prompt_ready(PromptReadinessKind::Followup, &snapshot) {
         HostInputOutcome::ReadySameExecution
     } else {
@@ -831,7 +801,7 @@ pub fn classify(
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use spy::exit;
 #[cfg(all(any(test, feature = "test-support"), unix))]
-pub use spy::{FakeDraftPane, watch_actions};
+pub use spy::watch_actions;
 #[cfg(any(test, feature = "test-support"))]
 pub use spy::{SpyGuard, SpyState};
 
@@ -895,7 +865,6 @@ mod spy {
         pub captures: VecDeque<Option<String>>,
         /// Captures after the first payload send, independent of readiness's read count.
         pub captures_after_send: Option<VecDeque<Option<String>>>,
-        pub draft_capture_at: Option<(usize, Option<String>)>,
         pub dead: bool,
         pub absent: bool,
         pub sends: usize,
@@ -1008,18 +977,6 @@ mod spy {
             state.capture().map(|c| without_escapes(&c))
         }
 
-        pub(super) fn capture_draft(&mut self, _session: &str) -> Option<String> {
-            let mut state = self.0.borrow_mut();
-            state.record("capture:draft".to_string());
-            let count = state.calls.iter().filter(|c| *c == "capture:draft").count();
-            if let Some((at, capture)) = &state.draft_capture_at
-                && *at == count
-            {
-                return capture.clone();
-            }
-            state.capture()
-        }
-
         pub(super) fn pane_alive(&mut self, session: &str) -> bool {
             let mut state = self.0.borrow_mut();
             state.record("alive".to_string());
@@ -1040,66 +997,6 @@ mod spy {
             self.0
                 .borrow_mut()
                 .record(format!("retire:{reason_code}:{reason}"));
-        }
-    }
-
-    static DRAFT_ROUTES: std::sync::LazyLock<
-        std::sync::Mutex<std::collections::HashMap<String, std::path::PathBuf>>,
-    > = std::sync::LazyLock::new(Default::default);
-
-    fn draft_routes()
-    -> std::sync::MutexGuard<'static, std::collections::HashMap<String, std::path::PathBuf>> {
-        DRAFT_ROUTES.lock().unwrap_or_else(|p| p.into_inner())
-    }
-
-    pub(super) fn draft_route(session: &str) -> Option<std::path::PathBuf> {
-        draft_routes().get(session).cloned()
-    }
-
-    /// A tmux stand-in for one session's draft capture on any thread: `-e` prints the `pane` file
-    /// as written, a capture without it drops attributes, and every call is logged.
-    #[cfg(unix)]
-    pub struct FakeDraftPane {
-        dir: tempfile::TempDir,
-        session: String,
-    }
-
-    #[cfg(unix)]
-    impl FakeDraftPane {
-        pub fn new(session: &str) -> Self {
-            use std::os::unix::fs::PermissionsExt;
-            let dir = tempfile::tempdir().unwrap();
-            let d = dir.path().display();
-            let script = format!(
-                "#!/bin/sh\necho \"$*\" >> '{d}/log'\ncase \" $* \" in *\" -e \"*) cat '{d}/pane' ;; \
-                 *) sed \"s/$(printf '\\033')\\[[0-9;]*m//g\" '{d}/pane' ;; esac\n"
-            );
-            let program = dir.path().join("tmux");
-            std::fs::write(&program, script).unwrap();
-            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
-            std::fs::write(dir.path().join("pane"), "").unwrap();
-            draft_routes().insert(session.to_string(), program);
-            Self {
-                dir,
-                session: session.to_string(),
-            }
-        }
-
-        pub fn show(&self, pane: &str) {
-            std::fs::write(self.dir.path().join("pane"), pane).unwrap();
-        }
-
-        /// How many `-e` captures read this pane.
-        pub fn draft_reads(&self) -> usize {
-            let log = std::fs::read_to_string(self.dir.path().join("log")).unwrap_or_default();
-            log.lines().filter(|line| line.contains(" -e ")).count()
-        }
-    }
-
-    #[cfg(unix)]
-    impl Drop for FakeDraftPane {
-        fn drop(&mut self) {
-            draft_routes().remove(&self.session);
         }
     }
 

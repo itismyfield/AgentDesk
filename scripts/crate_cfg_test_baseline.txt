@@ -90,7 +90,6 @@
 ["src/services/claude_tui/hook_relay/response_window.rs", "cfg-test-statement", "# [ cfg ( test ) ] observe ( | seen | seen . published = Some ( Instant : : now ( ) ) ) ;", "site", 1]
 ["src/services/claude_tui/hook_relay/response_window.rs", "cfg-test-statement", "# [ cfg ( test ) ] observe ( | seen | seen . waited = Some ( started + timeout ) ) ;", "site", 1]
 ["src/services/claude_tui/hook_relay/response_window.rs", "cfg-test-statement", "# [ cfg ( test ) ] thread_local ! { pub ( super ) static DEADLINES : std : : cell : : Cell < DeadlineObservation > = Default : : default ( ) ; }", "site", 1]
-["src/services/claude_tui/hosting/mod.rs", "cfg-test-item", "# [ cfg ( test ) ] pub ( crate ) use warm_followup : : { ClaudeTuiDraftRecoveryOutcome , ClaudeTuiRecreateState }", "site", 1]
 ["src/services/claude_tui/source_verify.rs", "cfg-test-item", "# [ cfg ( all ( test , unix ) ) ] pub ( crate ) fn from_payload ( payload : & Value ) - > Option < Self >", "site", 1]
 ["src/services/claude_tui/source_verify.rs", "cfg-test-item", "# [ cfg ( test ) ] pub ( crate ) use renumber : : boot_time_for_tests ;", "site", 1]
 ["src/services/claude_tui/source_verify/renumber.rs", "cfg-test-item", "# [ cfg ( test ) ] impl Drop for TestBootGuard", "site", 1]

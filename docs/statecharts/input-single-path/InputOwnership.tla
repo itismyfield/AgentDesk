@@ -54,8 +54,6 @@ VARIABLES
                \* capture, copy mode); cause, a lock, a buffer load or a missing transcript; gone,
                \* the pane a cause was read through is gone; ledger, the frame ledger refused a busy
                \* paste (a LoadFailed no read sees)
-    draft,     \* a person's composer text the owned paste meets: none, or unproven (C-s can't park)
-    notices,   \* draft notices sent to the input's original
     wake,      \* an owner drive wake is pending
     timer,     \* a fixed-period recheck is pending
     byTimer,   \* the pending wake came from that timer
@@ -84,11 +82,11 @@ VARIABLES
     seen       \* a7772 ghost: what the read showed when a start was claimed: none, idle, busy, unknown
 
 vars == <<mode, src, mbx, nat, natOwner, inp, pend, reader, obsOk, route, plain, sentInto, win,
-          rcv, userRow, twin, claim, pastes, lp, op, screen, draft, notices, wake, timer, byTimer,
+          rcv, userRow, twin, claim, pastes, lp, op, screen, wake, timer, byTimer,
           timed, heldBy, watch, aged, twinPend, envLeft, stale, old, acct, row, ep, leak, outside, observer, nr, ev, prov, seen>>
 fvars == <<row, ep, leak, outside, observer, nr, ev, prov, seen>>
 \* What the Claude rows and answers touch; the drive and screen keep the rest.
-drv == <<screen, draft, notices, timer, byTimer, timed, reader, src, twin, heldBy, watch, aged,
+drv == <<screen, timer, byTimer, timed, reader, src, twin, heldBy, watch, aged,
          twinPend, stale, old, acct>>
 
 \* Slice C's transitions; "cf", "f", "f4", "f5" and "a2b" keep them.
@@ -110,12 +108,11 @@ Init ==
     /\ route = "none" /\ plain = FALSE /\ sentInto = "idle"
     /\ win = "open" /\ rcv = "none" /\ userRow = FALSE /\ twin \in BOOLEAN /\ claim = "none"
     /\ pastes = 0 /\ lp = 0 /\ op = 0
-    /\ screen \in {"ok", "held", "cause"} \cup (IF CX THEN {"ledger"} ELSE {}) /\ draft \in {"none", "unproven"} /\ notices = 0
+    /\ screen \in {"ok", "held", "cause"} \cup (IF CX THEN {"ledger"} ELSE {})
     /\ wake = (old = "none") /\ timer = FALSE /\ byTimer = FALSE /\ timed = FALSE
     /\ heldBy = "none" /\ watch = FALSE /\ aged = FALSE /\ twinPend \in BOOLEAN
     /\ stale \in IF Fix \in {"a2d3", "a2d4", "c", "cf", "f", "f4", "f5", "a2b", "a7772", "person"} THEN BOOLEAN ELSE {FALSE}
-    \* A kept input's boot is checked on one plain channel: no twin, draft, held screen or old watch.
-    /\ old # "none" => ~twin /\ ~twinPend /\ draft = "none" /\ screen = "ok" /\ ~stale
+    /\ old # "none" => ~twin /\ ~twinPend /\ screen = "ok" /\ ~stale
     \* A ledger refusal is checked on a busy turn-mode pane, whose turn end wakes the owner (RC).
     /\ screen = "ledger" => nat = "busy" /\ mode = "turn"
     \* In c a live idle pane may run under another account after the channel's account changed;
@@ -138,7 +135,7 @@ Init ==
     \* A Codex start is checked on one plain legacy channel; its rollout agrees with its pane.
     /\ ev \in IF Fix \in {"a7772", "person"} THEN {"none", "open", "own", "noStart"} ELSE {"none"}
     /\ ev # "none" => /\ src = "start" /\ mode = "legacy" /\ row = "none" /\ ~acct /\ old = "none"
-                      /\ screen = "ok" /\ ~stale /\ ~twin /\ ~twinPend /\ draft = "none" /\ ~leak
+                      /\ screen = "ok" /\ ~stale /\ ~twin /\ ~twinPend /\ ~leak
                       /\ obsOk /\ (ev = "open") = (nat = "busy")
     /\ observer = [attached |-> Mut = "observerInitiallyAttached",
                     initialAttached |-> Mut = "observerInitiallyAttached",
@@ -147,7 +144,7 @@ Init ==
                     frontOutstanding |-> FALSE, rejected |-> FALSE, pastes |-> 0,
                     attachWakes |-> 0, bindings |-> (IF Mut = "observerInitiallyAttached" THEN 1 ELSE 0)]
     /\ row # "none" => mode = "turn" /\ mbx = "idle" /\ old = "none" /\ ~acct /\ screen = "ok"
-                         /\ ~stale /\ ~twin /\ ~twinPend /\ draft = "none"
+                         /\ ~stale /\ ~twin /\ ~twinPend
 
 A2D == Fix \in {"a2d1", "a2d2", "a2d3", "a2d4", "c", "cf", "f", "f4", "f5", "a2b", "a7772", "person"}
 R2 == Fix \in {"a2d2", "a2d3", "a2d4", "c", "cf", "f", "f4", "f5", "a2b", "a7772", "person"}
@@ -187,8 +184,6 @@ Paste(r, pl, pd) ==
 \* The owned busy entry: a held screen sends no key and, from a2d3, leaves a watch of that pane;
 \* in c a refusing cause leaves a read of that cause too (noCauseWatch removes it), but a ledger
 \* refusal leaves none and waits for the turn's end (watchLedger arms a load read for it);
-\* otherwise one paste, and an unparked draft owes its original one notice (a2d2; the outbox key
-\* is the original's).
 OwnedPaste(r, pd, rd) ==
     IF screen # "ok"
     THEN /\ inp' = "held" /\ timer' = (~R2 \/ Mut = "timer") /\ heldBy' = "screen"
@@ -196,14 +191,13 @@ OwnedPaste(r, pd, rd) ==
                       /\ (screen = "held"
                           \/ (CX /\ Mut # "noCauseWatch" /\ screen # "ledger")
                           \/ (screen = "ledger" /\ Mut = "watchLedger")))
-         /\ UNCHANGED <<route, plain, pend, sentInto, pastes, win, notices, reader>>
+         /\ UNCHANGED <<route, plain, pend, sentInto, pastes, win, reader>>
     ELSE /\ Paste(r, FALSE, pd) /\ reader' = rd /\ UNCHANGED <<timer, watch>>
          /\ heldBy' = "none"
-         /\ notices' = IF R2 /\ draft = "unproven" /\ Mut # "noNotice" THEN 1 ELSE notices
 \* A branch that neither pastes nor holds on the screen.
 Stays(i, why) ==
     /\ inp' = i /\ heldBy' = why
-    /\ UNCHANGED <<route, plain, pend, sentInto, pastes, win, notices, reader, timer, watch>>
+    /\ UNCHANGED <<route, plain, pend, sentInto, pastes, win, reader, timer, watch>>
 
 \* Every handoff records whether only the timer woke it.
 Handoff == wake /\ Waiting /\ wake' = FALSE /\ byTimer' = FALSE /\ timed' = (timed \/ byTimer)
@@ -218,7 +212,7 @@ DriveBusy ==
        THEN OwnedPaste("busyOwned", Mut = "pendOnBusy", FALSE)
        ELSE Stays("retained", "none")
     /\ UNCHANGED <<mode, src, mbx, nat, natOwner, obsOk, rcv, userRow, twin, claim, lp, op,
-                   screen, draft, aged, twinPend, envLeft, stale, old, acct>>
+                   screen, aged, twinPend, envLeft, stale, old, acct>>
     /\ UNCHANGED fvars
 
 \* An idle start meeting a marked row records and removes it. A headless start then retries its
@@ -236,7 +230,7 @@ DriveIdleBusyPane ==
        THEN OwnedPaste("busyOwned", Mut = "pendOnBusy", FALSE)
        ELSE Stays("held", "other")
     /\ UNCHANGED <<mode, src, mbx, nat, natOwner, obsOk, rcv, userRow, twin, claim, lp, op,
-                   screen, draft, aged, twinPend, envLeft, stale, old, acct>>
+                   screen, aged, twinPend, envLeft, stale, old, acct>>
     /\ IF Mut = "ownerClearsMarked"
        THEN /\ row' = "none" /\ UNCHANGED <<ep, leak, outside, observer, nr, ev, prov, seen>>
        ELSE UNCHANGED fvars
@@ -252,10 +246,10 @@ DriveStartBusy ==
        THEN OwnedPaste("busyStart", TRUE, TRUE) /\ mbx' = "active"
        ELSE IF obsOk
        THEN /\ Paste("idleObserved", TRUE, TRUE) /\ reader' = TRUE /\ mbx' = "active"
-            /\ heldBy' = "none" /\ UNCHANGED <<notices, timer, watch>>
+            /\ heldBy' = "none" /\ UNCHANGED <<timer, watch>>
        ELSE Stays("failed", "none") /\ UNCHANGED mbx
     /\ UNCHANGED <<mode, src, nat, natOwner, obsOk, rcv, userRow, twin, claim, lp, op, screen,
-                   draft, aged, twinPend, envLeft, stale, old, acct>>
+                   aged, twinPend, envLeft, stale, old, acct>>
     /\ row' = IF Mut = "headlessKeepsMarked" THEN row ELSE "none"
     /\ UNCHANGED <<ep, leak, outside, observer, nr, ev, prov, seen>>
 
@@ -271,9 +265,9 @@ DriveStartWaits ==
     /\ row # "carried" /\ Fix \in {"a2b", "a7772", "person"} /\ Mut # "startPastes"
     /\ inp' = "held" /\ heldBy' = "native"
     /\ watch' = (mode = "legacy" /\ Mut # "nativeNoWatch")
-    /\ UNCHANGED <<route, plain, pend, sentInto, pastes, win, notices, reader, timer>>
+    /\ UNCHANGED <<route, plain, pend, sentInto, pastes, win, reader, timer>>
     /\ UNCHANGED <<mode, src, mbx, nat, natOwner, obsOk, rcv, userRow, twin, claim, lp, op, screen,
-                   draft, aged, twinPend, envLeft, stale, old, acct>>
+                   aged, twinPend, envLeft, stale, old, acct>>
     /\ UNCHANGED fvars
 
 \* An idle pane with its observer: the warm submit records the Answer declaration and the turn's
@@ -289,13 +283,13 @@ DriveIdle ==
     /\ RowClear
     /\ IF acct /\ Mut # "noRelaunch"
        THEN /\ Paste("idleObserved", TRUE, TRUE) /\ reader' = TRUE /\ mbx' = "active"
-            /\ heldBy' = "none" /\ acct' = FALSE /\ UNCHANGED <<notices, timer, watch>>
+            /\ heldBy' = "none" /\ acct' = FALSE /\ UNCHANGED <<timer, watch>>
        ELSE IF obsOk /\ ~acct
        THEN /\ Paste("idleObserved", TRUE, TRUE) /\ reader' = TRUE /\ mbx' = "active"
-            /\ heldBy' = "none" /\ UNCHANGED <<notices, timer, watch, acct>>
+            /\ heldBy' = "none" /\ UNCHANGED <<timer, watch, acct>>
        ELSE Stays("held", "other") /\ UNCHANGED <<mbx, acct>>
     /\ UNCHANGED <<mode, src, nat, natOwner, obsOk, rcv, userRow, twin, claim, lp, op, screen,
-                   draft, aged, twinPend, envLeft, stale, old>>
+                   aged, twinPend, envLeft, stale, old>>
     /\ row' = "none" /\ UNCHANGED <<ep, leak, outside, observer, nr, ev, prov, seen>>
 
 \* a7772: a start whose read shows idle is claimed; its headless turn reads the pane again before
@@ -309,7 +303,7 @@ DriveStartClaims ==
        ELSE nat = "idle"
     /\ inp' = "claimed" /\ seen' = (IF mode = "legacy" THEN Proof ELSE nat)
     /\ UNCHANGED <<mode, src, mbx, nat, natOwner, pend, reader, obsOk, route, plain, sentInto,
-                   win, rcv, userRow, twin, claim, pastes, lp, op, screen, draft, notices, timer,
+                   win, rcv, userRow, twin, claim, pastes, lp, op, screen, timer,
                    heldBy, watch, aged, twinPend, envLeft, stale, old, acct, row, ep, leak,
                    outside, observer, nr, ev, prov>>
 
@@ -320,11 +314,11 @@ DriveStartRuns ==
     /\ View \in (IF Mut = "lateUnknownIdle" THEN {"idle", "unknown"} ELSE {"idle"})
     /\ IF obsOk
        THEN /\ Paste("idleObserved", TRUE, TRUE) /\ reader' = TRUE /\ mbx' = "active"
-            /\ heldBy' = "none" /\ UNCHANGED <<notices, timer, watch>>
+            /\ heldBy' = "none" /\ UNCHANGED <<timer, watch>>
        ELSE Stays("held", "other") /\ UNCHANGED mbx
     /\ row' = "none"
     /\ UNCHANGED <<mode, src, nat, natOwner, obsOk, rcv, userRow, twin, claim, lp, op, screen,
-                   draft, aged, twinPend, envLeft, stale, old, acct, wake, byTimer, timed>>
+                   aged, twinPend, envLeft, stale, old, acct, wake, byTimer, timed>>
     /\ UNCHANGED <<ep, leak, outside, observer, nr, ev, prov, seen>>
 
 \* The late read shows busy or unknown: the claimed start is held unsent with a watch of its pane,
@@ -334,7 +328,7 @@ DriveStartLateHolds ==
     /\ View \notin (IF Mut = "lateUnknownIdle" THEN {"idle", "unknown"} ELSE {"idle"})
     /\ inp' = "held" /\ heldBy' = "native" /\ watch' = (Mut # "lateNoWatch") /\ prov' = "mailbox"
     /\ UNCHANGED <<mode, src, mbx, nat, natOwner, pend, reader, obsOk, route, plain, sentInto,
-                   win, rcv, userRow, twin, claim, pastes, lp, op, screen, draft, notices, wake,
+                   win, rcv, userRow, twin, claim, pastes, lp, op, screen, wake,
                    timer, byTimer, timed, aged, twinPend, envLeft, stale, old, acct, row, ep, leak,
                    outside, observer, nr, ev, seen>>
 
@@ -343,14 +337,14 @@ DriveStartLateHolds ==
 AttemptReleases ==
     /\ prov = "mailbox" /\ prov' = "row"
     /\ UNCHANGED <<mode, src, mbx, nat, natOwner, inp, pend, reader, obsOk, route, plain, sentInto,
-                   win, rcv, userRow, twin, claim, pastes, lp, op, screen, draft, notices, wake,
+                   win, rcv, userRow, twin, claim, pastes, lp, op, screen, wake,
                    timer, byTimer, timed, heldBy, watch, aged, twinPend, envLeft, stale, old, acct,
                    row, ep, leak, outside, observer, nr, ev, seen>>
 
 AttemptRowClears ==
     /\ prov = "row" /\ prov' = "none"
     /\ UNCHANGED <<mode, src, mbx, nat, natOwner, inp, pend, reader, obsOk, route, plain, sentInto,
-                   win, rcv, userRow, twin, claim, pastes, lp, op, screen, draft, notices, wake,
+                   win, rcv, userRow, twin, claim, pastes, lp, op, screen, wake,
                    timer, byTimer, timed, heldBy, watch, aged, twinPend, envLeft, stale, old, acct,
                    row, ep, leak, outside, observer, nr, ev, seen>>
 
@@ -359,21 +353,21 @@ DriveMeetsUnwind ==
     /\ Handoff /\ A77 /\ prov # "none"
     /\ Stays(inp, heldBy)
     /\ UNCHANGED <<mode, src, mbx, nat, natOwner, obsOk, rcv, userRow, twin, claim, lp, op,
-                   screen, draft, aged, twinPend, envLeft, stale, old, acct, row, ep, leak,
+                   screen, aged, twinPend, envLeft, stale, old, acct, row, ep, leak,
                    outside, observer, nr, ev, prov, seen>>
 
 \* The pane's read cannot tell once (an unreadable pane or transcript), then recovers.
 ReadBreaks ==
     /\ A77 /\ nr = "ok" /\ inp \in {"queued", "claimed", "held"} /\ nr' = "unknown"
     /\ UNCHANGED <<mode, src, mbx, nat, natOwner, inp, pend, reader, obsOk, route, plain, sentInto,
-                   win, rcv, userRow, twin, claim, pastes, lp, op, screen, draft, notices, wake,
+                   win, rcv, userRow, twin, claim, pastes, lp, op, screen, wake,
                    timer, byTimer, timed, heldBy, watch, aged, twinPend, envLeft, stale, old, acct,
                    row, ep, leak, outside, observer, ev, prov, seen>>
 
 ReadRecovers ==
     /\ nr = "unknown" /\ nr' = "spent"
     /\ UNCHANGED <<mode, src, mbx, nat, natOwner, inp, pend, reader, obsOk, route, plain, sentInto,
-                   win, rcv, userRow, twin, claim, pastes, lp, op, screen, draft, notices, wake,
+                   win, rcv, userRow, twin, claim, pastes, lp, op, screen, wake,
                    timer, byTimer, timed, heldBy, watch, aged, twinPend, envLeft, stale, old, acct,
                    row, ep, leak, outside, observer, ev, prov, seen>>
 
@@ -518,14 +512,14 @@ HumanStartsTurn ==
 CodexUnnamedAfterOwn ==
     /\ ev = "own" /\ ev' = "ownUnnamed"
     /\ UNCHANGED <<mode, src, mbx, nat, natOwner, inp, pend, reader, obsOk, route, plain, sentInto,
-                   win, rcv, userRow, twin, claim, pastes, lp, op, screen, draft, notices, wake,
+                   win, rcv, userRow, twin, claim, pastes, lp, op, screen, wake,
                    timer, byTimer, timed, heldBy, watch, aged, twinPend, envLeft, stale, old, acct,
                    row, ep, leak, outside, observer, nr, prov, seen>>
 
 CodexOwnEndResolves ==
     /\ ev = "ownUnnamed" /\ ev' = "resolved"
     /\ UNCHANGED <<mode, src, mbx, nat, natOwner, inp, pend, reader, obsOk, route, plain, sentInto,
-                   win, rcv, userRow, twin, claim, pastes, lp, op, screen, draft, notices, wake,
+                   win, rcv, userRow, twin, claim, pastes, lp, op, screen, wake,
                    timer, byTimer, timed, heldBy, watch, aged, twinPend, envLeft, stale, old, acct,
                    row, ep, leak, outside, observer, nr, prov, seen>>
 
@@ -535,7 +529,7 @@ CodexForeignEnds ==
     /\ ev \in {"open", "other"} /\ nat = "busy"
     /\ \E e \in {"other", "unnamed"} : ev' = e
     /\ UNCHANGED <<mode, src, mbx, nat, natOwner, inp, pend, reader, obsOk, route, plain, sentInto,
-                   win, rcv, userRow, twin, claim, pastes, lp, op, screen, draft, notices, wake,
+                   win, rcv, userRow, twin, claim, pastes, lp, op, screen, wake,
                    timer, byTimer, timed, heldBy, watch, aged, twinPend, envLeft, stale, old, acct,
                    row, ep, leak, outside, observer, nr, prov, seen>>
 
@@ -553,7 +547,7 @@ ScreenClears ==
     /\ screen \in {"held", "cause", "ledger"}
     /\ screen' = "ok"
     /\ UNCHANGED <<mode, src, mbx, nat, natOwner, inp, pend, reader, obsOk, route, plain,
-                   sentInto, win, rcv, userRow, twin, claim, pastes, lp, op, draft, notices, wake,
+                   sentInto, win, rcv, userRow, twin, claim, pastes, lp, op, wake,
                    timer, byTimer, timed, heldBy, watch, aged, twinPend, envLeft, stale, old, acct>>
     /\ UNCHANGED fvars
 
@@ -569,8 +563,8 @@ WatchSees ==
     /\ watch' = FALSE /\ wake' = TRUE
     /\ byTimer' = (~wake /\ screen # "ok" /\ ~(A77 /\ heldBy = "native"))
     /\ UNCHANGED <<mode, src, mbx, nat, natOwner, inp, pend, reader, obsOk, route, plain,
-                   sentInto, win, rcv, userRow, twin, claim, pastes, lp, op, screen, draft,
-                   notices, timer, timed, heldBy, aged, twinPend, envLeft, stale, old, acct>>
+                   sentInto, win, rcv, userRow, twin, claim, pastes, lp, op, screen,
+                   timer, timed, heldBy, aged, twinPend, envLeft, stale, old, acct>>
     /\ UNCHANGED fvars
 
 \* One read of the held pane or of the queue fails and tmux, or the owner, answers again next time.
@@ -579,8 +573,8 @@ WatchMisreads ==
     /\ watch /\ inp = "held" /\ (Fix = "a2d3" \/ Mut = "unknownEnds")
     /\ watch' = FALSE
     /\ UNCHANGED <<mode, src, mbx, nat, natOwner, inp, pend, reader, obsOk, route, plain,
-                   sentInto, win, rcv, userRow, twin, claim, pastes, lp, op, screen, draft,
-                   notices, wake, timer, byTimer, timed, heldBy, aged, twinPend, envLeft, stale, old, acct>>
+                   sentInto, win, rcv, userRow, twin, claim, pastes, lp, op, screen,
+                   wake, timer, byTimer, timed, heldBy, aged, twinPend, envLeft, stale, old, acct>>
     /\ UNCHANGED fvars
 
 \* A read of a native-held pane fails (tmux has-session or list-panes errs); tmux answers next time.
@@ -589,8 +583,8 @@ NativeWatchMisreads ==
     /\ Fix \in {"a2b", "a7772", "person"} /\ watch /\ inp = "held" /\ heldBy = "native"
     /\ watch' = (Mut # "nativeReadGone")
     /\ UNCHANGED <<mode, src, mbx, nat, natOwner, inp, pend, reader, obsOk, route, plain,
-                   sentInto, win, rcv, userRow, twin, claim, pastes, lp, op, screen, draft,
-                   notices, wake, timer, byTimer, timed, heldBy, aged, twinPend, envLeft, stale, old, acct>>
+                   sentInto, win, rcv, userRow, twin, claim, pastes, lp, op, screen,
+                   wake, timer, byTimer, timed, heldBy, aged, twinPend, envLeft, stale, old, acct>>
     /\ UNCHANGED fvars
 
 \* The earlier front's watch ends because that front no longer leads. a2d3 drops the channel's
@@ -599,8 +593,8 @@ StaleWatchEnds ==
     /\ stale /\ stale' = FALSE
     /\ watch' = IF R4 /\ Mut # "noGeneration" THEN watch ELSE FALSE
     /\ UNCHANGED <<mode, src, mbx, nat, natOwner, inp, pend, reader, obsOk, route, plain,
-                   sentInto, win, rcv, userRow, twin, claim, pastes, lp, op, screen, draft,
-                   notices, wake, timer, byTimer, timed, heldBy, aged, twinPend, envLeft, old, acct>>
+                   sentInto, win, rcv, userRow, twin, claim, pastes, lp, op, screen,
+                   wake, timer, byTimer, timed, heldBy, aged, twinPend, envLeft, old, acct>>
     /\ UNCHANGED fvars
 
 \* A cause that clears before its watch's first read: in c that read still sees it and wakes the
@@ -609,8 +603,8 @@ CauseClearsBeforeRead ==
     /\ CX /\ watch /\ inp = "held" /\ screen = "cause"
     /\ screen' = "ok" /\ watch' = (Mut # "clearedDrops")
     /\ UNCHANGED <<mode, src, mbx, nat, natOwner, inp, pend, reader, obsOk, route, plain,
-                   sentInto, win, rcv, userRow, twin, claim, pastes, lp, op, draft,
-                   notices, wake, timer, byTimer, timed, heldBy, aged, twinPend, envLeft, stale, old, acct>>
+                   sentInto, win, rcv, userRow, twin, claim, pastes, lp, op,
+                   wake, timer, byTimer, timed, heldBy, aged, twinPend, envLeft, stale, old, acct>>
     /\ UNCHANGED fvars
 
 \* The pane a cause is read through goes away while that cause still stands.
@@ -618,8 +612,8 @@ PaneGoes ==
     /\ CX /\ watch /\ inp = "held" /\ screen = "cause"
     /\ screen' = "gone"
     /\ UNCHANGED <<mode, src, mbx, nat, natOwner, inp, pend, reader, obsOk, route, plain,
-                   sentInto, win, rcv, userRow, twin, claim, pastes, lp, op, draft, watch,
-                   notices, wake, timer, byTimer, timed, heldBy, aged, twinPend, envLeft, stale, old, acct>>
+                   sentInto, win, rcv, userRow, twin, claim, pastes, lp, op, watch,
+                   wake, timer, byTimer, timed, heldBy, aged, twinPend, envLeft, stale, old, acct>>
     /\ UNCHANGED fvars
 
 \* A cause read through a gone pane ends its watch; mutant causeBlind reads the cause alone.
@@ -627,8 +621,8 @@ WatchLosesPane ==
     /\ watch /\ screen = "gone" /\ Mut # "causeBlind"
     /\ watch' = FALSE
     /\ UNCHANGED <<mode, src, mbx, nat, natOwner, inp, pend, reader, obsOk, route, plain,
-                   sentInto, win, rcv, userRow, twin, claim, pastes, lp, op, screen, draft,
-                   notices, wake, timer, byTimer, timed, heldBy, aged, twinPend, envLeft, stale, old, acct>>
+                   sentInto, win, rcv, userRow, twin, claim, pastes, lp, op, screen,
+                   wake, timer, byTimer, timed, heldBy, aged, twinPend, envLeft, stale, old, acct>>
     /\ UNCHANGED fvars
 
 \* The watch ends once the held front no longer leads (another wake delivered it).
@@ -636,8 +630,8 @@ WatchEnds ==
     /\ watch /\ inp # "held"
     /\ watch' = FALSE
     /\ UNCHANGED <<mode, src, mbx, nat, natOwner, inp, pend, reader, obsOk, route, plain,
-                   sentInto, win, rcv, userRow, twin, claim, pastes, lp, op, screen, draft,
-                   notices, wake, timer, byTimer, timed, heldBy, aged, twinPend, envLeft, stale, old, acct>>
+                   sentInto, win, rcv, userRow, twin, claim, pastes, lp, op, screen,
+                   wake, timer, byTimer, timed, heldBy, aged, twinPend, envLeft, stale, old, acct>>
     /\ UNCHANGED fvars
 
 \* More than 10 s pass between the paste and the relay reading the row (a long running turn):
@@ -647,8 +641,8 @@ DeclarationAges ==
     /\ inp \in {"sent", "enq", "absorbed", "newturn"}
     /\ aged' = TRUE
     /\ UNCHANGED <<mode, src, mbx, nat, natOwner, inp, pend, reader, obsOk, route, plain,
-                   sentInto, win, rcv, userRow, twin, claim, pastes, lp, op, screen, draft,
-                   notices, wake, timer, byTimer, timed, heldBy, watch, twinPend, envLeft, stale, old, acct>>
+                   sentInto, win, rcv, userRow, twin, claim, pastes, lp, op, screen,
+                   wake, timer, byTimer, timed, heldBy, watch, twinPend, envLeft, stale, old, acct>>
     /\ UNCHANGED fvars
 
 \* The drive's fixed recheck fires (main and a2d1 drive.rs: sleep(recheck) -> wake).
@@ -656,8 +650,8 @@ TimerFires ==
     /\ timer
     /\ timer' = FALSE /\ wake' = TRUE /\ byTimer' = (~wake /\ inp = "held")
     /\ UNCHANGED <<mode, src, mbx, nat, natOwner, inp, pend, reader, obsOk, route, plain,
-                   sentInto, win, rcv, userRow, twin, claim, pastes, lp, op, screen, draft,
-                   notices, timed, heldBy, watch, aged, twinPend, envLeft, stale, old, acct>>
+                   sentInto, win, rcv, userRow, twin, claim, pastes, lp, op, screen,
+                   timed, heldBy, watch, aged, twinPend, envLeft, stale, old, acct>>
     /\ UNCHANGED fvars
 
 \* A wake with nothing the owner may take.
@@ -665,8 +659,8 @@ DriveFindsNothing ==
     /\ wake /\ ~Waiting
     /\ wake' = FALSE /\ byTimer' = FALSE
     /\ UNCHANGED <<mode, src, mbx, nat, natOwner, inp, pend, reader, obsOk, route, plain,
-                   sentInto, win, rcv, userRow, twin, claim, pastes, lp, op, screen, draft,
-                   notices, timer, timed, heldBy, watch, aged, twinPend, envLeft, stale, old, acct>>
+                   sentInto, win, rcv, userRow, twin, claim, pastes, lp, op, screen,
+                   timer, timed, heldBy, watch, aged, twinPend, envLeft, stale, old, acct>>
     /\ UNCHANGED fvars
 
 \* Slice C's boot requeues an input an older binary retained before its resend ask went out, then
@@ -675,7 +669,7 @@ BootRequeues ==
     /\ CX /\ inp = "retained" /\ (old = "untold" \/ Mut = "requeueTold")
     /\ inp' = "queued" /\ wake' = TRUE
     /\ UNCHANGED <<mode, src, mbx, nat, natOwner, pend, reader, obsOk, route, plain, sentInto,
-                   win, rcv, userRow, twin, claim, pastes, lp, op, screen, draft, notices, timer,
+                   win, rcv, userRow, twin, claim, pastes, lp, op, screen, timer,
                    byTimer, timed, heldBy, watch, aged, twinPend, envLeft, stale, old, acct>>
     /\ UNCHANGED fvars
 
@@ -689,7 +683,7 @@ DriveMeetsRow ==
     /\ Stays(inp, heldBy)
     /\ row' = IF row = "marked" THEN "none" ELSE row
     /\ UNCHANGED <<mode, src, mbx, nat, natOwner, obsOk, rcv, userRow, twin, claim, lp, op,
-                   screen, draft, aged, twinPend, envLeft, stale, old, acct, ep, leak, outside, observer, nr, ev, prov, seen>>
+                   screen, aged, twinPend, envLeft, stale, old, acct, ep, leak, outside, observer, nr, ev, prov, seen>>
 
 \* The carried-turn close archives the row once the transcript reads its native turn closed and
 \* O owes nothing (carried_turn_close.rs try_close). In cf the reader counts an absorbed input
@@ -704,7 +698,7 @@ CarriedCloses ==
     /\ row' = "none" /\ ep' = FALSE
     /\ wake' = (wake \/ ep \/ (Fix \in {"f4", "f5", "a2b", "a7772", "person"} /\ Mut # "closeNoKick"))
     /\ UNCHANGED <<mode, src, mbx, nat, natOwner, inp, pend, reader, obsOk, route, plain, sentInto,
-                   win, rcv, userRow, twin, claim, pastes, lp, op, screen, draft, notices, timer,
+                   win, rcv, userRow, twin, claim, pastes, lp, op, screen, timer,
                    byTimer, timed, heldBy, watch, aged, twinPend, envLeft, stale, old, acct, leak,
                    outside, observer, nr, ev, prov, seen>>
 
@@ -714,7 +708,7 @@ HandedOutside ==
     /\ F2 /\ Waiting /\ ~outside
     /\ outside' = TRUE
     /\ UNCHANGED <<mode, src, mbx, nat, natOwner, inp, pend, reader, obsOk, route, plain, sentInto,
-                   win, rcv, userRow, twin, claim, pastes, lp, op, screen, draft, notices, wake,
+                   win, rcv, userRow, twin, claim, pastes, lp, op, screen, wake,
                    timer, byTimer, timed, heldBy, watch, aged, twinPend, envLeft, stale, old, acct,
                    row, ep, leak, observer, nr, ev, prov, seen>>
 
@@ -768,10 +762,6 @@ StartNotDropped == inp # "failed"
 \* 7. A held input is handed again only by an event (turn boundary, idle, new input), never by
 \*    a fixed-period timer alone.
 NoTimedRetry == ~timed
-\* 8. An owned paste beside a draft C-s could not park tells the original once.
-DraftToldOnce ==
-    /\ notices <= 1
-    /\ (pastes = 1 /\ route \in {"busyOwned", "busyStart"} /\ draft = "unproven") => notices = 1
 \* 9. An input held by its screen or a cause is not left waiting once that clears: something
 \*    still pending (a wake or the pane's watch) hands it again.
 HeldResumes == ~(Quiet /\ inp = "held" /\ heldBy = "screen" /\ screen = "ok" /\ ~watch)
@@ -809,13 +799,13 @@ EarlyClaimHasIdleProof == seen \in {"none", "idle"}
 \* ------------------------------------------------------------------------------ slice F6
 \* The old columns keep their transitions; this bounded slice isolates boot's late observer.
 ObserverLegacy == <<mode, src, mbx, nat, natOwner, inp, pend, reader, obsOk, route, plain,
-                   sentInto, win, rcv, userRow, twin, claim, pastes, lp, op, screen, draft,
-                   notices, wake, timer, byTimer, timed, heldBy, watch, aged, twinPend, envLeft,
+                   sentInto, win, rcv, userRow, twin, claim, pastes, lp, op, screen,
+                   wake, timer, byTimer, timed, heldBy, watch, aged, twinPend, envLeft,
                    stale, old, acct, row, ep, leak, outside, nr, ev, prov, seen>>
 ObserverInit ==
     /\ Init
     /\ mode = "turn" /\ src = "discord" /\ mbx = "idle" /\ nat = "idle" /\ natOwner = "none"
-    /\ old = "none" /\ obsOk /\ ~twin /\ screen = "ok" /\ draft = "none" /\ ~twinPend
+    /\ old = "none" /\ obsOk /\ ~twin /\ screen = "ok" /\ ~twinPend
     /\ ~stale /\ ~acct /\ row = "none" /\ ~ep /\ ~leak
 
 \* drive.rs:98-124, 168-180; v2.rs:248-315. A new wake starts with stalled=false and
@@ -881,13 +871,13 @@ ObserverEventuallyDelivered == (observer.attached /\ observer.pending) ~> observ
 \* uses that empty source; inject_locked refuses TranscriptUnavailable before a key, and
 \* effect::run holds the original with a cause watch of that empty path.
 F7Init == Init /\ mode = "turn" /\ src = "discord" /\ mbx = "active" /\ nat = "busy"
-          /\ screen = "ok" /\ draft = "none" /\ obsOk /\ ~twin /\ ~twinPend
+          /\ screen = "ok" /\ obsOk /\ ~twin /\ ~twinPend
 
 \* intake_gate.rs:975-990 -> turn_admission.rs:303-306 -> ingress.rs:326-333.
 F7BusyArrival ==
     /\ inp = "queued"
     /\ inp' = "enq" /\ wake' = (Mut # "noArrivalWake")
-    /\ UNCHANGED <<mode, src, mbx, nat, natOwner, pend, reader, obsOk, route, plain, sentInto, win, rcv, userRow, twin, claim, pastes, lp, op, screen, draft, notices, timer, byTimer, timed, heldBy, watch, aged, twinPend, envLeft, stale, old, acct, row, ep, leak, outside, observer, nr, ev, prov, seen>>
+    /\ UNCHANGED <<mode, src, mbx, nat, natOwner, pend, reader, obsOk, route, plain, sentInto, win, rcv, userRow, twin, claim, pastes, lp, op, screen, timer, byTimer, timed, heldBy, watch, aged, twinPend, envLeft, stale, old, acct, row, ep, leak, outside, observer, nr, ev, prov, seen>>
 
 \* owner_input.rs:158-164 -> hand_busy:206-227. A's local settlement already released its lane;
 \* a bound live transcript lets B paste, while the empty row source holds with no durable attempt.
@@ -898,7 +888,7 @@ F7OwnerWakeHandBusy ==
        THEN /\ Paste("busyOwned", FALSE, FALSE) /\ heldBy' = "none" /\ watch' = FALSE
        ELSE /\ inp' = "held" /\ heldBy' = "missingSource" /\ watch' = TRUE
             /\ UNCHANGED <<route, plain, pend, sentInto, pastes, win>>
-    /\ UNCHANGED <<mode, src, mbx, nat, natOwner, reader, obsOk, rcv, userRow, twin, claim, lp, op, screen, draft, notices, timer, byTimer, timed, aged, twinPend, envLeft, stale, old, acct, row, ep, leak, outside, observer, nr, ev, prov, seen>>
+    /\ UNCHANGED <<mode, src, mbx, nat, natOwner, reader, obsOk, rcv, userRow, twin, claim, lp, op, screen, timer, byTimer, timed, aged, twinPend, envLeft, stale, old, acct, row, ep, leak, outside, observer, nr, ev, prov, seen>>
 
 \* A wake is serviced before the turn closes. A held empty source cannot clear; only the turn
 \* boundary's existing wake retries it (drive.rs:105-107; held_watch.rs:85-103).
@@ -906,18 +896,18 @@ F7HeldWaitsBoundary ==
     /\ nat = "busy" /\ inp \in {"enq", "held", "sent"} /\ ~wake
     /\ nat' = "idle" /\ mbx' = "idle" /\ natOwner' = "none"
     /\ wake' = TRUE /\ watch' = FALSE /\ envLeft' = 0
-    /\ UNCHANGED <<mode, src, inp, pend, reader, obsOk, route, plain, sentInto, win, rcv, userRow, twin, claim, pastes, lp, op, screen, draft, notices, timer, byTimer, timed, heldBy, aged, twinPend, stale, old, acct, row, ep, leak, outside, observer, nr, ev, prov, seen>>
+    /\ UNCHANGED <<mode, src, inp, pend, reader, obsOk, route, plain, sentInto, win, rcv, userRow, twin, claim, pastes, lp, op, screen, timer, byTimer, timed, heldBy, aged, twinPend, stale, old, acct, row, ep, leak, outside, observer, nr, ev, prov, seen>>
 
 \* With the source now available the boundary delivers a held original once on its next turn.
 F7BoundaryDelivery ==
     /\ nat = "idle" /\ inp \in {"enq", "held"} /\ wake
     /\ inp' = "answered" /\ pastes' = pastes + 1 /\ op' = 1 /\ wake' = FALSE
-    /\ UNCHANGED <<mode, src, mbx, nat, natOwner, pend, reader, obsOk, route, plain, sentInto, win, rcv, userRow, twin, claim, lp, screen, draft, notices, timer, byTimer, timed, heldBy, watch, aged, twinPend, envLeft, stale, old, acct, row, ep, leak, outside, observer, nr, ev, prov, seen>>
+    /\ UNCHANGED <<mode, src, mbx, nat, natOwner, pend, reader, obsOk, route, plain, sentInto, win, rcv, userRow, twin, claim, lp, screen, timer, byTimer, timed, heldBy, watch, aged, twinPend, envLeft, stale, old, acct, row, ep, leak, outside, observer, nr, ev, prov, seen>>
 
 F7Answer ==
     /\ nat = "idle" /\ inp = "sent"
     /\ inp' = "answered" /\ op' = 1 /\ wake' = FALSE
-    /\ UNCHANGED <<mode, src, mbx, nat, natOwner, pend, reader, obsOk, route, plain, sentInto, win, rcv, userRow, twin, claim, pastes, lp, screen, draft, notices, timer, byTimer, timed, heldBy, watch, aged, twinPend, envLeft, stale, old, acct, row, ep, leak, outside, observer, nr, ev, prov, seen>>
+    /\ UNCHANGED <<mode, src, mbx, nat, natOwner, pend, reader, obsOk, route, plain, sentInto, win, rcv, userRow, twin, claim, pastes, lp, screen, timer, byTimer, timed, heldBy, watch, aged, twinPend, envLeft, stale, old, acct, row, ep, leak, outside, observer, nr, ev, prov, seen>>
 
 F7Done == inp = "answered" /\ UNCHANGED vars
 F7Next == F7BusyArrival \/ F7OwnerWakeHandBusy \/ F7HeldWaitsBoundary
@@ -930,48 +920,48 @@ BusyArrivalInTurn == nat = "idle" => pastes = 1
 \* screen=cause is reconcile closed; screen=held is a transition lock. Only /resume and clear
 \* wake on release; other short transitions keep the existing end-of-A delivery contract.
 F7ResumeInit == Init /\ mode = "turn" /\ src = "discord" /\ mbx = "active"
-                /\ nat = "busy" /\ draft = "none" /\ obsOk /\ ~twin /\ ~twinPend
+                /\ nat = "busy" /\ obsOk /\ ~twin /\ ~twinPend
                 /\ screen = (IF Mut \in {"transition", "shortTransition"} THEN "held" ELSE "cause")
 
 \* queued_recovery.rs:48-52 -> owner_input::recover; or arrival during /resume.
 F7PreflightRefusal ==
     /\ inp = "queued" /\ wake /\ screen # "ok"
-    /\ inp' = "held" /\ wake' = FALSE /\ claim' = "deferred" /\ notices' = 1
-    /\ UNCHANGED <<mode, src, mbx, nat, natOwner, pend, reader, obsOk, route, plain, sentInto, win, rcv, userRow, twin, pastes, lp, op, screen, draft, timer, byTimer, timed, heldBy, watch, aged, twinPend, envLeft, stale, old, acct, row, ep, leak, outside, observer, nr, ev, prov, seen>>
+    /\ inp' = "held" /\ wake' = FALSE /\ claim' = "deferred"
+    /\ UNCHANGED <<mode, src, mbx, nat, natOwner, pend, reader, obsOk, route, plain, sentInto, win, rcv, userRow, twin, pastes, lp, op, screen, timer, byTimer, timed, heldBy, watch, aged, twinPend, envLeft, stale, old, acct, row, ep, leak, outside, observer, nr, ev, prov, seen>>
 
 \* Active REST and gateway completions mark reconcile open, then wake adopted owners.
 F7ReconcileComplete ==
     /\ claim = "deferred" /\ screen = "cause" /\ Mut # "standby"
     /\ screen' = "ok" /\ claim' = "handed"
     /\ wake' = (Fix = "f7r2")
-    /\ UNCHANGED <<mode, src, mbx, nat, natOwner, inp, pend, reader, obsOk, route, plain, sentInto, win, rcv, userRow, twin, pastes, lp, op, draft, notices, timer, byTimer, timed, heldBy, watch, aged, twinPend, envLeft, stale, old, acct, row, ep, leak, outside, observer, nr, ev, prov, seen>>
+    /\ UNCHANGED <<mode, src, mbx, nat, natOwner, inp, pend, reader, obsOk, route, plain, sentInto, win, rcv, userRow, twin, pastes, lp, op, timer, byTimer, timed, heldBy, watch, aged, twinPend, envLeft, stale, old, acct, row, ep, leak, outside, observer, nr, ev, prov, seen>>
 
 \* Standby runtime_bootstrap.rs:440-449 marks reconcile only, and cannot drive input.
 F7StandbyReconcile ==
     /\ claim = "deferred" /\ screen = "cause" /\ Mut = "standby"
     /\ screen' = "ok" /\ claim' = "handed" /\ wake' = (Fix = "standbyWake")
-    /\ UNCHANGED <<mode, src, mbx, nat, natOwner, inp, pend, reader, obsOk, route, plain, sentInto, win, rcv, userRow, twin, pastes, lp, op, draft, notices, timer, byTimer, timed, heldBy, watch, aged, twinPend, envLeft, stale, old, acct, row, ep, leak, outside, observer, nr, ev, prov, seen>>
+    /\ UNCHANGED <<mode, src, mbx, nat, natOwner, inp, pend, reader, obsOk, route, plain, sentInto, win, rcv, userRow, twin, pastes, lp, op, timer, byTimer, timed, heldBy, watch, aged, twinPend, envLeft, stale, old, acct, row, ep, leak, outside, observer, nr, ev, prov, seen>>
 
 \* session_resume.rs:340 and commands/control.rs:514: /resume and clear release their guard
 \* before their completion token wakes the owner. Other transition locks do not add a wake.
 F7TransitionRelease ==
     /\ claim = "deferred" /\ screen = "held"
     /\ screen' = "ok" /\ claim' = "handed" /\ wake' = (Fix = "f7r2" /\ Mut = "transition")
-    /\ UNCHANGED <<mode, src, mbx, nat, natOwner, inp, pend, reader, obsOk, route, plain, sentInto, win, rcv, userRow, twin, pastes, lp, op, draft, notices, timer, byTimer, timed, heldBy, watch, aged, twinPend, envLeft, stale, old, acct, row, ep, leak, outside, observer, nr, ev, prov, seen>>
+    /\ UNCHANGED <<mode, src, mbx, nat, natOwner, inp, pend, reader, obsOk, route, plain, sentInto, win, rcv, userRow, twin, pastes, lp, op, timer, byTimer, timed, heldBy, watch, aged, twinPend, envLeft, stale, old, acct, row, ep, leak, outside, observer, nr, ev, prov, seen>>
 
 \* The same existing drive re-evaluates the kept original, claims it and calls hand_busy once.
 F7ResumeHandBusy ==
     /\ nat = "busy"
     /\ claim = "handed" /\ inp = "held" /\ wake /\ screen = "ok"
     /\ inp' = "sent" /\ pastes' = pastes + 1 /\ wake' = FALSE
-    /\ UNCHANGED <<mode, src, mbx, nat, natOwner, pend, reader, obsOk, route, plain, sentInto, win, rcv, userRow, twin, claim, lp, op, screen, draft, notices, timer, byTimer, timed, heldBy, watch, aged, twinPend, envLeft, stale, old, acct, row, ep, leak, outside, observer, nr, ev, prov, seen>>
+    /\ UNCHANGED <<mode, src, mbx, nat, natOwner, pend, reader, obsOk, route, plain, sentInto, win, rcv, userRow, twin, claim, lp, op, screen, timer, byTimer, timed, heldBy, watch, aged, twinPend, envLeft, stale, old, acct, row, ep, leak, outside, observer, nr, ev, prov, seen>>
 
 \* Check the completion pass while A remains busy, before any unrelated turn-boundary wake.
 F7ResumeSettled ==
     /\ claim = "handed" /\ ~wake
     /\ (Mut # "shortTransition" \/ nat = "idle")
     /\ claim' = "joined"
-    /\ UNCHANGED <<wake, mode, src, mbx, nat, natOwner, inp, pend, reader, obsOk, route, plain, sentInto, win, rcv, userRow, twin, pastes, lp, op, screen, draft, notices, timer, byTimer, timed, heldBy, watch, aged, twinPend, envLeft, stale, old, acct, row, ep, leak, outside, observer, nr, ev, prov, seen>>
+    /\ UNCHANGED <<wake, mode, src, mbx, nat, natOwner, inp, pend, reader, obsOk, route, plain, sentInto, win, rcv, userRow, twin, pastes, lp, op, screen, timer, byTimer, timed, heldBy, watch, aged, twinPend, envLeft, stale, old, acct, row, ep, leak, outside, observer, nr, ev, prov, seen>>
 F7ResumeDone == claim = "joined" /\ UNCHANGED vars
 F7ResumeNext == F7PreflightRefusal \/ F7ReconcileComplete \/ F7StandbyReconcile
                 \/ F7TransitionRelease \/ F7ResumeHandBusy \/ F7ResumeSettled \/ F7ResumeDone
@@ -984,22 +974,22 @@ StandbyDoesNotInject == Mut = "standby" => pastes = 0
 \* Only automatic ingress/handoff calls share a notice by original. Direct held(reason)
 \* calls keep their separate per-reason contract. All notice sends here have HTTP available.
 AutoHoldFrame == <<mode, src, mbx, nat, natOwner, pend, reader, obsOk, route, plain, sentInto,
-                   win, rcv, userRow, twin, pastes, lp, op, draft, timer, byTimer, timed, watch,
+                   win, rcv, userRow, twin, pastes, lp, op, timer, byTimer, timed, watch,
                    aged, twinPend, envLeft, stale, old, acct, row, ep, leak, outside, observer, nr, ev, prov, seen>>
 AutoHoldInit ==
     /\ Init /\ mode = "turn" /\ src = "discord" /\ mbx = "idle" /\ nat = "idle"
     /\ natOwner = "none" /\ old = "none" /\ ~obsOk /\ ~twin /\ ~twinPend
-    /\ screen = "cause" /\ draft = "none" /\ ~stale /\ ~acct
+    /\ screen = "cause" /\ ~stale /\ ~acct
     /\ row = "none" /\ ~ep /\ ~leak
 
 \* ingress::held_once publishes a recovery reason selected before its exact-turn await;
 \* a concurrent handoff can publish first. claim records which of these two calls ran.
+AutoReason(reason) == IF claim = "none" THEN reason
+                      ELSE IF Fix = "autoHoldOnce" /\ Mut # "autoHoldReasonKey" THEN heldBy ELSE "duplicate"
 AutoIngressHold ==
     /\ claim \in {"none", "handed"} /\ inp \in {"queued", "held"}
     /\ claim' = IF claim = "none" THEN "deferred" ELSE "joined"
-    /\ notices' = notices + (IF Fix = "autoHoldOnce" /\ Mut # "autoHoldReasonKey"
-                              /\ notices > 0 THEN 0 ELSE 1)
-    /\ heldBy' = IF notices = 0 THEN "recovery" ELSE heldBy
+    /\ heldBy' = AutoReason("recovery")
     /\ UNCHANGED <<inp, wake, screen>> /\ UNCHANGED AutoHoldFrame
 
 \* complete_active_reconcile opens recovery and issues the existing owner wake. screen
@@ -1007,7 +997,7 @@ AutoIngressHold ==
 AutoRecoveryCompletes ==
     /\ screen = "cause"
     /\ screen' = "ok" /\ wake' = TRUE
-    /\ UNCHANGED <<inp, notices, heldBy, claim>> /\ UNCHANGED AutoHoldFrame
+    /\ UNCHANGED <<inp, heldBy, claim>> /\ UNCHANGED AutoHoldFrame
 
 \* idle_unobserved maps to ScreenMissing. The notice decision and record are one mutex
 \* action, so the repaired automatic path keeps whichever reason won first.
@@ -1015,14 +1005,12 @@ AutoHandoffHold ==
     /\ screen = "ok" /\ wake /\ ~obsOk /\ claim \in {"none", "deferred"}
     /\ claim' = IF claim = "none" THEN "handed" ELSE "joined"
     /\ inp' = "held" /\ wake' = FALSE
-    /\ notices' = notices + (IF Fix = "autoHoldOnce" /\ Mut # "autoHoldReasonKey"
-                              /\ notices > 0 THEN 0 ELSE 1)
-    /\ heldBy' = IF notices = 0 THEN "missingSource" ELSE heldBy
+    /\ heldBy' = AutoReason("missingSource")
     /\ UNCHANGED screen /\ UNCHANGED AutoHoldFrame
 
 AutoHoldDone == claim = "joined" /\ UNCHANGED vars
 AutoHoldNext == AutoIngressHold \/ AutoRecoveryCompletes \/ AutoHandoffHold \/ AutoHoldDone
-AutomaticHoldNoticeOnce == claim # "none" => notices = 1
+AutomaticHoldNoticeOnce == claim # "none" => heldBy \in {"recovery", "missingSource"}
 
 
 \* -------------------------------------------------------------------- StartFailure
@@ -1068,8 +1056,6 @@ StartFailureInit ==
     /\ lp = 0
     /\ op = 0
     /\ screen = "ok"
-    /\ draft = "none"
-    /\ notices = 0
     /\ wake = TRUE
     /\ timer = FALSE
     /\ byTimer = FALSE
@@ -1284,7 +1270,7 @@ EarlyClearDelivers == (Fix = "OpaqueNoWakeEarlyClear") => <> (SF.payload["A"] = 
 
 \* A plain person's input at the active-turn boundary: the existing busy transaction takes it once.
 PersonBusyInit == Init /\ Fix = "person" /\ src = "imessage" /\ mode = "turn"
-    /\ mbx = "active" /\ nat = "busy" /\ screen = "ok" /\ draft = "none"
+    /\ mbx = "active" /\ nat = "busy" /\ screen = "ok"
     /\ old = "none" /\ row = "none" /\ ~acct /\ ~stale /\ ~leak /\ ~ep
     /\ ~twin /\ ~twinPend /\ ev = "none" /\ envLeft = 1
 PersonBusyNext == DriveBusy
@@ -1345,7 +1331,7 @@ CompletionWakeInit ==
     /\ natOwner = "none" /\ inp = "queued" /\ pend = FALSE /\ reader = FALSE /\ obsOk = TRUE
     /\ route = "none" /\ plain = FALSE /\ sentInto = "idle" /\ win = "open" /\ rcv = "none"
     /\ userRow = FALSE /\ twin = FALSE /\ claim = "none" /\ pastes = 0 /\ lp = 0 /\ op = 0
-    /\ screen = "ok" /\ draft = "none" /\ notices = 0 /\ wake = FALSE /\ timer = FALSE
+    /\ screen = "ok" /\ wake = FALSE /\ timer = FALSE
     /\ byTimer = FALSE /\ timed = FALSE /\ heldBy = "none" /\ watch = FALSE /\ aged = FALSE
     /\ twinPend = FALSE /\ envLeft = 0 /\ stale = FALSE /\ old = "none" /\ acct = FALSE
     /\ row = "none" /\ ep = FALSE /\ leak = FALSE /\ outside = FALSE

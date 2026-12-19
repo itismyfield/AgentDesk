@@ -24,14 +24,6 @@ pub enum Veto {
     LockContended,
     PaneUnavailable,
     Modal,
-    ComposerUnread,
-    DraftNavigationUnproven,
-    DraftSelectionUnproven,
-    DraftCommandUnproven,
-    DraftPasteTransformUnproven,
-    DraftPlaceholderUnproven,
-    DraftNotFullyVisible,
-    DraftImagePositionUnproven,
     NotSteerable,
     NotBusy,
     TurnUnknown,
@@ -101,7 +93,6 @@ pub trait Ledger {
         None
     }
     fn admitted(&self) {}
-    fn draft_delivered(&self) {}
 }
 
 /// Tries the composer lock a bounded number of times, then injects under it.
@@ -172,7 +163,7 @@ pub fn owned_composer_capture(pane: &BusyTarget) -> Result<String, Veto> {
 pub fn key(
     pane: &BusyTarget,
     input: crate::services::session_host::PinnedInput<'_>,
-) -> crate::services::claude_tui::busy_inject::stash::Key {
+) -> crate::services::claude_tui::busy_inject::keys::Key {
     TmuxHost
         .busy_input(pane, SubmitPayload::Pinned { input, codex: true })
         .into_key()
@@ -190,11 +181,9 @@ fn composer_proof(pane: &BusyTarget, owned: bool) -> Result<ComposerProof, Veto>
     let before = TmuxHost
         .busy_property(pane, query)
         .ok_or(Veto::PaneUnavailable)?;
-    let capture = TmuxHost.busy_capture(pane, None).ok_or(if owned {
-        Veto::PaneUnavailable
-    } else {
-        Veto::ComposerUnread
-    })?;
+    let capture = TmuxHost
+        .busy_capture(pane, None)
+        .ok_or(Veto::PaneUnavailable)?;
     let after = TmuxHost
         .busy_property(pane, query)
         .ok_or(Veto::PaneUnavailable)?;
@@ -205,35 +194,21 @@ fn composer_proof(pane: &BusyTarget, owned: bool) -> Result<ComposerProof, Veto>
         if shown.modal {
             return Err(Veto::Modal);
         }
-        if let Some(veto) = screen::append_veto(&capture, &shown) {
-            return Err(veto);
-        }
     }
     tracing::debug!(native_queue = shown.queued, "Codex composer admission");
-    let unread = if owned {
-        Veto::PaneUnavailable
-    } else {
-        Veto::ComposerUnread
+    let unread = Veto::PaneUnavailable;
+    let fields: Vec<_> = after.trim().split('|').collect();
+    let [id, pid, width, height, _, _, mode] = fields.as_slice() else {
+        return Err(unread);
     };
-    if !owned && before != after {
+    let previous: Vec<_> = before.trim().split('|').collect();
+    if previous.len() != 7 {
         return Err(unread);
     }
-    let fields: Vec<_> = after.trim().split('|').collect();
-    let [id, pid, width, height, x, y, mode] = fields.as_slice() else {
-        return Err(unread);
-    };
-    if owned {
-        let previous: Vec<_> = before.trim().split('|').collect();
-        if previous.len() != 7 {
-            return Err(unread);
-        }
-        if *mode != "0" || previous[6] != "0" {
-            return Err(Veto::Modal);
-        }
-        if previous[..4] != fields[..4] {
-            return Err(unread);
-        }
-    } else if *x != "2" || *mode != "0" {
+    if *mode != "0" || previous[6] != "0" {
+        return Err(Veto::Modal);
+    }
+    if previous[..4] != fields[..4] {
         return Err(unread);
     }
     let pid = pid
@@ -253,17 +228,6 @@ fn composer_proof(pane: &BusyTarget, owned: bool) -> Result<ComposerProof, Veto>
     let (width, height) = (dimension(width)?, dimension(height)?);
     if id.is_empty() {
         return Err(unread);
-    }
-    if !owned {
-        let y = y.parse::<usize>().map_err(|_| unread)?;
-        let plain = crate::services::codex_tui::input::strip_ansi_escape_sequences(&capture);
-        let rows: Vec<_> = plain.lines().collect();
-        if rows.len() != height
-            || y >= height
-            || rows.iter().rposition(|row| row.starts_with('›')) != Some(y)
-        {
-            return Err(unread);
-        }
     }
     Ok(ComposerProof {
         identity: (id.to_string(), pid),
@@ -336,20 +300,12 @@ fn inject_locked(
             Veto::LedgerFull
         });
     }
-    let mut draft = screen::draft_may_be_present(&before.capture);
     let final_veto = turn(request)
         .err()
         .or_else(|| match composer_proof(pane, owner_input::active()) {
             Ok(current) if current.identity != before.identity => Some(Veto::PaneUnavailable),
-            Ok(current) if current.geometry != before.geometry => Some(if owner_input::active() {
-                Veto::PaneUnavailable
-            } else {
-                Veto::ComposerUnread
-            }),
-            Ok(current) => {
-                draft |= screen::draft_may_be_present(&current.capture);
-                None
-            }
+            Ok(current) if current.geometry != before.geometry => Some(Veto::PaneUnavailable),
+            Ok(_) => None,
             Err(veto) => Some(veto),
         })
         .or_else(|| {
@@ -389,7 +345,7 @@ fn inject_locked(
     }
     crate::services::claude_tui::owner_input::keyed();
     // After a write is attempted, its failure cannot prove that the pane took no input.
-    use crate::services::claude_tui::busy_inject::stash::Key;
+    use crate::services::claude_tui::busy_inject::keys::Key;
     match key(
         pane,
         crate::services::session_host::PinnedInput::Paste { buffer: &buffer },
@@ -422,9 +378,6 @@ fn inject_locked(
             nonce = request.nonce,
             "Codex admission retained without durable confirmation"
         );
-    }
-    if owner_input::active() && draft {
-        ledger.draft_delivered();
     }
     rollout::observe(request, offset, text, timing);
     Outcome::Injected

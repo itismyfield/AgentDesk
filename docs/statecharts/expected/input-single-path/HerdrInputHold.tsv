@@ -41,7 +41,6 @@ input-single-path/HerdrInputHoldRestartInFlightSend.cfg	HerdrInputHold	-	-
 input-single-path/HerdrInputHoldRestartInFlightTwice.cfg	HerdrInputHold	-	-
 input-single-path/HerdrInputHoldRestartUnreadable.cfg	HerdrInputHold	NoPasteOverResidue	-
 input-single-path/HerdrInputHoldSecondHold.cfg	HerdrInputHold	-	-
-input-single-path/HerdrInputHoldStashOther.cfg	HerdrInputHold	-	-
 input-single-path/HerdrInputHoldTranscriptResidue.cfg	HerdrInputHold	-	-
 input-single-path/HerdrInputHoldTranscriptUnreadAfterKeys.cfg	HerdrInputHold	-	-
 input-single-path/HerdrInputHoldUnreadable.cfg	HerdrInputHold	NoPasteOverResidue	-

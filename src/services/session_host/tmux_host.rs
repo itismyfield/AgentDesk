@@ -47,7 +47,6 @@ pub fn tmux_key_name(key: HostKey) -> &'static str {
         HostKey::Escape => "Escape",
         HostKey::CtrlU => "C-u",
         HostKey::CtrlE => "C-e",
-        HostKey::CtrlS => "C-s",
         HostKey::Left => "Left",
         HostKey::Right => "Right",
         HostKey::Up => "Up",

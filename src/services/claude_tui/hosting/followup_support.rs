@@ -47,19 +47,15 @@ pub(super) fn emit_claude_tui_busy_followup_notice(
     tracing::warn!(
         tmux_session_name,
         prompt_marker_detected = snapshot.prompt_marker_detected,
-        prompt_draft_detected = snapshot.prompt_draft_detected,
-        prompt_draft_blocks_submission = snapshot.tmux_pane_alive && snapshot.prompt_draft_detected,
         tmux_pane_alive = snapshot.tmux_pane_alive,
         capture_available = snapshot.capture_available,
         pane_tail = %snapshot.pane_tail,
         "claude_tui follow-up blocked before prompt submission because hosted TUI is busy"
     );
     debug_log(&format!(
-        "Claude TUI follow-up blocked before prompt submission: session={} prompt_marker_detected={} prompt_draft_detected={} prompt_draft_blocks_submission={} tmux_pane_alive={} capture_available={} pane_tail:\n{}",
+        "Claude TUI follow-up blocked before prompt submission: session={} prompt_marker_detected={} tmux_pane_alive={} capture_available={} pane_tail:\n{}",
         tmux_session_name,
         snapshot.prompt_marker_detected,
-        snapshot.prompt_draft_detected,
-        snapshot.tmux_pane_alive && snapshot.prompt_draft_detected,
         snapshot.tmux_pane_alive,
         snapshot.capture_available,
         snapshot.pane_tail
@@ -93,98 +89,8 @@ pub(crate) fn claude_tui_followup_busy_before_submit_from_snapshot(
     snapshot: crate::services::claude_tui::input::PromptReadinessSnapshot,
     transcript_turn_state: Option<crate::services::tui_turn_state::TuiTurnState>,
 ) -> Option<crate::services::claude_tui::input::PromptReadinessSnapshot> {
-    if let Some(transcript_turn_state) = transcript_turn_state {
-        match transcript_turn_state {
-            crate::services::tui_turn_state::TuiTurnState::Idle => {
-                if snapshot.tmux_pane_alive && snapshot.prompt_draft_detected {
-                    return Some(snapshot);
-                }
-                return None;
-            }
-            crate::services::tui_turn_state::TuiTurnState::Unknown
-                if snapshot.tmux_pane_alive && snapshot.prompt_draft_detected =>
-            {
-                return Some(snapshot);
-            }
-            state if state.is_busy() && snapshot.tmux_pane_alive => return Some(snapshot),
-            _ => {}
-        }
-    }
-    if snapshot.tmux_pane_alive && snapshot.prompt_draft_detected {
-        Some(snapshot)
-    } else {
-        None
-    }
-}
-
-#[cfg(unix)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ClaudeTuiStrandedPromptDraftState {
-    IdleTranscript,
-    UnknownTranscript,
-}
-
-#[cfg(unix)]
-impl ClaudeTuiStrandedPromptDraftState {
-    pub(super) fn as_str(self) -> &'static str {
-        match self {
-            Self::IdleTranscript => "idle",
-            Self::UnknownTranscript => "unknown",
-        }
-    }
-}
-
-#[cfg(unix)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct ClaudeTuiWarmFollowupSubmitPlan {
-    pub(crate) submit_existing_session: bool,
-    pub(crate) recheck_busy_before_submit: bool,
-}
-
-#[cfg(unix)]
-pub(crate) fn claude_tui_warm_followup_submit_plan(
-    recreate_before_submit: bool,
-    prompt_draft_cleared_before_submit: bool,
-) -> ClaudeTuiWarmFollowupSubmitPlan {
-    ClaudeTuiWarmFollowupSubmitPlan {
-        submit_existing_session: !recreate_before_submit,
-        recheck_busy_before_submit: !prompt_draft_cleared_before_submit,
-    }
-}
-
-#[cfg(unix)]
-pub(crate) fn claude_tui_followup_stranded_prompt_draft_state(
-    snapshot: &crate::services::claude_tui::input::PromptReadinessSnapshot,
-    transcript_path: &std::path::Path,
-) -> Option<ClaudeTuiStrandedPromptDraftState> {
-    let transcript_turn_state =
-        crate::services::claude_tui::transcript_tail::observe_transcript_turn_state(
-            transcript_path,
-        );
-    if !claude_tui_snapshot_has_recoverable_prompt_draft(snapshot) {
-        return None;
-    }
-    match transcript_turn_state {
-        crate::services::tui_turn_state::TuiTurnState::Idle => {
-            Some(ClaudeTuiStrandedPromptDraftState::IdleTranscript)
-        }
-        crate::services::tui_turn_state::TuiTurnState::Unknown => {
-            Some(ClaudeTuiStrandedPromptDraftState::UnknownTranscript)
-        }
-        _ => None,
-    }
-}
-
-#[cfg(unix)]
-fn claude_tui_snapshot_has_recoverable_prompt_draft(
-    snapshot: &crate::services::claude_tui::input::PromptReadinessSnapshot,
-) -> bool {
-    snapshot.tmux_pane_alive
-        && snapshot.prompt_draft_detected
-        && crate::services::claude_tui::input::claude_prompt_draft_backspace_budget_from_tail(
-            &snapshot.pane_tail,
-        )
-        .is_some()
+    (snapshot.tmux_pane_alive && transcript_turn_state.is_some_and(|s| s.is_busy()))
+        .then_some(snapshot)
 }
 
 #[cfg(unix)]
@@ -218,13 +124,12 @@ pub(super) fn claude_tui_zero_advance_input_buffer_error(
     snapshot: &crate::services::claude_tui::input::PromptReadinessSnapshot,
 ) -> String {
     format!(
-        "claude tui follow-up produced no new transcript bytes and prompt remained in TUI input buffer; tmux_session={}; transcript_path={}; start_offset={}; capture_available={}; prompt_marker_detected={}; prompt_draft_detected={}; pane_tail={}",
+        "claude tui follow-up produced no new transcript bytes and prompt remained in TUI input buffer; tmux_session={}; transcript_path={}; start_offset={}; capture_available={}; prompt_marker_detected={}; pane_tail={}",
         tmux_session_name,
         transcript_path,
         start_offset,
         snapshot.capture_available,
         snapshot.prompt_marker_detected,
-        snapshot.prompt_draft_detected,
         snapshot.pane_tail
     )
 }
@@ -237,7 +142,6 @@ mod claude_tui_prompt_buffer_tests {
     fn detects_stuck_followup_prompt_even_when_generic_draft_heuristic_ignores_footer() {
         let snapshot = crate::services::claude_tui::input::PromptReadinessSnapshot {
             prompt_marker_detected: true,
-            prompt_draft_detected: false,
             tmux_pane_alive: true,
             capture_available: true,
             pane_tail: "\
@@ -255,25 +159,4 @@ mod claude_tui_prompt_buffer_tests {
             "응답에 정확히 한 줄로 [E2E:E6:AFTER] 만 출력해줘."
         ));
     }
-}
-
-#[cfg(unix)]
-pub(crate) fn claude_tui_unknown_transcript_draft_recreate_allowed(
-    snapshot: &crate::services::claude_tui::input::PromptReadinessSnapshot,
-) -> bool {
-    if !snapshot.tmux_pane_alive || !snapshot.prompt_draft_detected || !snapshot.capture_available {
-        return false;
-    }
-    let tail = snapshot.pane_tail.as_str();
-    let tail_lower = tail.to_ascii_lowercase();
-    if tail_lower.contains("esc to interrupt")
-        || tail_lower.contains("processing")
-        || tail_lower.contains("thinking")
-        || tail_lower.contains("running")
-    {
-        return false;
-    }
-    tail.contains("Baked for")
-        || tail.contains("Brewed for")
-        || (tail.contains("Tools:") && tail.contains(" done"))
 }

@@ -317,9 +317,6 @@ impl submission_fence::SubmissionFence for Scope {
             .unwrap_or_else(|e| e.into_inner())
             .clone()
     }
-    fn stash_any_channel(&self) -> bool {
-        true
-    }
     fn idle_stash_context(&self) -> Option<submission_fence::IdleStashContext> {
         Some(submission_fence::IdleStashContext {
             channel: self.channel,

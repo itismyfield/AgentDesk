@@ -431,7 +431,7 @@ mod pre_submission_tui_prompt_error_tests {
 
     #[test]
     fn followup_requeue_classifier_only_accepts_claude_tui_followup_readiness_timeouts() {
-        let followup = "Error: timeout waiting for claude tui follow-up prompt input readiness after 45s; reason=prompt_marker_not_detected; previous_tui_turn_still_running=true; prompt_marker_detected=false; prompt_draft_detected=false; capture_available=true";
+        let followup = "Error: timeout waiting for claude tui follow-up prompt input readiness after 45s; reason=prompt_marker_not_detected; previous_tui_turn_still_running=true; prompt_marker_detected=false; capture_available=true";
         assert!(bridge_claude_tui_followup_requeue_prompt_error(
             &ProviderKind::Claude,
             Some(RuntimeHandoffKind::ClaudeTui),
@@ -474,7 +474,6 @@ mod pre_submission_tui_prompt_error_tests {
         for response in [
             "Error: claude tui session died after prompt submit",
             "Error: claude tui prompt submit confirmation unavailable after 3 retries; capture_available=false",
-            "Error: claude tui prompt submit left draft after 3 enter retries; prompt_marker_detected=true; prompt_draft_detected=true; capture_available=true",
             "Error: Timeout waiting for output file",
         ] {
             assert!(
@@ -499,7 +498,7 @@ mod pre_submission_tui_prompt_error_tests {
         assert!(bridge_tui_transport_error_should_skip_quiescence(
             &ProviderKind::Claude,
             Some(RuntimeHandoffKind::ClaudeTui),
-            "Error: timeout waiting for claude tui transcript file after 120s; capture_available=true; prompt_marker_detected=true; prompt_draft_detected=false",
+            "Error: timeout waiting for claude tui transcript file after 120s; capture_available=true; prompt_marker_detected=true",
             TuiErrorClassification::default(),
         ));
         assert!(bridge_tui_transport_error_should_skip_quiescence(

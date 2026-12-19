@@ -207,7 +207,6 @@ pub(super) fn execute_observed(
     .map_err(|error| error.to_string())?;
     let has_live_pane = tmux_live_pane_bool(tmux_session_name) && profile_matches;
     let mut warm_fallback_reason = None;
-    let mut warm_fallback_pane_stopped = false;
     let mut replacement = None;
 
     // Disabled warm reuse keeps the existing cleanup and relaunch path.
@@ -230,13 +229,6 @@ pub(super) fn execute_observed(
             crate::services::codex_tui::warm_followup::CodexWarmFollowupOutcome::Fallback(
                 reason,
             ) => warm_fallback_reason = Some(reason),
-            crate::services::codex_tui::warm_followup::CodexWarmFollowupOutcome::FallbackAfterPaneKill(
-                reason, guard,
-            ) => {
-                warm_fallback_reason = Some(reason);
-                warm_fallback_pane_stopped = true;
-                replacement = guard;
-            }
             crate::services::codex_tui::warm_followup::CodexWarmFollowupOutcome::LegacyPath => {}
         }
     }
@@ -250,7 +242,7 @@ pub(super) fn execute_observed(
     )
     .map_err(|error| error.to_string())?;
     if session_exists {
-        if warm_fallback_reason.is_some() && !warm_fallback_pane_stopped {
+        if warm_fallback_reason.is_some() {
             replacement = crate::services::discord::codex_absence::replacement::Replacement::begin(
                 report_channel_id,
                 tmux_session_name,
@@ -262,7 +254,6 @@ pub(super) fn execute_observed(
             force_fresh_provider_session,
             has_live_pane,
             warm_fallback_reason,
-            warm_fallback_pane_stopped,
         );
     }
 

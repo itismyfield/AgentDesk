@@ -1,10 +1,8 @@
-//! An owner is asked twice: ready before any key, and the payload start just before content.
-
 use super::super::owner_input;
 use super::{BusyTarget, Outcome, Timing, Veto, WriteFailure};
 
 pub use crate::services::session_host::KeyOutcome as Key;
-use crate::services::session_host::{HostKey, PinnedInput, SubmitPayload, TmuxHost};
+use crate::services::session_host::{PinnedInput, SubmitPayload, TmuxHost};
 
 #[cfg(unix)]
 pub(in crate::services::claude_tui) fn submit(
@@ -12,9 +10,8 @@ pub(in crate::services::claude_tui) fn submit(
     nonce: &str,
     text: &str,
     timing: &Timing,
-    stash: bool,
 ) -> Outcome {
-    submit_with_start(pane, nonce, text, timing, stash, || {})
+    submit_with_start(pane, nonce, text, timing, || {})
 }
 
 #[cfg(unix)]
@@ -30,7 +27,6 @@ pub(in crate::services::claude_tui) fn submit_control(
         nonce,
         text,
         timing,
-        false,
         || {},
         |input| {
             if !control.current() {
@@ -55,10 +51,9 @@ pub(in crate::services::claude_tui) fn submit_with_start(
     nonce: &str,
     text: &str,
     timing: &Timing,
-    stash: bool,
     on_first_key: impl FnOnce(),
 ) -> Outcome {
-    submit_with_keys(pane, nonce, text, timing, stash, on_first_key, |input| {
+    submit_with_keys(pane, nonce, text, timing, on_first_key, |input| {
         Some(key(pane, input))
     })
 }
@@ -68,7 +63,6 @@ fn submit_with_keys(
     nonce: &str,
     text: &str,
     timing: &Timing,
-    stash: bool,
     on_first_key: impl FnOnce(),
     send_key: impl Fn(PinnedInput<'_>) -> Option<Key>,
 ) -> Outcome {
@@ -81,8 +75,6 @@ fn submit_with_keys(
         return load_failed();
     }
     let outcome = (|| {
-        // A refused owner leaves no key: a changed target and a refused lease stay apart from a
-        // failed load-buffer.
         match owner_input::ready_payload() {
             Ok(()) => {}
             Err(
@@ -94,40 +86,22 @@ fn submit_with_keys(
                 return Outcome::NotSent(Veto::LockContended);
             }
         }
-        // A stop that took the writer token's first-key gate leaves the pane without a key.
         if !crate::services::claude_tui::guarded_outcome::first_key() {
             return Outcome::NotSent(Veto::LockContended);
         }
         on_first_key();
-        if stash {
-            owner_input::keyed();
-            if !TmuxHost
-                .busy_input(pane, SubmitPayload::Keys(&[HostKey::CtrlS]))
-                .into_output()
-                .is_ok_and(|output| output.status.success())
-            {
-                return Outcome::Failed(WriteFailure::Stash);
-            }
-        }
-        // After C-s the draft sits in the stash, so a refused start is a stash failure.
         if owner_input::start_payload().is_err() {
-            return if stash {
-                Outcome::Failed(WriteFailure::Stash)
-            } else {
-                Outcome::NotSent(Veto::LockContended)
-            };
+            return Outcome::NotSent(Veto::LockContended);
         }
         owner_input::keyed();
         match send_key(PinnedInput::Paste { buffer: &buffer }) {
             Some(Key::Applied) => {}
             None => return Outcome::NotSent(Veto::PaneUnavailable),
-            Some(Key::Held) if stash => return Outcome::Failed(WriteFailure::Stash),
             Some(Key::Held | Key::Failed) => return Outcome::Failed(WriteFailure::Paste),
         }
         std::thread::sleep(timing.settle);
         match send_key(PinnedInput::Enter) {
             Some(Key::Applied) => Outcome::Injected,
-            // The text may sit in the composer: a refused or failed Enter is never not-sent.
             _ => Outcome::Failed(WriteFailure::Enter),
         }
     })();
@@ -137,7 +111,6 @@ fn submit_with_keys(
     outcome
 }
 
-/// One Enter, pinned like the submit's own keys; whether the server applied it.
 pub(in crate::services::claude_tui) fn enter(pane: &BusyTarget) -> bool {
     matches!(key(pane, PinnedInput::Enter), Key::Applied)
 }
@@ -160,5 +133,5 @@ pub(crate) fn key(pane: &BusyTarget, input: PinnedInput<'_>) -> Key {
 }
 
 #[cfg(all(test, unix))]
-#[path = "stash_owner_tests.rs"]
+#[path = "key_owner_tests.rs"]
 mod owner_tests;

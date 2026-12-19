@@ -145,7 +145,7 @@ impl Drop for Source {
 
 #[derive(Clone, Copy)]
 enum Case {
-    Draft,
+    Dialog,
     ChangedPath = 2,
 }
 fn capture(draft: &str) -> Value {
@@ -179,8 +179,6 @@ fn run(case: Case) {
         &binding_context::context_path("claude", NONCE).unwrap(),
         false,
     );
-    let draft_pane = crate::services::claude_tui::host_input::FakeDraftPane::new(logical);
-    draft_pane.show(capture("human draft")["read"]["text"].as_str().unwrap());
     let old_binding = dedupe::runtime_binding_for_tmux_session(logical)
         .unwrap()
         .output_path;
@@ -203,7 +201,7 @@ fn run(case: Case) {
             channel,
         ))
         .unwrap();
-    rig.answer("pane.read", capture("human draft"));
+    rig.answer("pane.read",serde_json::json!({"type":"pane_read","read":{"pane_id":PANE,"source":"recent_unwrapped","text":"Do you want to proceed?\n❯ 1. Yes\nEnter to confirm","revision":1,"truncated":false}}));
     let writer = format!("{}#{PANE}", rig.socket().display());
     let watched_path = source.path.clone();
     let leaf = effect::created(
@@ -214,11 +212,6 @@ fn run(case: Case) {
                     readiness::observe(logical, Some(&watched_path)).is_some(),
                     "owned caller must see its authenticated clear proof before the veto"
                 );
-                let pane = attached
-                    .target_for_test()
-                    .capture_ansi(-80)
-                    .expect("owned draft capture exists");
-                assert!(!readiness::empty_draft(&pane));
                 write_for_test(logical, None, attached, &frame, &sender, None).map(drop)
             })
         }),
@@ -239,7 +232,6 @@ fn run(case: Case) {
     let message = snapshot["items"][0]["message_id"].as_u64().unwrap();
     let attached = source.attached(target);
     rig.answer("pane.read", capture(""));
-    draft_pane.show(capture("")["read"]["text"].as_str().unwrap());
     if matches!(case, Case::ChangedPath) {
         source.clear();
         assert!(readiness::observe(logical, Some(&source.path)).is_some());
@@ -361,8 +353,8 @@ fn run(case: Case) {
 }
 
 #[test]
-fn clear_draft_held_owner_auto_wakes_and_submits_the_original_once() {
-    run(Case::Draft)
+fn clear_dialog_held_owner_auto_wakes_and_submits_the_original_once() {
+    run(Case::Dialog)
 }
 #[test]
 fn clear_held_watch_never_wakes_for_a_different_latest_path() {

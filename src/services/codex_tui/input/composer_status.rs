@@ -293,14 +293,6 @@ pub(super) fn action_banner_above(lines: &[&str], at: usize) -> bool {
         })
 }
 
-pub(super) fn line_is_legacy_codex_prompt(line: &str) -> bool {
-    let trimmed = line.trim();
-    let Some(rest) = trimmed.strip_prefix('›') else {
-        return false;
-    };
-    rest.trim().is_empty()
-}
-
 pub(super) fn line_is_codex_compact_prompt_marker(line: &str) -> bool {
     let trimmed = line.trim();
     trimmed == "›" || trimmed.starts_with("› ")
@@ -566,115 +558,6 @@ fn numbered_choice(line: &str, allow_parenthesis: bool) -> Option<&str> {
 
 pub(super) fn modal_header(line: &str) -> bool {
     modal_label(line, ModalRow::Header)
-}
-
-// Track raw current-row SGR state so a dim span cannot hide ordinary typed characters.
-pub(super) fn compact_body_is_fully_dim(line: &str) -> bool {
-    shown_dim(line, DimRead::Single)
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum DimRead {
-    Single,
-    Wrapped,
-    Append,
-}
-
-pub(super) fn shown_dim(mut remaining: &str, read: DimRead) -> bool {
-    let (mut dim, mut marker, mut visible) = (false, read == DimRead::Append, false);
-    while let Some(character) = remaining.chars().next() {
-        remaining = &remaining[character.len_utf8()..];
-        if character == '\x1b' {
-            let Some(sequence) = remaining.strip_prefix('[') else {
-                return false;
-            };
-            let (parameters, after) = if read == DimRead::Append {
-                let Some(end) = sequence.find(|ch: char| ch.is_ascii_alphabetic()) else {
-                    break;
-                };
-                let after = &sequence[end + 1..];
-                if sequence.as_bytes()[end] != b'm' {
-                    remaining = after;
-                    continue;
-                }
-                (&sequence[..end], after)
-            } else {
-                let Some(parts) = sequence.split_once('m') else {
-                    return false;
-                };
-                if !parts
-                    .0
-                    .bytes()
-                    .all(|byte| byte.is_ascii_digit() || byte == b';')
-                {
-                    return false;
-                }
-                parts
-            };
-            if read == DimRead::Single {
-                let Some(value) = strict_sgr_dim(parameters, dim) else {
-                    return false;
-                };
-                dim = value;
-            } else {
-                dim = crate::services::tui_input::ansi::sgr_faint(parameters, dim);
-            }
-            remaining = after;
-        } else if read == DimRead::Single && character.is_control() {
-            return false;
-        } else if !marker {
-            if character == '›' {
-                marker = true;
-            } else if read == DimRead::Single || !character.is_whitespace() {
-                return false;
-            }
-        } else if !character.is_whitespace() {
-            if !dim {
-                return false;
-            }
-            visible = true;
-        }
-    }
-    marker && (visible || read == DimRead::Append)
-}
-
-fn strict_sgr_dim(parameters: &str, mut dim: bool) -> Option<bool> {
-    let codes = parameters
-        .split(';')
-        .map(|code| {
-            if code.is_empty() {
-                Some(0)
-            } else {
-                code.parse::<u16>().ok()
-            }
-        })
-        .collect::<Option<Vec<_>>>()?;
-    let mut at = 0;
-    while at < codes.len() {
-        match codes[at] {
-            0 | 22 => dim = false,
-            2 => dim = true,
-            38 | 48 | 58 => {
-                let channels = match codes.get(at + 1) {
-                    Some(2) => 3,
-                    Some(5) => 1,
-                    _ => return None,
-                };
-                if !codes
-                    .get(at + 2..at + 2 + channels)
-                    .is_some_and(|values| values.iter().all(|value| *value <= 255))
-                {
-                    return None;
-                }
-                at += channels + 2;
-                continue;
-            }
-            1 | 3..=9 | 23..=37 | 39..=47 | 49 | 53 | 55 | 59 | 90..=97 | 100..=107 => {}
-            _ => return None,
-        }
-        at += 1;
-    }
-    Some(dim)
 }
 
 #[cfg(test)]

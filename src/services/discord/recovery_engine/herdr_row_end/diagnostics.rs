@@ -164,7 +164,6 @@ pub(super) fn codex_composer_busy(
     tail_shape: &'static str,
     active: bool,
     modal: bool,
-    draft: bool,
     inspect: impl FnOnce() -> (bool, &'static str),
 ) {
     if record(&ProviderKind::Codex, row, "composer_busy", "") {
@@ -174,7 +173,6 @@ pub(super) fn codex_composer_busy(
             tail_shape,
             active,
             modal,
-            draft,
             same_execution,
             rollout_state,
             "Codex Herdr row end withheld on composer evidence"
@@ -188,7 +186,6 @@ pub(super) fn failure_for_reason(reason: &str) -> Option<Failure> {
         "ending_busy"
         | "transition_busy"
         | "composer_busy"
-        | "composer_draft"
         | "transcript_open"
         | "provider_alive_after_pane_exit"
         | "actor_mailbox"

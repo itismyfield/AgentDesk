@@ -693,9 +693,6 @@ mod host_guard_tests {
                 assert!(compact::prepare(&shared, &provider, parent, &logical).await.is_err());
                 assert!(rig.sends().is_empty());
                 for screen in [
-                    "\n› my unsent draft\ngpt-5.4 xhigh · /work",
-                    "╭──────────╮\n│ ▌        │\n╰──────────╯\n  gpt-5.4 · Fast off · Context 100% left",
-                    "› Ask Codex to do anything\n\n  ? for shortcuts                   100% context left  ",
                     "Approval required\n› 1. Yes\ngpt-5.4 xhigh · /work",
                 ] {
                     set_screen(screen);
@@ -704,7 +701,7 @@ mod host_guard_tests {
                     assert!(rig.sends().is_empty());
                     assert!(tmux.sends().is_empty());
                 }
-                set_screen(codex_ready);
+set_screen("\n› my unsent draft\ngpt-5.4 xhigh · /work");
                 rig.answer_after_send(
                     "pane.read",
                     screen_reply(codex_staged),
@@ -728,16 +725,6 @@ mod host_guard_tests {
 
             if codex {
                 for staged in [
-                    "› /compact\n\n  gpt-5.4 · Fast off · Context 100% left",
-                    concat!(
-                        "› /model          choose what model and reasoning effort to use",
-                        "\n\n› /compact\n\n  gpt-5.4 · Fast off · Context 100% left",
-                    ),
-                    concat!(
-                        "  /compact (disabled)  summarize conversation to prevent hitting the context limit",
-                        " (disabled: not available in a side conversation)",
-                        "\n\n› /compact\n\n  gpt-5.4 · Fast off · Context 100% left",
-                    ),
                     "Approval required\n› 1. Yes\n\n  gpt-5.4 · Fast off · Context 100% left",
                 ] {
                     set_screen(codex_ready);
