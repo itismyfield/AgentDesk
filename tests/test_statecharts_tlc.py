@@ -352,45 +352,51 @@ class JvmThreadCapTest(unittest.TestCase):
             (8, {"TLC_JIT_THREADS": "1"}, None),
             (2, {"TLC_ACTIVE_PROCESSOR_COUNT": "8"}, (8, 2)),
         )
+        commands = []
+
+        def java(cmd, *, cwd, **kwargs):
+            if "tlc2.TLC" in cmd:
+                cfg = Path(cwd, cmd[cmd.index("-config") + 1]).read_text(encoding="utf-8")
+                temporal = "PROPERTY" in cfg
+                commands.append(("temporal" if temporal else "safety", cmd))
+                output = TEMPORAL_SUCCESS if temporal else SUCCESS
+            else:
+                commands.append(("fairness", cmd))
+                output = "STATECHART_FAIRNESS_OK assumptions=1 properties=1\n"
+            return mock.Mock(returncode=0, **{"communicate.return_value": (output, None)})
+
         self.enterContext(mock.patch.object(tlc, "JVM_THREAD_FLAGS", tlc.JVM_THREAD_FLAGS.copy()))
+        self.enterContext(mock.patch.object(tlc.subprocess, "Popen", java))
         for jobs, env, expected in cases:
             with self.subTest(jobs=jobs, env=env), tempfile.TemporaryDirectory() as tmp, \
                     contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()), \
-                    mock.patch.object(tlc.subprocess, "Popen") as popen, \
                     mock.patch.dict(os.environ, {**defaults, **env}):
                 (Path(tmp) / "expected").mkdir()
                 for name, text in files.items():
                     (Path(tmp) / name).write_text(text, encoding="utf-8")
-                popen.return_value.returncode = 0
-                popen.return_value.communicate.side_effect = [
-                    ("STATECHART_FAIRNESS_OK assumptions=1 properties=1\n", None),
-                    (SUCCESS, None), (TEMPORAL_SUCCESS, None),
-                ]
+                commands.clear()
                 argv = ["--root", tmp, "--jar", f"{tmp}/t.jar", "--jobs", str(jobs)]
                 if expected is None:
                     with self.assertRaises(SystemExit) as rejected:
                         tlc.main(argv)
                     self.assertEqual(rejected.exception.code, 2)
-                    popen.assert_not_called()
+                    self.assertFalse(commands)
                     continue
                 self.assertEqual(tlc.main(argv), 0)
-                fairness, safety, temporal = (call.args[0] for call in popen.call_args_list)
+                self.assertEqual({phase for phase, _ in commands}, {"fairness", "safety", "temporal"})
                 processors, compilers = expected
                 flags = [
                     "-XX:+UseSerialGC", f"-XX:ActiveProcessorCount={processors}", f"-XX:CICompilerCount={compilers}",
                 ]
-                if jobs >= 8:
-                    flags.append("-XX:-BackgroundCompilation")
-                for cmd in (fairness, safety, temporal):
+                for phase, cmd in commands:
                     cp = cmd.index("-cp")
                     self.assertCountEqual([arg for arg in cmd[:cp] if arg.startswith("-XX:")], flags)
-                    self.assertNotIn("-XX:-BackgroundCompilation", cmd[cp:])
-                self.assertIn(str(tlc.FAIRNESS_HELPER), fairness)
-                self.assertNotIn("-workers", fairness)
-                for cmd in (safety, temporal):
-                    self.assertIn("tlc2.TLC", cmd)
-                    self.assertEqual(cmd.count("-workers"), 1)
-                    self.assertEqual(cmd[cmd.index("-workers") + 1], "1")
+                    self.assertFalse(any(arg.startswith("-XX:") for arg in cmd[cp:]))
+                    if phase == "fairness":
+                        self.assertIn(str(tlc.FAIRNESS_HELPER), cmd)
+                        self.assertNotIn("-workers", cmd)
+                    else:
+                        self.assertEqual([cmd[i + 1] for i, arg in enumerate(cmd) if arg == "-workers"], ["1"])
 
 
 @unittest.skipUnless(os.environ.get("TLA2TOOLS"), "set TLA2TOOLS to run real TLC regressions")

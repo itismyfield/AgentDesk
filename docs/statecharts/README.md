@@ -132,9 +132,14 @@ t_s,load1,system_runnable,jvms,java_threads,java_runnable,completed_cfg
 
 ### Foreground compilation at eight jobs (#8701)
 
-**The shared-host run missed both performance thresholds.** The raw load1 median was **18.10** (limit 12.00)
-and throughput was **25.75 cfg/min** (minimum 37.81). All 328 configs passed. The host and competing workloads
-differed from the isolated baseline, so this run cannot establish the effect of foreground compilation.
+**The runner leaves background compilation at the JVM default for every job count.** An experiment added
+`-XX:-BackgroundCompilation` to the fairness precheck and TLC at `--jobs 8` or higher. All 328 configs
+passed on shared WSL2, but the run missed both performance thresholds. Competing workloads prevent
+attributing the difference to the JVM option.
+
+Adoption requires a repeat on the isolated nine-CPU Linux 6.18.64 VM described above. With the same
+shard, sampling rule and time limit, the raw load1 median must be at most **12.00** and throughput
+must reach **37.81 cfg/min**. Reject runs with new timeouts or failures or with missing or duplicate results.
 
 | Metric | Isolated VM with SerialGC | Shared WSL2 with SerialGC and foreground compilation |
 |---|---:|---:|
@@ -162,9 +167,9 @@ CPU affinity restricted the checker and its children to CPUs 0–8. The host-wid
 12.00 before launch. Every accepted sample included 3–47 runnable external threads (median 7),
 including other Python and Rust compiler workloads. The load figures use raw `/proc/loadavg` values.
 
-Runner commit `81975c1a9b61f513410c306ca8b987323f9a4432` adds `-XX:-BackgroundCompilation` to the fairness
-precheck and TLC at `--jobs 8` or higher. CI keeps its two-job JVM flags. To reproduce the workload from
-the measured checkout `af544cfcad7a4d991846f3f95293bb521a334a22`, extract the original model tree separately.
+To reproduce the experiment from the repository root, extract the baseline runner, fairness helper
+and models together. The commands below apply the experimental change only to the temporary copy
+and check the resulting runner against the SHA-256 of the measured script.
 The checked input contains 2,624 sorted configs. Shard 0 contains 328 entries from `selected[0::8]`,
 including the previous timeout at zero-based index 102 (816 overall).
 The SHA-256 of the shard's root-relative paths, each followed by LF, is
@@ -174,13 +179,18 @@ The SHA-256 of the shard's root-relative paths, each followed by LF, is
 set -e
 input=34e86b2d2879d716d73082480532cba371ce35ce
 out=$(mktemp -d)
-git archive "$input" docs/statecharts | tar -x -C "$out"
+git archive "$input" docs/statecharts scripts/ci/statecharts_tlc.py scripts/ci/StatechartFairness.java | tar -x -C "$out"
+runner="$out/scripts/ci/statecharts_tlc.py"
+sed -i '/^    root = args.root.resolve()$/i\
+    if args.jobs >= 8:\
+        JVM_THREAD_FLAGS.append("-XX:-BackgroundCompilation")' "$runner"
+printf '%s  %s\n' 5ad1523e6b3005b85f9a2d4b4c79fa4cd7081a62f264bf091a154f299a29f34a "$runner" | sha256sum -c -
 unset TLC_ACTIVE_PROCESSOR_COUNT TLC_JIT_THREADS JAVA_TOOL_OPTIONS JDK_JAVA_OPTIONS _JAVA_OPTIONS JAVA_OPTS
 export TLA2TOOLS="$HOME/.local/share/tla2tools/tla2tools-1.7.4.jar"
 printf '%s  %s\n' 936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88 "$TLA2TOOLS" | sha256sum -c -
 /usr/bin/java -version
 cat /proc/loadavg
-taskset -c 0-8 python3 scripts/ci/statecharts_tlc.py --root "$out/docs/statecharts" \
+taskset -c 0-8 python3 "$runner" --root "$out/docs/statecharts" \
   --java /usr/bin/java --jar "$TLA2TOOLS" --jobs 8 --shard-count 8 --shard-index 0 \
   --timeout 300 --report-json "$out/tlc.json"
 ```
@@ -195,6 +205,11 @@ All 505 had `-XX:+UseSerialGC -XX:ActiveProcessorCount=1 -XX:CICompilerCount=2` 
 `-XX:-BackgroundCompilation` before `-cp`. All 431 sampled TLC commands used `-workers 1` and all 74
 fairness commands omitted `-workers`. One JVM's argv was unavailable at 360 s. That sample remains in
 the load statistics.
+
+Runnable Java threads outnumbered JVMs in 39 of 63 samples, including 11 of the 21 samples with at
+most four runnable external threads. C1 and C2 compiler threads accounted for 321 of 562 runnable
+Java thread observations. The isolated repeat should also record runnable and uninterruptible threads
+by name to distinguish compilation work from other sources of load.
 
 <details>
 <summary>All fixed-interval samples (seconds after launch)</summary>
