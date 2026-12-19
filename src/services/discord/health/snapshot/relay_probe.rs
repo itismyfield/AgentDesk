@@ -128,7 +128,7 @@ impl ChannelRelayVerdict {
             now_epoch_ms: operands.now_epoch_ms,
             process_started_at_epoch_ms: operands.process_started_at_epoch_ms,
         });
-        let legacy = has_legacy_relay_vote(channel, provider_kind, owner_unrecorded, || {
+        let legacy = observes_legacy_relay(channel, provider_kind, owner_unrecorded, || {
             use crate::services::session_host::{HostKind, HostKindMarker, read_host_kind_marker};
 
             session.watcher_attached
@@ -157,8 +157,8 @@ impl ChannelRelayVerdict {
             e2e_cells.record_relay_alarm(channel, verdict.label());
         }
         let operational = governs && !cell;
-        let governs = operational && legacy;
-        let idle = governs
+        let operational_relay = operational && legacy;
+        let idle = operational_relay
             && locally_idle
             && outbound_quiet_long_enough(
                 operands.now_epoch_ms,
@@ -172,6 +172,8 @@ impl ChannelRelayVerdict {
                 deadline,
             )
             .await;
+        let governs =
+            operational_relay && !matches!(provider_kind, Some(ProviderKind::Antigravity));
         if idle {
             sinks.idle_unobserved_relays.push(format!(
                 "relay_verdict_{}_{}_{channel}",
@@ -203,7 +205,7 @@ impl ChannelRelayVerdict {
     }
 }
 
-fn has_legacy_relay_vote(
+fn observes_legacy_relay(
     channel: ChannelId,
     provider: Option<&ProviderKind>,
     owner_unrecorded: bool,
@@ -211,9 +213,7 @@ fn has_legacy_relay_vote(
 ) -> bool {
     use crate::services::session_host::thread_host::{self, Execution};
 
-    if crate::services::tui_o::cutover::owns_output(channel.get())
-        || matches!(provider, Some(ProviderKind::Antigravity))
-    {
+    if crate::services::tui_o::cutover::owns_output(channel.get()) {
         return false;
     }
     let Some(provider) = provider else {
