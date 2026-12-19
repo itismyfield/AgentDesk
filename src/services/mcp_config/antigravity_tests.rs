@@ -158,6 +158,29 @@ fn state_path() -> PathBuf {
 }
 
 #[test]
+fn antigravity_publishes_over_blank_first_run_config() {
+    isolated(|home| {
+        let server = Server::new(false);
+        let path = config_path(home);
+        write(
+            &home.join(".claude.json"),
+            &json!({"mcpServers":{"memento":{"url":server.url}}}).to_string(),
+        );
+        for blank in ["", " \t\r\n"] {
+            write(&path, blank);
+            sync(&Config::default()).unwrap();
+            assert_eq!(
+                read(&path)["mcpServers"]["memento"]["serverUrl"],
+                server.url
+            );
+        }
+        write(&path, "{");
+        assert!(sync(&Config::default()).is_err());
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "{");
+    });
+}
+
+#[test]
 fn antigravity_keeps_configured_bearer_over_claude_headers_helper() {
     isolated(|home| {
         let server = Server::new(false);

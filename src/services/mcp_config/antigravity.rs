@@ -135,6 +135,7 @@ pub fn sync(config: &Config) -> Result<(), String> {
 
 fn read_object(path: &Path) -> Result<Value, String> {
     let value = match std::fs::read_to_string(path) {
+        Ok(raw) if raw.trim().is_empty() => json!({}),
         Ok(raw) => {
             serde_json::from_str::<Value>(&raw).map_err(|_| "Invalid MCP synchronization JSON")?
         }
