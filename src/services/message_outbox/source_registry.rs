@@ -118,6 +118,7 @@ mod tests {
         "tui_o_alarm",
         "adopt_fence_forward_notice",
         "routing_transition",
+        "decision_followup",
     ];
 
     #[test]

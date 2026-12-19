@@ -19,6 +19,13 @@ pub(crate) struct Forums(Mutex<Option<(Instant, HashSet<u64>)>>);
 
 static FORUMS: Forums = Forums(Mutex::new(None));
 
+pub(super) fn remember(parent: u64) {
+    let mut known = FORUMS.0.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((_, forums)) = known.as_mut() {
+        forums.insert(parent);
+    }
+}
+
 /// Every Decision forum a guard may know: the ready rows and the configured overrides. A forum
 /// whose create is still unknown has no id yet, so nothing is matched for it.
 pub(crate) async fn load_forums(
@@ -87,8 +94,6 @@ fn cached_parent(
     thread.parent_id
 }
 
-/// Whether the message sits under a Decision forum, so agent intake must not take it. `parent`
-/// is the thread parent the caller already resolved. Nothing answers such a message yet.
 pub(in crate::services::discord) async fn consumes(
     ctx: &serenity::Context,
     pool: Option<&PgPool>,
