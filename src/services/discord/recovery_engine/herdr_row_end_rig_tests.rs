@@ -166,8 +166,6 @@ enum Owner {
     Alive,
 }
 
-/// Runs `scenario` in this test's child on a runtime whose every thread has the fixture's
-/// registry, settlement off as in production and no O channel.
 fn in_child<F, Fut>(path: &str, channel: u64, provider: ProviderKind, owner: Owner, scenario: F)
 where
     F: FnOnce(herdr::P11TerminationRig) -> Fut,
