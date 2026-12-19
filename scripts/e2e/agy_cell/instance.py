@@ -249,14 +249,14 @@ def up_status(output):
     return None, None
 
 
-def _send_admission(child, frame):
+def _send_frame(child, frame, *, admission=False):
     try:
         child.stdin.write(frame)
         child.stdin.flush()
     except BrokenPipeError:
         with suppress(BrokenPipeError):
             child.stdin.close()
-        if child.poll() is None:
+        if not admission or child.poll() is None:
             raise
 
 
@@ -264,7 +264,8 @@ def _start_failure(reason):
     return {"status": "FAIL", "reasons": {"instance": [reason]}, "transmissions": 0}
 
 
-def live_run(config, instance_id, head, scenario, *, popen=subprocess.Popen, clock=time.monotonic, sleep=time.sleep):
+def live_run(config, instance_id, head, scenario, *, popen=subprocess.Popen, clock=time.monotonic, sleep=time.sleep,
+             agy_acp_restart_once=False):
     """Run `up` with the admission frame on stdin, wait for its verified run, then stop it.
 
     An `up` that exits first reports why on stdout; a busy instance pool stays a zero-input DEFERRED_BUSY.
@@ -274,21 +275,35 @@ def live_run(config, instance_id, head, scenario, *, popen=subprocess.Popen, clo
     binary = worktree / "target/debug/agentdesk"
     digest = hashlib.sha256(binary.read_bytes()).hexdigest()
     frame = json.dumps(json.loads(config["admission"].read_text()), separators=(",", ":")) + "\n"
+    if agy_acp_restart_once:
+        profile = read_json(config["profile"], {})
+        agy_acp_restart_once = profile.get("name") == "agy-acp" and bool(profile.get("human_user"))
     record = Path.home() / ".adk/dev/instances" / instance_id / "runtime/instance-run.json"
     previous = read_json(record, {}).get("nonce")
     with (
         tempfile.TemporaryFile() as output,
         popen([str(worktree / "scripts/dev-instance.sh"), "up", "--instance", instance_id, "--head", head,
                "--binary-sha256", digest, "--wall-timeout", str(WALL_TIMEOUT_S), "--stop-grace", str(STOP_GRACE_S),
-               "--resources", str(config["resources"])],
+               "--resources", str(config["resources"]), *(["--agy-acp-restart-once"] if agy_acp_restart_once else [])],
               stdin=subprocess.PIPE, stdout=output, stderr=subprocess.DEVNULL,
               env=instance_env(config), text=True) as child,
     ):
+        requested = False
+
+        def restart(frame):
+            nonlocal requested
+            if requested:
+                raise InstanceError("restart already requested")
+            requested = True
+            _send_frame(child, json.dumps(frame, separators=(",", ":")) + "\n")
+
         try:
-            _send_admission(child, frame)
+            _send_frame(child, frame, admission=True)
             deadline = clock() + LIVE_WAIT_S
             while child.poll() is None:
                 if _started(record, previous):
+                    if agy_acp_restart_once:
+                        return scenario(instance_id, restart=restart)
                     return scenario(instance_id)
                 if clock() >= deadline:
                     return _start_failure(NOT_LIVE_BEFORE_DEADLINE)
