@@ -131,7 +131,7 @@ impl TmuxHost {
         tmux::capture_pane_with_escapes(session, scroll_back)
     }
 
-    pub(crate) fn capture_bounded(
+    pub fn capture_bounded(
         &self,
         session: &str,
         scroll_back: i32,

@@ -99,20 +99,6 @@ impl InputTarget {
             Self::Refused(refusal) => Err(*refusal),
         }
     }
-
-    /// Legacy keys may follow a stopped plan only on a confirmed tmux target
-    /// that no gate refused; anywhere else nothing more is sent.
-    pub(crate) fn keys_may_follow(&self, run: &InputRun) -> bool {
-        matches!(self, Self::Tmux(_))
-            && !matches!(
-                run,
-                InputRun::Refused(_)
-                    | InputRun::Indeterminate {
-                        cause: StopCause::Refused(_),
-                        ..
-                    }
-            )
-    }
 }
 
 /// Checked before every pane mutation; the execution validator implements it.
@@ -564,49 +550,6 @@ fn refused_after(refusal: InputRefusal, confirmed: usize) -> InputRun {
             confirmed,
             cause: StopCause::Refused(refusal),
         },
-    }
-}
-
-/// Gated multi-key sends: each group is one send and keeps its legacy error name.
-#[cfg(unix)]
-pub(crate) struct KeyGroups<'a> {
-    pub(crate) session: &'a str,
-    gate: &'a dyn MutationGate,
-    cancel_token: Option<&'a CancelToken>,
-    confirmed: usize,
-}
-
-#[cfg(unix)]
-impl<'a> KeyGroups<'a> {
-    pub(crate) fn new(
-        session: &'a str,
-        gate: &'a dyn MutationGate,
-        cancel_token: Option<&'a CancelToken>,
-    ) -> Self {
-        Self {
-            session,
-            gate,
-            cancel_token,
-            confirmed: 0,
-        }
-    }
-
-    pub(crate) fn check_cancel(&self) -> Result<(), InputRun> {
-        check_cancel(self.cancel_token, self.confirmed)
-    }
-
-    pub(crate) fn send(&mut self, keys: &[HostKey], name: &str) -> Result<(), InputRun> {
-        let cancel = !keys.is_empty() && keys.iter().all(|key| *key == HostKey::Escape);
-        admit_after(self.gate, self.session, self.confirmed, cancel)?;
-        legacy_target(self.session)
-            .submit_plan(SubmitPayload::Keys(keys))
-            .and_then(|output| ensure_named_success(output, name))
-            .map_err(|error| InputRun::Indeterminate {
-                confirmed: self.confirmed,
-                cause: StopCause::Send(error),
-            })?;
-        self.confirmed += 1;
-        Ok(())
     }
 }
 

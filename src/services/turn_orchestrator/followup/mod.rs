@@ -134,7 +134,6 @@ pub use attempt::requeue_claude_tui_followup_pre_submit_timeout;
 mod tests {
     use super::*;
     use crate::config::TestRuntimeRootGuard;
-    use crate::services::discord::queue_dispatch::busy_followup_retry::requeue_inflight_for_followup_retry;
 
     fn attempt(turn_id: &str) -> BusyAttempt<'_> {
         BusyAttempt {

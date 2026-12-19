@@ -27,7 +27,7 @@ input-single-path/HerdrInputHoldMutShapeDelete.cfg	HerdrInputHold	NoHumanTextDel
 input-single-path/HerdrInputHoldMutSightingGate.cfg	HerdrInputHold	-	HoldEventuallyReleased,LaterInputStarts,ReadableOursCleaned
 input-single-path/HerdrInputHoldMutSkipPasteSettle.cfg	HerdrInputHold	NoPasteOverResidue,NoReleaseOnResidue	-
 input-single-path/HerdrInputHoldMutStopOnIntent.cfg	HerdrInputHold	-	HoldEventuallyReleased,HoldReleasedOrNoticed,LaterInputStarts
-input-single-path/HerdrInputHoldMutTimeReceipt.cfg	HerdrInputHold	DeliveredIsTrue	-
+input-single-path/HerdrInputHoldMutTimeReceipt.cfg	HerdrInputHold	DeliveredIsTrue	LaterInputStarts
 input-single-path/HerdrInputHoldPasteSendFail.cfg	HerdrInputHold	-	-
 input-single-path/HerdrInputHoldPersonEdits.cfg	HerdrInputHold	-	-
 input-single-path/HerdrInputHoldPersonLeaves.cfg	HerdrInputHold	-	-

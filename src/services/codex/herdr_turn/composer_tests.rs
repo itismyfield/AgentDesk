@@ -71,9 +71,8 @@ fn codex_actual_composer_entry_preserves_modal_busy_and_capture_failure() {
         );
     }
     rig.answer("pane.read", serde_json::json!({"type":"pane_read", "read":{"pane_id":PANE, "source":"recent_unwrapped", "text":"\n› human draft\ngpt-5.4 xhigh · /tmp", "revision":2, "truncated":false}}));
-    assert_eq!(
-        composer_ready(&target, None, short),
-        Ok(()),
+    assert!(
+        composer_ready(&target, None, short).is_ok(),
         "codex_human_finished_composer_progress_contract"
     );
     assert!(rig.sends().is_empty());
