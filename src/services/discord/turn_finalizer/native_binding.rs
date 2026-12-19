@@ -16,7 +16,7 @@ use crate::services::tui_o::writer::binding::{
 use crate::services::tui_prompt_dedupe::{self as dedupe, binding_context};
 use crate::services::turn_orchestrator::PreKeyPin;
 use crate::services::turn_orchestrator::native_settlement::{
-    AttemptId, SourceBinding, SourceGrant, SourceId as OwnedSourceId, SourceRelease,
+    AttemptId, SourceBinding, SourceGrant, SourceRelease,
 };
 use crate::services::{session_host, tui_input::human_frame::history::v2::Source};
 use serenity::model::id::ChannelId;
@@ -31,7 +31,10 @@ fn channel_owners(shared: &SharedData) -> Result<&ChannelOwners, &'static str> {
         .ok_or("native channel owner inactive")
 }
 
-fn claude_pin(ticket: &Ticket, events: &[BindingEvent]) -> Result<PreKeyPin, NoKey> {
+fn verified_pin<'a>(
+    ticket: &Ticket,
+    events: &'a [BindingEvent],
+) -> Result<(PreKeyPin, &'a BindingEvent), NoKey> {
     let target = &ticket.key["attempt"]["target"];
     let (event, new) = events
         .iter()
@@ -96,27 +99,28 @@ fn claude_pin(ticket: &Ticket, events: &[BindingEvent]) -> Result<PreKeyPin, NoK
         (offset, file)
     };
     if target["host"] == "tmux"
-        && let Some(episode) = &ticket.owning_episode
-    {
-        if target["root"] != context.owner_runtime_root
+        && ticket.owning_episode.is_some()
+        && (target["root"] != context.owner_runtime_root
             || context.owner_runtime_root != session_host::current_tmux_owner_marker()
             || context.host != binding_context::stable_host_identity()
             || event.tmux_session.is_empty()
             || binding_context::observe_spawn_nonce_marker(&event.tmux_session)
-                != binding_context::SpawnNonceMarker::Known(event.execution_nonce.clone())
-        {
-            return Err("native tmux target changed".into());
-        }
-        bind_tmux_row(event, episode, &session, &path)?;
+                != binding_context::SpawnNonceMarker::Known(event.execution_nonce.clone()))
+    {
+        return Err("native tmux target changed".into());
     }
-    Ok(PreKeyPin {
+    let pin = PreKeyPin {
         binding_seq: event.seq,
         session_id: session,
         transcript: path,
         offset,
         file,
         owner_root: context.owner_runtime_root,
-    })
+    };
+    if ticket.source.is_some() {
+        verify_source(&bound_source(events, ticket, &pin)?)?;
+    }
+    Ok((pin, event))
 }
 
 fn bind_tmux_row(
@@ -171,6 +175,13 @@ fn bind_tmux_row(
         .ok_or_else(|| format!("native tmux row CAS refused: {outcome:?}").into())
 }
 
+pub(in crate::services::discord::turn_finalizer) fn legacy_ordinal(ticket: &Ticket) -> Option<u64> {
+    let bindings = ChannelBindingLog::new(ticket.channel_id, ShadowProvider::Claude);
+    let events = bindings.binding_history(ticket.channel_id).ok()?;
+    let (pin, _) = verified_pin(ticket, &events).ok()?;
+    Some(pin.binding_seq)
+}
+
 pub(in crate::services::discord) async fn pin_channel_source(
     shared: &Arc<SharedData>,
     namespace: &str,
@@ -194,8 +205,16 @@ pub(in crate::services::discord) async fn pin_channel_source(
             .map_err(NoKey::from);
     }
     let bindings = ChannelBindingLog::new(ticket.channel_id, ShadowProvider::Claude);
-    let events = bindings.binding_history(ticket.channel_id)?;
-    let pin = claude_pin(ticket, &events)?;
+    let pin = {
+        let events = bindings.binding_history(ticket.channel_id)?;
+        let (pin, event) = verified_pin(ticket, &events)?;
+        if ticket.key["attempt"]["target"]["host"] == "tmux"
+            && let Some(episode) = &ticket.owning_episode
+        {
+            bind_tmux_row(event, episode, &pin.session_id, &pin.transcript)?;
+        }
+        pin
+    };
     let Some(source) = ticket.source.as_ref() else {
         let mailbox = shared.mailbox(ChannelId::new(ticket.channel_id));
         let wanted = ticket.clone();
@@ -210,8 +229,6 @@ pub(in crate::services::discord) async fn pin_channel_source(
             .await
             .map_err(NoKey::from);
     };
-    let verified = bound_source(&events, ticket, &pin)?;
-    verify_source(&verified)?;
     channel_owners(shared)?
         .bind_source(ticket.channel_id, &id, source.clone(), pin.binding_seq)
         .await
@@ -610,33 +627,11 @@ impl ChannelOwners {
     ) -> Result<(), String> {
         use crate::services::tui_o::shadow::capture::SourceCapture;
         let root = self.activation_root();
-        let key = OwnedSourceId {
-            path: source
-                .transcript
-                .to_str()
-                .ok_or("native source path is not UTF-8")?
-                .to_owned(),
-            ino: source.file[1],
-        };
-        let logical = source.target["owner"]
-            .as_str()
-            .ok_or("native source owner missing")?;
-        let nonce = source.target["execution_nonce"]
-            .as_str()
-            .ok_or("native source nonce missing")?;
         if attempt.namespace != root.namespace() {
             return Err("native source namespace changed".into());
         }
-        let binding = SourceBinding {
-            namespace: attempt.namespace.clone(),
-            channel,
-            logical: logical.into(),
-            nonce: nonce.into(),
-            ordinal,
-            session: source.session_id.clone(),
-            file: source.file,
-            start: source.offset,
-        };
+        let (key, binding) =
+            SourceBinding::for_source(&attempt.namespace, channel, &source, ordinal)?;
         let owner = self.channel(channel).await?;
         if owner
             .lock()

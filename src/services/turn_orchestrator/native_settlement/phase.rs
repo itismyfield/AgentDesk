@@ -23,6 +23,39 @@ pub struct SourceBinding {
 }
 
 impl SourceBinding {
+    pub fn for_source(
+        namespace: &str,
+        channel: u64,
+        source: &crate::domain::human_input::native_source::Source,
+        ordinal: u64,
+    ) -> Result<(SourceId, Self), String> {
+        let key = SourceId {
+            path: source
+                .transcript
+                .to_str()
+                .ok_or("native source path is not UTF-8")?
+                .to_owned(),
+            ino: source.file[1],
+        };
+        let logical = source.target["owner"]
+            .as_str()
+            .ok_or("native source owner missing")?;
+        let nonce = source.target["execution_nonce"]
+            .as_str()
+            .ok_or("native source nonce missing")?;
+        let binding = SourceBinding {
+            namespace: namespace.into(),
+            channel,
+            logical: logical.into(),
+            nonce: nonce.into(),
+            ordinal,
+            session: source.session_id.clone(),
+            file: source.file,
+            start: source.offset,
+        };
+        Ok((key, binding))
+    }
+
     pub(super) fn names(
         &self,
         attempt: &AttemptId,
