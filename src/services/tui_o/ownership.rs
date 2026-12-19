@@ -322,6 +322,10 @@ pub fn gate(provider: &str) -> Arc<OwnershipGate> {
     Arc::clone(gates.entry(provider.to_string()).or_default())
 }
 
+pub fn try_registered_gate(provider: &str) -> Option<Arc<OwnershipGate>> {
+    GATES.try_lock().ok()?.get(provider).cloned()
+}
+
 /// Every normal lease release goes through here: the gate closes before the unlock or drop runs.
 #[cfg(any(test, feature = "test-support"))]
 pub async fn release_gateway<F: Future>(gate: &OwnershipGate, release: F) -> F::Output {

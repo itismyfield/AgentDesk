@@ -9,7 +9,7 @@ pub(super) async fn health_response(state: &AppState, detailed: bool) -> Respons
     let deadline = db_collection::deadline();
     let Some(registry) = state.health_registry.as_ref() else {
         let (initial, ()) = db_collection::read_initial_alongside(state, deadline, async {}).await;
-        return assemble(state, detailed, initial, None).await;
+        return assemble(state, detailed, initial, None, Default::default()).await;
     };
     let snapshot = async {
         // The mailbox reads end by the same deadline as the database reads.
@@ -64,9 +64,30 @@ pub(super) async fn registry_response(
         let late = db_collection::read_late(state, detailed, &wire, deadline).await;
         (snapshot, wire, late)
     };
-    let (initial, response) =
-        db_collection::read_initial_alongside(state, deadline, alongside).await;
-    assemble(state, detailed, initial, Some((registry, response))).await
+    let reads = db_collection::read_initial_alongside(state, deadline, alongside);
+    let readiness = async {
+        #[cfg(unix)]
+        if detailed {
+            let channels = crate::services::tui_o::cutover::with_boot_channels(|boot| {
+                boot.into_iter()
+                    .flat_map(|boot| boot.agy_channels().iter().copied())
+                    .collect::<Vec<_>>()
+            });
+            return registry
+                .agy_recorded_input_readiness_by(&channels, deadline)
+                .await;
+        }
+        Default::default()
+    };
+    let ((initial, response), results) = tokio::join!(reads, readiness);
+    assemble(
+        state,
+        detailed,
+        initial,
+        Some((registry, response)),
+        results,
+    )
+    .await
 }
 
 type Snapshot<'a> = (
@@ -83,6 +104,7 @@ async fn assemble(
     detailed: bool,
     initial: Initial,
     snapshot: Option<Snapshot<'_>>,
+    agy_readiness: std::collections::HashMap<u64, Result<(), &'static str>>,
 ) -> Response {
     let server_up = matches!(initial.server_up, Ok(true));
     // A SELECT 1 still pending at the deadline is `db_slow`, not a failed database.
@@ -254,7 +276,16 @@ async fn assemble(
         crate::services::running_binary::attach(&mut json, detailed);
         json["boot_incarnation"] = serde_json::json!(boot_incarnation());
         attach_runtime_profile(&mut json, &state.config);
-        super::writer_readiness::attach(&mut json, detailed);
+        super::writer_readiness::attach(
+            &mut json,
+            detailed,
+            Some(&|channel| {
+                agy_readiness
+                    .get(&channel)
+                    .copied()
+                    .unwrap_or(Err("ACP channel owner is unconfirmed"))
+            }),
+        );
         json["intake_routing"] =
             crate::services::cluster::intake_router_hook::intake_routing_status_json();
         json["intake_routing"]["input_fallback"] =
@@ -329,7 +360,7 @@ async fn assemble(
         json["release_source"] = release_source;
         crate::services::running_binary::attach(&mut json, detailed);
         attach_runtime_profile(&mut json, &state.config);
-        super::writer_readiness::attach(&mut json, detailed);
+        super::writer_readiness::attach(&mut json, detailed, None);
         json["intake_routing"] =
             crate::services::cluster::intake_router_hook::intake_routing_status_json();
         json["intake_routing"]["input_fallback"] =
