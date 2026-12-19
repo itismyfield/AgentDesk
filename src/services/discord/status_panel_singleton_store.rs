@@ -178,6 +178,7 @@ fn clear_if_current_in_root(
 
 /// Unbinds the singleton only while it still names this panel at this generation,
 /// so a late releaser cannot drop a writer that re-bound the same message.
+#[cfg(test)]
 pub(in crate::services::discord) fn clear_if_current_generation(
     provider: &ProviderKind,
     token_hash: &str,
@@ -200,7 +201,7 @@ pub(in crate::services::discord) fn clear_if_current_generation(
     )
 }
 
-fn clear_if_current_generation_in_root(
+pub(in crate::services::discord) fn clear_if_current_generation_in_root(
     root: &Path,
     provider: &ProviderKind,
     token_hash: &str,
@@ -214,12 +215,17 @@ fn clear_if_current_generation_in_root(
         return false;
     }
     let path = channel_file_path_in_root(root, provider, token_hash, channel_id);
-    if let Err(error) = fs::remove_file(&path) {
-        tracing::warn!(channel_id, %error, "could not consume retired status-panel singleton");
-        return false;
+    match crate::runtime_layout::remove_file_if_present(&path) {
+        Ok(true) => {
+            runtime_store::sync_removed(&path);
+            true
+        }
+        Ok(false) => false,
+        Err(error) => {
+            tracing::warn!(channel_id, %error, "could not consume retired status-panel singleton");
+            false
+        }
     }
-    runtime_store::sync_removed(&path);
-    true
 }
 
 /// Result of unbinding a suppressed panel; the Discord message itself is never touched.

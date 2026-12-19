@@ -276,7 +276,7 @@ fn append_bounded_events(path: &Path, events: &[StructuredEvent], limit: u64) ->
     if events.is_empty() {
         return Ok(());
     }
-    if let Some(parent) = path.parent() {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         fs::create_dir_all(parent)?;
     }
     let lock = OpenOptions::new()

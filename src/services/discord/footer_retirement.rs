@@ -71,12 +71,12 @@ pub fn enqueue_completed_singletons(
             );
             continue;
         }
-        if status_panel_singleton_store::clear_if_current_generation(
+        if status_panel_singleton_store::clear_if_current_generation_in_root(
+            &singletons,
             provider,
             token_hash,
             channel,
-            binding.panel_message_id,
-            binding.generation,
+            binding,
         ) {
             queued += 1;
         }
