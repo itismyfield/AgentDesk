@@ -7,7 +7,6 @@ use super::*;
 // `let _guard = set_...(..)` and never names the type, so re-exporting them
 // would only add an import nothing uses.
 mod fences;
-pub mod idle_tail_state;
 mod owner_observation;
 mod session_binding;
 
@@ -181,13 +180,6 @@ impl TmuxWatcherRegistry {
             Arc::clone(entry.value())
         };
         Arc::clone(&coord.delivery_lease)
-    }
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn relay_coords_share_identity_for_test(
-        &self,
-        coords: &Arc<dashmap::DashMap<ChannelId, Arc<TmuxRelayCoord>>>,
-    ) -> bool {
-        Arc::ptr_eq(&self.tmux_relay_coords, coords)
     }
     #[cfg(any(test, feature = "test-support"))]
     pub fn insert(

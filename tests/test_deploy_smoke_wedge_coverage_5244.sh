@@ -5,8 +5,7 @@ set -euo pipefail
 # never sources deploy-release.sh (which would execute a real deployment).
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DEPLOY_SH="${DEPLOY_SH_OVERRIDE:-$ROOT_DIR/scripts/deploy-release.sh}"
-CORE_SH="${DEPLOY_SH%/*}/lib/deploy_smoke_core.sh"
-RESULT_SH="${DEPLOY_SH%/*}/lib/deploy_smoke_result.sh"
+SMOKE_SH="${SMOKE_SH_OVERRIDE:-$ROOT_DIR/scripts/e2e/post_deploy_smoke.sh}"
 TMP_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/agentdesk-wedge-coverage-5244.XXXXXX")"
 trap 'rm -rf "$TMP_ROOT"' EXIT
 
@@ -16,8 +15,8 @@ fail() {
     failures=$((failures + 1))
 }
 
-begin_line=$(grep -nF '# >>> BEGIN wedge-check region (#5244)' "$CORE_SH" | cut -d: -f1 || true)
-end_line=$(grep -nF '# <<< END wedge-check region (#5244)' "$CORE_SH" | cut -d: -f1 || true)
+begin_line=$(grep -nF '# >>> BEGIN wedge-check region (#5244)' "$SMOKE_SH" | cut -d: -f1 || true)
+end_line=$(grep -nF '# <<< END wedge-check region (#5244)' "$SMOKE_SH" | cut -d: -f1 || true)
 [ -n "$begin_line" ] || fail 'wedge-check BEGIN sentinel missing'
 [ -n "$end_line" ] || fail 'wedge-check END sentinel missing'
 if [ -n "$begin_line" ] && [ -n "$end_line" ]; then
@@ -26,8 +25,7 @@ fi
 
 REGION="$TMP_ROOT/wedge-region.sh"
 if [ -n "$begin_line" ] && [ -n "$end_line" ]; then
-    sed -n '/^POST_DEPLOY_SMOKE_WEDGE_MARKER_COVERAGE=/p' "$DEPLOY_SH" > "$REGION"
-    sed -n "$((begin_line + 1)),$((end_line - 1))p" "$CORE_SH" >> "$REGION"
+    sed -n "$((begin_line + 1)),$((end_line - 1))p" "$SMOKE_SH" > "$REGION"
 fi
 
 # Boundary declaration: this suite fixes behavior but cannot protect itself
@@ -38,14 +36,14 @@ fi
 
 runner_source="$TMP_ROOT/runner.sh"
 {
-    sed -n '/^POST_DEPLOY_SMOKE_RECOVERY_GATE_S=/p' "$DEPLOY_SH"
-    sed -n '/^_run_post_deploy_functional_smoke()/,/^_report_post_deploy_smoke_failure()/p' "$RESULT_SH" | sed '$d'
+    sed -n '/^POST_DEPLOY_SMOKE_RECOVERY_GATE_S=/p' "$SMOKE_SH"
+    sed -n '/^_run_post_deploy_functional_smoke()/,/^_report_post_deploy_smoke_failure()/p' "$SMOKE_SH" | sed '$d'
 } > "$runner_source"
 DISPOSITION="$TMP_ROOT/disposition.sh"
-disposition_begin=$(grep -nF '# >>> BEGIN smoke-disposition region (#5244)' "$RESULT_SH" | cut -d: -f1 || true)
-disposition_end=$(grep -nF '# <<< END smoke-disposition region (#5244)' "$RESULT_SH" | cut -d: -f1 || true)
-sed -n "$((disposition_begin + 1)),$((disposition_end - 1))p" "$RESULT_SH" > "$DISPOSITION"
-durable_clean_coverage=$(sed -n 's/^POST_DEPLOY_SMOKE_DURABLE_CLEAN_COVERAGE="\([^"]*\)"$/\1/p' "$DEPLOY_SH" | head -1 || true)
+disposition_begin=$(grep -nF '# >>> BEGIN smoke-disposition region (#5244)' "$SMOKE_SH" | cut -d: -f1 || true)
+disposition_end=$(grep -nF '# <<< END smoke-disposition region (#5244)' "$SMOKE_SH" | cut -d: -f1 || true)
+sed -n "$((disposition_begin + 1)),$((disposition_end - 1))p" "$SMOKE_SH" > "$DISPOSITION"
+durable_clean_coverage=$(sed -n 's/^POST_DEPLOY_SMOKE_DURABLE_CLEAN_COVERAGE="\([^"]*\)"$/\1/p' "$SMOKE_SH" | head -1 || true)
 [ -n "$durable_clean_coverage" ] || fail 'durable clean coverage declaration is missing'
 
 runner_output=$(DURABLE_CLEAN_COVERAGE="$durable_clean_coverage" bash -s -- "$runner_source" "$TMP_ROOT" "$DISPOSITION" "$REGION" <<'CHILD'
@@ -73,14 +71,13 @@ grep -q '_finalize_detached_helper' <<< "$cleanup_to_signal" || fail 'cleanup te
 coverage_decl_line=$(grep -nE '^POST_DEPLOY_SMOKE_WEDGE_COVERAGE=' "$DEPLOY_SH" | head -1 | cut -d: -f1 || true)
 trap_line=$(grep -nF 'trap _cleanup_on_exit EXIT' "$DEPLOY_SH" | head -1 | cut -d: -f1 || true)
 [ -n "$coverage_decl_line" ] && [ -n "$trap_line" ] && [ "$coverage_decl_line" -lt "$trap_line" ] || fail 'coverage declaration is not before EXIT trap'
-while IFS=: read -r file assignment_line rest; do
-    if [ "$file" = "$DEPLOY_SH" ] && [ "$assignment_line" = "$coverage_decl_line" ]; then continue; fi
-    [ "$file" = "$CORE_SH" ] && [ "$assignment_line" -ge "$begin_line" ] && [ "$assignment_line" -le "$end_line" ] ||
-        fail "coverage assignment escaped region at $file:$assignment_line: $rest"
-done < <(grep -nE '^[[:space:]]*POST_DEPLOY_SMOKE_WEDGE_COVERAGE=' "$DEPLOY_SH" "${DEPLOY_SH%/*}/lib/"deploy_*.sh || true)
+while IFS=: read -r assignment_line _; do
+    [ -n "$assignment_line" ] || continue
+    [ "$assignment_line" -ge "$begin_line" ] && [ "$assignment_line" -le "$end_line" ] || fail "coverage assignment escaped region at line $assignment_line"
+done < <(grep -nE '^[[:space:]]*POST_DEPLOY_SMOKE_WEDGE_COVERAGE=' "$SMOKE_SH" || true)
 
-scanner_text=$(sed -n '/^_post_deploy_smoke_wedge_scan_from_file()/,/^_post_deploy_smoke_wedge_unevaluable()/p' "$CORE_SH")
-check_text=$(sed -n '/^_post_deploy_smoke_check_wedges()/,/^# <<< END wedge-check region/p' "$CORE_SH")
+scanner_text=$(sed -n '/^_post_deploy_smoke_wedge_scan_from_file()/,/^_post_deploy_smoke_wedge_unevaluable()/p' "$SMOKE_SH")
+check_text=$(sed -n '/^_post_deploy_smoke_check_wedges()/,/^# <<< END wedge-check region/p' "$SMOKE_SH")
 grep -qF 'count=\($markers | length)' <<< "$scanner_text" || fail 'count is not produced by jq array length'
 grep -q 'queue_blocked' <<< "$scanner_text" || fail 'queue_blocked observation was removed'
 grep -q 'unknown_stall_state' <<< "$scanner_text" || fail 'unknown stall observation was removed'
@@ -92,10 +89,10 @@ grep -q 'relay_stall_state.*type' <<< "$scanner_text" || fail 'relay_stall_state
 ! grep -qE 'desynced|watcher_attached_stale|relay_owner_kind' <<< "$scanner_text" || fail 'input booleans were re-promoted'
 ! grep -qE '\b(sleep|curl|comm|sort)\b' <<< "$check_text" || fail 'deleted transient machinery remains in check_wedges'
 ! grep -qE 'marker_count.*(\$\(\(|-gt|-ge|-lt|-le)' <<< "$check_text" || fail 'marker count uses shell arithmetic'
-grep -qF 'POST_DEPLOY_SMOKE_STAMP="$(date' "$RESULT_SH" || fail 'stamp assignment disappeared'
-grep -qF ')-$$"' "$RESULT_SH" || fail 'stamp has no PID suffix'
+grep -qF 'POST_DEPLOY_SMOKE_STAMP="$(date' "$SMOKE_SH" || fail 'stamp assignment disappeared'
+grep -qF ')-$$"' "$SMOKE_SH" || fail 'stamp has no PID suffix'
 for old_name in consecutive_skips WEDGE_SETTLE RECOVERY_WAIT; do
-    ! grep -q "$old_name" "$DEPLOY_SH" "${DEPLOY_SH%/*}/lib/"deploy_*.sh || fail "deleted persistent/wait mechanism remains: $old_name"
+    ! grep -q "$old_name" "$SMOKE_SH" || fail "deleted persistent/wait mechanism remains: $old_name"
 done
 
 fixture() {
@@ -328,7 +325,7 @@ disposition_case failed 1 'unevaluable: health/detail scan failed' failed 'REPOR
 # Exercise the real runner, wait, API probe, scanner and disposition together.
 # Only external effects are stubbed; file counters survive curl subshells.
 wait_source="$TMP_ROOT/wait.sh"
-sed -n '/^_post_deploy_smoke_wait_for_startup_recovery()/,/^}$/p' "$CORE_SH" > "$wait_source"
+awk '/^_post_deploy_smoke_wait_for_startup_recovery\(\) \{$/ {printing=1} printing {print} printing && /^}$/ {exit}' "$SMOKE_SH" > "$wait_source"
 entry_cases=0
 run_entry_case() {
     local mode="$1" invocation="${2:-runner}" output expected_requests
@@ -469,22 +466,13 @@ done
 for mode in marker clean permanent; do run_entry_case "$mode" disposition; done
 printf 'ENTRY_CASE_COUNT=%s\n' "$entry_cases"
 
-prepare_mutant() {
-    mut="$TMP_ROOT/mut-$1/deploy-release.sh"
-    mkdir -p "${mut%/*}/lib"
-    cp "$DEPLOY_SH" "$mut"
-    cp "${DEPLOY_SH%/*}/lib/"deploy_*.sh "${mut%/*}/lib/"
-}
-
 if [ -z "${MUTATION_CHILD:-}" ]; then
     for mutation in wait_bypass fresh_snapshot_bypass wedge_bypass deadline_bypass; do
-        prepare_mutant "$mutation"
-        target="${mut%/*}/lib/deploy_smoke_result.sh"
-        if [ "$mutation" = deadline_bypass ]; then target="${mut%/*}/lib/deploy_smoke_core.sh"; fi
-        python3 - "$target" "$mutation" <<'PY'
+        mut="$TMP_ROOT/mut-$mutation.sh"
+        python3 - "$SMOKE_SH" "$mut" "$mutation" <<'PY'
 from pathlib import Path
 import sys
-source, mutation = sys.argv[1:]
+source, output, mutation = sys.argv[1:]
 replacements = {
     'wait_bypass': ('if recovery_gap=$(_post_deploy_smoke_wait_for_startup_recovery); then', 'if recovery_gap=""; then'),
     'fresh_snapshot_bypass': ('if [ "$recovery_confirmed" = "true" ]; then', 'if [ "$recovery_confirmed" = "true" ]; then\n        POST_DEPLOY_SMOKE_HEALTH_DETAIL_BODY="$POST_DEPLOY_SMOKE_TMP_DIR/recovery-health-detail.json"'),
@@ -494,16 +482,16 @@ replacements = {
 before, after = replacements[mutation]
 text = Path(source).read_text()
 assert text.count(before) == 1, (mutation, text.count(before))
-Path(source).write_text(text.replace(before, after))
+Path(output).write_text(text.replace(before, after))
 print('MUTATION_REPLACEMENTS', mutation, 1)
 PY
         case "$mutation" in
             deadline_bypass) expected='late-entry: unconfirmed recovery accepted or injected' ;;
             *) expected='fresh-entry: third snapshot marker missing' ;;
         esac
-        if ! bash -n "$target" > "$mut.bash-n" 2>&1; then
+        if ! bash -n "$mut" > "$mut.bash-n" 2>&1; then
             fail "$mutation was not syntactically valid"
-        elif MUTATION_CHILD=1 DEPLOY_SH_OVERRIDE="$mut" bash "$0" > "$mut.out" 2>&1; then
+        elif MUTATION_CHILD=1 SMOKE_SH_OVERRIDE="$mut" bash "$0" > "$mut.out" 2>&1; then
             fail "$mutation survived the actual-entry fixture"
         elif grep -q "$expected" "$mut.out"; then
             printf 'MUTATION_CASE %s bash_n=0 fixture_rc=1 target=%s\n' "$mutation" "$expected"
@@ -513,23 +501,21 @@ PY
         fi
     done
     for mutation in logical_and_removed unevaluable_as_clean; do
-        prepare_mutant "$mutation"
-        target="$mut"
+        mut="$TMP_ROOT/mut-$mutation.sh"
         if [ "$mutation" = logical_and_removed ]; then
-            target="${mut%/*}/lib/deploy_smoke_result.sh"
             sed \
                 -e 's/\$POST_DEPLOY_SMOKE_WEDGE_COVERAGE:\$POST_DEPLOY_SMOKE_DURABLE_COVERAGE/\$POST_DEPLOY_SMOKE_WEDGE_COVERAGE/g' \
                 -e 's/\$POST_DEPLOY_SMOKE_WEDGE_CLEAN_COVERAGE:\$POST_DEPLOY_SMOKE_DURABLE_CLEAN_COVERAGE/\$POST_DEPLOY_SMOKE_WEDGE_CLEAN_COVERAGE/g' \
-                "$RESULT_SH" > "$target"
+                "$SMOKE_SH" > "$mut"
             expected='E-1 skip produced a false pass'
         else
             sed 's/^POST_DEPLOY_SMOKE_DURABLE_CLEAN_COVERAGE="evaluated"$/POST_DEPLOY_SMOKE_DURABLE_CLEAN_COVERAGE="unevaluable: E-35 did not run"/' \
-                "$DEPLOY_SH" > "$mut"
+                "$SMOKE_SH" > "$mut"
             expected='skip_unevaluable: expected'
         fi
-        if ! bash -n "$target" > "$mut.bash-n" 2>&1; then
+        if ! bash -n "$mut" > "$mut.bash-n" 2>&1; then
             fail "$mutation was not syntactically valid"
-        elif MUTATION_CHILD=1 DEPLOY_SH_OVERRIDE="$mut" bash "$0" > "$mut.out" 2>&1; then
+        elif MUTATION_CHILD=1 SMOKE_SH_OVERRIDE="$mut" bash "$0" > "$mut.out" 2>&1; then
             fail "$mutation survived the skip fixture"
         elif grep -q "$expected" "$mut.out"; then
             printf 'MUTATION_CASE %s bash_n=0 fixture_rc=1\n' "$mutation"

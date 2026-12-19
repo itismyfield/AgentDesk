@@ -3,7 +3,6 @@
 import json
 import os
 from pathlib import Path
-import re
 import shlex
 import shutil
 import subprocess
@@ -12,7 +11,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from scripts.check_release_token_wiring import DEPLOY_MODULES, HELPERS, REPO, observe, prepare
+from scripts.check_release_token_wiring import DEPLOY_MODULES, REPO, copy_helpers, observe, prepare
 from scripts import build_token as bt
 
 VARIANTS = {
@@ -44,9 +43,11 @@ class ReleaseTokenWiringTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory(prefix="release-wiring-input-")
         self.addCleanup(temp.cleanup)
         self.repo = Path(temp.name)
-        (self.repo / "scripts/lib").mkdir(parents=True)
-        for name in ("build-release.sh", "deploy-release.sh", "build_token.py", "release_source.py", *HELPERS):
-            shutil.copy2(REPO / "scripts" / name, self.repo / "scripts" / name)
+        scripts = self.repo / "scripts"
+        scripts.mkdir()
+        copy_helpers(REPO, scripts)
+        for name in ("build-release.sh", "deploy-release.sh", "build_token.py", "release_source.py"):
+            shutil.copy2(REPO / "scripts" / name, scripts / name)
 
     def inject(self, script, command):
         source = (REPO / "scripts" / script).read_text()
@@ -55,36 +56,23 @@ class ReleaseTokenWiringTests(unittest.TestCase):
         (self.repo / "scripts" / script).write_text(source)
         return source
 
-    def test_deploy_modules_are_unique_silent_definitions_before_the_traps(self):
-        main = self.repo / "scripts/deploy-release.sh"
-        source = main.read_text()
-        imports = re.findall(r'^\. "\$SCRIPT_DIR/(lib/deploy_\w+\.sh)"$',
-                             source[:source.index('trap _cleanup_on_exit EXIT')], re.M)
-        self.assertEqual(imports, list(DEPLOY_MODULES))
-        self.assertEqual(source.count('echo "✗ DEPLOY_FAILED_PEER: $PEER_BINARY_FAILURE" >&2'), 1)
-        symbols = set()
-        for path in (main, *(main.parent / name for name in imports)):
-            with self.subTest(path=path.name):
-                result = subprocess.run(["/bin/bash", "-n", str(path)], env={}, text=True,
-                                        capture_output=True, timeout=5)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                for symbol in re.findall(r'^(\w+)\(\) \{', path.read_text(), re.M):
-                    self.assertNotIn(symbol, symbols)
-                    symbols.add(symbol)
-                if path != main:
-                    probe = """set -euo pipefail
+    def test_deploy_modules_load_without_starting_deployment(self):
+        probe = """set -euo pipefail
 set -o functrace
 trap 'if [[ ${BASH_SOURCE[0]-} = "$1" ]]; then exit 72; fi' DEBUG
 . "$1"
 printf loaded
 """
-                    result = subprocess.run(["/bin/bash", "-c", probe, "probe", str(path)],
-                                            cwd=self.repo, env={"PATH": ""}, text=True,
-                                            capture_output=True, timeout=5)
-                    self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "loaded", ""))
+        for name in DEPLOY_MODULES:
+            with self.subTest(module=name):
+                path = self.repo / "scripts" / name
+                result = subprocess.run(["/bin/bash", "-c", probe, "probe", str(path)],
+                                        cwd=self.repo, env={"PATH": ""}, text=True,
+                                        capture_output=True, timeout=5)
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "loaded", ""))
 
     def test_missing_or_broken_deploy_module_stops_before_lock_and_build(self):
-        for name, missing in (("lib/deploy_pg_tunnel.sh", True), ("lib/deploy_smoke_result.sh", False)):
+        for name, missing in (("lib/deploy_pg_tunnel.sh", True), ("lib/deploy_assets.sh", False)):
             with self.subTest(name=name), tempfile.TemporaryDirectory() as temp:
                 root = Path(temp).resolve()
                 env = prepare(root, self.repo, "deploy-release.sh")
@@ -155,12 +143,20 @@ printf loaded
                 self.assertNotIn("command not found", report["stderr"], report)
                 calls = report["cargo"]
                 self.assertTrue(all(c["held"] for c in calls if c["release"]), calls)
-                phases = {c["argv"][0] for c in calls}
-                self.assertIn("build", phases)
+                self.assertEqual(report["builds"], 1, calls)
+                phases = [c["argv"][0] for c in calls]
+                self.assertEqual(phases.count("build"), 1, calls)
                 if script == "deploy-release.sh":
                     self.assertIn("clean", phases)
                     metadata = next(c for c in calls if c["argv"][0] == "metadata")
                     self.assertFalse(metadata["held"])
+                    events = report["events"]
+                    verify = next(i for i, event in enumerate(events)
+                                  if event["command"] == "codesign"
+                                  and event["argv"][:2] == ["-v", "--strict"])
+                    clean = next(i for i, event in enumerate(events)
+                                 if event["command"] == "cargo" and event["argv"][:1] == ["clean"])
+                    self.assertLess(verify, clean, report)
         for target in ("x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc"):
             with self.subTest(target=target):
                 self.assertEqual(observe(REPO, "build-release.sh", "release", target=target)["errors"], [])
@@ -259,6 +255,19 @@ printf loaded
                                         for e in report["errors"]), report)
                     print(json.dumps({"script": script, "variant": name,
                                       "runtime": "FAIL", "reason": report["errors"]}))
+
+    def test_extra_release_build_is_refused_even_when_serialized(self):
+        for profile in ("release", "release-fast"):
+            with self.subTest(profile=profile):
+                self.inject(
+                    "deploy-release.sh",
+                    f'python3 "$SCRIPT_DIR/build_token.py" -- cargo build --profile {profile}',
+                )
+                report = observe(self.repo, "deploy-release.sh", profile)
+                self.assertEqual(report["builds"], 2, report)
+                self.assertEqual(
+                    report["errors"], ["dry coverage: expected one Cargo build, observed 2"], report
+                )
 
     def test_cleanup_soft_failure_and_forged_markers_cannot_hide_unheld_calls(self):
         path = self.repo / "scripts/deploy-release.sh"

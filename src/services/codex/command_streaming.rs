@@ -9,8 +9,6 @@ pub struct CommandStreamingRequest<'a> {
     pub system_prompt: Option<&'a str>,
     pub allowed_tools: Option<&'a [String]>,
     pub cancel_token: Option<std::sync::Arc<CancelToken>>,
-    /// Always `None` in production; clear-ticket tests use its refusal as a launch-free dispatch.
-    pub remote_profile: Option<&'a RemoteProfile>,
     pub tmux_session_name: Option<&'a str>,
     pub teardown: Option<&'a TeardownClearance>,
     pub report_channel_id: Option<u64>,
@@ -27,6 +25,36 @@ pub fn execute_command_streaming_observed(
     request: CommandStreamingRequest<'_>,
     observation: Option<&InflightObs>,
 ) -> Result<(), String> {
+    with_dispatch_attempt(request, |request| execute_observed(request, observation))
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn execute_command_streaming_with_launch<'a>(
+    request: CommandStreamingRequest<'a>,
+    launch: impl FnOnce(CommandStreamingRequest<'a>) -> Result<(), String>,
+) -> Result<(), String> {
+    with_dispatch_attempt(request, launch)
+}
+
+fn with_dispatch_attempt<'a>(
+    request: CommandStreamingRequest<'a>,
+    launch: impl FnOnce(CommandStreamingRequest<'a>) -> Result<(), String>,
+) -> Result<(), String> {
+    #[cfg(unix)]
+    let attempt = crate::services::codex_tui::execution_end::attempt::begin(
+        request.report_channel_id,
+        request.tmux_session_name,
+    );
+    let result = launch(request);
+    #[cfg(unix)]
+    drop(attempt);
+    result
+}
+
+fn execute_observed(
+    request: CommandStreamingRequest<'_>,
+    observation: Option<&InflightObs>,
+) -> Result<(), String> {
     let CommandStreamingRequest {
         prompt,
         session_id,
@@ -35,9 +63,8 @@ pub fn execute_command_streaming_observed(
         system_prompt,
         allowed_tools,
         cancel_token,
-        remote_profile,
         tmux_session_name,
-        teardown: _,
+        teardown,
         report_channel_id,
         report_provider,
         model,
@@ -48,17 +75,12 @@ pub fn execute_command_streaming_observed(
         force_fresh_provider_session,
     } = request;
     #[cfg(unix)]
-    let _end_attempt = crate::services::codex_tui::execution_end::attempt::begin(
-        report_channel_id,
-        tmux_session_name,
-    );
-    #[cfg(unix)]
     let entrypoint_supports_tui_hosting =
-        remote_profile.is_none() && tmux_session_name.is_some() && claude::is_tmux_available();
+        tmux_session_name.is_some() && claude::is_tmux_available();
     #[cfg(not(unix))]
     let entrypoint_supports_tui_hosting = false;
     #[cfg(not(unix))]
-    let _ = observation;
+    let _ = (observation, teardown);
     let session_selection =
         crate::services::provider_hosting::resolve_provider_session_selection_with_channel(
             &ProviderKind::Codex,
@@ -71,37 +93,6 @@ pub fn execute_command_streaming_observed(
     let developer_instructions = compose_codex_developer_instructions(system_prompt, allowed_tools);
     let prompt = prompt.to_owned();
 
-    if let Some(profile) = remote_profile {
-        // Remote tmux can outlive its SSH owner, so this dispatch path remains refused.
-        #[cfg(unix)]
-        {
-            let requested_remote_tmux = tmux_session_name.is_some()
-                && crate::utils::env_flag("AGENTDESK_CODEX_REMOTE_TMUX", false);
-            if requested_remote_tmux {
-                tracing::warn!(
-                    provider = "codex",
-                    profile = %profile.name,
-                    doc = "docs/codex-remote-ssh-policy.md",
-                    "refusing Codex remote tmux dispatch: remote tmux is a \
-                     policy non-goal and requires a separate ADR (#2193)"
-                );
-                return Err("Remote tmux execution is a policy non-goal (#2193). \
-                     See docs/codex-remote-ssh-policy.md (non-goals)."
-                    .to_string());
-            }
-        }
-        // AgentDesk has no remote SSH runtime; no setting opens this path.
-        tracing::warn!(
-            provider = "codex",
-            profile = %profile.name,
-            doc = "docs/codex-remote-ssh-policy.md",
-            "refusing Codex remote SSH dispatch: remote SSH execution is not available (#2193)"
-        );
-        return Err("Remote SSH execution is disabled by policy (#2193). \
-             See docs/codex-remote-ssh-policy.md."
-            .to_string());
-    }
-
     if let Some(tmux_name) = tmux_session_name {
         #[cfg(unix)]
         if entrypoint_supports_tui_hosting
@@ -112,7 +103,7 @@ pub fn execute_command_streaming_observed(
                 "codex.execute_command_streaming",
                 CodexRuntimeKind::DirectTui,
             );
-            if observation.is_none() {
+            if observation.is_none() && teardown.is_none() {
                 return execute_streaming_local_tui_tmux(
                     &prompt,
                     session_id,
@@ -152,6 +143,7 @@ pub fn execute_command_streaming_observed(
                     force_fresh_provider_session,
                 },
                 observation,
+                teardown,
             );
         }
         return Err(session_selection.managed_refusal(tmux_name));

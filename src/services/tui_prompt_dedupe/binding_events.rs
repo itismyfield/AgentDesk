@@ -26,9 +26,11 @@ pub(crate) use herdr_resume::{herdr_resume_launch, logged_by};
 pub const BINDING_EVENTS_DIR: &str = "binding_events";
 pub mod claude_fold;
 use claude_fold::Waiting;
-pub(crate) use claude_fold::binding_events_judged_since;
+#[cfg(unix)]
+pub(crate) use claude_fold::project_binding_history;
 pub(crate) use claude_fold::published_claude_history;
 pub use claude_fold::unverified_current_source;
+pub(crate) use claude_fold::{binding_events_judged_since, binding_judgments};
 pub mod codex;
 mod environment;
 mod log_record;
@@ -318,7 +320,7 @@ struct LogRead<T = BindingEvent> {
 fn read_log<T: DeserializeOwned + Send + Sync + 'static>(
     path: &Path,
 ) -> io::Result<std::sync::Arc<LogRead<T>>> {
-    read_cache::read(path, || parse_log(path))
+    read_cache::read(path, parse_log::<T>)
 }
 
 fn parse_log<T: DeserializeOwned>(path: &Path) -> io::Result<LogRead<T>> {
@@ -387,15 +389,14 @@ pub fn records_strict(channel_id: u64) -> io::Result<Result<Vec<BindingEvent>, C
     records_strict_at(&path)
 }
 
+pub(super) fn strict_reader(channel: u64) -> Option<impl FnOnce() -> Option<Vec<BindingEvent>>> {
+    let path = log_path(channel).ok()??;
+    Some(move || records_strict_at(&path).ok()?.ok())
+}
+
 pub(crate) fn records_strict_at(path: &Path) -> io::Result<Result<Vec<BindingEvent>, Corrupt>> {
     let _logs = lock_logs();
-    let bytes = match fs::read(path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
-        Err(error) => return Err(error),
-    };
-    let strict = crate::utils::parsed_bytes::reuse(path, bytes, |bytes| Ok(strict_records(bytes)));
-    Ok(strict.map_err(io::Error::other)?.as_ref().clone())
+    read_cache::read_by_content(path, strict_records)
 }
 
 fn strict_records(bytes: &[u8]) -> Result<Vec<BindingEvent>, Corrupt> {
@@ -982,7 +983,13 @@ impl Writer {
                     (new, None)
                 }
                 (Some(file), Some(pending)) => {
-                    let source = source_id(session, p.path, file);
+                    let waited = match &pending.new {
+                        BindingTarget::Pending {
+                            payload_session_id, ..
+                        } => Some(payload_session_id.as_str()),
+                        _ => None,
+                    };
+                    let source = source_id(session.or(waited), p.path, file);
                     let pending_seq = pending.seq;
                     let new = BindingTarget::Resolved {
                         pending_seq,

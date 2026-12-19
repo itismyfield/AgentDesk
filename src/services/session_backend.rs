@@ -1,27 +1,15 @@
-//! Shared session/process backend utilities for AI provider wrappers.
-//!
-//! This module owns:
-//! - direct child-process wrapper spawning (`ProcessBackend`)
-//! - the shared in-memory process session registry
-//! - normalized output-file tailing/parsing for wrapper JSONL streams
-
-pub mod auth_profiles;
-mod output;
-pub use output::capture_process_output;
-
 use crate::db::turns::TurnTokenUsage;
 use crate::services::agent_protocol::{
     StreamMessage, TaskNotificationKind, status_events_from_workflow_json,
 };
 use crate::services::process::ProcessIdentity;
 use crate::services::provider::{CancelToken, ReadOutputResult, SessionProbe};
-use crate::services::session_host::session_temp_path;
 use serde_json::Value;
-use std::collections::{HashMap, HashSet, VecDeque};
-use std::io::Write;
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::collections::HashMap;
+#[cfg(unix)]
+use std::process::Command;
+use std::sync::Arc;
 use std::sync::mpsc::Sender;
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReadOutputFailure {
@@ -53,405 +41,59 @@ impl ReadOutputFailure {
     }
 }
 
-/// Configuration for creating a new session.
-pub struct SessionConfig {
-    /// Unique session name (used for temp file naming)
-    pub session_name: String,
-    /// Working directory for the AI provider
-    pub working_dir: String,
-    /// Path to the agentdesk binary (for spawning wrapper)
-    pub agentdesk_exe: String,
-    /// Output JSONL file path
-    pub output_path: String,
-    /// Prompt file path
-    pub prompt_path: String,
-    /// Wrapper subcommand (e.g., tmux-wrapper, codex-tmux-wrapper)
-    pub wrapper_subcommand: String,
-    /// Provider-specific wrapper args (e.g., --codex-bin, -- claude ...)
-    pub wrapper_args: Vec<String>,
-    /// Environment variables to set
-    pub env_vars: Vec<(String, String)>,
-    /// Environment variable names to remove from the child process.
-    pub unset_env: Vec<String>,
+#[cfg(any(test, feature = "test-support"))]
+mod process_fixture {
+    use super::*;
+    use std::sync::{
+        LazyLock, Mutex,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    pub enum SessionHandle {
+        TestProcess { pid: u32, alive: Arc<AtomicBool> },
+    }
+
+    static FIXTURES: LazyLock<Mutex<HashMap<String, SessionHandle>>> =
+        LazyLock::new(Default::default);
+
+    pub fn insert_process_session(name: impl Into<String>, handle: SessionHandle) {
+        FIXTURES.lock().unwrap().insert(name.into(), handle);
+    }
+
+    pub fn remove_process_session(name: &str) -> Option<SessionHandle> {
+        FIXTURES.lock().unwrap().remove(name)
+    }
+
+    pub fn terminate_process_handle(SessionHandle::TestProcess { alive, .. }: SessionHandle) {
+        alive.store(false, Ordering::SeqCst);
+    }
+
+    pub(super) fn registered_process(name: &str) -> Option<(u32, bool)> {
+        let fixtures = FIXTURES.lock().unwrap();
+        let SessionHandle::TestProcess { pid, alive } = fixtures.get(name)?;
+        Some((*pid, alive.load(Ordering::SeqCst)))
+    }
 }
 
-/// Handle to a running session, returned by create_session.
-pub enum SessionHandle {
-    Process {
-        child_stdin: Arc<Mutex<Option<ChildStdin>>>,
-        child: Arc<Mutex<Option<Child>>>,
-        pid: u32,
-        /// Bound at creation so output APIs never reopen an arbitrary pathname.
-        output: Arc<Mutex<std::fs::File>>,
-    },
+#[cfg(any(test, feature = "test-support"))]
+pub use process_fixture::{
+    SessionHandle, insert_process_session, remove_process_session, terminate_process_handle,
+};
+
+fn registered_process(_name: &str) -> Option<(u32, bool)> {
     #[cfg(any(test, feature = "test-support"))]
-    TestProcess {
-        pid: u32,
-        alive: Arc<std::sync::atomic::AtomicBool>,
-    },
-}
-
-struct ProcessSessionEntry {
-    handle: SessionHandle,
-    identity: ProcessIdentity,
-    active_turns: usize,
-}
-
-#[derive(Default)]
-struct ProcessSessionRegistry {
-    handles: HashMap<String, ProcessSessionEntry>,
-    stopped: HashSet<String>,
-    stopped_order: VecDeque<String>,
-}
-
-const MAX_STOPPED_PROCESS_SESSIONS: usize = 1024;
-
-impl ProcessSessionRegistry {
-    fn insert(&mut self, session_name: String, handle: SessionHandle) {
-        self.insert_with_active_turns(session_name, handle, 0);
+    if let Some(process) = process_fixture::registered_process(_name) {
+        return Some(process);
     }
-
-    fn insert_with_active_turns(
-        &mut self,
-        session_name: String,
-        handle: SessionHandle,
-        active_turns: usize,
-    ) {
-        self.remove_stopped_marker(&session_name);
-        let identity = ProcessIdentity::capture(handle.pid());
-        self.handles.insert(
-            session_name,
-            ProcessSessionEntry {
-                handle,
-                identity,
-                active_turns,
-            },
-        );
-    }
-
-    fn mark_stopped(&mut self, session_name: String) {
-        if self.stopped.insert(session_name.clone()) {
-            self.stopped_order.push_back(session_name);
-            self.prune_stopped_markers();
-        }
-    }
-
-    fn remove_stopped_marker(&mut self, session_name: &str) {
-        self.stopped.remove(session_name);
-    }
-
-    fn prune_stopped_markers(&mut self) {
-        while self.stopped.len() > MAX_STOPPED_PROCESS_SESSIONS {
-            let Some(candidate) = self.stopped_order.pop_front() else {
-                break;
-            };
-            self.stopped.remove(&candidate);
-        }
-    }
+    None
 }
 
-/// Backend for managing AI provider sessions.
-pub trait SessionBackend: Send + Sync {
-    /// Create a new session. Returns a handle for subsequent operations.
-    fn create_session(&self, config: &SessionConfig) -> Result<SessionHandle, String>;
-
-    /// Send a follow-up message to an existing session (stream-json formatted).
-    fn send_input(&self, handle: &SessionHandle, message: &str) -> Result<(), String>;
-
-    /// Check if the session process is still running.
-    fn is_alive(&self, handle: &SessionHandle) -> bool;
+pub fn process_session_pid(name: &str) -> Option<u32> {
+    registered_process(name).map(|(pid, _)| pid)
 }
 
-// ─── ProcessBackend ───────────────────────────────────────────────────────────
-
-pub struct ProcessBackend;
-
-impl ProcessBackend {
-    pub fn new() -> Self {
-        Self
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn create_session_with_command_env_for_test(
-        &self,
-        config: &SessionConfig,
-        apply_command_env: impl FnOnce(&mut Command),
-    ) -> Result<SessionHandle, String> {
-        self.create_session_with_command_env(config, apply_command_env)
-    }
-
-    pub(crate) fn create_session_with_command_env(
-        &self,
-        config: &SessionConfig,
-        apply_command_env: impl FnOnce(&mut Command),
-    ) -> Result<SessionHandle, String> {
-        for path in [
-            &config.output_path,
-            &config.prompt_path,
-            &config.working_dir,
-        ] {
-            crate::config::test_instance::environment::validate_path(std::path::Path::new(path))?;
-        }
-        // 1. Ensure output file exists (empty)
-        let output = std::fs::OpenOptions::new()
-            .create(true)
-            .read(true)
-            .append(true)
-            .open(&config.output_path)
-            .map_err(|e| format!("Failed to create output file: {}", e))?;
-
-        // 2. Build wrapper command args
-        let mut args = vec![
-            config.wrapper_subcommand.clone(),
-            "--output-file".to_string(),
-            config.output_path.clone(),
-            "--input-fifo".to_string(),
-            // Pipe mode doesn't use a FIFO, but the wrapper CLI still requires
-            // this arg.  Use a path under the runtime temp dir so cleanup's
-            // remove_file() can never hit a real user file.
-            {
-                #[cfg(unix)]
-                {
-                    session_temp_path(&config.session_name, "unused-fifo")
-                }
-                #[cfg(not(unix))]
-                {
-                    let tmp = std::env::temp_dir()
-                        .join(format!("agentdesk-{}-unused-fifo", config.session_name));
-                    tmp.display().to_string()
-                }
-            },
-            "--prompt-file".to_string(),
-            config.prompt_path.clone(),
-            "--cwd".to_string(),
-            config.working_dir.clone(),
-            "--input-mode".to_string(),
-            "pipe".to_string(),
-        ];
-        args.extend(config.wrapper_args.clone());
-
-        // 3. Spawn wrapper directly as child process.
-        // Create a new process group so kill_pid_tree(-pid) can clean up
-        // the entire subtree (wrapper + Claude/Codex child) on cancel.
-        let mut cmd = Command::new(&config.agentdesk_exe);
-        cmd.args(&args).envs(config.env_vars.iter().cloned());
-        for key in &config.unset_env {
-            cmd.env_remove(key);
-        }
-        cmd.stdin(Stdio::piped())
-            .stdout(Stdio::null()) // wrapper writes to file, not stdout
-            .stderr(Stdio::inherit()); // show wrapper logs
-        apply_command_env(&mut cmd);
-        crate::config::test_instance::environment::configure_child_command(&mut cmd)?;
-
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::CommandExt;
-            cmd.process_group(0); // new process group = wrapper PID
-        }
-
-        #[cfg(not(unix))]
-        {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NEW_PROCESS_GROUP: u32 = 0x00000200;
-            // CREATE_NO_WINDOW gives the wrapper a hidden console that children
-            // inherit. Without this, every cmd.exe spawned by Claude/Codex
-            // creates its own *visible* console window when the parent process
-            // has no console (e.g. running as a Windows service via NSSM).
-            const CREATE_NO_WINDOW: u32 = 0x08000000;
-            cmd.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
-        }
-
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| format!("Failed to spawn wrapper process: {}", e))?;
-
-        let pid = child.id();
-        let stdin = child
-            .stdin
-            .take()
-            .ok_or_else(|| "Failed to capture child stdin".to_string())?;
-
-        Ok(SessionHandle::Process {
-            child_stdin: Arc::new(Mutex::new(Some(stdin))),
-            child: Arc::new(Mutex::new(Some(child))),
-            pid,
-            output: Arc::new(Mutex::new(output)),
-        })
-    }
-}
-
-impl SessionBackend for ProcessBackend {
-    fn create_session(&self, config: &SessionConfig) -> Result<SessionHandle, String> {
-        self.create_session_with_command_env(config, |_| {})
-    }
-
-    fn send_input(&self, handle: &SessionHandle, message: &str) -> Result<(), String> {
-        match handle {
-            SessionHandle::Process { child_stdin, .. } => {
-                let mut guard = child_stdin
-                    .lock()
-                    .map_err(|e| format!("stdin lock poisoned: {}", e))?;
-                if let Some(ref mut stdin) = *guard {
-                    writeln!(stdin, "{}", message)
-                        .map_err(|e| format!("Failed to write to child stdin: {}", e))?;
-                    stdin
-                        .flush()
-                        .map_err(|e| format!("Failed to flush child stdin: {}", e))?;
-                    Ok(())
-                } else {
-                    Err("Child stdin already closed".to_string())
-                }
-            }
-            #[cfg(any(test, feature = "test-support"))]
-            SessionHandle::TestProcess { alive, .. } => {
-                if alive.load(std::sync::atomic::Ordering::Relaxed) {
-                    Ok(())
-                } else {
-                    Err("test process is stopped".to_string())
-                }
-            }
-        }
-    }
-
-    fn is_alive(&self, handle: &SessionHandle) -> bool {
-        match handle {
-            SessionHandle::Process { child, .. } => {
-                let mut guard = match child.lock() {
-                    Ok(g) => g,
-                    Err(_) => return false,
-                };
-                if let Some(ref mut c) = *guard {
-                    matches!(c.try_wait(), Ok(None))
-                } else {
-                    false
-                }
-            }
-            #[cfg(any(test, feature = "test-support"))]
-            SessionHandle::TestProcess { alive, .. } => {
-                alive.load(std::sync::atomic::Ordering::Relaxed)
-            }
-        }
-    }
-}
-
-impl SessionHandle {
-    pub fn pid(&self) -> u32 {
-        match self {
-            SessionHandle::Process { pid, .. } => *pid,
-            #[cfg(any(test, feature = "test-support"))]
-            SessionHandle::TestProcess { pid, .. } => *pid,
-        }
-    }
-}
-
-static PROCESS_SESSIONS: LazyLock<Mutex<ProcessSessionRegistry>> =
-    LazyLock::new(|| Mutex::new(ProcessSessionRegistry::default()));
-
-fn process_sessions() -> MutexGuard<'static, ProcessSessionRegistry> {
-    PROCESS_SESSIONS.lock().unwrap_or_else(|error| {
-        tracing::warn!("Recovered poisoned PROCESS_SESSIONS mutex; continuing with inner state");
-        error.into_inner()
-    })
-}
-
-pub struct ProcessSessionActiveTurnGuard {
-    session_name: String,
-}
-
-impl Drop for ProcessSessionActiveTurnGuard {
-    fn drop(&mut self) {
-        let mut registry = process_sessions();
-        if let Some(entry) = registry.handles.get_mut(&self.session_name) {
-            entry.active_turns = entry.active_turns.saturating_sub(1);
-        }
-    }
-}
-
-pub fn mark_process_session_active_turn(
-    session_name: impl Into<String>,
-) -> ProcessSessionActiveTurnGuard {
-    let session_name = session_name.into();
-    let mut registry = process_sessions();
-    if let Some(entry) = registry.handles.get_mut(&session_name) {
-        entry.active_turns = entry.active_turns.saturating_add(1);
-    }
-    drop(registry);
-    ProcessSessionActiveTurnGuard { session_name }
-}
-
-pub fn insert_process_session(session_name: impl Into<String>, handle: SessionHandle) {
-    process_sessions().insert(session_name.into(), handle);
-}
-
-pub fn insert_process_session_and_mark_active_turn(
-    session_name: impl Into<String>,
-    handle: SessionHandle,
-) -> ProcessSessionActiveTurnGuard {
-    let session_name = session_name.into();
-    let mut registry = process_sessions();
-    registry.insert_with_active_turns(session_name.clone(), handle, 1);
-    drop(registry);
-    ProcessSessionActiveTurnGuard { session_name }
-}
-
-pub fn remove_process_session(session_name: &str) -> Option<SessionHandle> {
-    process_sessions()
-        .handles
-        .remove(session_name)
-        .map(|entry| entry.handle)
-}
-
-pub fn terminate_process_session(session_name: &str) -> bool {
-    let Some(handle) = remove_process_session(session_name) else {
-        return false;
-    };
-    terminate_process_handle(handle);
-    true
-}
-
-pub fn terminate_process_session_before_tmux(session_name: &str) -> bool {
-    let mut registry = process_sessions();
-    if registry.stopped.contains(session_name) {
-        let handle = registry
-            .handles
-            .remove(session_name)
-            .map(|entry| entry.handle);
-        drop(registry);
-        if let Some(handle) = handle {
-            terminate_process_handle(handle);
-            return true;
-        }
-        return false;
-    }
-
-    let Some(entry) = registry.handles.get(session_name) else {
-        return false;
-    };
-    if entry.active_turns > 0 && ProcessBackend::new().is_alive(&entry.handle) {
-        tracing::warn!(
-            session_name = session_name,
-            wrapper_pid = entry.handle.pid(),
-            "skipping ProcessBackend cleanup before tmux because wrapper is hosting an active turn"
-        );
-        return false;
-    }
-
-    let Some(entry) = registry.handles.remove(session_name) else {
-        return false;
-    };
-    drop(registry);
-    terminate_process_handle(entry.handle);
-    true
-}
-
-pub fn process_session_was_stopped(session_name: &str) -> bool {
-    process_sessions().stopped.contains(session_name)
-}
-
-#[cfg(test)]
-fn mark_process_session_stopped(session_name: impl Into<String>) {
-    process_sessions().mark_stopped(session_name.into());
+pub fn process_session_is_alive(name: &str) -> bool {
+    registered_process(name).is_some_and(|(_, alive)| alive)
 }
 
 /// The children of `wrapper_pid` that lead a process group of their own, with their
@@ -482,375 +124,13 @@ pub(crate) fn owned_cli_groups(_wrapper_pid: u32) -> Vec<(u32, ProcessIdentity)>
     Vec::new()
 }
 
-pub fn mark_process_sessions_stopped_by_pid(pid: u32) -> Vec<String> {
-    let mut registry = process_sessions();
-    let session_names = registry
-        .handles
-        .iter()
-        .filter_map(|(session_name, entry)| {
-            if entry.handle.pid() != pid {
-                return None;
-            }
-            if !entry.identity.matches(pid) {
-                tracing::warn!(
-                    "process backend stopped marker skipped: session={} pid={} reason=identity_mismatch",
-                    session_name,
-                    pid
-                );
-                return None;
-            }
-            Some(session_name.clone())
-        })
-        .collect::<Vec<_>>();
-
-    let mut stopped_handles = Vec::new();
-    for session_name in &session_names {
-        if let Some(entry) = registry.handles.remove(session_name) {
-            stopped_handles.push(entry.handle);
-        }
-        registry.mark_stopped(session_name.clone());
-    }
-    drop(registry);
-
-    for handle in stopped_handles {
-        reap_stopped_process_handle(handle);
-    }
-
-    session_names
-}
-
-pub fn process_session_pid(session_name: &str) -> Option<u32> {
-    let registry = process_sessions();
-    if registry.stopped.contains(session_name) {
-        return None;
-    }
-    registry
-        .handles
-        .get(session_name)
-        .map(|entry| entry.handle.pid())
-}
-
-pub fn process_session_is_alive(session_name: &str) -> bool {
-    let registry = process_sessions();
-    if registry.stopped.contains(session_name) {
-        return false;
-    }
-    registry
-        .handles
-        .get(session_name)
-        .map(|entry| ProcessBackend::new().is_alive(&entry.handle))
-        .unwrap_or(false)
-}
-
-pub fn process_session_available_for_followup(session_name: &str) -> bool {
-    if process_session_was_stopped(session_name) {
-        if let Some(handle) = remove_process_session(session_name) {
-            terminate_process_handle(handle);
-        }
-        return false;
-    }
-    process_session_is_alive(session_name)
-}
-
-pub fn send_process_session_input(
-    session_name: &str,
-    message: &str,
-    cancel_token: Option<&CancelToken>,
-) -> Result<(), String> {
-    let registry = process_sessions();
-    if registry.stopped.contains(session_name) {
-        return Err(format!("Process session {session_name} was stopped"));
-    }
-    let handle = registry
-        .handles
-        .get(session_name)
-        .ok_or_else(|| format!("No process handle found for session {}", session_name))?;
-    // Every follow-up has a new turn token even when the wrapper is reused.
-    // Bind under the registry lock, before input can start any provider work.
-    crate::services::provider::register_child_pid(cancel_token, handle.handle.pid());
-    if crate::services::provider::cancel_requested(cancel_token) {
-        return Err("Turn cancelled before process session input".into());
-    }
-    ProcessBackend::new().send_input(&handle.handle, message)
+pub fn mark_process_sessions_stopped_by_pid(_pid: u32) -> Vec<String> {
+    Vec::new()
 }
 
 pub fn process_session_probe(session_name: &str) -> SessionProbe {
     let session_name = session_name.to_string();
     SessionProbe::process(move || process_session_is_alive(&session_name))
-}
-
-pub fn terminate_process_handle(handle: SessionHandle) {
-    match handle {
-        SessionHandle::Process {
-            child_stdin, child, ..
-        } => {
-            if let Ok(mut stdin_guard) = child_stdin.lock() {
-                let _ = stdin_guard.take();
-            }
-            let mut child_guard = match child.lock() {
-                Ok(guard) => guard,
-                Err(_) => return,
-            };
-            if let Some(mut process) = child_guard.take() {
-                let _ = process.kill();
-                let _ = process.wait();
-            }
-        }
-        #[cfg(any(test, feature = "test-support"))]
-        SessionHandle::TestProcess { alive, .. } => {
-            alive.store(false, std::sync::atomic::Ordering::Relaxed);
-        }
-    }
-}
-
-fn reap_stopped_process_handle(handle: SessionHandle) {
-    match handle {
-        SessionHandle::Process {
-            child_stdin,
-            child,
-            pid,
-            ..
-        } => {
-            let _ = std::thread::Builder::new()
-                .name(format!("process-session-reaper-{pid}"))
-                .spawn(move || {
-                    if let Ok(mut stdin_guard) = child_stdin.lock() {
-                        let _ = stdin_guard.take();
-                    }
-                    let mut child_guard = match child.lock() {
-                        Ok(guard) => guard,
-                        Err(_) => return,
-                    };
-                    if let Some(mut process) = child_guard.take() {
-                        let _ = process.wait();
-                    }
-                });
-        }
-        #[cfg(any(test, feature = "test-support"))]
-        SessionHandle::TestProcess { alive, .. } => {
-            alive.store(false, std::sync::atomic::Ordering::Relaxed);
-        }
-    }
-}
-
-#[cfg(test)]
-mod process_registry_stop_tests {
-    use super::*;
-    use std::sync::atomic::{AtomicBool, Ordering};
-
-    #[test]
-    fn every_process_followup_binds_its_current_turn_token_before_input() {
-        let session_name = format!("process-followup-token-{}", uuid::Uuid::new_v4());
-        insert_process_session(
-            session_name.clone(),
-            SessionHandle::TestProcess {
-                pid: 424_260,
-                alive: Arc::new(AtomicBool::new(true)),
-            },
-        );
-        for _ in 0..2 {
-            let token = CancelToken::new();
-            assert_eq!(token.child_pid_value(), None);
-            send_process_session_input(&session_name, "followup", Some(&token)).unwrap();
-            assert_eq!(token.child_pid_value(), Some(424_260));
-        }
-        let cancelled = CancelToken::new();
-        cancelled.cancelled.store(true, Ordering::Relaxed);
-        assert_eq!(
-            send_process_session_input(&session_name, "must not run", Some(&cancelled))
-                .unwrap_err(),
-            "Turn cancelled before process session input"
-        );
-        remove_process_session(&session_name);
-    }
-
-    #[test]
-    fn issue_4112_stopped_process_session_by_pid_is_removed_and_guarded_from_followup() {
-        let session_name = format!("process-stop-{}", uuid::Uuid::new_v4());
-        let alive = Arc::new(AtomicBool::new(true));
-        insert_process_session(
-            session_name.clone(),
-            SessionHandle::TestProcess {
-                pid: 424_242,
-                alive: alive.clone(),
-            },
-        );
-
-        assert!(process_session_is_alive(&session_name));
-        assert_eq!(process_session_pid(&session_name), Some(424_242));
-
-        let stopped = mark_process_sessions_stopped_by_pid(424_242);
-
-        assert_eq!(stopped, vec![session_name.clone()]);
-        assert!(process_session_was_stopped(&session_name));
-        assert!(!process_session_is_alive(&session_name));
-        assert_eq!(process_session_pid(&session_name), None);
-        assert!(send_process_session_input(&session_name, "{}", None).is_err());
-
-        insert_process_session(
-            session_name.clone(),
-            SessionHandle::TestProcess {
-                pid: 424_243,
-                alive: Arc::new(AtomicBool::new(true)),
-            },
-        );
-        assert!(!process_session_was_stopped(&session_name));
-        assert!(process_session_is_alive(&session_name));
-
-        if let Some(handle) = remove_process_session(&session_name) {
-            terminate_process_handle(handle);
-        }
-        assert!(!process_session_is_alive(&session_name));
-        assert!(!process_session_was_stopped(&session_name));
-    }
-
-    #[test]
-    fn issue_4112_stopped_process_session_followup_guard_forces_fresh_session() {
-        let session_name = format!("process-followup-stop-{}", uuid::Uuid::new_v4());
-        let alive = Arc::new(AtomicBool::new(true));
-        insert_process_session(
-            session_name.clone(),
-            SessionHandle::TestProcess {
-                pid: 424_244,
-                alive: alive.clone(),
-            },
-        );
-        assert!(process_session_available_for_followup(&session_name));
-
-        mark_process_session_stopped(session_name.clone());
-
-        assert!(
-            !process_session_available_for_followup(&session_name),
-            "stopped pipe session must cold-start instead of accepting a follow-up"
-        );
-        assert!(process_session_was_stopped(&session_name));
-        assert!(!alive.load(Ordering::Relaxed));
-        assert!(
-            crate::services::tmux_diagnostics::should_recreate_session_after_stdin_error(&format!(
-                "Process session {session_name} was stopped"
-            )),
-            "Claude ProcessBackend follow-up maps stopped pipe sessions to cold-start recreation"
-        );
-
-        insert_process_session(
-            session_name.clone(),
-            SessionHandle::TestProcess {
-                pid: 424_245,
-                alive,
-            },
-        );
-        if let Some(handle) = remove_process_session(&session_name) {
-            terminate_process_handle(handle);
-        }
-    }
-
-    #[test]
-    fn issue_4113_process_session_cleanup_terminates_registered_wrapper() {
-        let session_name = format!("process-tmux-return-cleanup-{}", uuid::Uuid::new_v4());
-        let alive = Arc::new(AtomicBool::new(true));
-        insert_process_session(
-            session_name.clone(),
-            SessionHandle::TestProcess {
-                pid: 424_246,
-                alive: alive.clone(),
-            },
-        );
-
-        assert!(process_session_is_alive(&session_name));
-        assert!(terminate_process_session(&session_name));
-
-        assert!(!alive.load(Ordering::Relaxed));
-        assert!(!process_session_is_alive(&session_name));
-        assert!(
-            !terminate_process_session(&session_name),
-            "second cleanup is idempotent after registry removal"
-        );
-    }
-
-    #[test]
-    fn issue_4134_tmux_cleanup_terminates_idle_alive_wrapper_without_active_turn() {
-        let session_name = format!("process-tmux-idle-cleanup-{}", uuid::Uuid::new_v4());
-        let alive = Arc::new(AtomicBool::new(true));
-        insert_process_session(
-            session_name.clone(),
-            SessionHandle::TestProcess {
-                pid: 424_247,
-                alive: alive.clone(),
-            },
-        );
-
-        assert!(terminate_process_session_before_tmux(&session_name));
-        assert!(!alive.load(Ordering::Relaxed));
-        assert!(!process_session_is_alive(&session_name));
-        assert!(
-            !terminate_process_session_before_tmux(&session_name),
-            "second cleanup is idempotent after registry removal"
-        );
-    }
-
-    #[test]
-    fn issue_4134_tmux_cleanup_skips_inflight_wrapper_without_stopped_marker() {
-        let session_name = format!("process-tmux-active-skip-{}", uuid::Uuid::new_v4());
-        let alive = Arc::new(AtomicBool::new(true));
-        insert_process_session(
-            session_name.clone(),
-            SessionHandle::TestProcess {
-                pid: 424_248,
-                alive: alive.clone(),
-            },
-        );
-        let active_turn = mark_process_session_active_turn(&session_name);
-
-        assert!(!terminate_process_session_before_tmux(&session_name));
-        assert!(alive.load(Ordering::Relaxed));
-        assert!(process_session_is_alive(&session_name));
-
-        drop(active_turn);
-        assert!(terminate_process_session_before_tmux(&session_name));
-        assert!(!alive.load(Ordering::Relaxed));
-        assert!(!process_session_is_alive(&session_name));
-    }
-
-    #[test]
-    fn issue_4134_insert_process_session_active_turn_skips_tmux_cleanup_until_guard_drop() {
-        let session_name = format!("process-tmux-insert-active-skip-{}", uuid::Uuid::new_v4());
-        let alive = Arc::new(AtomicBool::new(true));
-        let active_turn = insert_process_session_and_mark_active_turn(
-            session_name.clone(),
-            SessionHandle::TestProcess {
-                pid: 424_250,
-                alive: alive.clone(),
-            },
-        );
-
-        assert!(!terminate_process_session_before_tmux(&session_name));
-        assert!(alive.load(Ordering::Relaxed));
-        assert!(process_session_is_alive(&session_name));
-
-        drop(active_turn);
-        assert!(terminate_process_session_before_tmux(&session_name));
-        assert!(!alive.load(Ordering::Relaxed));
-        assert!(!process_session_is_alive(&session_name));
-    }
-
-    #[test]
-    fn issue_4134_tmux_cleanup_terminates_stopped_wrapper() {
-        let session_name = format!("process-tmux-stopped-cleanup-{}", uuid::Uuid::new_v4());
-        let alive = Arc::new(AtomicBool::new(true));
-        insert_process_session(
-            session_name.clone(),
-            SessionHandle::TestProcess {
-                pid: 424_249,
-                alive: alive.clone(),
-            },
-        );
-        mark_process_session_stopped(session_name.clone());
-
-        assert!(terminate_process_session_before_tmux(&session_name));
-        assert!(!alive.load(Ordering::Relaxed));
-        assert!(!process_session_is_alive(&session_name));
-        assert!(process_session_was_stopped(&session_name));
-    }
 }
 
 /// #3405: stream-line state machine cluster — `StreamLineState`/`TaskStartInfo`,

@@ -1,14 +1,62 @@
 """Bounded observation of post-clear native identity, with an offline clock."""
 
+import json
+import os
+import tempfile
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
+
+import yaml
 
 from .. import assertions, clear_fresh_session
 
 
 OLD = "00000000-0000-4000-8000-000000000001"
 NEW = "00000000-0000-4000-8000-000000000002"
+
+
+class ClearFreshSessionTests(unittest.TestCase):
+    def capture(self, record, session, label="before", **changes):
+        payload = {"provider": "claude", "channel_id": "42", "raw_provider_session_id": session}
+        payload.update(changes)
+        return clear_fresh_session.capture(lambda *_: (200, payload), base_url="http://fixture",
+                                           channel_id="42", provider="claude", label=label, record=record)
+
+    def test_distinct_observed_ids_prove_fresh(self):
+        record = {}
+        self.capture(record, OLD)
+        self.capture(record, NEW, "after")
+        clear_fresh_session.assert_changed({"before": "before", "after": "after"}, record=record)
+
+    def test_resumed_old_id_fails(self):
+        record = {}
+        self.capture(record, OLD)
+        self.capture(record, OLD, "after")
+        with self.assertRaisesRegex(assertions.AssertionError, "resumed"):
+            clear_fresh_session.assert_changed({"before": "before", "after": "after"}, record=record)
+
+    def test_absent_capture_is_not_fresh(self):
+        record = {}
+        self.capture(record, OLD)
+        with self.assertRaisesRegex(assertions.AssertionError, "before/after"):
+            clear_fresh_session.assert_changed({"before": "before", "after": "after"}, record=record)
+
+    def test_empty_null_and_non_uuid_id_fail(self):
+        for session in (None, "", "unknown", OLD + " "):
+            with self.subTest(session=session), self.assertRaisesRegex(assertions.AssertionError, "observed"):
+                self.capture({}, session)
+
+    def test_foreign_channel_and_provider_fail(self):
+        for changes in ({"channel_id": "43"}, {"provider": "codex"}):
+            with self.subTest(changes=changes), self.assertRaisesRegex(assertions.AssertionError, "mismatched"):
+                self.capture({}, OLD, **changes)
+
+    def test_http_failure_is_not_identity(self):
+        with self.assertRaisesRegex(assertions.AssertionError, "unavailable"):
+            clear_fresh_session.capture(lambda *_: (503, {}), base_url="http://fixture", channel_id="42",
+                                       provider="claude", label="before", record={})
 
 
 class AfterClearCaptureTests(unittest.TestCase):
@@ -102,6 +150,75 @@ class AfterClearCaptureTests(unittest.TestCase):
             self.capture(read, label="before_clear")
         self.assertEqual(read.call_count, 1)
         self.assertEqual(self.elapsed, 0)
+
+    def transcript_root(self, variable):
+        root = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.dict(os.environ, {variable: root}))
+        return Path(root)
+
+    def after_record(self, provider):
+        return {"clear_provider_sessions": {label: {"provider": provider, "session_id": sid}
+                                           for label, sid in (("before_clear", OLD), ("after_clear", NEW))}}
+
+    def test_e51_codex_cells_plan_capture_and_clear_assertions(self):
+        scenarios = Path(__file__).resolve().parents[4] / "tests/e2e/tui_relay/scenarios"
+        scenario = yaml.safe_load((scenarios / "E-51-codex-clear-and-turns.yaml").read_text())
+        ops = ["provider_session_changed", "fresh_session_first_prompt", "restored_context_present",
+               "previous_session_reference"]
+        for cell in ("codex-tui", "codex-herdr"):
+            planned = clear_fresh_session.plan(scenario, cell=cell)
+            self.assertEqual([s["capture_provider_session"]["label"] for s in planned["steps"]
+                              if clear_fresh_session.owns(s)], ["before_clear", "after_clear"])
+            self.assertEqual([next(iter(s)) for s in planned["assertions"][-4:]], ops)
+        self.assertEqual(clear_fresh_session.plan(scenario, cell="codex-pipe"), scenario)
+
+    def test_codex_first_prompt_reads_rollout_user_input(self):
+        path = self.transcript_root("CODEX_HOME") / "sessions/2026/12/18" / f"rollout-test-{NEW}.jsonl"
+        path.parent.mkdir(parents=True)
+
+        def event(text):
+            return {"type": "event_msg", "payload": {"type": "user_message", "message": text}}
+
+        def item(*parts, kinds=()):
+            return {"type": "response_item", "payload": {"type": "message", "role": "user",
+                    "content": [{"type": "input_text", "text": part} for part in parts],
+                    "internal_chat_message_metadata_passthrough": {"content_item_kinds": kinds}}}
+
+        env = "<environment_context>cwd</environment_context>"
+        agents = "# AGENTS.md instructions for /tmp/project\n\n<INSTRUCTIONS>rules</INSTRUCTIONS>"
+        setup = [event(env), item(agents, env), item("context", kinds=["agents_md.instructions"]),
+                 item("!pwd", kinds=["shell.user_command"])]
+        for row, expected in ((event("actual input"), "actual input"), (item("one", "two"), "one\ntwo"),
+                              (item(agents, kinds=["user.text"]), agents)):
+            with self.subTest(expected=expected):
+                path.write_text("\n".join(json.dumps(r) for r in [*setup, row, event("later")]))
+                self.assertEqual(clear_fresh_session.first_prompt({"session": "after_clear"},
+                                 record=self.after_record("codex")), expected)
+
+    def test_previous_session_reference_requires_pre_clear_id_and_existing_path(self):
+        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / 'prior "turn" [1].jsonl'
+        path.touch()
+        params = {"previous_session_reference": {"session": "after_clear", "before": "before_clear"}}
+        for provider in ("claude", "codex"):
+            line = f"[직전 세션 provider={provider} session_id={OLD} path={json.dumps(str(path))}]"
+            for prompt in ("no reference", f"[직전 세션 session_id={OLD}]", line.replace(OLD, NEW),
+                           line.replace("turn", "missing"), line.replace(provider, "foreign"), line):
+                with self.subTest(prompt=prompt), patch.object(clear_fresh_session, "first_prompt", return_value=prompt):
+                    if prompt == line:
+                        clear_fresh_session.run_assertion(params, record=self.after_record(provider))
+                    else:
+                        with self.assertRaises(assertions.AssertionError):
+                            clear_fresh_session.run_assertion(params, record=self.after_record(provider))
+
+    def test_codex_rollout_lookup_fails_closed_on_zero_or_many_matches(self):
+        root = self.transcript_root("CODEX_HOME") / "sessions"
+        for count in (0, 2):
+            for i in range(count):
+                path = root / str(i) / f"rollout-test-{NEW}.jsonl"
+                path.parent.mkdir(parents=True)
+                path.touch()
+            with self.subTest(count=count), self.assertRaisesRegex(assertions.AssertionError, f"found {count}"):
+                clear_fresh_session.first_prompt({"session": "after_clear"}, record=self.after_record("codex"))
 
 
 if __name__ == "__main__":

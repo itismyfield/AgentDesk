@@ -17,6 +17,7 @@ import unittest
 from unittest import mock
 
 from scripts.dev_instance import files, lifecycle
+from scripts.dev_instance.profile import TEST_ANTIGRAVITY_APP_ID
 from tests import test_dev_instance_lifecycle as fixtures
 
 NAMES = ('announce_bot_token', 'claude_bot_token', 'codex_bot_token', 'notify_bot_token')
@@ -240,7 +241,7 @@ class SharedWriterTests(unittest.TestCase):
             self.assertNotIn(token, result.stdout+result.stderr)
 
 
-AGY_IDS = {'antigravity_bot_token': '1573471163663785994', 'announce_bot_token': '900006',
+AGY_IDS = {'antigravity_bot_token': TEST_ANTIGRAVITY_APP_ID, 'announce_bot_token': '900006',
            'notify_bot_token': '900003'}
 
 
@@ -620,6 +621,21 @@ class ControlProtocolTests(unittest.TestCase):
         self.assertEqual(self.child.returncode, 0)
         self.assertEqual([item['action'] for item in self.requests], ['stop'])
         self.assertEqual(str(uuid.UUID(self.requests[0]['challenge'])), self.requests[0]['challenge'])
+
+    def test_only_an_authenticated_and_reaped_restart_consumes_the_stop_ack(self):
+        stop = self.api("cooperative_stop")
+        self.start()
+        wait = self.child.wait
+
+        def inspect_before_wait(*args, **kwargs):
+            self.assertTrue(self.ack.is_file())
+            return wait(*args, **kwargs)
+
+        with mock.patch.object(self.child, "wait", side_effect=inspect_before_wait):
+            stop(self.manifest, self.nonce, self.child, self.digest, self.observed, time.monotonic()+15,
+                 prepare_restart=True)
+        self.assertEqual(self.child.returncode, 0)
+        self.assertFalse(self.ack.exists())
 
     def test_public_nonce_does_not_authenticate_a_forged_control_reply(self):
         stop = self.api('cooperative_stop'); self.start(); self.mode = 'forged'

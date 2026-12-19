@@ -73,6 +73,6 @@ pub fn is_terminal_status(status: &str) -> bool {
     )
 }
 
-pub fn is_live_status(status: &str) -> bool {
+pub(super) fn is_live_status(status: &str) -> bool {
     !is_terminal_status(status)
 }

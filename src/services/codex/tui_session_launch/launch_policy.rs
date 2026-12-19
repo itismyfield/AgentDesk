@@ -62,15 +62,15 @@ pub fn successor_hooks_ready() -> bool {
 #[cfg(unix)]
 pub(in crate::services::codex) fn prepare_codex_tui_incarnation_with_policy(
     tmux: &str,
-    channel: Option<u64>,
+    permit: &crate::services::herdr_launch::TmuxCreatePermit,
     options: &CodexLaunchOptions,
     overlay: &crate::services::provider_auth_profile::ProviderAuthOverlay,
     resume_root: Option<&std::path::Path>,
     inherited_verified: bool,
 ) -> Result<PreparedIncarnation, CodexTuiLaunchRefused> {
-    if crate::services::herdr_launch::herdr_configured_for_tui_launch(channel) {
-        return Err(CodexTuiLaunchRefused::HerdrNotAdmitted);
-    }
+    let channel = permit
+        .channel_for(ProviderKind::Codex)
+        .map_err(|_| CodexTuiLaunchRefused::HerdrNotAdmitted)?;
     let (home, _) =
         codex_tui_home(overlay).map_err(CodexTuiLaunchRefused::PreparationUnavailable)?;
     let policy =
@@ -94,13 +94,16 @@ pub(in crate::services::codex) fn prepare_codex_tui_incarnation_with_policy(
 #[cfg(unix)]
 pub(in crate::services::codex) fn preflight_codex_tui_turn_with_policy(
     tmux: &str,
-    channel: Option<u64>,
+    permit: &crate::services::herdr_launch::TmuxCreatePermit,
     options: &CodexLaunchOptions,
     selection: &crate::services::codex_tui::session::CodexTuiSessionSelection,
     existing: (bool, bool),
     overlay: &crate::services::provider_auth_profile::ProviderAuthOverlay,
     inherited_verified: bool,
 ) -> Result<(Option<PreparedIncarnation>, Option<PathBuf>), CodexTuiLaunchRefused> {
+    let channel = permit
+        .channel_for(ProviderKind::Codex)
+        .map_err(|_| CodexTuiLaunchRefused::HerdrNotAdmitted)?;
     let exact = selection.candidate_count == 1
         && selection.resume
         && selection.requested_session_id == selection.selected_session_id
@@ -131,7 +134,7 @@ pub(in crate::services::codex) fn preflight_codex_tui_turn_with_policy(
     }
     let prepared = prepare_codex_tui_incarnation_with_policy(
         tmux,
-        channel,
+        permit,
         options,
         overlay,
         resume_root.as_deref(),

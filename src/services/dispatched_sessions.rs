@@ -4,10 +4,9 @@ use crate::db::session_agent_resolution::{
     SessionAgentEvidence, normalize_thread_channel_id, parse_thread_channel_id_from_session_key,
     parse_thread_channel_name, resolve_session_agent_pg,
 };
-use crate::db::session_status::{is_user_wait_status, normalize_incoming_session_status};
+use crate::db::session_status::normalize_incoming_session_status;
 use crate::domain::session_identity::tmux_name_from_session_key;
 use crate::error::{AppError, AppResult, ErrorCode};
-use crate::services::discord::health::health_port::ManagedResetPort;
 use crate::services::session_selector_validity::{
     claude_selector_file_activity_sample, provider_is_claude, raw_provider_resume_selector,
     selected_provider_resume_selector_with_claude_home, selected_provider_session,
@@ -23,13 +22,15 @@ use serde_json::json;
 
 mod idle_candidates;
 pub use idle_candidates::{
-    CandidatePage, CandidateReply, IdleCleanupScan, idle_cleanup_candidates,
+    CandidatePage, CandidateReply, IdleCleanupScan, idle_cleanup_candidates, kill_tmux_session_impl,
 };
 
 #[path = "dispatched_sessions/canonical_identity.rs"]
 mod canonical_identity;
 pub mod hosted_cleanup;
 mod listing;
+#[cfg(feature = "dashboard-ts")]
+pub use listing::DispatchedSessionListResponse;
 pub use listing::list_dispatched_sessions_pg;
 pub use listing::{ListDispatchedSessionsQuery, list_dispatched_sessions};
 mod output;
@@ -39,7 +40,7 @@ pub use output::tmux_output;
 
 #[path = "dispatched_sessions/tmux_cleanup.rs"]
 mod tmux_cleanup;
-pub use tmux_cleanup::kill_tmux_session_impl;
+use tmux_cleanup::kill_tmux_session_impl as finish_legacy_idle_cleanup;
 mod current_key;
 pub use current_key::current_session_key_pg;
 
@@ -50,26 +51,6 @@ pub mod herdr_probe_tests;
 mod hook;
 mod termination;
 pub use hook::{HookSessionQuery, hook_session_with_query};
-use termination::session::ForceKillRegistry;
-
-fn spawn_auto_queue_activate_for_agent<R: ManagedResetPort>(state: AppState<R>, agent_id: String) {
-    tokio::spawn(async move {
-        // Let the session/dispatch cleanup commit before queue activation probes.
-        tokio::time::sleep(tokio::time::Duration::from_secs(2)).await;
-        let _ = crate::services::auto_queue::route::activate(
-            State(state),
-            Json(crate::services::auto_queue::route::ActivateBody {
-                run_id: None,
-                repo: None,
-                agent_id: Some(agent_id),
-                thread_group: None,
-                unified_thread: None,
-                active_only: Some(true),
-            }),
-        )
-        .await;
-    });
-}
 
 // ── Query / Body types ────────────────────────────────────────
 
@@ -199,12 +180,6 @@ pub async fn get_claude_session_id<R>(
     Query(params): Query<DeleteSessionQuery>,
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
     if let Some(pool) = state.pg_pool_ref() {
-        let _ = dispatched_sessions_db::disconnect_stale_fixed_session_by_key_pg(
-            pool,
-            &params.session_key,
-        )
-        .await;
-
         let provider = params.provider.as_deref().filter(|s| !s.is_empty());
         return match dispatched_sessions_db::load_provider_session_ids_pg(
             pool,
@@ -221,7 +196,12 @@ pub async fn get_claude_session_id<R>(
                     )
                     .await
                     .map_err(|error| AppError::internal(error).with_code(ErrorCode::Database))?;
-                if fenced.is_some() {
+                if fenced.is_some()
+                    || crate::services::tui_o::cutover::requires_fresh_session(
+                        ids.channel_id.as_deref(),
+                        ids.instance_id.as_deref(),
+                    )
+                {
                     return Ok((
                         StatusCode::OK,
                         Json(json!({
@@ -275,28 +255,6 @@ pub async fn clear_stale_session_id<R>(
     };
     if let Some(pool) = state.pg_pool_ref() {
         return match dispatched_sessions_db::clear_stale_session_id_pg(pool, sid).await {
-            Ok(result) => Ok((StatusCode::OK, Json(json!({"cleared": result})))),
-            Err(error) => {
-                Err(AppError::internal(format!("{error}")).with_code(ErrorCode::Database))
-            }
-        };
-    }
-
-    Err(AppError::internal("postgres pool unavailable").with_code(ErrorCode::Database))
-}
-
-/// POST /api/dispatched-sessions/clear-session-id
-/// Clears claude_session_id for a specific legacy session_key outside the configured channels.
-/// Used when /clear is called so the next turn doesn't resume a dead session.
-pub async fn clear_session_id_by_key<R>(
-    State(state): State<AppState<R>>,
-    Json(body): Json<serde_json::Value>,
-) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
-    let Some(key) = body.get("session_key").and_then(|v| v.as_str()) else {
-        return Err(AppError::bad_request("session_key required"));
-    };
-    if let Some(pool) = state.pg_pool_ref() {
-        return match dispatched_sessions_db::clear_session_id_by_key_pg(pool, key).await {
             Ok(result) => Ok((StatusCode::OK, Json(json!({"cleared": result})))),
             Err(error) => {
                 Err(AppError::internal(format!("{error}")).with_code(ErrorCode::Database))
@@ -411,11 +369,7 @@ pub struct TmuxOutputQuery {
 const TMUX_OUTPUT_DEFAULT_LINES: i32 = 80;
 const TMUX_OUTPUT_MAX_LINES: i32 = 2000;
 
-/// POST /api/sessions/{session_key}/force-kill
-///
-/// Atomically: kill tmux session + clear inflight file + set session disconnected
-/// + mark active dispatch failed. Optionally creates a retry dispatch.
-pub async fn force_kill_session<R: ForceKillRegistry>(
+pub async fn force_kill_session<R: crate::services::queue::CancelRegistry + 'static>(
     State(state): State<AppState<R>>,
     headers: HeaderMap,
     Path(session_key): Path<String>,
@@ -449,7 +403,7 @@ pub struct KillTmuxOptions {
 /// NOT clear inflight state. It is only safe to call on sessions whose
 /// `active_dispatch_id IS NULL` (i.e. nothing in flight); the idle-kill policy
 /// already enforces that for its `idleSessions` query.
-pub async fn kill_tmux_session<R>(
+pub async fn kill_tmux_session<R: session_host::herdr_host::HostedIdlePort>(
     State(state): State<AppState<R>>,
     headers: HeaderMap,
     Path(session_key): Path<String>,
@@ -679,6 +633,8 @@ mod kill_tmux_resume_tests {
         raw_provider_transcript_growth_proven: bool,
     ) -> ProviderSessionIds {
         ProviderSessionIds {
+            channel_id: None,
+            instance_id: None,
             resolved_session_key: "test-session".to_string(),
             claude_session_id: claude_session_id.map(str::to_string),
             raw_provider_session_id: raw_provider_session_id.map(str::to_string),

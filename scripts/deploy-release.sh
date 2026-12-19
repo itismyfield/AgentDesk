@@ -55,19 +55,12 @@ if [[ "$(uname)" == "Darwin" \
 fi
 
 # ENV (operator-overridable; defaults preserve current behavior):
-#   AGENTDESK_BUNDLE_ID         codesign --identifier value (default: com.itismyfield.agentdesk)
 #   AGENTDESK_DCSERVER_LABEL    release launchd plist Label / file basename.
 #                               Read by the Rust dcserver as well — use this to keep
 #                               launchd label and plist filename in sync across both sides.
 #                               (default: com.agentdesk.release)
 #   AGENTDESK_PLIST_REL         Deprecated alias for AGENTDESK_DCSERVER_LABEL; honored as
 #                               fallback when AGENTDESK_DCSERVER_LABEL is unset.
-#   OBSIDIAN_VAULT_ROOT         Obsidian vault root used for agent prompt staging
-#                               (default: $HOME/ObsidianVault; full source path is
-#                               $OBSIDIAN_VAULT_ROOT/RemoteVault/adk-config/agents)
-#   AGENTDESK_OBSIDIAN_AGENTS_SRC
-#                               Full override for the agent prompt source directory.
-#                               Takes precedence over OBSIDIAN_VAULT_ROOT when set.
 # Additional AGENTDESK_* env vars (codesign, lock, peers, freshness, …) are
 # defined inline below — search for "${AGENTDESK_" to enumerate them.
 # Source safety overrides:
@@ -123,40 +116,11 @@ fi
 #                                          escape hatch — proceed past a failed
 #                                          resource pre-flight (findings are still
 #                                          printed, downgraded to warnings).
-# Post-deploy functional smoke (#4262 — always fail-open after DEPLOY_OK):
-#   AGENTDESK_POST_DEPLOY_SMOKE_RELAY_CELL  configured TUI E2E cell for the
-#                                          single E-1 relay round-trip
-#                                          (default: claude-tui). A Claude
-#                                          cell here also runs E-50.
-#   AGENTDESK_POST_DEPLOY_SMOKE_CODEX_CELL  Codex E2E cell for E-51 (default:
-#                                          codex-tui; unconfigured = skipped).
-#   AGENTDESK_POST_DEPLOY_SMOKE_CODEX_TURNS_DEADLINE_S
-#                                          hard cap for the E-51 turn + !clear
-#                                          run (default: 150 s). E-50 is capped
-#                                          at 60 s per scenario prompt turn.
-#   AGENTDESK_POST_DEPLOY_SMOKE_RECOVERY_GATE_S
-#                                          bounded wait for startup recovery to
-#                                          report fully_recovered before wedge
-#                                          evaluation and relay injection
-#                                          (default: 600 seconds; a
-#                                          timeout records a not-evaluated
-#                                          coverage note, never a FAIL).
-#   AGENTDESK_POST_DEPLOY_SMOKE_LOG_LINES   recent dcserver log sample size
-#                                          (default: 500 lines).
-#   AGENTDESK_POST_DEPLOY_SMOKE_WARN_LIMIT  fail-closed WARN count considered
-#                                          abnormal (default: 5 in the bounded
-#                                          sample; one WARN never flags).
-#   AGENTDESK_POST_DEPLOY_SMOKE_CREATE_ISSUE
-#                                          default: off. Set to literal
-#                                          "confirmed" only when an operator
-#                                          accepts live issue creation for a
-#                                          confirmed regression. Failures always
-#                                          write a local draft regardless.
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=_defaults.sh
 . "$SCRIPT_DIR/_defaults.sh"
-. "$SCRIPT_DIR/_deploy_policy_generation.sh"
+. "$SCRIPT_DIR/e2e/post_deploy_smoke.sh"
 ADK_REL="${AGENTDESK_ROOT_DIR:-$HOME/.adk/release}"
 POST_DEPLOY_SMOKE_SCOPE="${AGENTDESK_POST_DEPLOY_SMOKE_SCOPE:-full}"
 case "$POST_DEPLOY_SMOKE_SCOPE" in
@@ -170,7 +134,7 @@ POST_DEPLOY_SMOKE_CODEX_TURNS_CELL="${AGENTDESK_POST_DEPLOY_SMOKE_CODEX_CELL:-co
 # The Rust dcserver reads AGENTDESK_DCSERVER_LABEL for the plist Label; honor it first
 # so launchd Label and plist filename never diverge when the operator overrides one side.
 PLIST_REL="${AGENTDESK_DCSERVER_LABEL:-${AGENTDESK_PLIST_REL:-com.agentdesk.release}}"
-BUNDLE_ID="${AGENTDESK_BUNDLE_ID:-com.itismyfield.agentdesk}"
+BUNDLE_ID="${AGENTDESK_BUNDLE_ID:-}"
 REL_LAUNCHD_ENV_FILE="$ADK_REL/config/launchd.env"
 REPO="${AGENTDESK_REPO_DIR:-}"
 if [ -z "$REPO" ]; then
@@ -192,7 +156,7 @@ DEPLOY_HEALTH_DELAY_SECS="${AGENTDESK_DEPLOY_HEALTH_DELAY_SECS:-2}"
 DEPLOY_LOCK_FILE="${AGENTDESK_DEPLOY_LOCK_FILE:-$ADK_REL/runtime/deploy-release.lock}"
 DEPLOY_LOCK_TIMEOUT_SECS="$(python3 "$SCRIPT_DIR/build_token.py" --validate-deploy-lock-timeout "${AGENTDESK_DEPLOY_LOCK_TIMEOUT_SECS:-1800}")"
 DEPLOY_MKDIR_LOCK_DIR=""
-CODESIGN_IDENTITY="${AGENTDESK_CODESIGN_IDENTITY:-Developer ID Application: Wonchang Oh (A7LJY7HNGA)}"
+CODESIGN_IDENTITY="${AGENTDESK_CODESIGN_IDENTITY:-}"
 ALLOW_ADHOC_RELEASE_SIGN="${AGENTDESK_ALLOW_ADHOC_RELEASE_SIGN:-0}"
 CODESIGN_KEYCHAIN_OP_REF="${AGENTDESK_CODESIGN_KEYCHAIN_OP_REF:-}"
 CODESIGN_KEYCHAIN_NAME="${AGENTDESK_CODESIGN_KEYCHAIN_NAME:-$HOME/Library/Keychains/login.keychain-db}"
@@ -200,9 +164,6 @@ RESOLVED_RELEASE_SIGNING_MODE=""
 DASHBOARD_SOURCE=""
 STAGED_BINARY=""
 SOURCE_RECORD=""
-CENSUS_DOWNLOAD_DIR=""
-POLICIES_STAGED=""
-LAUNCHD_MIGRATED_STAGED=""
 RELEASE_ROOT_SCRIPTS_STAGED=""
 PG_TUNNEL_PREFLIGHT_PID=""
 PG_TUNNEL_PREFLIGHT_CONNINFO_DIR=""
@@ -227,6 +188,14 @@ PEER_LEG_LAUNCHED=0
 PEER_VERDICT_MARKER="unknown"
 DEPLOY_BUILT_SOURCE_SHA=""
 DEPLOY_CI_GREEN_SHA=""
+CAMPAIGN_LEDGER_SELECTED_ID="${AGENTDESK_CAMPAIGN_LEDGER_ID:-}"
+CAMPAIGN_LEDGER_RUN="${AGENTDESK_CAMPAIGN_LEDGER_RUN:-}"
+CAMPAIGN_LEDGER_STARTED="${AGENTDESK_CAMPAIGN_LEDGER_STARTED:-}"
+CAMPAIGN_LEDGER_OLD_BOOT=""
+CAMPAIGN_LEDGER_PEER_ROWS=""
+CAMPAIGN_LEDGER_LOG_VERDICT=""
+CAMPAIGN_LEDGER_RELAY_VERDICT=""
+CAMPAIGN_LEDGER_SMOKE_BOOT=""
 DEPLOY_FAST="${AGENTDESK_DEPLOY_FAST:-0}"
 # Optional CI-green commit to deploy instead of the origin/main tip. A prebuilt
 # binary is refused with it because nothing ties that binary to the target commit.
@@ -239,7 +208,6 @@ elif [ -n "$DEPLOY_TARGET_SHA" ] && [ -n "${AGENTDESK_DEPLOY_BINARY:-}" ]; then
     exit 2
 fi
 # #4348 Defect 3: bound the peer SSH connection phase so an unreachable mDNS
-# alias (e.g. mac-book.local not resolving) fails fast instead of hanging the
 # whole cluster deploy. Only the connect is bounded; a reachable peer's long
 # remote build is unaffected.
 DEPLOY_SSH_CONNECT_TIMEOUT="${AGENTDESK_DEPLOY_SSH_CONNECT_TIMEOUT:-10}"
@@ -318,9 +286,6 @@ fi
 . "$SCRIPT_DIR/lib/deploy_schema_order.sh"
 . "$SCRIPT_DIR/lib/deploy_lock.sh"
 . "$SCRIPT_DIR/lib/deploy_assets.sh"
-. "$SCRIPT_DIR/lib/deploy_smoke_core.sh"
-. "$SCRIPT_DIR/lib/deploy_smoke_e2e.sh"
-. "$SCRIPT_DIR/lib/deploy_smoke_result.sh"
 
 _clean_release_build_cache_after_staging() {
     [ "${AGENTDESK_DEPLOY_SKIP_BUILD_CACHE_CLEANUP:-0}" != "1" ] || return 0
@@ -376,15 +341,6 @@ _cleanup_on_exit() {
         rm -f "$STAGED_BINARY" "$STAGED_BINARY.source.json" 2>/dev/null || true
     fi
     [ -z "${SOURCE_RECORD:-}" ] || rm -f "$SOURCE_RECORD" 2>/dev/null || true
-    if [ -n "${CENSUS_DOWNLOAD_DIR:-}" ]; then
-        python3 -c 'import shutil, sys; shutil.rmtree(sys.argv[1], ignore_errors=True)' "$CENSUS_DOWNLOAD_DIR" || true
-    fi
-    if [ -n "${POLICIES_STAGED:-}" ] && [ -d "$POLICIES_STAGED" ]; then
-        rm -rf "$POLICIES_STAGED" 2>/dev/null || true
-    fi
-    if [ -n "${LAUNCHD_MIGRATED_STAGED:-}" ] && [ -d "$LAUNCHD_MIGRATED_STAGED" ]; then
-        rm -rf "$LAUNCHD_MIGRATED_STAGED" 2>/dev/null || true
-    fi
     if [ -n "${RELEASE_ROOT_SCRIPTS_STAGED:-}" ] && [ -d "$RELEASE_ROOT_SCRIPTS_STAGED" ]; then
         rm -rf "$RELEASE_ROOT_SCRIPTS_STAGED" 2>/dev/null || true
     fi
@@ -458,7 +414,110 @@ _acquire_release_deploy_lock "$@"
 DEPLOY_RUN_STARTED="$SECONDS"
 . "$SCRIPT_DIR/lib/deploy_runtime_guide.sh" && _dispatch_runtime_guide_deploy || exit 1
 
+REL_PORT="$(_resolve_release_server_port)"
+if [ "$DEPLOY_PEER_INVOCATION" = "1" ]; then
+    _peer_boot_rc=0
+    wait_for_release_runtime_boot "release" "$REL_PORT" "$PLIST_REL" \
+        "$DEPLOY_PEER_BOOT_WAIT_SECS" || _peer_boot_rc=$?
+    [ "$_peer_boot_rc" != "1" ] || exit 1
+fi
+campaign_ledger_detail() {
+    local reply status
+    reply="$(curl -sS --noproxy '*' --max-time 4 -w $'\n%{http_code}' \
+        -H "Origin: http://127.0.0.1:${REL_PORT}" \
+        "http://127.0.0.1:${REL_PORT}/api/health/detail")" || return 1
+    status="${reply##*$'\n'}"
+    case "$status" in
+        200|503) printf '%s\n' "${reply%$'\n'*}" ;;
+        *) return 1 ;;
+    esac
+}
+
+campaign_ledger_begin() {
+    if [ "$DEPLOY_PEER_INVOCATION" != 1 ]; then
+        [[ "$CAMPAIGN_LEDGER_SELECTED_ID" =~ ^[A-Za-z0-9._-]{1,128}$ ]] || return 0
+        case "$CAMPAIGN_LEDGER_SELECTED_ID" in .|..) return 0 ;; esac
+        CAMPAIGN_LEDGER_RUN="$(python3 -c 'import uuid; print(uuid.uuid4())')" || return 1
+        CAMPAIGN_LEDGER_STARTED="$(date -u '+%Y-%m-%dT%H:%M:%SZ')" || return 1
+    fi
+    [ -n "$CAMPAIGN_LEDGER_RUN" ] && [ -n "$CAMPAIGN_LEDGER_STARTED" ] || return 0
+    CAMPAIGN_LEDGER_OLD_BOOT="$(campaign_ledger_detail | jq -er '.boot_incarnation | strings')" || return 1
+}
+
+campaign_ledger_peer_witness() {
+    local peer="$1" logfile="$2" witness prefix="▸ [campaign-ledger-host] "
+    witness="$(ssh -o ConnectTimeout="$DEPLOY_SSH_CONNECT_TIMEOUT" \
+        -o ServerAliveInterval=5 -o ServerAliveCountMax=1 "$peer" \
+        "grep -F '▸ [campaign-ledger-host] ' -- $(printf '%q' "$logfile") | tail -1")" || return 1
+    case "$witness" in
+        "$prefix"*)
+            CAMPAIGN_LEDGER_PEER_ROWS+="${witness#"$prefix"}"$'\n'
+            ;;
+        *) return 1 ;;
+    esac
+}
+
+campaign_ledger_record_smoke() {
+    case "$1" in
+        log) CAMPAIGN_LEDGER_LOG_VERDICT="$2" ;;
+        relay) CAMPAIGN_LEDGER_RELAY_VERDICT="$2" ;;
+        boot) CAMPAIGN_LEDGER_SMOKE_BOOT="$2" ;;
+    esac
+}
+
+campaign_ledger_finish() {
+    [ -n "$CAMPAIGN_LEDGER_RUN" ] && [ -n "$CAMPAIGN_LEDGER_OLD_BOOT" ] || return 0
+    local witness sha="${STAGED_SOURCE_ID%% *}" digest
+    digest="$(jq -er '.sha256 | strings' "$REL_BINARY.source.json")" || return 1
+    witness="$(campaign_ledger_detail | jq -ce \
+        --arg previous "$CAMPAIGN_LEDGER_OLD_BOOT" --arg sha "$sha" --arg digest "$digest" \
+        --arg run "$CAMPAIGN_LEDGER_RUN" --arg log_check "$CAMPAIGN_LEDGER_LOG_VERDICT" \
+        --arg relay_check "$CAMPAIGN_LEDGER_RELAY_VERDICT" --arg smoke_boot "$CAMPAIGN_LEDGER_SMOKE_BOOT" \
+        'select(.running_binary.source_sha == $sha and .running_binary.binary_digest == $digest
+                and (.boot_incarnation | type) == "string" and .boot_incarnation != $previous
+                and (.running_binary.instance_id | type) == "string")
+         | {run: $run, instance: .running_binary.instance_id,
+            witness: {previous_boot: $previous, boot: .boot_incarnation, binary_digest: $digest,
+              checks: ({} + (if .boot_incarnation != $smoke_boot or $log_check == "" then {} else
+                       {fail_closed_warn_rate: {verdict: $log_check, evidence_ref: ("rollout:" + $run + "/log")}} end)
+                          + (if .boot_incarnation != $smoke_boot or $relay_check == "" then {} else
+                       {relay_round_trip: {verdict: $relay_check, evidence_ref: ("rollout:" + $run + "/E-1")}} end))}}')" || return 1
+    if [ "$DEPLOY_PEER_INVOCATION" = 1 ]; then
+        printf '▸ [campaign-ledger-host] %s\n' "$witness"
+        return 0
+    fi
+    local config
+    config="$(_release_config_path)" || return 1
+    ruby -rdate -rjson -rnet/http -rtimeout -ryaml - \
+        "$CAMPAIGN_LEDGER_SELECTED_ID" "$CAMPAIGN_LEDGER_RUN" "$CAMPAIGN_LEDGER_STARTED" \
+        "$sha" "$DEPLOY_ALL_NODES" "$REL_PORT" "$config" \
+        3<<<"$CAMPAIGN_LEDGER_PEER_ROWS$witness" <<'RUBY'
+campaign, rollout, started, release, cluster, port, config = ARGV
+rows = IO.new(3).each_line.map { |line| JSON.parse(line) }
+exit 1 if rows.empty? || rows.length > 16 || rows.any? { |row| row["run"] != rollout }
+hosts = rows.to_h { |row| [row.fetch("instance"), row.fetch("witness")] }
+exit 1 if hosts.length != rows.length || (cluster == "1" && hosts.length < 2)
+settings = YAML.safe_load(File.read(config), permitted_classes: [Date, Time], aliases: true)
+token = settings&.dig("server", "auth_token")
+exit 1 unless token.is_a?(String) && !token.strip.empty?
+request = Net::HTTP::Post.new("/api/campaigns/#{campaign}/deploy-check/events")
+request["Authorization"] = "Bearer #{token}"
+request["Content-Type"] = "application/json"
+request.body = JSON.generate(
+  event: "deploy_complete", rollout_id: rollout, started_at: started, release_sha: release,
+  deploy_target: cluster == "1" ? "cluster" : rows.last.fetch("instance"), hosts: hosts
+)
+http = Net::HTTP.new("127.0.0.1", Integer(port), nil)
+http.max_retries = 0
+response = Timeout.timeout(8) { http.request(request) }
+exit 1 unless %w[200 202].include?(response.code)
+RUBY
+}
+
+campaign_ledger_begin || true
+
 _preflight_release
+
 _select_release_source
 if [ -z "${AGENTDESK_DEPLOY_BINARY:-}" ] && [ "$PEER_BINARY_ACCEPTED" != 1 ]; then
     if [ "${AGENTDESK_DEPLOY_BUILD_ANYWHERE:-0}" != 1 ] && [ -f "$ADK_REL/config/deploy-builder.txt" ]; then
@@ -508,6 +567,7 @@ if [ -z "${AGENTDESK_DEPLOY_BINARY:-}" ] && [ "$PEER_BINARY_ACCEPTED" != 1 ]; th
     # reuse an existing artifact, so align the mtime after build.
     [ -e "$SOURCE_BINARY" ] && touch "$SOURCE_BINARY"
 fi
+
 # The binary itself reports its O ledger reader; refuse before anything is staged.
 if _binary_would_revert_o_ledger "$SOURCE_BINARY"; then
     echo "✗ O ledger floor refuses this build's incompatible reader" >&2
@@ -520,23 +580,10 @@ if _binary_would_revert_o_child_store "$SOURCE_BINARY"; then
 fi
 
 _stage_release_dashboard
-_stage_release_prompts
-_stage_release_assets
 
-# Wait for active turns to finish before stopping the server.
-# dcserver SIGTERM preserves turn state (#43e3cacc): tmux sessions stay alive
-# and the watcher silent-reattaches after restart. What the drain gate guards
-# against is mid-stream output truncation to Discord during the SIGTERM window.
-# #899: the default is now AGENTDESK_SKIP_TURN_DRAIN=1 (bypass) — in practice
-# every self-hosted promotion carries a live turn (the operator agent's own
-# turn), so blocking on drain is a near-permanent false-negative; the brief
-# stream hiccup is acceptable and #826/#896 already guarantee recovery via
-# watcher silent-reattach + inflight rebind. Set AGENTDESK_SKIP_TURN_DRAIN=0
-# to force the classic drain-wait when a clean restart is genuinely required.
-# REL_PORT already assigned earlier for the zero-inflight gate.
-if ! wait_for_live_turns_to_drain_or_fail "release" "$PLIST_REL" "$REL_PORT" 120 2; then
-    exit 1
-fi
+_stage_release_prompts
+
+_stage_release_assets
 
 # Source binary pre-flight — validate BEFORE bootout so a stale or missing
 # build aborts without leaving release down.
@@ -574,7 +621,7 @@ _assert_release_binary_runtime_surface
 
 if [ -f "$REL_LAUNCHD_ENV_FILE" ]; then
     echo "▸ Applying release launchd env for doctor preflight..."
-    _apply_launchd_env_file_to_shell "$REL_LAUNCHD_ENV_FILE"
+    _apply_launchd_env_file_to_shell "$REL_LAUNCHD_ENV_FILE" --except AGENTDESK_OBSIDIAN_AGENTS_SRC
 fi
 
 echo "▸ Preflight PostgreSQL migration integrity via doctor..."
@@ -594,6 +641,7 @@ if [ "${PEER_BINARY_ACCEPTED:-0}" = 1 ]; then
 elif [ -n "$SOURCE_RECORD" ]; then
     STAGED_SOURCE_ID="$(python3 "$SCRIPT_DIR/release_source.py" inspect "$SOURCE_RECORD" "$STAGED_BINARY")"
 fi
+_check_release_signing_identifier "$ADK_REL/bin/agentdesk"
 sign_binary_with_fallback "$STAGED_BINARY"
 if [ -n "$STAGED_SOURCE_ID" ]; then
     python3 "$SCRIPT_DIR/release_source.py" seal "$STAGED_BINARY" \
@@ -607,15 +655,7 @@ _clean_release_build_cache_after_staging
 _prepare_release_runtime_guide || exit 1
 
 # Fetch optional evidence while the previous runtime is still serving.
-if [ -z "${AGENTDESK_CENSUS_EVIDENCE_DIR:-}" ]; then
-    if ! CENSUS_DOWNLOAD_DIR="$(mktemp -d "${TMPDIR:-/tmp}/agentdesk-census.XXXXXX" 2>/dev/null)"; then
-        echo "▸ Census attestation skipped: could not create evidence download directory" >&2
-    elif census_run="$(python3 -B "$SCRIPT_DIR/package_release.py" download-census "$REPO" "$CENSUS_DOWNLOAD_DIR")"; then
-        export AGENTDESK_CENSUS_EVIDENCE_DIR="$CENSUS_DOWNLOAD_DIR"
-        export AGENTDESK_CENSUS_CI_RUN_ID="${census_run% *}"
-        export AGENTDESK_CENSUS_CI_RUN_ATTEMPT="${census_run#* }"
-    fi
-fi
+_prepare_release_source_provenance
 
 # ── Fail-closed PostgreSQL tunnel migration (#4378) ───────────────────────────
 # Prove the new remote Unix-socket route on an alternate local port, then replace
@@ -654,7 +694,7 @@ _prepare_release_migrations "$@" || exit 1
 if _migration_floor_may_advance; then
     MIGRATION_FLOOR_ARMED=1
 fi
-echo "▸ Applying release PostgreSQL migrations before restart drain..."
+echo "▸ Applying release PostgreSQL migrations before the restart handoff..."
 if ! "$STAGED_BINARY" release-migrate-postgres; then
     echo "✗ Release PostgreSQL migration failed before restart was requested; the existing runtime remains active."
     exit 1
@@ -668,11 +708,7 @@ fi
 # delivery frontier before launchd is allowed to stop it. The runtime consumes
 # restart_pending only after queue/checkpoint state and DrainRestart markers are
 # durable; the replacement watcher then resumes from those committed offsets.
-# Read once before restart drain can make the old runtime exit; keep the same
-# local snapshot for promotion and rollback, so later reader alarms still block.
 _capture_deploy_preexisting_reader_alarms
-AGENTDESK_RESTART_ALLOW_FOREIGN_TURNS=1
-export AGENTDESK_RESTART_ALLOW_FOREIGN_TURNS
 # A peer runtime restarted while this leg built (another node's restart can hand
 # it the gateway) acknowledges restart_pending only after it boots.
 if [ "$DEPLOY_PEER_INVOCATION" = "1" ]; then
@@ -683,18 +719,18 @@ if [ "$DEPLOY_PEER_INVOCATION" = "1" ]; then
 fi
 wait_for_desktop_handoffs_to_close "$REL_PORT"
 # `$ADK_REL` is the sole canonical restart-marker root; `$ADK_REL/runtime` is not one.
-if ! request_restart_drain_mode_or_fail \
+if ! request_restart_handoff_or_fail \
     "release" "$PLIST_REL" "$REL_PORT" "$ADK_REL" "deploy-release"; then
     exit 1
 fi
 RESTART_REQUEST_NONCE="${AGENTDESK_RESTART_REQUEST_NONCE:-}"
 # >>> BEGIN restart-durability gate (#5254)
 if [ "${AGENTDESK_RESTART_PERSISTENCE_NOT_REQUIRED:-0}" = "1" ]; then
-    echo "⚠ [gate] release restart durability gate skipped by operator override AGENTDESK_RESTART_PERSISTENCE_NOT_REQUIRED=1 (drain: ${AGENTDESK_RESTART_DRAIN_VERDICT})"
+    echo "⚠ [gate] release restart durability gate skipped by operator override AGENTDESK_RESTART_PERSISTENCE_NOT_REQUIRED=1 (handoff: ${AGENTDESK_RESTART_DRAIN_VERDICT})"
 elif [ "${AGENTDESK_RESTART_DRAIN_PERSISTENCE_NOT_REQUIRED:-0}" != "1" ]; then
     if [ -z "$RESTART_REQUEST_NONCE" ]; then
         echo "✗ [gate] release restart request nonce missing" >&2
-        clear_restart_drain_mode "$ADK_REL" || true
+        clear_restart_handoff "$ADK_REL" || true
         exit 1
     fi
     if _release_runtime_is_serving "${REL_PORT:-}"; then
@@ -723,7 +759,8 @@ if ! launchctl bootout "$LAUNCHD_DOMAIN/$PLIST_REL"; then
 fi
 _wait_release_stopped "$LAUNCHD_DOMAIN/$PLIST_REL" "$OLD_PID" 1 || exit 1
 
-_capture_release_log_watermark
+post_deploy_smoke_snapshot_log
+
 _backup_release_generation
 
 # Resolved once before promotion so the new-binary and rollback health gates
@@ -744,9 +781,6 @@ if [ -f "$STAGED_BINARY.source.json" ]; then
 fi
 STAGED_BINARY=""
 DEPLOY_PEER_BINARY_SOURCE="$REL_BINARY"
-# Swap policies with nothing fallible since promotion, so rollback and fail-forward see one generation.
-_swap_policy_generation "$ADK_REL" "$POLICIES_STAGED"
-POLICIES_STAGED=""
 # NOTE: the immutable re-lock (chflags uchg) is deferred until AFTER the health
 # check passes (see below). Locking here would force the rollback path to fight
 # the uchg flag on the bad binary, and the lock's only job — blocking unsigned
@@ -763,8 +797,9 @@ else
 fi
 
 _swap_release_dashboard
+
 _install_release_skills
-_sync_release_policy_directory
+
 _install_release_assets
 
 # The new binary reads its release-source record at boot, so the record must describe it first.
@@ -816,53 +851,9 @@ _publish_release_runtime_guide
 echo "▸ [timing] phase=release-health seconds=$((SECONDS - HEALTH_PHASE_STARTED))"
 echo "▸ [timing] phase=release-activation seconds=$((SECONDS - ACTIVATION_PHASE_STARTED))"
 _finish_release_assets
+
 _report_release_health
 
-# ── Post-deploy functional smoke (#4262) ─────────────────────────────────────
-# Named and intentionally local to this stage so the dashboard API contract is
-# easy to edit. Every path is a confirmed GET route under src/server/routes/;
-# /api/claude-accounts is the functional surface whose 502 exposed #4126.
-POST_DEPLOY_SMOKE_CORE_API_ENDPOINTS=(
-    "/api/health"
-    "/api/health/detail"
-    "/api/agents"
-    "/api/sessions"
-    "/api/claude-accounts"
-    "/api/docs"
-)
-# Paths served only by the admin routers (agents, integrations, ops) that
-# compose_api_router skips when modules.admin_api=false, as on a runner.
-POST_DEPLOY_SMOKE_ADMIN_API_ENDPOINTS=(
-    "/api/agents"
-    "/api/claude-accounts"
-    "/api/docs"
-)
-POST_DEPLOY_SMOKE_LOG_LINES="${AGENTDESK_POST_DEPLOY_SMOKE_LOG_LINES:-500}"
-POST_DEPLOY_SMOKE_WARN_LIMIT="${AGENTDESK_POST_DEPLOY_SMOKE_WARN_LIMIT:-5}"
-POST_DEPLOY_SMOKE_RECOVERY_GATE_S="${AGENTDESK_POST_DEPLOY_SMOKE_RECOVERY_GATE_S:-600}"
-# Upper bound on waiting for a connected gateway and a timely Discord read before the first
-# scenario message; the wait ends as soon as both hold.
-POST_DEPLOY_SMOKE_GATEWAY_READY_S="${AGENTDESK_POST_DEPLOY_SMOKE_GATEWAY_READY_S:-120}"
-# The E-35 phase from lease acquisition through scenario execution is capped,
-# including its live safety gate, setup/send/fetch HTTP, response wait, record
-# poll, refetch, idle check, and teardown. The component timeouts total 1,422
-# seconds; 900 seconds is an operational cutoff, not that component sum.
-# Reset costs zero because E-35 forbids reset/force-cancel.
-POST_DEPLOY_SMOKE_E35_DEADLINE_S="${AGENTDESK_POST_DEPLOY_SMOKE_E35_DEADLINE_S:-900}"
-POST_DEPLOY_SMOKE_CODEX_TURNS_DEADLINE_S="${AGENTDESK_POST_DEPLOY_SMOKE_CODEX_TURNS_DEADLINE_S:-150}"
-POST_DEPLOY_SMOKE_CREATE_ISSUE="${AGENTDESK_POST_DEPLOY_SMOKE_CREATE_ISSUE:-off}"
-POST_DEPLOY_SMOKE_TMP_DIR=""
-POST_DEPLOY_SMOKE_HEALTH_BODY=""
-POST_DEPLOY_SMOKE_HEALTH_DETAIL_BODY=""
-POST_DEPLOY_SMOKE_SESSIONS_BODY=""
-POST_DEPLOY_SMOKE_FAILURES=()
-POST_DEPLOY_SMOKE_RELAY_CHANNEL_ID=""
-POST_DEPLOY_SMOKE_RELAY_PATH=""
-POST_DEPLOY_SMOKE_DURABLE_COVERAGE="unevaluable: E-35 did not run"
-POST_DEPLOY_SMOKE_DURABLE_CLEAN_COVERAGE="evaluated"
-POST_DEPLOY_SMOKE_TURN_COVERAGE="not run: turn scenarios did not execute"
-
-POST_DEPLOY_SMOKE_WEDGE_MARKER_COVERAGE='evaluated: %s stall-state marker(s) observed (point-in-time)'; POST_DEPLOY_SMOKE_WEDGE_CLEAN_COVERAGE="${POST_DEPLOY_SMOKE_WEDGE_MARKER_COVERAGE/\%s/0}"
 . "$SCRIPT_DIR/lib/deploy_smoke_order.sh"
 if ! _post_deploy_smoke_waits_for_peers; then
     _run_post_deploy_smoke_stage "$SCHEMA_PEERS_FIRST_FAILED" || true
@@ -892,6 +883,9 @@ fi
 # yet. A refused peer exits non-zero and the EXIT trap prints DEPLOY FAILED instead.
 _finish_cluster_stage_with_smoke "$@" || exit 1
 _sync_deployed_release_guides || exit 1
+if [ -n "${CAMPAIGN_LEDGER_OLD_BOOT:-}" ]; then
+    campaign_ledger_finish 2>/dev/null || echo "△ Campaign deploy-check evidence was not accepted; the rollout is unchanged."
+fi
 echo "▸ [timing] phase=deploy-total seconds=$((SECONDS - DEPLOY_RUN_STARTED))"
 
 echo "═══ Deploy Complete ═══"

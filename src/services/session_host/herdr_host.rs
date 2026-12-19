@@ -16,6 +16,11 @@ use super::model::{
 };
 use super::traits::InteractiveSessionHost;
 
+pub use super::idle_cleanup::{
+    CleanupHostRefusal, HostedIdleGuard, HostedIdlePolicy, HostedIdlePort,
+    confirm_idle_cleanup_key_pg, eligible_hosted_pg, first_non_tmux_marker, idle_cleanup_support,
+};
+
 pub struct HerdrHost<T: HerdrTransport> {
     endpoint: HerdrEndpoint,
     transport: T,
@@ -141,7 +146,7 @@ impl<T: HerdrTransport> InteractiveSessionHost for HerdrHost<T> {
 
     fn capabilities(&self) -> HostCapabilities {
         HostCapabilities {
-            idle_cleanup: false,
+            idle_cleanup: cfg!(unix),
             send_text: false,
             send_keys: self.pinned_key_target.is_some(),
             interrupt: false,
@@ -278,7 +283,7 @@ fn idle_workspace_panes<'a>(
     workspace: &super::herdr::model::HerdrWorkspace,
     request: &super::IdleWorkspaceSweep<'_>,
 ) -> Option<Vec<&'a super::herdr::model::HerdrPane>> {
-    use crate::services::herdr_launch::unplaced::candidate_label;
+    use crate::services::herdr_launch::unplaced::{candidate_label, other_launch_marker};
     use crate::services::herdr_launch::workspace_marker;
 
     let bare = workspace.label == request.logical_key;
@@ -287,6 +292,10 @@ fn idle_workspace_panes<'a>(
         .filter(|_| bare)
         .map(|token| workspace_marker(&workspace.label, token));
     if !candidate_label(request.logical_key, &workspace.label)
+        || snapshot.checked_tabs().ok()?.iter().any(|tab| {
+            tab.workspace_id == workspace.workspace_id
+                && other_launch_marker(request.logical_key, &tab.label)
+        })
         || request.current.iter().any(|(id, label)| {
             label == &workspace.label
                 || marked_label.as_ref() == Some(label)

@@ -61,6 +61,7 @@ export function Modal({
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-[90] bg-black/45" />
         <Dialog.Content
+          aria-modal="true"
           aria-label={accessibleTitle}
           onEscapeKeyDown={(event) => {
             if (!closeOnEsc) event.preventDefault();

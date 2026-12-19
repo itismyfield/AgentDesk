@@ -172,7 +172,7 @@ mod rebind_reap_host_guard_tests {
             .map(|stored| (stored, HostLiveness::DeadOrAbsent))
             .chain([probe_error]);
         for (n, (stored, pane)) in cases.enumerate() {
-            let channel = 1_479_671_301_387_080_000 + n as u64;
+            let channel = 1_479_671_300_836_000_000 + n as u64;
             let name = provider.build_tmux_session_name(&format!("p4b1-reap-{n}"));
             seed(&pool, &channel_key(&shared, &name), &name, channel, stored).await;
             let _pane = InjectedLivenessGuard::set(HostSessionRef::tmux(&name), pane);
@@ -353,7 +353,7 @@ mod abandon_guard_mailbox_tests {
             .map(|stored| (stored, HostLiveness::DeadOrAbsent))
             .chain([probe_error]);
         for (n, (stored, pane)) in cases.enumerate() {
-            let channel = serenity::ChannelId::new(1_479_671_301_387_090_000 + n as u64);
+            let channel = serenity::ChannelId::new(1_479_671_300_920_000_000 + n as u64);
             let name = provider.build_tmux_session_name(&format!("p4b1-abandon-{n}"));
             seed(
                 &pool,
@@ -403,7 +403,7 @@ mod abandon_guard_mailbox_tests {
         let provider = ProviderKind::Claude;
         for protected in [true, false] {
             let channel =
-                serenity::ChannelId::new(1_479_671_301_387_270_000 + u64::from(protected));
+                serenity::ChannelId::new(1_479_671_302_338_000_000 + u64::from(protected));
             let name = provider.build_tmux_session_name("b3b2-placeholder");
             let token = busy_turn(&shared, channel, &name).await;
             shared.restart.global_active.store(1, Ordering::Relaxed);
@@ -487,7 +487,7 @@ use crate::services::provider::ProviderKind;
             .map(|stored| (stored, HostLiveness::DeadOrAbsent))
             .chain([probe_error]);
         for (n, (stored, pane)) in cases.enumerate() {
-            let channel = 1_479_671_301_387_100_000 + n as u64;
+            let channel = 1_479_671_301_101_000_000 + n as u64;
             let state = reacquired_row(channel);
             let name = state.tmux_session_name.clone().expect("tmux name");
             seed(&pool, &channel_key(&shared, &name), &name, channel, stored).await;
@@ -1048,7 +1048,7 @@ mod custody_notice_drain_tests {
             .unwrap();
         finish(db, pool).await;
 
-        let output = "재시작으로 이 턴 출력 일부가 전달되지 않았을 수 있음.";
+        let output = "이 턴 출력 일부가 전달되지 않았을 수 있음.";
         assert_eq!(posts.len(), 1);
         assert!(posts[0].1["content"].as_str().unwrap().contains(output));
         assert_eq!(old_state, "cancelled");
@@ -1198,7 +1198,7 @@ mod custody_notice_drain_tests {
             let path = runtime.join(format!("follower-{channel}.json"));
             let target =
                 serde_json::json!({"host":"herdr","owner":"fixture-pane","execution_nonce":path});
-            let f = Fixture::at_message(path.clone(), channel, channel + 1, false, target);
+            let f = Fixture::at_message(path, channel, channel + 1, false, target);
             let outcome = Fixture::outcome(Disposition::Executed);
             let (h, ns) = (&f.history, "native-fixture");
             assert!(h.record_native_outcome(ns, &f.ticket, &outcome).unwrap());
@@ -1207,8 +1207,7 @@ mod custody_notice_drain_tests {
             h.project(&serde_json::json!({"namespace":ns,"head_injection":null,
                 "retained_inputs":[],"terminal_identities":[{"identity":identity}]}))
                 .unwrap();
-            let value: serde_json::Value =
-                serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            let value = h.json().unwrap();
             passive.extend(value["passive"].as_array().unwrap().clone());
         }
         let frames = serde_json::json!({"version":3,"live":[],"planned":[],"passive":passive});

@@ -131,6 +131,7 @@ fn attempt(ledger: &mut LedgerState, key: &UnitKey, msg_id: Option<u64>) -> u64 
             msg_id,
             tool_card_members: Vec::new(),
             confirmation: None,
+            settled_coord: None,
         },
         None => LedgerEntry::Unresolved {
             serial,

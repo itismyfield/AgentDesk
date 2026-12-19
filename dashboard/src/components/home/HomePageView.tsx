@@ -3,7 +3,6 @@ import { getDispatchedSessions } from "../../api/agentActivity";
 import { PageFrame } from "../../app/PageFrame";
 import { AlertDialog } from "../../kit/free/dialog-clean";
 import type { Notification } from "../NotificationCenter";
-import { useKanban } from "../../contexts/KanbanContext";
 import { useWorkspace } from "../../contexts/WorkspaceContext";
 import type { Agent } from "../../types";
 import { isSameSessionRow } from "../session-panel/SessionPanelModel";
@@ -16,7 +15,6 @@ import {
   buildTodoItems,
   buildTriageAlerts,
   buildUsageRows,
-  type SourceState,
 } from "./homeModel";
 import {
   campaignTodoSource,
@@ -48,7 +46,6 @@ export default function HomePageView({
 }) {
   const tr = useCallback((ko: string, en: string) => (isKo ? ko : en), [isKo]);
   const { sessions, setSessions, sessionsFailed, refreshAgents } = useWorkspace();
-  const { kanbanCards, kanbanCardsState } = useKanban();
   const campaigns = usePolled(loadHomeCampaigns, 60_000);
   const health = usePolled(loadHomeHealth, 30_000);
   const usage = usePolled(loadHomeUsage, 60_000);
@@ -81,14 +78,11 @@ export default function HomePageView({
   const todo = useMemo(
     () =>
       buildTodoItems({
-        cards: kanbanCards,
-        campaigns: campaigns.data?.summaries ?? null,
-        documents: campaigns.data?.documents,
         legacy: campaigns.data?.legacy,
         tr,
         isKo,
       }),
-    [kanbanCards, campaigns.data, tr, isKo],
+    [campaigns.data, tr, isKo],
   );
   const usageRows = useMemo(() => buildUsageRows(usage.data ?? [], isKo), [usage.data, isKo]);
   const rule = useMemo(() => autoPauseRule(runtime.data), [runtime.data]);
@@ -185,10 +179,8 @@ export default function HomePageView({
     }
   }, [isKo, onNotify, refreshAgents, setSessions, tr]);
 
-  const cardsSource: SourceState = kanbanCardsState === "error" ? "failed" : kanbanCardsState === "ready" ? "ok" : "loading";
   const campaignsSource = campaignTodoSource(campaigns);
-  const details = campaigns.data && !campaigns.failed ? { failed: campaigns.data.detailFailed, cut: campaigns.data.detailsCut } : undefined;
-  const todoCollapsed = todo.length === 0 && triageAlerts.length === 0 && cardsSource === "ok" && campaignsSource === "ok";
+  const todoCollapsed = todo.length === 0 && triageAlerts.length === 0 && campaignsSource === "ok";
   const stopName = stopTarget ? agentName(stopTarget, isKo) : "";
 
   return (
@@ -207,15 +199,13 @@ export default function HomePageView({
               items={todo}
               alerts={triageAlerts}
               agents={agents}
-              cards={cardsSource}
               campaigns={campaignsSource}
-              details={details}
               isMobile={isMobileViewport}
               tr={tr}
               onReconcileSession={handleReconcileSession}
               busySessionKeys={busyKeys}
             />
-            <HomeSystemCard campaigns={campaigns} healthState={health} mementoState={memento} agents={agents} onlyWhenOff={isMobileViewport} healthTriageShown={hasHealthTriage} tr={tr} />
+            <HomeSystemCard healthState={health} mementoState={memento} agents={agents} onlyWhenOff={isMobileViewport} healthTriageShown={hasHealthTriage} tr={tr} />
           </>
         ) : (
           <div className="flex min-w-0 flex-wrap items-stretch gap-3 sm:gap-4">
@@ -223,16 +213,14 @@ export default function HomePageView({
               items={todo}
               alerts={triageAlerts}
               agents={agents}
-              cards={cardsSource}
               campaigns={campaignsSource}
-              details={details}
               isMobile={isMobileViewport}
               tr={tr}
               onReconcileSession={handleReconcileSession}
               busySessionKeys={busyKeys}
               className="flex-[2_1_32.5rem]"
             />
-            <HomeSystemCard campaigns={campaigns} healthState={health} mementoState={memento} agents={agents} onlyWhenOff={isMobileViewport} healthTriageShown={hasHealthTriage} tr={tr} className="flex-[1_1_18.75rem]" />
+            <HomeSystemCard healthState={health} mementoState={memento} agents={agents} onlyWhenOff={isMobileViewport} healthTriageShown={hasHealthTriage} tr={tr} className="flex-[1_1_18.75rem]" />
           </div>
         )}
         <HomeAgentsCard

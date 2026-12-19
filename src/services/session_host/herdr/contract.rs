@@ -24,6 +24,9 @@ pub enum HerdrTransportError {
 }
 
 pub type HerdrOutcome = Result<HerdrReply, HerdrTransportError>;
+pub(crate) type FrameWrite<'a> = Box<dyn FnOnce() -> Result<(), HerdrTransportError> + 'a>;
+pub(crate) type WriteAdmission =
+    dyn Fn(FrameWrite<'_>) -> Result<(), HerdrTransportError> + Send + Sync;
 
 /// One request per connection: Herdr answers one and closes, so the transport dials anew
 /// for each call, and every answer comes with the server that gave it.
@@ -34,6 +37,19 @@ pub trait HerdrTransport: Send + Sync {
     /// Writes `call` only on a connection whose server is `expected`; a different or
     /// unreadable server gets 0 bytes and `NotSent`.
     fn call_with_witness(&self, call: &HerdrCall, expected: &ServerWitness) -> HerdrOutcome;
+    fn call_with_admission(
+        &self,
+        call: &HerdrCall,
+        expected: &ServerWitness,
+        admission: Option<&WriteAdmission>,
+    ) -> HerdrOutcome {
+        if admission.is_some() {
+            return Err(HerdrTransportError::NotSent(
+                "guarded Herdr write unsupported".into(),
+            ));
+        }
+        self.call_with_witness(call, expected)
+    }
     /// A ping on its own connection. A transport that cannot name its peer never lets E7
     /// read `Off`.
     fn hello(&self) -> Result<ServerHello, RestoreUnverified> {
@@ -334,7 +350,21 @@ pub(crate) enum CreatedPane {
 
 pub(crate) fn created_result(call: &HerdrCall, outcome: HerdrOutcome) -> CreatedPane {
     match reply_result(call, outcome) {
-        Ok(HerdrResult::WorkspaceCreated { root_pane }) if !root_pane.pane_id.trim().is_empty() => {
+        Ok(HerdrResult::WorkspaceCreated { root_pane })
+            if matches!(&call.request, HerdrRequest::WorkspaceCreate { .. })
+                && !root_pane.pane_id.trim().is_empty() =>
+        {
+            CreatedPane::Root(root_pane)
+        }
+        Ok(HerdrResult::TabCreated { tab, root_pane })
+            if matches!(&call.request, HerdrRequest::TabCreate { workspace_id, label, focus: false, .. }
+                if workspace_id == &tab.workspace_id && label == &tab.label)
+                && tab.workspace_id == root_pane.workspace_id
+                && tab.tab_id == root_pane.tab_id
+                && tab.pane_count == 1
+                && !tab.tab_id.trim().is_empty()
+                && !root_pane.pane_id.trim().is_empty() =>
+        {
             CreatedPane::Root(root_pane)
         }
         Err(Fault::Transport(HerdrTransportError::NotSent(message))) => {

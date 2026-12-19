@@ -10,13 +10,13 @@ use std::sync::Arc;
 
 /// The logical session of this node's Bound Herdr execution on `channel` once a reconcile admitted
 /// it, judged as a claimed watcher would be; `None` leaves the channel to the Unbound read.
-pub(in crate::services::discord::turn_presence::activity) async fn admitted(
+pub async fn admitted(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,
 ) -> Option<String> {
     let endpoint =
-        crate::services::session_host::thread_host::current_execution_cached(channel.get())
+        crate::services::session_host::thread_host::execution_for(channel.get(), provider)
             .endpoint()?;
     let token_hash = &shared.token_hash;
     let channel_text = channel.to_string();
@@ -33,31 +33,37 @@ pub(in crate::services::discord::turn_presence::activity) async fn admitted(
     else {
         return None;
     };
+    admitted_at(shared, provider, channel, &found, &endpoint)
+}
+
+pub(super) fn admitted_at(
+    shared: &SharedData,
+    provider: &ProviderKind,
+    channel: ChannelId,
+    found: &HostedObservation,
+    endpoint: &ChannelEndpoint,
+) -> Option<String> {
     let HostedRecord::Known(record) = &found.record else {
         return None;
     };
-    // Only the logical key comes from the row; every other owner field is this node's own.
-    let logical = record.owner.logical_key.clone();
-    let node = crate::config::session_hosts::local_node();
-    let runtime_root = crate::config::runtime_root().map(|p| p.display().to_string());
-    let owner = HostedOwner {
-        provider: provider.as_str().into(),
-        discord_token_hash: token_hash.clone(),
-        channel_id: channel_text.clone(),
-        logical_key: logical.clone(),
-        owner_node: node.clone().unwrap_or_default(),
-        runtime_root: runtime_root.unwrap_or_default(),
-    };
+    let owner = &record.owner;
     let local = local_owner(
-        &owner,
+        owner,
         provider,
         channel.get(),
-        token_hash,
-        &logical,
-        node.as_deref(),
+        &shared.token_hash,
+        &owner.logical_key,
+        crate::config::session_hosts::local_node().as_deref(),
     );
     let ok = local
-        && herdr_record_at(&found, HostedState::Bound, &owner, &endpoint)
-        && crate::services::tui_prompt_dedupe::herdr_claim_admission(&logical, true).is_ok();
-    ok.then_some(logical)
+        && owner.owner_node == endpoint.execution_node
+        && crate::config::runtime_root()
+            .is_some_and(|root| root.to_string_lossy() == owner.runtime_root)
+        && herdr_record_at(found, HostedState::Bound, owner, endpoint)
+        && crate::services::discord::recovery_engine::herdr_reader::admission(
+            channel.get(),
+            record,
+        )
+        .is_some();
+    ok.then(|| owner.logical_key.clone())
 }

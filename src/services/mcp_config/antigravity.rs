@@ -118,7 +118,7 @@ pub fn sync(config: &Config) -> Result<(), String> {
         &state_path,
         &serde_json::to_value(pending_state).map_err(|_| "Cannot serialize MCP sync state")?,
     )?;
-    publish(&config_path, &target)?;
+    publish_servers(&config_path, &target)?;
     if settings != previous_settings {
         publish(&settings_path, &settings)?;
     }
@@ -135,6 +135,7 @@ pub fn sync(config: &Config) -> Result<(), String> {
 
 fn read_object(path: &Path) -> Result<Value, String> {
     let value = match std::fs::read_to_string(path) {
+        Ok(raw) if raw.trim().is_empty() => json!({}),
         Ok(raw) => {
             serde_json::from_str::<Value>(&raw).map_err(|_| "Invalid MCP synchronization JSON")?
         }
@@ -156,11 +157,30 @@ fn object_field<'a>(root: &'a mut Value, key: &str) -> Result<&'a mut Map<String
         .ok_or_else(|| format!("MCP configuration field {key} must be an object"))
 }
 
-fn publish(path: &Path, value: &Value) -> Result<(), String> {
-    let rendered =
-        serde_json::to_string_pretty(value).map_err(|_| "Cannot serialize MCP configuration")?;
-    atomic_write(path, &rendered)
+fn render(value: &Value) -> Result<String, String> {
+    serde_json::to_string_pretty(value).map_err(|_| "Cannot serialize MCP configuration".into())
 }
+
+fn publish(path: &Path, value: &Value) -> Result<(), String> {
+    atomic_write(path, &render(value)?)
+}
+
+#[cfg(unix)]
+fn publish_servers(path: &Path, value: &Value) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+
+    crate::domain::atomic_write::prepare_with_permissions(
+        path,
+        &render(value)?,
+        std::fs::Permissions::from_mode(0o600),
+    )
+    .and_then(|prepared| prepared.publish())
+    .map(|_| ())
+    .map_err(crate::services::disk_monitor::atomic_write_error)
+}
+
+#[cfg(not(unix))]
+use self::publish as publish_servers;
 
 fn desired_servers(config: &Config, home: &Path) -> Result<BTreeMap<String, Value>, String> {
     let mut desired = BTreeMap::new();
@@ -174,7 +194,6 @@ fn desired_servers(config: &Config, home: &Path) -> Result<BTreeMap<String, Valu
         }
         desired.insert(name, entry);
     }
-    // Only the user-scope catalog is imported; project entries and other keys stay private.
     let source = read_object(&claude_user_mcp_config_path(home))?;
     if let Some(servers) = source.get("mcpServers") {
         let servers = servers
@@ -185,10 +204,15 @@ fn desired_servers(config: &Config, home: &Path) -> Result<BTreeMap<String, Valu
                 continue;
             };
             let mut entry = json!({"disabled":false,"serverUrl":url});
+            if server.get("headersHelper").is_some()
+                && server["headers"].as_object().is_none_or(Map::is_empty)
+            {
+                continue;
+            }
             if let Some(headers) = server.get("headers") {
                 entry["headers"] = headers.clone();
             }
-            desired.insert(name.clone(), entry);
+            desired.entry(name.clone()).or_insert(entry);
         }
     }
     if desired.iter().any(|(name, entry)| {

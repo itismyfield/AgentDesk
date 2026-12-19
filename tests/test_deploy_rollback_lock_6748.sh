@@ -29,7 +29,7 @@ extract_function() {
     ' "$source_file"
 }
 
-for fn in _rollback_release_binary _signal_release_lock_pid _wait_release_stopped; do
+for fn in _rollback_release_binary _signal_release_lock_pid _wait_release_stopped _rollback_would_revert_agy_acp; do
     body="$(extract_function "$fn")"
     # Older copies lack the new helpers; still execute their real rollback and
     # main stop branches so a missing definition alone cannot manufacture a RED.
@@ -37,13 +37,9 @@ for fn in _rollback_release_binary _signal_release_lock_pid _wait_release_stoppe
     bash -n <<<"$body" || { fail "$fn cannot be extracted"; exit 1; }
     eval "$body"
 done
-# The rollback also restores policies through the helper deploy-release.sh sources.
-POLICY_HELPER="$(dirname "$DEPLOY_SH")/_deploy_policy_generation.sh"
-# shellcheck source=/dev/null
-if [ -f "$POLICY_HELPER" ]; then . "$POLICY_HELPER"; fi
 main_stop="$(awk '
     /^echo "▸ Stopping release[.][.][.]"$/ { printing = 1 }
-    printing && /^_capture_release_log_watermark$/ { exit }
+    printing && /^(post_deploy_smoke_snapshot_log|_post_deploy_smoke_log_identity_and_size[(][)] [{])$/ { exit }
     printing { print }
 ' "$DEPLOY_SH")"
 if [ -z "$main_stop" ] || ! bash -n <<<"$main_stop"; then
@@ -51,6 +47,7 @@ if [ -z "$main_stop" ] || ! bash -n <<<"$main_stop"; then
     exit 1
 fi
 
+SCRIPT_DIR="$REPO_ROOT/scripts"
 ADK_REL="$TMP_ROOT/release"
 REL_BINARY="$ADK_REL/bin/agentdesk"
 REL_BINARY_BACKUP="$ADK_REL/bin/agentdesk.prev"
@@ -64,6 +61,7 @@ event() { printf '%s at=%s\n' "$*" "$(cat "$TMP_ROOT/tick")" >>"$TMP_ROOT/events
 _launchd_domain() { echo gui/501; }
 _rollback_would_brick_on_migration() { return 1; }
 _rollback_would_revert_o_writer() { return 1; }
+_rollback_would_revert_o_ledger() { return 1; }
 _rollback_would_revert_o_child_store() { return 1; }
 _rollback_would_revert_o_spool() { return 1; }
 chflags() { return 0; }
@@ -178,6 +176,156 @@ JOB_EXIT_AT=2 PID_EXIT_AT=2 BOOTOUT_RC=5
 run_rollback
 if [[ "$OUT" == *"stub bootout error=5"* ]]; then pass "bootout diagnostics remain visible"; else fail "bootout diagnostics were swallowed: $OUT"; fi
 assert_event "failed bootout still waits for observed stop" '^launchctl bootstrap .* at=2$'
+
+echo "recorded ACP custody requires the actual target's compatible readers"
+ACP_MARKER="$ADK_REL/runtime/discord_inflight/antigravity/7.json"
+ACP_COMPATIBLE='{"schema":1,"agy_acp_recorded_reader":{"relay_formats":[[1,1,1]],"journal_versions":[1,2,3,4],"marker_versions":[9],"steering":true}}'
+write_acp_marker() {
+    mkdir -p "$(dirname "$ACP_MARKER")"
+    printf '%s\n' '{"agy_recorded_output":true,"provider":"antigravity","channel_id":7,"version":9,"turn_nonce":"10000000000040008000000000000001","hosted_execution_nonce":"20000000000040008000000000000002"}' >"$ACP_MARKER"
+}
+write_acp_target() {
+    printf '#!/bin/sh\ntest "$1" = build-info || exit 2\ncat <<EOF\n%s\nEOF\n' "$1" >"$REL_BINARY_BACKUP"
+    chmod +x "$REL_BINARY_BACKUP"
+}
+setup_case
+write_acp_target '{"schema":1}'
+write_acp_marker
+run_rollback
+assert_no_event "an incompatible recorded-marker reader refuses before any stop" '^(launchctl|tmux) '
+assert_eq "recorded-marker refusal preserves the current binary" new "$(cat "$REL_BINARY")"
+if [[ "$OUT" == *"ROLLBACK REFUSED"*"recorded ACP"* ]]; then pass "recorded ACP refusal is visible"; else fail "$OUT"; fi
+
+setup_case
+write_acp_target '{"schema":1,"agy_acp_recorded_reader":{"relay_formats":[[1,1,1]],"journal_versions":[1,2,3,4],"marker_versions":[8],"steering":true}}'
+run_rollback
+assert_no_event "a reader for an older marker version also refuses before stop" '^(launchctl|tmux) '
+
+setup_case
+write_acp_target "$ACP_COMPATIBLE"
+run_rollback
+assert_event "a matching recorded reader can stop and restore" '^launchctl bootout '
+assert_eq "compatible recorded rollback consumes the backup" absent "$(if [ -e "$REL_BINARY_BACKUP" ]; then echo present; else echo absent; fi)"
+rm -f "$ACP_MARKER"
+
+setup_case
+write_acp_target '{"schema":1}'
+JOB_EXIT_AT=2 PID_EXIT_AT=3
+sleep() {
+    event "sleep $*"
+    printf '%s\n' "$(( $(cat "$TMP_ROOT/tick") + $1 ))" >"$TMP_ROOT/tick"
+    write_acp_marker
+}
+run_rollback
+assert_eq "new recorded custody arriving during stop preserves the current binary" new "$(cat "$REL_BINARY")"
+assert_event "the compatible current binary restarts after the swap is refused" '^launchctl bootstrap .* at=3$'
+if [[ "$OUT" == *"ROLLBACK REFUSED"*"recorded ACP"*"before the swap"* && "$OUT" != *"Rollback succeeded"* ]]; then
+    pass "post-stop recorded custody refusal cannot claim success"
+else
+    fail "post-stop recorded custody refusal missing: $OUT"
+fi
+rm -f "$ACP_MARKER"
+sleep() {
+    event "sleep $*"
+    printf '%s\n' "$(( $(cat "$TMP_ROOT/tick") + $1 ))" >"$TMP_ROOT/tick"
+}
+
+if python3 - "$SCRIPT_DIR" "$TMP_ROOT" <<'PY_ACP'
+import json
+from pathlib import Path
+import os
+import socket
+import sys
+import uuid
+
+sys.path.insert(0, sys.argv[1])
+from agy_acp_rollback import incompatible, relay_is_listening
+
+base = Path(sys.argv[2])
+root, binary = base / ("ag-" + "r" * 105), base / "reader"
+root.mkdir()
+execution, log_id = uuid.uuid4(), uuid.uuid4()
+relay = root / "ar" / execution.hex / "relay"
+relay.mkdir(parents=True)
+state = root / "o_store" / "7" / "agy-delivery" / "100.json"
+state.parent.mkdir(parents=True)
+row = {"version": 5, "key": {"id": 100, "destination": 7, "nonce": str(uuid.uuid4())},
+       "live": {"execution_nonce": str(execution), "cards": []}, "ended": None}
+state.write_text(json.dumps(row))
+caps = {"relay_formats": [[1, 1, 1]], "journal_versions": [1, 2, 3, 4, 5],
+        "marker_versions": [9], "steering": True}
+def reader(**overrides):
+    info = {"schema": 1, "agy_acp_recorded_reader": {**caps, **overrides}}
+    binary.write_text("#!/bin/sh\ncat <<EOF\n" + json.dumps(info) + "\nEOF\n")
+    binary.chmod(0o700)
+
+header = {"kind": "header", "header": {"log_id": str(log_id), "execution_nonce": str(execution),
+    "destination": 7, "config_id": "fixture", "wire_version": 1, "log_version": 1,
+    "procedure_version": 1}}
+payload = json.dumps(header).encode()
+frame = len(payload).to_bytes(8, "big") + payload + bytes(32)
+(relay / "relay.log").write_bytes(frame)
+(relay / "durable-end").write_text(json.dumps({"log_id": str(log_id), "end": len(frame), "digest": [0] * 32}))
+
+endpoint = relay / "control.sock"
+assert len(os.fsencode(endpoint)) > 104
+with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+    original = os.getcwd()
+    os.chdir(relay)
+    try:
+        listener.bind("control.sock")
+    finally:
+        os.chdir(original)
+    listener.listen(8)
+    listener.settimeout(2)
+    for change in ({"relay_formats": [[2, 1, 1]]}, {"relay_formats": [[1, 2, 1]]},
+                   {"relay_formats": [[1, 1, 2]]}, {"journal_versions": [1, 2, 3, 4]},
+                   {"steering": False}):
+        reader(**change)
+        assert incompatible(root, str(binary)) is not None, change
+        connection, _ = listener.accept()
+        with connection:
+            assert connection.recv(1) == b""
+    reader()
+    assert incompatible(root, str(binary)) is None
+    assert os.getcwd() == original
+assert relay_is_listening(endpoint) is False
+assert os.getcwd() == original
+
+reader(journal_versions=[])
+assert "journal" in incompatible(root, str(binary))
+row.update(ended="Complete", footer={"message": 11, "bot": 12}, attempt=None, recorded={"terminal": "Failed"})
+state.write_text(json.dumps(row))
+assert incompatible(root, "/nonexistent-backup") is None
+row["live"]["cards"] = [{"pending": {"payload": "still owed"}}]
+state.write_text(json.dumps(row))
+assert "journal" in incompatible(root, str(binary))
+
+for version in (1, 2, 3):
+    legacy = {"version": version, "key": row["key"], "ended": None}
+    state.write_text(json.dumps(legacy))
+    assert "journal" in incompatible(root, str(binary))
+    reader(journal_versions=[version], steering=False)
+    assert incompatible(root, str(binary)) is None
+    reader(journal_versions=[])
+    legacy.update(ended="Complete", footer=row["footer"], attempt=None)
+    if version == 3:
+        legacy["recorded"] = row["recorded"]
+    state.write_text(json.dumps(legacy))
+    assert incompatible(root, "/nonexistent-backup") is None
+state.write_text("{")
+try:
+    incompatible(root, str(binary))
+except ValueError:
+    pass
+else:
+    raise AssertionError("unreadable ACP O custody was treated as absent")
+PY_ACP
+then
+    pass "long relay path, wire/log/procedure, O debt, steering and closed-custody compatibility"
+else
+    fail "recorded ACP compatibility probe"
+fi
 
 echo "a child floor created while the rollback waits for the stop refuses the swap"
 # The real guard reads the fixture floor; each read is logged on the fixture clock.

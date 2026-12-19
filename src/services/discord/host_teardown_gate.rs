@@ -14,8 +14,8 @@ use crate::db::dispatched_sessions::hosted_execution::{
     HostedLookup, HostedLookupKey, load_hosted_execution_pg,
 };
 use crate::services::provider::ProviderKind;
-use crate::services::session_host::ChannelTeardown;
-use crate::services::session_host::HostLiveness;
+use adk_runtime::services::session_host::ChannelTeardown;
+use adk_runtime::services::session_host::HostLiveness;
 
 /// The gate for `tmux_name` under `provider`'s runtime on `channel_id`, read as stored.
 pub async fn channel_teardown(
@@ -72,6 +72,37 @@ pub async fn shared_teardown(
     .await
 }
 
+pub fn expiry_inflight_empty(provider: &ProviderKind, channel: ChannelId) -> bool {
+    matches!(
+        super::inflight::legacy_channel_state_result(provider, channel.get()),
+        Ok(None)
+    )
+}
+
+#[cfg(unix)]
+pub async fn expiry_legacy_clear(
+    pool: &PgPool,
+    provider: &ProviderKind,
+    channel: ChannelId,
+    session_key: &str,
+    logical: &str,
+    reason: &str,
+) -> bool {
+    matches!(
+        keyed_teardown(
+            Some(pool),
+            provider,
+            channel.get(),
+            Some(session_key),
+            logical,
+            Some(HostLiveness::Live),
+            reason
+        )
+        .await,
+        KeyedTeardown::Cleared(_)
+    )
+}
+
 /// The tmux names `channel_id`'s runtime would stop: its watcher, its active turn, its inflight
 /// row and its session's channel; an unreadable inflight row errs.
 async fn runtime_names(
@@ -88,7 +119,7 @@ async fn runtime_names(
             .cancel_token
             .and_then(|token| token.tmux_session_name()),
     );
-    let row = super::inflight::load_inflight_state_read_only_result(provider, channel_id.get())?;
+    let row = super::inflight::legacy_channel_state_result(provider, channel_id.get())?;
     names.extend(row.and_then(|row| row.tmux_session_name));
     let data = shared.core.lock().await;
     let session = data.sessions.get(&channel_id);
@@ -220,6 +251,7 @@ pub async fn row_gate(
 
 /// Why a stored row's session may not be torn down, checked before the caller changes
 /// anything; the reason keeps the row lookup's own category.
+#[cfg(any(test, feature = "test-support"))]
 pub async fn row_host_refusal(
     pool: &PgPool,
     stored_provider: Option<&str>,
@@ -287,7 +319,7 @@ pub async fn guard_tmux_name(
     if let Some(binding) = shared.tmux_watchers.channel_binding(&channel_id) {
         return Ok((Some(binding.tmux_session_name), false));
     }
-    let row = super::inflight::load_inflight_state_read_only_result(provider, channel_id.get())?;
+    let row = super::inflight::legacy_channel_state_result(provider, channel_id.get())?;
     if let Some(name) = row.and_then(|row| row.tmux_session_name) {
         return Ok((Some(name), true));
     }
@@ -300,7 +332,9 @@ pub async fn guard_tmux_name(
 
 /// The inflight finalizer backfill the cancel lookup writes, run only once the guard admits.
 pub fn backfill_inflight_after_guard(provider: &ProviderKind, channel_id: ChannelId) {
-    let _ = super::inflight::load_inflight_state(provider, channel_id.get());
+    if !crate::services::tui_o::cutover::owns_output(channel_id.get()) {
+        let _ = super::inflight::load_inflight_state(provider, channel_id.get());
+    }
 }
 
 #[cfg(any(test, feature = "test-support"))]

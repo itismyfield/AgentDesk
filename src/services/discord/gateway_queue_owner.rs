@@ -6,7 +6,7 @@ pub(super) fn queued_intervention_request_owner(
     intervention: &Intervention,
     fallback_request_owner: UserId,
 ) -> UserId {
-    if is_queued_human_input(intervention) {
+    if has_verified_request_owner(intervention) {
         intervention.author_id
     } else {
         fallback_request_owner
@@ -14,9 +14,8 @@ pub(super) fn queued_intervention_request_owner(
 }
 
 /// Human input queued over HTTP carries a synthetic id and its verified author.
-fn is_queued_human_input(intervention: &Intervention) -> bool {
-    !intervention.author_is_bot
-        && intervention.author_id != UserId::new(1)
+fn has_verified_request_owner(intervention: &Intervention) -> bool {
+    intervention.author_id != UserId::new(1)
         && super::is_synthetic_headless_message_id_raw(intervention.message_id.get())
 }
 

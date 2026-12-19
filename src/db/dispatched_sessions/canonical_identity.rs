@@ -15,7 +15,7 @@ use crate::db::dispatched_sessions::HookSessionUpsert;
 
 const DISCORD_CHANNEL_KIND: &str = "discord_channel";
 const SCHEDULED_SNAPSHOT_KIND: &str = "scheduled_snapshot";
-pub const ADVISORY_LOCK_NAMESPACE: i32 = 4913;
+const ADVISORY_LOCK_NAMESPACE: i32 = 4913;
 
 /// Test seam: the advisory-lock namespace the identity fence takes.
 #[cfg(any(test, feature = "test-support"))]
@@ -236,6 +236,27 @@ async fn upsert_hook_session_pg(
     expected_terminal_nonce: Option<&str>,
     registration: Option<&RegistrationWitness<'_>>,
 ) -> Result<(HookSessionUpsertOutcome, i64), HookSessionUpsertError> {
+    let (tx, outcome) = begin_hook_session_pg(
+        pool,
+        params,
+        identity,
+        actor_pin,
+        expected_terminal_nonce,
+        registration,
+    )
+    .await?;
+    tx.commit().await.map_err(database_error)?;
+    Ok(outcome)
+}
+
+pub(crate) async fn begin_hook_session_pg<'a>(
+    pool: &'a PgPool,
+    params: HookSessionUpsert<'_>,
+    identity: Option<CanonicalSessionIdentity<'_>>,
+    actor_pin: Option<&HookSessionActorPin>,
+    expected_terminal_nonce: Option<&str>,
+    registration: Option<&RegistrationWitness<'_>>,
+) -> Result<(Transaction<'a, Postgres>, (HookSessionUpsertOutcome, i64)), HookSessionUpsertError> {
     let mut tx = pool.begin().await.map_err(database_error)?;
 
     key_promotion::lock_locators(&mut tx, params.session_key, registration).await?;
@@ -313,8 +334,7 @@ async fn upsert_hook_session_pg(
         None => insert_target(&mut tx, &params, identity).await?,
     };
 
-    tx.commit().await.map_err(database_error)?;
-    Ok(outcome)
+    Ok((tx, outcome))
 }
 
 pub async fn resolve_session_key_pg(

@@ -35,7 +35,13 @@ Current split layout:
 - DB is reachable; `ChannelMailboxRegistry::global()` is initialised.
 - For each persisted inflight file under `$RUNTIME_ROOT/runtime/discord_inflight/<provider>/*.json`:
   - Provider binary is resolvable via `binary_resolver`.
-  - Restart report flush has completed (see `restart_report::flush_restart_reports`).
+  - Recovery reads restart proofs before `restart_report::flush_restart_reports`
+    logs and retires terminal reports without posting a channel message.
+- Successful reconnection, completed delivery, and a confirmed end with no
+  response text do not produce recovery banners. Existing output owners still
+  deliver answers and retain their receipts and deduplication. A response that
+  could not be delivered keeps the existing guarded failure notice and asks the
+  user to resend only if they did not receive an answer.
 
 ### runtime
 - A turn is already running (watcher registry has a slot), **and**

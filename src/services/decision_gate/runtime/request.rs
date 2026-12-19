@@ -63,6 +63,6 @@ pub(super) fn body(request: &DecisionRequest) -> Result<Value, NoAnswerReason> {
         return Err(NoAnswerReason::InvalidRequest);
     }
     Ok(
-        json!({"model": "gemini-decision-1", "input": [{"type": "text", "text": request.input_text}], "questions": {"q": question}}),
+        json!({"model": "gemini-decision-2", "input": [{"type": "text", "text": request.input_text}], "questions": {"q": question}}),
     )
 }

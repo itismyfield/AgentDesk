@@ -18,7 +18,7 @@ impl RoutineStore {
         let mut tx = self.pool.begin().await?;
         let row = sqlx::query(
             "SELECT id, agent_id, fallback_agent_id, max_retries,
-                    COALESCE(script_ref, runner->>'program') AS script_ref, name,
+                    COALESCE(script_ref, '') AS script_ref, name,
                     execution_strategy, checkpoint, discord_thread_id, timeout_secs, runner, in_flight_run_id
              FROM routines WHERE id = $1 AND status = 'enabled' FOR UPDATE",
         )
@@ -58,9 +58,8 @@ impl RoutineStore {
             .bind(runner)
             .execute(&mut *tx)
             .await?;
-        let claimed = self
-            .insert_running_run(&mut tx, sqlx::FromRow::from_row(&row)?, true)
-            .await?;
+        let claimed =
+            Self::insert_running_run(&mut tx, sqlx::FromRow::from_row(&row)?, true).await?;
         tx.commit().await?;
         Ok(HookClaim::Claimed(Box::new(claimed)))
     }

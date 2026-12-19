@@ -16,9 +16,7 @@ pub(super) async fn observe(http: &Http, provider: &ProviderKind) {
         return;
     };
     let gate = ownership::gate(provider.as_str());
-    if snapshot.site() != &crate::services::tui_o::channel_policy::Site::Home
-        || gate.current().epoch().is_none()
-    {
+    if !snapshot.agy_home() || gate.current().epoch().is_none() {
         return;
     }
     let Some(root) = crate::config::runtime_root() else {
@@ -70,12 +68,9 @@ pub(super) async fn observe(http: &Http, provider: &ProviderKind) {
         };
         let root = root.clone();
         let gate = Arc::clone(&gate);
-        let prior_legacy_settled =
-            super::super::super::inflight::load_inflight_state_read_only_result(provider, channel)
-                .is_ok_and(|inflight| inflight.is_none());
         let observation = tokio::task::spawn_blocking(move || {
             AgyShadowHost::start(root, target, gate)?
-                .map(|host| host.adopt(&Default::default(), prior_legacy_settled))
+                .map(|host| host.adopt(&Default::default(), true))
                 .transpose()
         })
         .await;

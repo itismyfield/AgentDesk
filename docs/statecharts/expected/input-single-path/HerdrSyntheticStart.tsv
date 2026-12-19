@@ -1,6 +1,8 @@
 input-single-path/HerdrSyntheticStartBefore.cfg	HerdrSyntheticStart	-	OwnedStartDelivered,SyntheticSettles
 input-single-path/HerdrSyntheticStartBeforeCodex.cfg	HerdrSyntheticStart	-	OwnedStartDelivered,SyntheticSettles
 input-single-path/HerdrSyntheticStartBeforeForeign.cfg	HerdrSyntheticStart	-	OwnedStartDelivered,SyntheticSettles
+input-single-path/HerdrSyntheticStartBeforeImmediateBusy.cfg	HerdrSyntheticStart	BusyDoesNotWaitOrReplace	-
+input-single-path/HerdrSyntheticStartBeforePersonCodexShell.cfg	HerdrSyntheticStart	-	OwnedStartDelivered
 input-single-path/HerdrSyntheticStartBeforePersonMissing.cfg	HerdrSyntheticStart	-	-
 input-single-path/HerdrSyntheticStartBeforePersonShell.cfg	HerdrSyntheticStart	-	OwnedStartDelivered,SyntheticSettles
 input-single-path/HerdrSyntheticStartBeforeShell.cfg	HerdrSyntheticStart	-	OwnedStartDelivered,SyntheticSettles
@@ -23,6 +25,7 @@ input-single-path/HerdrSyntheticStartFixedInflightRace.cfg	HerdrSyntheticStart	-
 input-single-path/HerdrSyntheticStartFixedInflightUnreadable.cfg	HerdrSyntheticStart	-	-
 input-single-path/HerdrSyntheticStartFixedLive.cfg	HerdrSyntheticStart	-	-
 input-single-path/HerdrSyntheticStartFixedManagedTurn.cfg	HerdrSyntheticStart	-	-
+input-single-path/HerdrSyntheticStartFixedPersonCodexShell.cfg	HerdrSyntheticStart	-	-
 input-single-path/HerdrSyntheticStartFixedPersonInflightRace.cfg	HerdrSyntheticStart	-	-
 input-single-path/HerdrSyntheticStartFixedPersonMissing.cfg	HerdrSyntheticStart	-	-
 input-single-path/HerdrSyntheticStartFixedPersonRace.cfg	HerdrSyntheticStart	-	-
@@ -32,6 +35,8 @@ input-single-path/HerdrSyntheticStartFixedRaceLive.cfg	HerdrSyntheticStart	-	-
 input-single-path/HerdrSyntheticStartFixedShell.cfg	HerdrSyntheticStart	-	-
 input-single-path/HerdrSyntheticStartFixedUnreadable.cfg	HerdrSyntheticStart	-	-
 input-single-path/HerdrSyntheticStartGoneNoRetire.cfg	HerdrSyntheticStart	-	OwnedStartDelivered,SyntheticSettles
+input-single-path/HerdrSyntheticStartImmediateBusy.cfg	HerdrSyntheticStart	-	-
+input-single-path/HerdrSyntheticStartImmediateModal.cfg	HerdrSyntheticStart	-	-
 input-single-path/HerdrSyntheticStartInflightNoLease.cfg	HerdrSyntheticStart	NoAutoRetireUnderTurn	-
 input-single-path/HerdrSyntheticStartNoBorrow.cfg	HerdrSyntheticStart	-	OwnedStartDelivered,SyntheticSettles
 input-single-path/HerdrSyntheticStartNoLease.cfg	HerdrSyntheticStart	NoAutoRetireUnderTurn	-

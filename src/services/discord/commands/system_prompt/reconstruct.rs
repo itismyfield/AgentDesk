@@ -1,4 +1,4 @@
-use super::super::super::prompt_builder::build_system_prompt_with_manifest;
+use super::super::super::prompt_builder::{ChannelContext, build_system_prompt_with_manifest};
 use super::super::super::{DispatchProfile, PromptProfiles, settings};
 use super::*;
 
@@ -29,27 +29,28 @@ pub(super) async fn build(
         .unwrap_or(channel);
     let role = settings::resolve_role_binding(role_channel, name.as_deref());
     let memory = settings::memory_settings_for_binding(role.as_ref());
-    let profile = DispatchProfile::for_turn(
-        None,
-        settings::resolve_dispatch_profile(channel, name.as_deref()),
-    );
+    let profile = settings::resolve_dispatch_profile(channel, name.as_deref())
+        .unwrap_or(DispatchProfile::Full);
     let shared_knowledge =
         if profile == DispatchProfile::Full && matches!(provider, ProviderKind::Claude) {
             super::super::super::shared_memory::load_shared_knowledge()
         } else {
             None
         };
-    let context = match name {
-        Some(name) => format!(
-            "Discord context: channel #{name} (ID: {channel}){}",
-            category
-                .map(|c| format!(" (category: {c})"))
-                .unwrap_or_default()
-        ),
-        None => format!("Discord context: channel {channel}"),
-    };
+    let is_dm = ctx.guild_id().is_none();
+    let is_thread = !is_dm
+        && super::super::super::resolve_thread_parent(&ctx.serenity_context().http, channel)
+            .await
+            .is_some();
+    let context = ChannelContext::new(
+        name.as_deref(),
+        category.as_deref(),
+        provider,
+        is_dm,
+        is_thread,
+    );
     let built = build_system_prompt_with_manifest(
-        &context,
+        context,
         &shared.channel_roster(channel, ctx.author().id, &ctx.author().name),
         &path,
         channel,
@@ -58,8 +59,6 @@ pub(super) async fn build(
         role.as_ref(),
         false,
         PromptProfiles::inspection(profile),
-        None,
-        None,
         shared_knowledge.as_deref(),
         None,
         Some(&memory),

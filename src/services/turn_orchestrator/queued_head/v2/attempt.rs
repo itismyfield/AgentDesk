@@ -36,13 +36,13 @@ impl EffectPermit {
     }
 }
 
-fn writer(target: &TargetIdentity) -> Result<WriterLease, String> {
+fn writer(target: &TargetIdentity) -> Result<WriterLease, BeforeEffect> {
     // Execution nonce and queue namespace do not separate writes to the same logical owner.
     let name = serde_json::to_string(&(&target.host, &target.owner, &target.root))
         .map_err(|error| error.to_string())?;
     writer_named(name)
 }
-fn writer_named(name: String) -> Result<WriterLease, String> {
+fn writer_named(name: String) -> Result<WriterLease, BeforeEffect> {
     static WRITERS: OnceLock<Mutex<HashMap<String, Weak<AtomicBool>>>> = OnceLock::new();
     let mut writers = WRITERS
         .get_or_init(Default::default)
@@ -57,7 +57,7 @@ fn writer_named(name: String) -> Result<WriterLease, String> {
             slot
         });
     slot.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-        .map_err(|_| "physical writer busy")?;
+        .map_err(|_| BeforeEffect::WriterBusy)?;
     Ok(WriterLease(vec![slot]))
 }
 
@@ -75,9 +75,13 @@ impl Owner {
     }
     #[cfg(any(test, feature = "test-support"))]
     pub fn arm(&mut self, key: &AttemptRef, now: u64) -> Result<EffectPermit, String> {
-        self.arm_phase(key, now, false)
+        self.arm_phase(key, now, false).map_err(String::from)
     }
-    pub fn arm_bootstrap(&mut self, key: &AttemptRef, now: u64) -> Result<EffectPermit, String> {
+    pub fn arm_bootstrap(
+        &mut self,
+        key: &AttemptRef,
+        now: u64,
+    ) -> Result<EffectPermit, BeforeEffect> {
         self.arm_phase(key, now, true)
     }
     fn arm_phase(
@@ -85,7 +89,7 @@ impl Owner {
         key: &AttemptRef,
         now: u64,
         bootstrap: bool,
-    ) -> Result<EffectPermit, String> {
+    ) -> Result<EffectPermit, BeforeEffect> {
         let head = self
             .snapshot
             .head_injection

@@ -23,6 +23,10 @@ _read_deploy_peers_file() {
 _deploy_peer_env_prelude() {
     printf 'AGENTDESK_DEPLOY_PEER_INVOCATION=1 AGENTDESK_DEPLOY_PEER_BUILD_FALLBACK=%q' \
         "${AGENTDESK_DEPLOY_PEER_BUILD_FALLBACK:-0}"
+    if [ -n "${CAMPAIGN_LEDGER_OLD_BOOT:-}" ]; then
+        printf ' AGENTDESK_CAMPAIGN_LEDGER_RUN=%q AGENTDESK_CAMPAIGN_LEDGER_STARTED=%q' \
+            "$CAMPAIGN_LEDGER_RUN" "$CAMPAIGN_LEDGER_STARTED"
+    fi
     local name value
     for name in \
         AGENTDESK_CODESIGN_IDENTITY \
@@ -51,14 +55,12 @@ _deploy_peer_env_prelude() {
         AGENTDESK_REL_PORT \
         AGENTDESK_REPORT_CHANNEL_ID \
         AGENTDESK_REPORT_PROVIDER \
-        AGENTDESK_SKIP_TURN_DRAIN \
         AGENTDESK_POST_DEPLOY_SMOKE_SCOPE \
         AGENTDESK_DEPLOY_LOCK_TIMEOUT_SECS \
         AGENTDESK_BUNDLE_ID \
         AGENTDESK_DCSERVER_LABEL \
         AGENTDESK_PLIST_REL \
-        OBSIDIAN_VAULT_ROOT \
-        AGENTDESK_OBSIDIAN_AGENTS_SRC
+        AGENTDESK_DEPLOY_REPORT_SOURCE
     do
         value="${!name:-}"
         [ -n "$value" ] || continue
@@ -335,7 +337,7 @@ echo \"\$port\"")"'')"; then
 
     if [ -d "$ADK_REL/routines" ]; then
         echo "▸ [peer:$peer] Syncing operator routine scripts..."
-        if ! rsync -a --ignore-existing -e "ssh -o ConnectTimeout=$DEPLOY_SSH_CONNECT_TIMEOUT" \
+        if ! rsync -a --update -e "ssh -o ConnectTimeout=$DEPLOY_SSH_CONNECT_TIMEOUT" \
             "$ADK_REL/routines/" "$peer:$peer_adk_rel/routines/"; then
             echo "✗ [peer:$peer] routine script sync failed"
             return 1
@@ -367,6 +369,9 @@ echo \"\$port\"")"'')"; then
     echo "▸ [peer:$peer] deploy launched; waiting for observed verdict..."
     _wait_for_peer_deploy_verdict \
         "$peer" "$peer_log_path" "$peer_manifest_path" "$peer_health_port" "$expected_repo_head" || verdict_rc=$?
+    if [ "$verdict_rc" = 0 ] && [ -n "${CAMPAIGN_LEDGER_OLD_BOOT:-}" ]; then
+        campaign_ledger_peer_witness "$peer" "$peer_log_path" || true
+    fi
     echo "▸ [timing] phase=peer-total peer=$peer seconds=$((SECONDS - peer_started)) rc=$verdict_rc"
     return "$verdict_rc"
 }
@@ -382,7 +387,7 @@ _deploy_to_all_peers() {
         echo "▸ --all-nodes set but no peers resolved; skipping cluster deploy."
         echo "  configure peers via:"
         echo "    - $DEPLOY_PEERS_FILE  (one SSH alias per line, '#' comments allowed)"
-        echo "    - AGENTDESK_DEPLOY_PEERS=mac-book,other-node  (comma-separated env)"
+        echo "    - AGENTDESK_DEPLOY_PEERS=worker-a,worker-b  (comma-separated env)"
         echo "    - --peer <ssh-alias>  (repeatable flag)"
         return 0
     fi

@@ -7,7 +7,31 @@ use crate::db::dispatched_sessions::hosted_execution::{
 use crate::services::claude::herdr_turn::HoldRelease;
 use crate::services::discord::session_transition::SessionTransitionLease;
 use crate::services::herdr_launch::retire::{self, RetireRefusal};
-use crate::services::session_host::PaneReading;
+use crate::services::session_host::{PaneProvider, PaneReading, herdr_endpoints};
+use crate::services::turn_host::HerdrRefusal;
+
+pub(in crate::services::discord) fn record(host: &TurnHost) -> Option<&HostedExecution> {
+    let TurnHost::Herdr(plan) = host else {
+        return None;
+    };
+    match &plan.row.as_ref()?.record {
+        HostedRecord::Known(record) => Some(record),
+        _ => None,
+    }
+}
+
+pub(in crate::services::discord) fn execution_alive(
+    host: &TurnHost,
+) -> Option<impl Fn() -> bool + Send + use<>> {
+    let record = record(host).filter(|record| record.state == HostedState::Bound)?;
+    let evidence = herdr_endpoints().view(record).zip(record.expected.clone());
+    Some(move || {
+        evidence.as_ref().is_some_and(|(view, expected)| matches!(
+        view.read_execution(), PaneReading::Present { root, provider: PaneProvider::Execution(provider) }
+            if root == expected.root && provider == expected.provider_process
+    ))
+    })
+}
 
 /// Why the recovery left the row as it was.
 pub(in crate::services::discord) enum DeadBound {
@@ -27,15 +51,13 @@ pub(in crate::services::discord) enum LeaseRef<'a> {
     Borrow(&'a tokio::sync::OwnedMutexGuard<()>),
 }
 
-/// Retires the channel's Bound execution of `provider` once proven ended; `Ok` means the row now
-/// reads Retired and a fresh Herdr execution is admissible. `retired` runs right after the CAS.
-pub(in crate::services::discord) async fn recover<F: FnOnce()>(
+pub(in crate::services::discord) async fn recover(
     shared: &Shared,
     (provider, channel, key, logical): (&ProviderKind, ChannelId, Option<&str>, &str),
     host: &TurnHost,
     mailbox: &ChannelMailboxHandle,
     lease: LeaseRef<'_>,
-    retired: F,
+    on_missing: impl FnOnce(),
 ) -> Result<(), DeadBound> {
     use DeadBound::{Refused, Retry};
     let refused = |reason: &str| Refused(reason.into());
@@ -71,15 +93,16 @@ pub(in crate::services::discord) async fn recover<F: FnOnce()>(
         .map_err(Retry)?;
     // The proof comes first: a turn or row a live provider started is already visible below.
     let proof = retire::prove(row).await.map_err(classify)?;
-    no_turn(provider, channel, mailbox).await?;
+    no_turn(mailbox).await?;
     let done = retire::on_reading(pool, row, record, &proof.reading, proof.ended)
         .await
         .map_err(classify)?;
-    if matches!(proof.reading, PaneReading::Missing) {
+    let missing = matches!(proof.reading, PaneReading::Missing);
+    if missing {
         retire::note_missing(record);
     }
     drop(transition);
-    if done.hold != HoldRelease::Released {
+    if missing && done.hold != HoldRelease::Released {
         return Err(refused(
             "retired execution input hold could not be released",
         ));
@@ -88,7 +111,9 @@ pub(in crate::services::discord) async fn recover<F: FnOnce()>(
         logical,
         Some(&record.execution_nonce),
     );
-    retired();
+    if missing {
+        on_missing();
+    }
     let mut expected = record.clone();
     expected.state = HostedState::Retired;
     match crate::services::turn_host::for_turn(Some(pool), provider, channel.get(), key).await {
@@ -100,6 +125,14 @@ pub(in crate::services::discord) async fn recover<F: FnOnce()>(
         {
             Ok(())
         }
+        TurnHost::Herdr(_) if !missing => Err(DeadBound::Reobserve(
+            "hosted execution changed after retirement".into(),
+        )),
+        TurnHost::Refused(
+            reason @ (HerdrRefusal::HostedRowUnreadable { .. }
+            | HerdrRefusal::AdmissionStopped { .. }
+            | HerdrRefusal::OWriterNotReady),
+        ) if !missing => Err(Retry(reason.to_string())),
         _ => Err(refused(
             "fresh Herdr execution is not admissible after retirement",
         )),
@@ -141,25 +174,13 @@ fn exclusion<'a>(
     .map_err(|_| DeadBound::Reobserve("session transition busy".into()))
 }
 
-/// No turn token and an exactly absent inflight row; any other read leaves the row for later.
-async fn no_turn(
-    provider: &ProviderKind,
-    channel: ChannelId,
-    mailbox: &ChannelMailboxHandle,
-) -> Result<(), DeadBound> {
+async fn no_turn(mailbox: &ChannelMailboxHandle) -> Result<(), DeadBound> {
     match mailbox.has_active_turn().await {
         Ok(false) => {}
         Ok(true) => return Err(DeadBound::Reobserve("a turn holds the channel".into())),
         Err(error) => return Err(DeadBound::Reobserve(format!("mailbox unread: {error:?}"))),
     }
-    let read = crate::services::discord::inflight::load_inflight_state_read_only_result;
-    match read(provider, channel.get()) {
-        Ok(None) => Ok(()),
-        Ok(Some(_)) => Err(DeadBound::Reobserve(
-            "an inflight row holds the channel".into(),
-        )),
-        Err(error) => Err(DeadBound::Reobserve(format!("inflight unread: {error}"))),
-    }
+    Ok(())
 }
 
 fn classify(error: RetireRefusal) -> DeadBound {

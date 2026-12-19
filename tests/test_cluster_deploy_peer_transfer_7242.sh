@@ -10,19 +10,23 @@ export PATH="$WORK/tools:$PATH"
 mkdir -p "$WORK/tools" "$WORK/leader/bin" "$WORK/peer/bin" "$WORK/repo"
 export TRACE="$WORK/trace" PEER_ROOT="$WORK/peer"
 export EXPECTED_SHA=0123456789abcdef0123456789abcdef01234567
+export FIXTURE_BUNDLE_ID=org.example.agentdesk FIXTURE_CODESIGN_IDENTITY='Developer ID Application: Fixture Identity'
+export AGENTDESK_BUNDLE_ID="$FIXTURE_BUNDLE_ID" AGENTDESK_CODESIGN_IDENTITY="$FIXTURE_CODESIGN_IDENTITY"
+export AGENTDESK_ALLOW_ADHOC_RELEASE_SIGN=0
 
 extract_function() {
     awk -v start="^$1[(][)] [{]$" '
         $0 ~ start { printing=1 }
         printing { print }
         printing && /^}$/ { exit }
-    ' "$DEPLOY_SH" "${DEPLOY_SH%/*}/lib/deploy_peers.sh" "${DEPLOY_SH%/*}/lib/deploy_lock.sh" "${DEPLOY_SH%/*}/lib/deploy_source.sh"
+    ' "$DEPLOY_SH" "${DEPLOY_SH%/*}/lib/deploy_peers.sh" "${DEPLOY_SH%/*}/lib/deploy_lock.sh" "${DEPLOY_SH%/*}/lib/deploy_source.sh" \
+        "${DEPLOY_SH%/*}/lib/deploy_sign_config.sh"
 }
 fail() { echo "FAIL: $*" >&2; exit 1; }
 for fn in _peer_binary_platform _peer_binary_platform_difference _peer_binary_signature _verify_peer_binary \
     _select_release_source _prepare_peer_binary _select_peer_binary _cleanup_peer_binary _cleanup_peer_binary_on_peer \
     _deploy_peer_env_prelude _deploy_to_one_peer _spawn_detached_helper \
-    _emit_terminal_deploy_marker; do
+    _emit_terminal_deploy_marker _check_release_signing_identifier; do
     body="$(extract_function "$fn")"
     [ -z "$body" ] || eval "$body"
     printf '%s\n' "$body" >>"$WORK/functions.sh"
@@ -55,8 +59,10 @@ cat >"$WORK/tools/codesign" <<'STUB'
 #!/usr/bin/env bash
 case "${1:-}" in
     --verify) [ "${FAKE_SIGNATURE:-ok}" != bad ] ;;
+    -v) [ "$#" -eq 3 ] && [ "$2" = --strict ] && [ -f "$3" ] ;;
     -dvv|-dvvv*)
-        printf '%s\n' 'Identifier=com.itismyfield.agentdesk' 'Authority=Developer ID Application: fixture' >&2
+        printf 'Identifier=%s\nAuthority=%s\nflags=0x10000(runtime)\n' \
+            "$FIXTURE_BUNDLE_ID" "$FIXTURE_CODESIGN_IDENTITY" >&2
         case "$1" in
             -dvvv*) printf '%s\n' 'CandidateCDHash sha256=0123456789abcdef' 'CDHash=0123456789abcdef' 'CMSDigest=fixture' >&2 ;;
         esac
@@ -167,11 +173,12 @@ BIN
 chmod +x "$WORK/good-binary"
 
 # The peer driver evaluates the production binary-selection/build/staging blocks.
-python3 - "$DEPLOY_SH" "$WORK" <<'PY'
+python3 - "$DEPLOY_SH" "$ROOT/scripts/e2e/post_deploy_smoke.sh" "$WORK" <<'PY'
 import sys
 from pathlib import Path
 source = Path(sys.argv[1]).read_text()
-work = Path(sys.argv[2])
+smoke_source = Path(sys.argv[2]).read_text()
+work = Path(sys.argv[3])
 assert source.count('\n_select_release_source\n') == 1
 build = source.split('\n_select_release_source\n', 1)[1]
 assert build.count('# The binary itself reports its O ledger reader;') == 1
@@ -183,15 +190,15 @@ stage = stage_start + source.split(stage_start, 1)[1]
 (work / 'leader-stage-block').write_text(stage.split('_clean_release_build_cache_after_staging', 1)[0])
 promote_start = 'rm -f "$REL_BINARY.source.json"'
 promote = promote_start + source.split(promote_start, 1)[1]
-(work / 'leader-promote-block').write_text(promote.split('# Swap policies with nothing fallible', 1)[0])
-lib = Path(sys.argv[1]).parent / 'lib'
-smoke = (lib / 'deploy_smoke_result.sh').read_text().split('# >>> BEGIN smoke-disposition region', 1)[1].split('\n', 1)[1]
+(work / 'leader-promote-block').write_text(promote.split('# NOTE: the immutable re-lock', 1)[0])
+smoke = smoke_source.split('# >>> BEGIN smoke-disposition region', 1)[1].split('\n', 1)[1]
 (work / 'smoke-block').write_text(smoke.split('# <<< END smoke-disposition region', 1)[0])
 # Retain the entry point and dispatch, but end before any actual local staging.
 assert source.count('\n_stage_release_prompts\n') == 1
 prefix = source.split('\n_stage_release_prompts\n', 1)[0]
 entry = 'if _self_hosted_release_session; then'
 dry = 'if [ "$DEPLOY_TEST_MODE" = "1" ]; then'
+lib = Path(sys.argv[1]).parent / 'lib'
 preflight = (lib / 'deploy_source.sh').read_text()
 assert prefix.count(entry) == preflight.count(dry) == 1
 prefix = prefix.replace(entry, '. "$WORK/entry-stubs.sh"\n' + entry)
@@ -234,10 +241,10 @@ if rc == 0 and sys.argv[1] == '--release-source':
 sys.exit(rc)
 PY
 cp "$ROOT/scripts/release_source.py" "$WORK/repo/scripts/"
-mkdir -p "$WORK/repo/scripts/lib" "$WORK/repo/skills" "$WORK/repo/policies" "$WORK/repo/dashboard"
+mkdir -p "$WORK/repo/scripts/lib" "$WORK/repo/skills" "$WORK/repo/dashboard"
 cp "${DEPLOY_SH%/*}/lib/"*.sh "$WORK/repo/scripts/lib/"
 cp "$WORK/deploy_source.sh" "$WORK/repo/scripts/lib/"
-cp "$ROOT/scripts/_deploy_policy_generation.sh" "$WORK/repo/scripts/"
+bash "$ROOT/tests/fixtures/copy_deploy_smoke.sh" "$WORK/repo/scripts"
 cp "$WORK/entry.sh" "$WORK/repo/scripts/entry.sh"
 cat >"$WORK/entry-stubs.sh" <<'STUB'
 . "$ROOT/scripts/_defaults.sh"

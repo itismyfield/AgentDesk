@@ -215,7 +215,7 @@ async fn assert_cleared(
 #[tokio::test]
 async fn a_text_clear_of_an_unsettled_herdr_channel_runs_and_warns_pg() {
     let rig = Rig::start().await;
-    let channel = rig.channel(1_479_671_305_340_101_000, Stored::Hosted).await;
+    let channel = rig.channel(1_479_671_304_007_000_000, Stored::Hosted).await;
     let id = channel.id.get();
     let _hosts = crate::config::session_hosts::force_for_test(Some(NODE), &[(id, NODE)]);
     let _switch = crate::services::turn_host::force_switch_for_test(Some(true));
@@ -248,7 +248,7 @@ async fn a_text_clear_of_an_unsettled_herdr_channel_runs_and_warns_pg() {
 async fn a_text_clear_of_an_unconfirmed_tmux_host_runs_and_ends_the_session_pg() {
     let rig = Rig::start().await;
     let _switch = crate::services::turn_host::force_switch_for_test(Some(false));
-    let channel = rig.channel(1_479_671_305_340_102_000, Stored::Future).await;
+    let channel = rig.channel(1_479_671_304_091_000_000, Stored::Future).await;
 
     let cleared = rig.text_clear(&channel).await;
 
@@ -265,7 +265,7 @@ async fn a_text_clear_of_an_unconfirmed_tmux_host_runs_and_ends_the_session_pg()
 async fn a_text_clear_that_runs_answers_only_the_cleared_notice_pg() {
     let rig = Rig::start().await;
     let _switch = crate::services::turn_host::force_switch_for_test(Some(false));
-    let channel = rig.channel(1_479_671_305_340_103_000, Stored::Legacy).await;
+    let channel = rig.channel(1_479_671_304_174_000_000, Stored::Legacy).await;
 
     let (handled, replies) = rig.text_clear(&channel).await;
 

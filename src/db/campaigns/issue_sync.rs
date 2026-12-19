@@ -8,7 +8,7 @@ use sqlx::{PgPool, types::Json};
 
 use super::{
     AutoClosedFrom, Campaign, CampaignError, CampaignStatus, DriftReason, EvidenceRecord,
-    IssueDrift, Node, NodePhase, NodeStatus, issue_identity, store_revision,
+    IssueDrift, Node, NodePhase, NodeStatus, issue_identity, load_locked, store_revision,
 };
 use crate::utils::github_links::normalize_github_issue_url;
 
@@ -69,6 +69,7 @@ impl IssueSyncReport {
 }
 
 /// One completed or skipped node whose linked issue is open, for the campaign API.
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 pub struct DriftEntry {
     pub node_id: String,
@@ -109,8 +110,18 @@ fn is_finished(status: NodeStatus) -> bool {
     matches!(status, NodeStatus::Completed | NodeStatus::Skipped)
 }
 
-fn held_after_merge(node: &Node) -> bool {
-    node.input.post_merge_hold.is_some() || node.input.phase == Some(NodePhase::DeployCheck)
+fn can_auto_close(node: &Node, fact: &IssueFact) -> bool {
+    !is_finished(node.input.status)
+        && node.input.post_merge_hold.is_none()
+        && node.input.phase != Some(NodePhase::DeployCheck)
+        && !node
+            .deploy_verification
+            .as_ref()
+            .is_some_and(super::deploy_checks::Verification::outstanding)
+        && node
+            .auto_closed_from
+            .as_ref()
+            .is_none_or(|auto| auto.issue_closed_at != fact.closed_at)
 }
 
 /// Issue number of a node linked to an issue of `repo`.
@@ -146,14 +157,7 @@ pub fn fetch_targets(
             let may_change = if fact.open {
                 node.auto_closed_from.is_some()
             } else {
-                // Only a fresh read may clear a drift report.
-                node.issue_drift.is_some()
-                    || !is_finished(node.input.status)
-                        && !held_after_merge(node)
-                        && node
-                            .auto_closed_from
-                            .as_ref()
-                            .is_none_or(|auto| auto.issue_closed_at != fact.closed_at)
+                node.issue_drift.is_some() || can_auto_close(node, fact)
             };
             may_change.then_some(number)
         })
@@ -199,21 +203,18 @@ async fn apply_to_campaign(
     facts: &HashMap<i64, IssueFact>,
 ) -> Result<PlanOutcome, CampaignError> {
     let mut tx = pool.begin().await?;
-    let Some(Json(mut campaign)) = sqlx::query_scalar::<_, Json<Campaign>>(
-        "SELECT document FROM campaigns WHERE id = $1 FOR UPDATE",
-    )
-    .bind(id)
-    .fetch_optional(&mut *tx)
-    .await?
-    else {
-        return Ok(PlanOutcome::default());
+    let mut stored = match load_locked(&mut tx, id).await {
+        Ok(stored) => stored,
+        Err(CampaignError::NotFound) => return Ok(PlanOutcome::default()),
+        Err(error) => return Err(error),
     };
+    let campaign = &mut stored.campaign;
     if campaign.status != CampaignStatus::Active {
         return Ok(PlanOutcome::default());
     }
     let locked_revision = campaign.revision;
     let now = Utc::now();
-    let outcome = plan(&mut campaign, repo, facts, now);
+    let outcome = plan(campaign, repo, facts, now);
     if outcome.changed == 0 {
         return Ok(outcome);
     }
@@ -221,7 +222,7 @@ async fn apply_to_campaign(
         .checked_add(1)
         .ok_or(CampaignError::Conflict)?;
     campaign.updated_at = now;
-    store_revision(&mut tx, locked_revision, &campaign).await?;
+    store_revision(&mut tx, locked_revision, &stored).await?;
     tx.commit().await?;
     Ok(outcome)
 }
@@ -285,21 +286,12 @@ fn on_closed(
         .issue_drift
         .take_if(|drift| fact.fetched_at.is_some_and(|at| at > drift.observed_at))
         .is_some();
-    let unchanged = if cleared {
-        Decision::Changed
-    } else {
-        Decision::Unchanged
-    };
-    if is_finished(node.input.status) || held_after_merge(node) {
-        return unchanged;
-    }
-    // A node a person reopened after the automatic close stays open for that closing.
-    if node
-        .auto_closed_from
-        .as_ref()
-        .is_some_and(|auto| auto.issue_closed_at == fact.closed_at)
-    {
-        return unchanged;
+    if !can_auto_close(node, fact) {
+        return if cleared {
+            Decision::Changed
+        } else {
+            Decision::Unchanged
+        };
     }
     let (true, Some(closing)) = (fresh, fact.closing.as_ref()) else {
         return Decision::Deferred;
@@ -321,6 +313,7 @@ fn on_closed(
         synced_at: now,
         manually_changed: false,
         wait: node.input.wait.take(),
+        due_at: node.input.due_at,
     });
     node.input.status = to_status;
     node.input.stage = to_stage.to_owned();
@@ -338,24 +331,24 @@ fn on_open(
     fresh: bool,
     now: DateTime<Utc>,
 ) -> Decision {
-    if let Some(auto) = node.auto_closed_from.clone() {
-        // The record also stops a second close, so only a read newer than the node consumes it.
-        if !fresh {
-            return Decision::Deferred;
-        }
-        // Consuming the record is a write, so older reads must not act on this node any more.
-        node.auto_closed_from = None;
+    if !fresh && node.auto_closed_from.is_some() {
+        return Decision::Deferred;
+    }
+    if let Some(auto) = node.auto_closed_from.take() {
         node.updated_at = now;
         if auto.can_restore(&node.input) {
             node.input.status = auto.status;
-            node.input.stage = auto.stage.clone();
-            node.input.wait = auto.wait.clone();
+            node.input.stage = auto.stage;
+            if auto.status == NodeStatus::Blocked {
+                node.input.wait = auto.wait;
+                node.input.due_at = auto.due_at.or(node.input.due_at);
+            }
             node.issue_drift = None;
             node.input.evidence_records.push(EvidenceRecord {
                 summary: format!(
                     "GitHub issue #{number} reopened; node restored to {}/{} by github-sync",
                     status_label(auto.status),
-                    auto.stage
+                    node.input.stage
                 ),
                 command: None,
                 result: Some("restored".into()),

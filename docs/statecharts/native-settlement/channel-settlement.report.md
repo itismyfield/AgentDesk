@@ -1,16 +1,16 @@
-# Native settlement: Before and After models (native-redesign P1, P2, P3a, P3b1, P4 S1)
+# Native settlement: historical counterexamples and the channel owner
 
-Code SHA: Before `4c3b982d0c52e4b3f5da41d3cf768b27ceb566ff`, After `6ffc8d40b392a6d5357ee5b7c3c6d103d5228818`.
+Original code SHA: Before `4c3b982d0c52e4b3f5da41d3cf768b27ceb566ff`, After `6ffc8d40b392a6d5357ee5b7c3c6d103d5228818`.
 
 `ChannelSettlement.tla` is the central model of the native settlement redesign
 (`design-native-redesign` §2.7). The constant `After` picks the structure. `After = FALSE`
-is the current code. `After = TRUE` is the redesign: each channel's `ChannelSettlement` owns
+is a counterexample generator, not a selectable backend. `After = TRUE` models the active design: each channel's `ChannelSettlement` owns
 its commit and its effect work, keeps one uncommitted candidate per channel, and leaves
 NotSent and Abandoned siblings out of the receipt rival set.
 
 The existing native control model leaves out the mutex and the flock
 (`native-attribution-control.report.md`), so its GREEN result cannot show anything about
-contention between channels. This model adds the two shared points:
+contention between channels. Only the Before cases share these two resources:
 
 - every channel's history commit takes one shared lock (the `Registry` cache Mutex plus the
   `injected_frames.lock` flock) and scans and publishes the whole file while holding it;
@@ -116,9 +116,9 @@ The After model follows an accepted membership receipt through barrier capture, 
 commit and cleanup. The second row can already belong to another attempt. In that case
 only its exact native receipt can supersede the member. An unowned row can be a pending
 foreign prompt or a verified interrupt. Only the interrupt supplies a cancellation proof.
-The model uses the proof kind for witness identity and a member ending at 1 with a closer
-ending at 3. It tries an absent range, the incorrect span `<<0, 3>>` and `<<1, 3>>`.
-A native receipt can also carry an absent range.
+The model stores the kind, execution and two ends in the barrier. A native closer must
+match execution 1. A missing end prevents barrier capture. The model tries an absent
+range, the incorrect span `<<0, 3>>` and the exact span `<<1, 3>>` at commit.
 
 `TypeOK` checks `EvidencePreserved` in the existing configurations. Both terminal states
 must retain the captured barrier, the original cancellation range and the same owners.
@@ -133,10 +133,10 @@ Paths in this table start at `src/services/`. The phase file is
 
 | Transition | Rust implementation |
 |---|---|
-| `Receipt` → `Receipted` | `turn_orchestrator/native_settlement.rs:315–337,357–360` checks and records the row owner. `phase.rs:479–494` retains the membership receipt. |
-| `RecordBarrier` → `Barriered` | `native_barrier.rs:105–174` selects live or stored source validation and verifies the interrupt claim. `phase.rs:75–132` constructs the witness and checks ownership at `turn_orchestrator/native_settlement.rs:338`. `phase.rs:495–507` captures the barrier. |
-| `CommitSuperseded` → `OutcomeCommitted` | `phase.rs:289–300,400–449` requires the captured proof, checks the foreign span and records the supplied range and barrier. |
-| `AckCleanup` → `CleanupDone` | `phase.rs:527–537` carries the receipts, barrier and outcome into the cleaned snapshot. |
+| `Receipt` → `Receipted` | `turn_orchestrator/native_settlement.rs:345–388,424–430` checks and records the row owner. `phase.rs:604–620` retains the membership receipt. |
+| `RecordBarrier` → `Barriered` | `native_barrier.rs:105–174` selects live or stored source validation and verifies the interrupt claim. `phase.rs:117–218` constructs the witness and checks ownership at `turn_orchestrator/native_settlement.rs:389–398`. `phase.rs:621–635` captures the barrier. |
+| `CommitSuperseded` → `OutcomeCommitted` | `phase.rs:387–400,502–574` requires the captured proof, checks the foreign span and records the supplied range and barrier. |
+| `AckCleanup` → `CleanupDone` | `phase.rs:650–666` carries the receipts, barrier and outcome into the cleaned snapshot. |
 
 ## Counterexamples
 
@@ -159,7 +159,8 @@ Paths in this table start at `src/services/`. The phase file is
 
 ## Code mapping
 
-After: `src/services/turn_orchestrator/native_settlement.rs` is not wired into the runtime yet (P6).
+The initial model covered `src/services/turn_orchestrator/native_settlement.rs` in isolation.
+The Bundle B table below maps the activated paths and supersedes historical line numbers.
 
 | Model (After) | Code |
 |---|---|
@@ -192,16 +193,16 @@ files are under `native_settlement/`.
 | `Lock` / `Publish` | `Registry::locked` (`history/v2.rs:347–421`): cache Mutex, flock, pending, `refresh`, apply, `prune_due`, `publish` |
 | `StallIo` | the publication's parent-directory fsync (`durable_publish::flush_dir`); harness latch `flush_probe::Plan::block` |
 | `ClearBusy` | `/clear` native custody admission refused as `native control cache busy` for its retry window (`queue_io.rs` `count_unknown`) |
-| `Take` / `DbDone` | `handle_native` awaits `NativeCleanup::drive` (`turn_finalizer/actor_state.rs:406–408`) |
-| `StallDb` | `record_native_terminal` → `receipt_settle::settle_terminal` (`terminal_handler.rs:816–818`); harness latch: an open transaction holding the `turns` row |
-| `Receipt` | `try_scoped_native_receipt` → `collision::contested` (`native_receipt.rs:84–90`, `collision.rs:59–77`) |
+| `Take` / `DbDone` | `handle_native` awaits `NativeCleanup::drive` (historical `handle_native`) |
+| `StallDb` | `record_native_terminal` → `receipt_settle::settle_terminal` (historical `record_native_terminal`); harness latch: an open transaction holding the `turns` row |
+| `Receipt` | `try_scoped_native_receipt` → `collision::contested` (historical `try_scoped_native_receipt` and `contested`) |
 | `Notice` | boot custody InputNotSent notice withdrawn only by `Delivered` (`custody_notice/input_evidence.rs`) |
 
 ## Code RED harness
 
-`mod native_redesign_red` in `src/services/discord/turn_finalizer/native_input_tests.rs` replays each trace through
-the real paths; every test is `#[ignore = "native-redesign RED — GREEN at P6"]`. P2 adds no
-production caller, so they stay ignored until the cutover:
+The original `native_redesign_red` module in `src/services/discord/turn_finalizer/native_input_tests.rs`
+kept the following cases ignored at P2. Test names below identify the traces,
+not evidence of a Rust run at the cutover.
 
 | Trace | Test |
 |---|---|
@@ -209,3 +210,241 @@ production caller, so they stay ignored until the cutover:
 | R2 | `r2_finalizer_db_wait_of_one_channel_holds_no_other_native_settlement_pg` |
 | R3 | `r3_not_sent_sibling_never_contests_the_absorbed_attempt_across_restart_pg` |
 | cost | `handler_cost_and_latch_are_independent_of_another_channels_passive` |
+
+## P4 S2–S4 input ownership and history replay
+
+On 2026-12-13 the lane compared model blobs `f02f8fd2d83bb034ba548a823d059c2c75503fa4`
+and `d6140db5b2edc4ad6aea65ae565baed2bf4365ec` with the same six cfg files.
+The source baseline was `d1318068bd`. Main through `0bc93c8d44` already includes
+S1, its Unix evidence tests and P3b1 drain admission. Stored identity validation
+was still private to the runtime crate. S2–S4 share that validator across crates.
+
+| Configuration | Violations before this edit | Violations after this edit |
+|---|---|---|
+| ChannelSettlementBefore | NoCrossChannelIoWait, NoCrossChannelDbWait, ClearCountKnown, NoNotSentRival, NoFalseInputNotSent, IndependentChannelEventuallySettles | Same six |
+| ChannelSettlementAfter | None | None |
+| ChannelSettlementStoreBefore | DurableRevisionNeverRegresses, NoOldEpochMutation, NoSuccessorOpenBeforePriorWorkerJoined, NoEpochReuse, CommittedIsDurable | Same five |
+| ChannelSettlementStoreAfter | None | None |
+| ChannelSettlementDrainBefore | NoNewDrainSource, NoHeldCompletion, FrozenAcrossRestart, DrainReachesNormal | Same four |
+| ChannelSettlementDrainAfter | None | None |
+
+`scripts/ci/statecharts_tlc.py::check_cfg` found all five StoreBefore violations on
+each revision, then reached the local time limit during its final search. TLC ran
+the remaining `TypeOK` check separately with three workers on each revision.
+Both searches exhausted 9,398,148 generated and 1,451,540 distinct states.
+The other five configurations completed directly.
+
+`Plan` selects the ordered unit ⟨1,2⟩. A new nonce can take the split unit ⟨2⟩
+or the merged unit ⟨3,2⟩ after a key or receipt. `FirstKeyForPlan` checks every
+input against earlier keys. `Receipt` also considers a competing historical writer
+and checks every input against delivery owners. `TypeOK` checks `SingleOwner` for
+both sets. The six cfg files exercise Spec, StoreSpec and DrainSpec. They do
+not execute PermitSpec or model the Rust batch permutations, UUID mapping,
+transaction failures within normalization, compaction of input records or the callback count.
+
+### Transition and entry point inventory
+
+Paths are relative to `src/services/`. The settlement module is
+`turn_orchestrator/native_settlement.rs`. Bare child filenames refer to
+`turn_orchestrator/native_settlement/`.
+
+| Model action or entry point | Code and observable contract |
+|---|---|
+| Init, Arrive, FollowArrive | native_settlement.rs:164–185,187–203 and store.rs:68–119 open one channel, read the epoch and accept an event. |
+| Lock, FollowLock, StallIo, Publish, FollowPublish | tui_input/human_frame/history/v2.rs:337–427 holds the legacy lock. native_settlement.rs:187–250 and store.rs:118–183,194–221 admit one pending candidate per channel and wait for its own worker. |
+| ClearTry, ClearAdmit, ClearBusy | discord/queue_io.rs:149–276 handles the existing clear result. P6 owns live cutover. |
+| Submit, Take, StallDb, DbDone | The historical actor awaited `handle_native` and `record_native_terminal` in sequence. The channel driver below replaces this ordering. |
+| Plan, FirstKeyForPlan, FirstKey, ReplaceReservation | evidence.rs:16–169, native_settlement.rs:297–325,454–488, turn_orchestrator/queued_head/v2.rs:332–374,471–498,839–845, turn_orchestrator/queued_head/v2/actor.rs:100–112, turn_orchestrator/queued_head/v2/attempt.rs:83–116 and turn_orchestrator/queued_head/v2/readiness_hold.rs:508–530 check the head and ordered followers, every source ID, input fence, prior send, reservation stamp and durable intent before the callback. |
+| Notice, input_not_sent | native_settlement.rs:276–284,319–324,424–444 updates and queries one durable record per original. retention.rs:172–213 keeps all live members and advances the input fence when the last attempt leaves. discord/inflight/removal/custody_notice/input_evidence.rs:33–59 is the legacy consumer. |
+| Legacy evidence inventory | The historical v3 import is retired. `runtime_bootstrap/native_input.rs` reads history, custody and V2 only for the first zero-obligation gate; an activated channel recovers its existing v4 snapshot and ordered members. |
+| Plan → Planned, BindSource → Bound or late Keyed binding | evidence.rs:331–373,579–604, tui_input/human_frame/history/v2/native_validation.rs:13–48, native_settlement.rs:297–345 and phase.rs:577–603 compare source expectations and frame. New reservations and recovered registrations use the exact SHA-256 digest. The numeric v4 hash has its own variant in phase.rs:24–45. |
+| Planned/Bound → NotSent, Abandoned, Keyed | evidence.rs:384–414, phase.rs:581–596. Exact no-key or matching pre-key discard permits the corresponding no-key state. Unknown, MayHaveSent and unresolved Reserved become Keyed even without any_key. Missing key history cannot authorize a receipt or terminal. |
+| Receipt → Receipted, provenance | evidence.rs:331–382,605–614, native_settlement.rs:345–388,503–523 and phase.rs:31–39,63–80,604–620. Incomparable hashes retain eligible live rivals. A live receipt retains its exact source, identity, and end. It preserves the delivery owner and input counts. |
+| RecordBarrier → Barriered | evidence.rs:288–314,615–619, tui_input/human_frame/history/v2/native_barrier.rs:105–174 and phase.rs:117–218,621–635 validate stored witnesses and owners after all memberships. An unconfirmed foreign prompt stays Barriered. |
+| CommitSuperseded, CommitOutcome, CommitControl → OutcomeCommitted | evidence.rs:416–524,620–622, tui_input/human_frame/history/v2/native_proof.rs:10–65 and phase.rs:387–400,502–574 dispatch by proof. Both supersession kinds require a range from membership end to closer end. native_settlement.rs:389–407 invokes phase.rs:157–197 at capture and commit to check provider, full target including execution nonce, row owners, source and generation. Control retains the verified row and notice UUID through cleanup. A normal cancellation may also carry a range. |
+| AckWithdrawalNotice, AckCleanup → CleanupDone | evidence.rs:623–628 and phase.rs:636–666 replay saved acknowledgements only. The current effect owner retires only after receipt, projection, lease and V2 acknowledgement. |
+| Issue, Rename, FailRename, SyncFail | native_settlement.rs:232–274 and store.rs:118–183,194–221,263–305 stage once, publish once, commit on matching acknowledgement, discard on confirmed failure and hold an uncertain write. |
+| Close, Crash, Reopen | store.rs:45–49,68–113,187–192,240–261,307–340 join the worker and reconstruct the next epoch from the confirmed file. |
+| DrainInit, DrainSettle, DrainBind | native_settlement.rs:103–150,327–445, store.rs:240–261, retention.rs:103–159 freeze and enforce existing drain rights. A history batch cannot bypass a frozen drain. |
+| Stage, Finish, DrainPublish, DrainRestart | native_settlement.rs:187–274, store.rs:118–183,240–340 stage and publish quota changes in the same revision and reload them on reopen. |
+
+### Behavioral evidence
+
+RED commit `bacec6aece036a5d06e4ce63c7c9e7b5dbc47a72` passed workspace check.
+Three selected tests failed their behavior assertions, exit 101. The partial
+publication baseline used successive durable events because S1 had no batch API.
+
+| New test in native_settlement/tests/evidence_contract.rs | Test policy | RED observation and acceptance assertion |
+|---|---|---|
+| p4_originals_share_first_key_and_delivery_ownership | ② | Two callbacks instead of zero. Check the split and merged reservations, generation 5, episode 91 and extra fields, secondary floor, rejected ownership transfer, independent followers and compaction before and after source closure. |
+| p4_uncertain_reservation_cannot_be_reissued_without_key_history | ② | One callback instead of zero after queue adoption. Check send classifications and reject mismatched nonce, identity, discard, frame and no-key evidence. |
+| p4_legacy_interrupt_supersession_preserves_barrier_and_cancelled_range | ② | Conflict left attempts, inputs, rows and revision at (1,1,1,5) instead of (0,0,0,0). Compare permutations, repeated input, missing transcript, stored witness, exact closer range, pending operator release, cleanup, ownership and callback count after reopen. |
+
+GREEN commit `541a8c7ef970277a37272e8fabd0f92844696aa4` passed the workspace
+library and test check on Linux. The GCP job `i9054-p4-input-attribution-rv1-rg`
+ran each suite with one test thread.
+
+| Suite | Selected | Passed | Failed | Ignored | Exit |
+|---|---:|---:|---:|---:|---:|
+| adk-engine settlement, including the three extended regressions above | 33 | 33 | 0 | 0 | 0 |
+| adk-runtime writer terminal evidence | 2 | 2 | 0 | 0 | 0 |
+| agentdesk PostgreSQL recovery | 2 | 2 | 0 | 0 | 0 |
+
+The PostgreSQL tests exercised the legacy recovery paths in
+`native_8148_terminal_stored_interrupt_barrier_replays_live_and_after_boot_pg`
+and `hold_bound_native_control_recovers_notice_after_release_commit_interruption_pg`.
+The settlement tests exercised candidate restore, compaction and reopen.
+
+The historical receipt UUID and its authenticated byte interval are inputs from
+P3b2. This layer checks their consistency with the registration and proof.
+The live PostgreSQL comparison is discord/turn_finalizer/native_terminal_tests.rs:20–94.
+P3b2 still owns file ingestion and prefix authentication. P6 still owns host
+integration and the other-channel cost acceptance test.
+
+### P4 KEEP_CURRENT regressions
+
+On GCP, `d856fd83e169bc09e914dc4acf8d01c363d26ad4` passed the workspace
+library and test check. Job `i9054-p4-input-attribution-kc-red` selected four
+existing tests and all four failed their assertions (exit 101).
+
+Job `i9054-p4-input-attribution-kc-rg` verified the merged Rust and model sources
+at `83024fe19d07333766930ee5e49cdeaaf2b73bce`. The workspace library and
+test check passed. The single-threaded adk-engine runs passed 33/33 for
+`native_settlement` and 56/56 for `queued_head`, with zero failures and zero
+ignored tests. The four regressions below ran in the first suite.
+
+| Regression (policy ①, ②) | RED observation | GREEN observation | Result |
+|---|---|---|---|
+| `not_sent_sibling_never_contests_the_absorbed_attempts_receipt` | B took revision 7. | B received `Contested("a")`. The reopened v4 state and revision stayed unchanged. | PASS |
+| `p4_legacy_interrupt_supersession_preserves_barrier_and_cancelled_range` | v4 replay returned ImportBlocked. | A committed one cancellation over [30,40). Rows and input counts stayed unchanged. Replay after reopen made no change. | PASS |
+| `owned_closer_requires_native_receipt_and_preserves_its_cancelled_range` | A accepted a barrier from a different execution. | A different execution or file left state unchanged. The same execution reached cleanup with the exact range. | PASS |
+| `p4_uncertain_reservation_cannot_be_reissued_without_key_history` | A forged follower took revision 1 and B got KeyAlreadyIssued. | The batch was rejected. Independent B received one callback. A real follower received zero after splitting, merging and restarting. | PASS |
+
+`ChannelSettlement.tla` lines 87–122 and 312–356 model the saved member order,
+the three hash comparisons and the same execution and exact interval guards at
+both proof boundaries. An unresolved incomparable competitor leaves the receipt
+unchanged. All six cfg files retain their expectations. The Rust fixtures cover
+v4 serialization, queue recovery, callback counts, record permutations and late
+conflicts. TLC does not model those details.
+
+The scoped TLC run passed 6/6 configurations in 23 runs with final `STEP_RC=0`.
+Before reproduced the expected six channel, five store and four drain violations.
+All three After configurations had zero violations. The Rust tests use temporary
+stores and queue owners. Live Herdr, tmux and thread routing remain outside P4.
+
+The repair estimate was +120 production lines (+94 to +147). The pipeline
+`pr_cap_prod.py` measured +182 (+215/−33) from `9c2958ea15` to `97eb5f95bf`,
+before the main merge. The complete P4 branch measured +815 (+970/−155) against
+`8ca53a1aa2`, below the +5000 cap. The added checks retain exact membership,
+owner and interval matching across restart and validate the execution again
+at commit. All four changes use the existing candidate and publication path.
+
+TEST_OVER_PROD: The four category ① regressions need a serialized v4 fixture, real queue transitions, negative evidence controls and callback counts across reopen. Consolidating shared fixtures also changed existing test lines. The repair added 556 test lines against 248 changed production lines. The full branch added 1131 against 1125. No test file or test case was added.
+
+### P4 bundle A regression for stored ranges
+
+At `aea283bd01301c255c8bb123d43d078b7571f7cc`, GCP job
+`i9054-bundle-a-p4-red` passed the workspace check. The single regression
+`p4_legacy_interrupt_supersession_preserves_barrier_and_cancelled_range`
+failed at [evidence_contract (묶음 A 기록 L988)](https://github.com/itismyfield/AgentDesk/blob/b6f5f0a28ba37156e77c5035eb7f0cba80b88ceb/src/services/turn_orchestrator/native_settlement/tests/evidence_contract.rs#L988) with `ImportBlocked` instead of
+revision 2 (exit 101). Both cases remove the v4 execution attribution.
+The second retains the ends of the two receipts and the stored barrier.
+
+`evidence.rs:217–245` checks for a missing identity independently of a missing
+end on unresolved rows. The same batch must prove the registration and every
+owned membership before the barrier and outcome can advance. The two cases
+share the checks for an absent closer, a conflicting end, unchanged input and
+row ownership, cancellation over [30,40) and idempotent replay after reopen.
+The model's `Verified` predicate at capture and commit still requires the same
+execution. The Rust fixture covers the two wire representations.
+
+### Bundle A: inactive effects, controls, and boot
+
+Bundle A prepared these ports without activating them. This is a historical
+mapping. It is not a second backend for Bundle B.
+
+| Model transition | Scoped code and entry |
+|---|---|
+| C/E: outcome, exact effect claim, acknowledgement | `turn_orchestrator/native_settlement/effects.rs`: `publish_effect`, `apply_effect`, `effect_claim`, `ack_effect`; `store.rs`: `wait_commit`. Only a promoted commit exposes a claim. The payload is discarded after the last durable obligation; its identity and logical wake remain. |
+| Receipt, projection, lease, queue eligibility | `discord/turn_finalizer/native_effects.rs`: `dispatch`, `run`, `release`; `discord/receipt_settle.rs`: `commit_native_receipt`; [Bundle A's retired projection adapter](https://github.com/itismyfield/AgentDesk/blob/939bc981093633e419d63fdfe2977c7f9571b923/src/services/discord/inflight/clear_store/snapshot.rs#L72-L165). Only exact old row plus successful flush retires; a proven successor is kept. Absent rows and unproved leases hold. |
+| T2, clear fence, removal, selector, host confirmation | `native_settlement/control.rs`: `apply_clear` and `commit_clear` gate independent acknowledgements. `src/db/dispatched_sessions/rotation_selector.rs`: `clear_selector_pg` resets the exact selector and updates the resume-fence token and channel clear boundary in one PG transaction. This slice does not wire the selector CAS into the live clear command. The count is unknown until the precise set is proved. |
+| Classifier refusal | `discord/turn_finalizer/native_effects.rs`: `capture_classifier_result`, `classifier_refusal`, `close_refusal`. The durable member and exact refusal row must yield the canonical O classifier key. Generic cancellation cannot close this view; there is no new body POST. |
+| D: queued reservation cancel, active intent, foreground claim, terminal result | `native_settlement/control.rs`: `cancel_queued_reservation`, `request_native_control`, `claim_native_control`, `NativeControlPermit::perform`, `apply_native_control`. The permit is live-only; the durable result is not a synthetic terminal outcome. |
+| F: closed intake, stopped writer, existing durable-only recovery | `native_settlement/evidence.rs`: `restore_history`; `store.rs`: `inspect_boot`, `load_existing`; `native_settlement/boot.rs`: `inspect_channel`; `discord/runtime_bootstrap/native_input.rs`: `settlement_boot::inspect`. These entry points do not start or recover a host. An unproved activation or descendant, missing debt, corrupt digest or mismatched selector scope holds that channel. |
+
+The historical Bundle A model exercised these
+cases as independent small scenarios; it does not represent full PG sessions or
+Discord/host traffic. TLC 1.7.4 with the scoped repo runner matched all six
+configurations (83.0s, exit 0). Channel Before: 14 safety counterexamples and
+one liveness counterexample. StoreBefore: seven safety counterexamples.
+DrainBefore: four unchanged. Channel After generated 367,464 states, 82,032
+distinct. StoreAfter generated 111,760, 34,244 distinct. DrainAfter generated
+158, 88 distinct. QueueEligible, verified termination and confirmed existing
+boot are reachable. So are held unknown projection and held visible-only boot.
+
+The Rust fixtures `native_effects_db_wait_and_late_ack_isolated_pg`,
+`queued_t2_clear`, `classifier_refusal`,
+`durable_native_controls_cannot_act_on_a_successor` and
+`candidate_boot_keeps_custody_without_accepting_unconfirmed_activation` are
+separate evidence for physical storage, ownership and typed call boundaries.
+They were not executed for this revision. The bounded model does not prove
+physical wake delivery or identify an effect whose external completion was
+not acknowledged. P6d must consume committed queue eligibility when it connects
+the existing wake path, retain unresolved debts, and wire only the single owner.
+
+Same-turn-ID replacement of transcript body and events is outside Bundle A.
+Its inactive terminal port called the pre-existing transcript writer. Bundle B
+adds the conditional write below without relaxing projection, selector, lease,
+queue or effect checks.
+
+## Bundle B: one-way activation and handoff
+
+The After configurations use a channel owner, not a choice between old and
+new writers. The Before configurations still generate the historical failures.
+The drain model checks existing snapshot quotas; it does not import Submitted
+work at first activation. There is no reverse-format reader in this contract.
+
+Paths in the next table start at `src/services/`. The owner files are in
+`turn_orchestrator/native_settlement/`. Discord paths start at `discord/`,
+and database paths start at `src/db/`. The boot, effects, source, clear,
+control and two-channel contention cases are separate finite scenarios.
+
+| Transition and invariant | Entry and evidence |
+|---|---|
+| `BootJoin`, `InterpretExisting`, `FirstActivationNeedsZero` | `runtime_bootstrap/native_input.rs:23–79,113–240` checks closed intake, singleton root, writer readiness, history and custody. `boot.rs:59–97,358–528` checks the queue only on first activation. Unreadable or outstanding work, an active writer, or orphan channel files prevent the first manifest. Unsubmitted items are not removed. |
+| `ConfirmManifest`, `BootOnlyOpensDurableExisting`, `ForwardBootKeepsDebt`, `NoLegacyRestartDuringAdoption` | `boot.rs:68–97,223–251` confirms the namespace manifest and opens a channel in that lineage. `store.rs:118–163` validates stamp, epoch, revision and digest before republishing. A valid restart loads its saved obligations without repeating the legacy-zero gate. Failure to prove the channel keeps it unavailable, not empty. `runtime_bootstrap/queued_recovery.rs:34–83` includes previously activated channels. |
+| `Arrive`, `Lock`, `Publish`, `FollowLock`, `NoOvertakeUncommitted`, `NoCrossChannelIoWait` | `router/message_handler/provider_dispatch/owner_input/native_input.rs:78–128,231–256` selects the exact owner; `store.rs:193–299` serializes a channel candidate and waits for its own worker. `runtime_bootstrap/o_writer_host.rs:275–296` supplies the channel evidence port. `turn_finalizer/active_supply.rs:68–169,198–302` checks the observed binding and the committed attempt before changing the owner. |
+| `Submit`, `Take`, `DbDone`, `NoCrossChannelDbWait`, `EffectAck`, `NoOldAckChangesSuccessor` | `turn_finalizer/native_effects.rs:726–801` extracts the claim and drops the store lock for the operation. `effects.rs:204–311,368–409` verifies the exact claim. `turn_finalizer/native_completion.rs:316–408` uses `session_transcripts.rs:239–295,500–555` to guard body and events on a reused turn ID. The SQL comparison itself is not a TLC action. |
+| `RetireProjection`, `ProjectionCrash`, `ProjectionProofThroughAck` | `turn_finalizer/native_effects.rs` (`run`, `stage_projection`, `discard_projection`). A primary needs the committed receipt. Move the exact original under its effect key and flush before ACK. An unconfirmed rename may reopen at either name. Missing at both names is not success. A proven durable successor is left intact. Only the subsequent ReleaseLease step may discard the matching archive. |
+| `EffectProgress`, `EffectWake`, `WakeOnlyAfterReceiptProjectionLease` | `turn_finalizer/native_effects.rs:726–842,1027–1134`, `turn_orchestrator/queued_head/v2/retained.rs:217–283`. Verify original and ordered followers before clearing their terminal stamps. A superseded projection or durable clear does not authorize a wake. This scenario models a primary. An Observe ACK does not retire the primary. |
+| `CommitClearFence`, `CommitFirstOutcome`, `ClearRetainedEffects`, `ClearRemove`, `ClearSelector`, `ClearHostAck`, `FinishClear` | `commands/control.rs:622–635` routes native clear into `commands/control/native.rs` (`settle`, `commit_verified_clear_host`). The committed capture fixes removal identities. Preserve prior Executed effects, and count exact removals. The selector and host are proved separately; the owner clears memory under the same transition before the last host ACK admits a successor. `dispatched_sessions/rotation_selector.rs:30–69,207–305` serializes the write with the clear boundary. Unknown is not a confirmed count. |
+| `UsePermit`, `StalePermitNeverControlsSuccessor`, `StopRequiresVerifiedEnd` | `queue_io.rs:90–143,228–281` handles selected and batch cancellation. `turn_finalizer/native_control.rs:39–131` checks the captured foreground before use; `turn_stop/codex_stop_delivery.rs:416–425` and `herdr_terminate.rs:509–521` enter control through the common claim. `control.rs:513–558,637–671` separates authorization from evidence of termination. |
+| `SourceHandoff`, `SourceReleaseIsExact` | `herdr_terminate.rs:682–703`, `turn_finalizer/native_effects.rs:303–347` seal A's exact execution and EOF prefix. `boot.rs:108–154` and `store.rs:376–418` resolve the committed route for acquisition. `turn_finalizer/native_effects.rs:189–267` reopens the prefix, stages B's exact grant, commits A's release, then binds B. In `src/services/turn_orchestrator/native_settlement/retention.rs`, `release_route` uses `closing_ordinals` to forbid release over outstanding debt, and `bind_route` sets B's floor to the checkpoint. |
+| `SourceNext`, `SourceReceipt`, `NoPriorReceiptAfterHandoff` | `router/message_handler/provider_dispatch/owner_input/native_input.rs의 recover`, `turn_finalizer/active_supply.rs:394–408`, `turn_finalizer/native_effects.rs:290–301` resume the staged grant. Ordinary receipts use `src/services/turn_orchestrator/native_settlement/evidence.rs` (`ChannelStore::record_exact_receipt`) and `src/services/turn_orchestrator/native_settlement/store.rs` (`ChannelStore::check_source_owner`) in the channel store, not a cross-channel receipt lock. A cannot take a late receipt after releasing. B cannot claim A's prefix. |
+
+The source case represents one transcript. A owns the row starting at 1;
+its seal is at 2. A grant names B's exact attempt, beginning at the checkpoint,
+and digest 1. Digest 2, an earlier start and a different target are negative
+choices. Closing and reopening preserves both channel snapshots at each commit
+boundary. A staged grant is not a receipt right. The projection case permits one
+crash between the receipt and lease steps. Before the durable projection ACK,
+a surviving exact archive can still prove retirement. After it, even a crash
+after discard leaves the ACK as evidence. The boot case abstracts stopped
+writer and root ownership as entry proofs; it does not run a real process join.
+
+Runtime evidence is separate. The boot fixture
+`candidate_boot_keeps_custody_without_accepting_unconfirmed_activation`
+covers a broken queue, preserved unsubmitted bytes, forward recovery and a
+damaged channel next to a valid one. The R1–R3 fixtures above exercise the
+fsync latch, PG row wait and shared transcript, respectively.
+`native_effects_db_wait_and_late_ack_isolated_pg` covers retirement replay;
+`late_native_completion_does_not_overwrite_a_same_turn_successor_pg` checks
+the SQL write. The model does not run Rust, PG, the Discord gateway, a host
+or E-50. It does not prove delivery after a network failure.
+
+On 2026-12-14 the repository checker ran only the six ChannelSettlement
+configurations against model blob `97ac273fba9c61b6939160649299cd0a6c4040f6`
+using the pinned TLA+ tools 1.7.4. All 34 TLC runs completed in 96.0 seconds
+(exit 0). All three After configurations reported no violation. The channel,
+store and drain Before cases reproduced exactly 15, 7 and 4 listed failures.
+The expectations file is unchanged.

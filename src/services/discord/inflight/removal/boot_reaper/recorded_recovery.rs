@@ -1,271 +1,163 @@
+#[cfg(unix)]
 use super::*;
-use crate::db::dispatched_sessions::hosted_execution::{
-    HostedExecution, HostedState, http_force::herdr_execution,
-};
-use serde_json::Value;
-use std::path::PathBuf;
-use std::sync::{Arc, Mutex, OnceLock};
+#[cfg(unix)]
+use crate::services::tui_o::writer::agy_delivery::boot_recovery;
 
-type Execution = (u64, String);
-type SessionRow = ([Option<String>; 4], Value);
+#[cfg(unix)]
+pub async fn recover_pending(
+    http: &std::sync::Arc<crate::services::discord::serenity::Http>,
+    shared: &std::sync::Arc<crate::services::discord::SharedData>,
+) {
+    use crate::services::discord::outbound::o_writer_io;
+    use boot_recovery::RecoveryScope;
 
-#[derive(Debug, Default)]
-struct RecordedBoot {
-    preserved: Vec<Execution>,
-    held: Vec<Execution>,
-    failed: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in super::super) enum RecordedVerdict {
-    Preserve,
-    Hold,
-    Existing,
-}
-
-fn discovered() -> &'static Mutex<HashMap<(PathBuf, String), Arc<RecordedBoot>>> {
-    static DISCOVERED: OnceLock<Mutex<HashMap<(PathBuf, String), Arc<RecordedBoot>>>> =
-        OnceLock::new();
-    DISCOVERED.get_or_init(Default::default)
-}
-
-fn published(root: &Path, provider: &ProviderKind) -> Option<Arc<RecordedBoot>> {
-    let key = (root.to_path_buf(), provider.as_str().to_owned());
-    let map = discovered().lock().unwrap_or_else(|p| p.into_inner());
-    map.get(&key).cloned()
-}
-
-fn publish(root: PathBuf, provider: &ProviderKind, boot: RecordedBoot) {
-    let key = (root, provider.as_str().to_owned());
-    let mut map = discovered().lock().unwrap_or_else(|p| p.into_inner());
-    map.insert(key, Arc::new(boot));
-}
-
-pub(in super::super) fn verdict(
-    root: &Path,
-    provider: &ProviderKind,
-    row: &InflightTurnState,
-) -> RecordedVerdict {
-    let Some(nonce) = row.hosted_execution_nonce.as_deref() else {
-        return RecordedVerdict::Existing;
-    };
-    if *provider != ProviderKind::Antigravity {
-        return RecordedVerdict::Existing;
-    }
-    let boot = match published(root, provider) {
-        Some(boot) if !boot.failed => boot,
-        _ => return RecordedVerdict::Hold,
-    };
-    let names = |execution: &Execution| execution.0 == row.channel_id && execution.1 == nonce;
-    if boot.preserved.iter().any(names) {
-        RecordedVerdict::Preserve
-    } else if boot.held.iter().any(names) {
-        RecordedVerdict::Hold
-    } else {
-        RecordedVerdict::Existing
-    }
-}
-
-pub(in super::super) fn keeps(
-    root: &Path,
-    provider: &ProviderKind,
-    row: &InflightTurnState,
-) -> bool {
-    verdict(root, provider, row) != RecordedVerdict::Existing
-}
-
-pub(in crate::services::discord::inflight) fn mark_owed(
-    path: &Path,
-    provider: &ProviderKind,
-    row: &InflightTurnState,
-) -> Option<InflightTurnState> {
-    let root = path.parent().and_then(Path::parent)?;
-    if keeps(root, provider, row) {
-        return None;
-    }
-    crate::services::discord::inflight::terminal_receipt_stamp::keep_owed_row_marked(path, row)
-}
-
-pub(in crate::services::discord) fn without_recorded(
-    mut states: Vec<InflightTurnState>,
-) -> Vec<InflightTurnState> {
-    let Some(root) = inflight_runtime_root() else {
-        return states;
-    };
-    states.retain(|row| {
-        let provider = row.provider_kind();
-        provider.is_none_or(|provider| !keeps(&root, &provider, row))
-    });
-    states
-}
-
-pub(super) async fn discover_before_reap(
-    pool: Option<&sqlx::PgPool>,
-    provider: &ProviderKind,
-) -> Result<(), String> {
-    let Some(root) = inflight_runtime_root() else {
-        return Ok(());
-    };
+    let provider = &shared.provider;
     if *provider != ProviderKind::Antigravity
-        || published(&root, provider).is_some_and(|boot| !boot.failed)
+        || !shared
+            .restart
+            .reconcile_done
+            .load(std::sync::atomic::Ordering::Acquire)
     {
-        return Ok(());
+        return;
     }
-    match discover(pool, provider).await {
-        Ok(boot) => {
-            publish(root, provider, boot);
-            Ok(())
-        }
-        Err(error) => {
-            let failed = RecordedBoot {
-                failed: true,
-                ..RecordedBoot::default()
-            };
-            publish(root, provider, failed);
-            Err(error)
-        }
-    }
-}
-
-async fn discover(
-    pool: Option<&sqlx::PgPool>,
-    provider: &ProviderKind,
-) -> Result<RecordedBoot, String> {
-    let node = crate::config::session_hosts::local_node();
-    let runtime = crate::config::runtime_root().map(|root| root.display().to_string());
-    let local = |record: &HostedExecution| {
-        record.state == HostedState::Bound
-            && node.as_deref() == Some(record.owner.owner_node.as_str())
-            && runtime.as_deref() == Some(record.owner.runtime_root.as_str())
+    let (Some(root), Some(pool)) = (crate::config::runtime_root(), shared.pg_pool.as_ref()) else {
+        return;
     };
-    let records: Vec<HostedExecution> = session_rows(pool, provider)
-        .await?
-        .iter()
-        .filter_map(|(identity, raw)| herdr_execution(Some(raw), identity))
-        .filter(local)
-        .collect();
-    tokio::task::spawn_blocking(move || classify(records))
-        .await
-        .map_err(|error| format!("recorded ACP discovery: {error}"))
-}
-
-async fn session_rows(
-    pool: Option<&sqlx::PgPool>,
-    provider: &ProviderKind,
-) -> Result<Vec<SessionRow>, String> {
-    #[cfg(any(test, feature = "test-support"))]
-    if let Some(rows) = test_rows::take() {
-        return rows;
-    }
-    let Some(pool) = pool else {
-        return Ok(Vec::new());
+    let scope = RecoveryScope {
+        root: &root,
+        pool,
+        provider,
+        token_hash: &shared.token_hash,
     };
-    type Raw = (
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        Value,
-    );
-    let rows: Vec<Raw> = sqlx::query_as(
-        "SELECT provider, identity_kind, discord_token_hash, channel_id, hosted_execution
-           FROM sessions
-          WHERE provider = $1 AND hosted_execution->>'state' = 'bound'
-            AND hosted_execution->'source_ref'->>'initial_source' IS NOT NULL",
+    let lease = o_writer_io::ChannelLeases::from_shared(shared.clone());
+    let projection = o_writer_io::agy::AgyProjection(shared.clone());
+    let connect = o_writer_io::GatewayPort::for_agy_boot(http, pool, provider.as_str());
+    boot_recovery::recover_pending(
+        scope,
+        connect,
+        &lease,
+        &projection,
+        |channel| observe_turn(shared, channel),
+        |channel| shared.try_agy_boot_host(channel).map(Some),
     )
-    .bind(provider.as_str())
-    .fetch_all(pool)
+    .await;
+}
+
+#[cfg(unix)]
+pub(in crate::services::discord) async fn cancel_restarted(
+    shared: &crate::services::discord::SharedData,
+    channel: u64,
+) -> Result<Option<bool>, String> {
+    let Some(turn) = observe_turn(shared, channel).await? else {
+        return Ok(None);
+    };
+    if !turn.restarted {
+        return Ok(Some(false));
+    }
+    let (Some(pool), Some(node), Some(root)) = (
+        shared.pg_pool.as_ref(),
+        crate::config::session_hosts::local_node(),
+        crate::config::runtime_root(),
+    ) else {
+        return Err("agy recorded cancellation owner unavailable".into());
+    };
+    adk_runtime::services::session_forwarding::acp_cancel::cancel_recovered_local(
+        pool,
+        (&shared.token_hash, &node, &root),
+        turn.lease.key.destination,
+        (turn.execution, turn.lease.key.nonce),
+        crate::services::queue::cancel_recorded_acp_mailbox,
+    )
     .await
-    .map_err(|error| format!("recorded ACP discovery: {error}"))?;
-    let rows = rows.into_iter();
-    Ok(rows
-        .map(|(p, kind, token, channel, raw)| ([p, kind, token, channel], raw))
-        .collect())
+    .map(Some)
+    .map_err(|error| error.to_string())
 }
 
 #[cfg(unix)]
-fn relay_source(record: &HostedExecution) -> Option<(u64, uuid::Uuid, PathBuf)> {
-    let (log, dir) = record
-        .source_ref
-        .initial_source
-        .as_deref()?
-        .split_once(':')?;
-    let dir = PathBuf::from(dir);
-    let destination = record.owner.channel_id.parse().ok()?;
-    Some((
-        destination,
-        uuid::Uuid::parse_str(log).ok()?,
-        dir.is_absolute().then_some(dir)?,
-    ))
-}
+pub async fn observe_turn(
+    shared: &crate::services::discord::SharedData,
+    channel: u64,
+) -> Result<Option<boot_recovery::RecoveryTurn>, String> {
+    use crate::services::discord::serenity::ChannelId;
+    use crate::services::tui_o::writer::agy_delivery::unfinished;
+    use std::num::NonZeroU64;
+    use uuid::Uuid;
 
-#[cfg(unix)]
-fn classify(records: Vec<HostedExecution>) -> RecordedBoot {
-    use crate::services::agy_acp::relay::Prefix;
-    use std::io::ErrorKind::{InvalidData, NotFound};
-    let mut boot = RecordedBoot::default();
-    for record in records {
-        let Some((destination, log_id, dir)) = relay_source(&record) else {
-            continue;
-        };
-        let nonce = record.execution_nonce.clone();
-        match Prefix::header(&dir, log_id) {
-            Ok(header)
-                if header.log_id == log_id
-                    && header.destination == destination
-                    && uuid::Uuid::parse_str(&nonce).ok() == Some(header.execution_nonce)
-                    && header.owner_node.as_deref() == Some(record.owner.owner_node.as_str()) =>
-            {
-                let live = recover(&record);
-                tracing::info!(destination, %nonce, %log_id, ?live, "recorded ACP execution kept before boot reap");
-                boot.preserved.push((destination, nonce));
-            }
-            Ok(_) => {}
-            Err(error) if matches!(error.kind(), NotFound | InvalidData) => {}
-            Err(error) => {
-                tracing::warn!(destination, %nonce, %error, "recorded ACP journal unreadable; row held");
-                boot.held.push((destination, nonce));
-            }
-        }
-    }
-    boot
-}
-
-#[cfg(not(unix))]
-fn classify(_records: Vec<HostedExecution>) -> RecordedBoot {
-    RecordedBoot::default()
-}
-
-#[cfg(unix)]
-fn recover(record: &HostedExecution) -> Option<crate::services::session_host::HostRecovery> {
-    use crate::services::session_host::{
-        HerdrExecutionReader, HostRecover, NoHerdrEndpoint, SocketHerdrReader, host_for,
+    let channel_id = ChannelId::from(NonZeroU64::new(channel).ok_or("agy destination is missing")?);
+    let root = crate::config::runtime_root().ok_or("agy runtime root is unavailable")?;
+    let read = || async {
+        let root = root.clone();
+        tokio::task::spawn_blocking(move || unfinished(&root, channel))
+            .await
+            .map_err(|error| error.to_string())?
+            .map_err(|error| format!("agy recorded custody unreadable: {error:?}"))
     };
-    let kind = crate::services::session_host::model::HostKind::from_persisted(
-        &record.location.as_ref()?.host,
-    )?;
-    let socket = SocketHerdrReader::of(record);
-    let reader: &dyn HerdrExecutionReader = match &socket {
-        Some(reader) => reader,
-        None => &NoHerdrEndpoint,
+    let before = read().await?;
+    let mailbox = shared.mailbox_peek(channel_id);
+    let snapshot = match &mailbox {
+        Some(mailbox) => Some(
+            tokio::time::timeout(std::time::Duration::from_secs(2), mailbox.try_snapshot())
+                .await
+                .map_err(|_| "agy mailbox observation timed out")?
+                .map_err(|_| "agy mailbox is unreachable")?,
+        ),
+        None => None,
     };
-    Some(host_for(kind).recover(HostRecover::herdr(record, reader)))
-}
-
-#[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord::inflight) mod test_rows {
-    use super::SessionRow;
-    use std::cell::RefCell;
-
-    type Rows = Result<Vec<SessionRow>, String>;
-
-    thread_local!(static ROWS: RefCell<Option<Rows>> = const { RefCell::new(None) });
-
-    pub(in crate::services::discord::inflight) fn install(rows: Rows) {
-        ROWS.set(Some(rows));
+    let same_actor = match (mailbox, shared.mailbox_peek(channel_id)) {
+        (Some(before), Some(current)) => before.same_actor(&current),
+        (None, None) => true,
+        _ => false,
+    };
+    if !same_actor {
+        return Err("agy recorded mailbox changed during recovery".into());
     }
-
-    pub(super) fn take() -> Option<Rows> {
-        ROWS.take()
+    let open = read().await?;
+    let parse = |value: Option<&str>| {
+        value
+            .and_then(|value| Uuid::parse_str(value).ok())
+            .filter(|value| !value.is_nil())
+    };
+    let active = snapshot.as_ref().is_some_and(|snapshot| {
+        snapshot.cancel_token.is_some()
+            || snapshot.active_turn_nonce.is_some()
+            || snapshot.active_user_message_id.is_some()
+    });
+    if active {
+        let (id, nonce, token) = snapshot
+            .and_then(|snapshot| {
+                let token = snapshot.cancel_token?;
+                let nonce = parse(snapshot.active_turn_nonce.as_deref())?;
+                (parse(token.turn_nonce()) == Some(nonce)).then_some((
+                    snapshot.active_user_message_id?.get(),
+                    nonce,
+                    token,
+                ))
+            })
+            .ok_or("agy recorded mailbox turn changed")?;
+        let turn = open
+            .into_iter()
+            .find(|turn| turn.lease.key.id.get() == id && turn.lease.key.nonce == nonce)
+            .ok_or("agy active mailbox has no recorded custody")?;
+        return Ok(Some(boot_recovery::RecoveryTurn {
+            lease: turn.lease,
+            execution: turn.execution,
+            cancel: Some(token),
+            restarted: false,
+        }));
     }
+    let mut unsealed = open
+        .into_iter()
+        .filter(|turn| !turn.sealed && before.contains(turn));
+    let Some(turn) = unsealed.next() else {
+        return Ok(None);
+    };
+    if unsealed.next().is_some() {
+        return Err("agy recorded custody names more than one unsealed turn".into());
+    }
+    Ok(Some(boot_recovery::RecoveryTurn {
+        lease: turn.lease,
+        execution: turn.execution,
+        cancel: None,
+        restarted: true,
+    }))
 }

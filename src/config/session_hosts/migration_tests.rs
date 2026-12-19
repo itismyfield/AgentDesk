@@ -135,6 +135,7 @@ fn fixture() -> BootSessionHosts {
     let config = crate::config::session_hosts::SessionHostsConfig {
         herdr: serde_json::from_value(serde_json::json!({
             "endpoints": {"one": {
+                "mode": "user_default",
                 "execution_node": "test-node", "socket_path": "/fixture/herdr.sock",
                 "herdr_home": "/fixture/herdr", "herdr_session": "agentdesk"
             }},
@@ -149,6 +150,12 @@ fn fixture() -> BootSessionHosts {
     }
     .into_hosts()
     .unwrap()
+}
+
+fn legacy_fixture() -> BootSessionHosts {
+    let mut hosts = fixture();
+    hosts.config.herdr.endpoints.get_mut("one").unwrap().mode = EndpointMode::LegacyDedicated;
+    hosts
 }
 
 fn remap(mut hosts: BootSessionHosts, socket: &str) -> BootSessionHosts {
@@ -289,7 +296,11 @@ async fn migration_endpoint_identity_changes_and_endpoint_removal_refuse_live_ro
         }),
     ];
     for (name, edit) in edits {
-        let old = fixture();
+        let old = if name == "mode" {
+            legacy_fixture()
+        } else {
+            fixture()
+        };
         let mut candidate = old.clone();
         edit(&mut candidate);
         let store = Store::new(Some(old.clone()));
@@ -518,6 +529,11 @@ async fn migration_mapping_removal_alone_approves_only_a_bound_local_claude_row(
         ),
     ];
     for (name, edit, record) in cases {
+        let old = if name == "mode" {
+            legacy_fixture()
+        } else {
+            old.clone()
+        };
         let mut candidate = old.clone();
         unmapped(&mut candidate);
         edit(&mut candidate);
@@ -625,10 +641,11 @@ fn migration_file_store_old_schema_decodes_same_hosts_and_new_schema_is_not_corr
     let _root = crate::config::TestRuntimeRootGuard::new();
     let temp = tempfile::tempdir().unwrap();
     let store = FileApprovalStore(Some(temp.path().to_owned()));
-    let candidate = fixture();
+    let candidate = legacy_fixture();
     let path = temp.path().join("current.json");
     let mut old: serde_json::Value = serde_json::from_slice(&snapshot(0, &candidate)).unwrap();
     old["projection"]["local_node"] = serde_json::json!(" test-node ");
+    old["projection"]["hosts"]["claude_guard_channels"] = serde_json::json!([41]);
     std::fs::write(&path, serde_json::to_vec(&old).unwrap()).unwrap();
     let (decoded, warning) = known(store.load());
     assert_eq!(Projection::of(&decoded), Projection::of(&candidate));
@@ -656,6 +673,132 @@ fn migration_file_store_old_schema_decodes_same_hosts_and_new_schema_is_not_corr
         store.load(),
         Loaded::Unavailable("approval_snapshot_newer")
     ));
+}
+
+#[tokio::test]
+async fn migration_refuses_retired_candidate_and_legacy_snapshot_installation() {
+    let user = fixture();
+    let legacy = legacy_fixture();
+    let mut explicit = serde_json::to_value(Projection::of(&legacy)).unwrap();
+    explicit["hosts"]["herdr"]["endpoints"]["one"]["mode"] = serde_json::json!("legacy_dedicated");
+    let explicit = serde_json::from_value::<Projection>(explicit)
+        .unwrap()
+        .into_hosts()
+        .unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let file = FileApprovalStore(Some(temp.path().to_owned()));
+    let previous = snapshot(0, &legacy);
+    std::fs::write(temp.path().join("current.json"), &previous).unwrap();
+    let (omitted, warning) = known(file.load());
+    assert_eq!(warning, None);
+    assert_eq!(
+        omitted.config().herdr.endpoints["one"].mode,
+        EndpointMode::LegacyDedicated
+    );
+
+    for (candidate, approved, read_only, live, pending, installable, why, writes) in [
+        (
+            explicit.clone(),
+            None,
+            false,
+            false,
+            Ok(vec![]),
+            false,
+            Some("legacy_dedicated_retired"),
+            0,
+        ),
+        (
+            explicit,
+            Some(user.clone()),
+            false,
+            false,
+            Ok(vec![]),
+            true,
+            Some("legacy_dedicated_retired"),
+            0,
+        ),
+        (
+            user.clone(),
+            Some(omitted.clone()),
+            true,
+            false,
+            Ok(vec![]),
+            false,
+            Some("session_hosts_migration_pending"),
+            0,
+        ),
+        (
+            user.clone(),
+            Some(omitted.clone()),
+            false,
+            true,
+            Ok(vec![]),
+            false,
+            Some("session_hosts_migration_refused"),
+            0,
+        ),
+        (
+            user.clone(),
+            Some(omitted.clone()),
+            false,
+            false,
+            Ok(vec![CHANNEL]),
+            false,
+            Some("session_hosts_migration_refused"),
+            0,
+        ),
+        (
+            user.clone(),
+            Some(omitted.clone()),
+            false,
+            false,
+            Err("hold inventory unreadable".into()),
+            false,
+            Some("session_hosts_migration_unverified"),
+            0,
+        ),
+        (
+            user.clone(),
+            Some(omitted),
+            false,
+            false,
+            Ok(vec![]),
+            true,
+            None,
+            1,
+        ),
+        (user.clone(), None, false, false, Ok(vec![]), true, None, 1),
+    ] {
+        let store = Store::new(approved);
+        let rows = Rows::new(if live {
+            vec![row(located(HostedState::Bound))]
+        } else {
+            vec![]
+        });
+        let holds = Holds::<true>::new(pending);
+        let selected = select(candidate, &store, &rows, &holds, read_only).await;
+        assert_eq!(selected.check_installable().is_ok(), installable, "{why:?}");
+        assert_eq!(store.saved.borrow().len(), writes);
+        assert_eq!(
+            selected.diagnostic.as_ref().map(|notice| notice.reason),
+            why
+        );
+        if installable {
+            assert_eq!(Projection::of(selected.hosts()), Projection::of(&user));
+        } else {
+            let refused = super::super::install_selected(selected)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                refused.contains("legacy_dedicated endpoint installation refused"),
+                "{refused}"
+            );
+        }
+    }
+    assert_eq!(
+        std::fs::read(temp.path().join("current.json")).unwrap(),
+        previous
+    );
 }
 
 #[cfg(unix)]

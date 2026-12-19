@@ -19,8 +19,10 @@ pub(crate) const UNSET_CONTEXT: &str = "unset AGENTDESK_BINDING_CONTEXT\n";
 pub(crate) mod herdr_resume;
 mod inventory;
 pub use herdr_resume::ResumeStart;
-pub use inventory::inventory;
+#[cfg(unix)]
+pub use herdr_resume::current_transcript_pin;
 use inventory::read_hook_context;
+pub use inventory::{inventory, verified_codex_execution_root};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BindingContext {
@@ -220,6 +222,10 @@ pub fn execution_context(provider: &str, nonce: &str) -> Result<BindingContext, 
         return Err(format!("context names execution {}", ctx.execution_nonce));
     }
     Ok(ctx)
+}
+
+fn current_runtime_owner() -> String {
+    session_host::current_tmux_owner_marker()
 }
 
 /// Execution `nonce`'s context when `env_path`, as a provider's environment holds it, is
@@ -619,12 +625,10 @@ pub use test_support::fixture_after_shared_test_env_lock;
 
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub mod tests {
-    pub use super::test_support::{fixture, fixture_after_shared_test_env_lock};
+    pub use super::test_support::{fake_tmux, fixture, fixture_after_shared_test_env_lock};
     use super::*;
-    use crate::config::TestEnvVarGuard as Guard;
     #[cfg(test)]
     use SessionPresence::{Missing, Present, ProbeFailed};
-    use std::os::unix::fs::PermissionsExt;
 
     pub fn prepared() -> PreparedIncarnation {
         let tmux = format!("binding-{}", uuid::Uuid::new_v4().simple());
@@ -655,15 +659,6 @@ pub mod tests {
             );
         }
     }
-    pub fn fake_tmux(root: &Path) -> Guard {
-        let stub = "#!/bin/bash\nprintf '%s\\n' \"$*\" >> \"$AGENTDESK_ROOT_DIR/tmux.calls\"\n";
-        fs::write(root.join("tmux"), stub).unwrap();
-        fs::set_permissions(root.join("tmux"), fs::Permissions::from_mode(0o700)).unwrap();
-        crate::services::platform::tmux::session_identity_tests::mark_fixture_program(
-            root.join("tmux"),
-        );
-        Guard::prepend_path_after_shared_test_env_lock(root)
-    }
     #[cfg(test)]
     pub(crate) fn launch_failures(
         mut launch: impl FnMut(&str) -> Result<(), String>,
@@ -691,25 +686,6 @@ pub mod tests {
             );
         }
         assert!(!root.path().join("tmux.calls").exists());
-    }
-
-    /// Tests that spawn by bare name never take the env lock, so the fake tmux must
-    /// shadow `tmux` without hiding the system tools they run while it is installed.
-    #[test]
-    fn binding_context_fake_tmux_keeps_system_tools_resolvable() {
-        let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-        let (root, _env) = fixture_after_shared_test_env_lock();
-        let _tmux = fake_tmux(root.path());
-        let found = std::process::Command::new("sh")
-            .args(["-c", "sleep 0 && command -v tmux"])
-            .output()
-            .expect("sh must resolve from PATH while the fake tmux is installed");
-        assert!(found.status.success(), "{found:?}");
-        let stub = root.path().join("tmux");
-        assert_eq!(
-            String::from_utf8_lossy(&found.stdout).trim(),
-            stub.to_str().unwrap()
-        );
     }
 
     #[test]

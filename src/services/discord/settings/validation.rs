@@ -5,13 +5,8 @@ use crate::services::provider::ProviderRuntimeExt;
 pub fn channel_supports_provider(
     provider: &ProviderKind,
     channel_name: Option<&str>,
-    is_dm: bool,
     role_binding: Option<&RoleBinding>,
 ) -> bool {
-    if is_dm {
-        return provider.is_supported();
-    }
-
     if let Some(bound_provider) = role_binding.and_then(|binding| binding.provider.as_ref()) {
         return bound_provider == provider;
     }
@@ -26,44 +21,12 @@ pub fn channel_supports_provider(
         return false;
     }
 
-    provider.is_channel_supported(
-        channel_name,
-        is_dm,
-        role_binding.and_then(|binding| binding.provider.as_ref()),
-    )
+    provider.is_channel_supported(channel_name, false, None)
 }
 
-pub fn bot_settings_allow_channel(
-    settings: &DiscordBotSettings,
-    channel_id: ChannelId,
-    is_dm: bool,
-) -> bool {
-    if is_dm {
-        return true;
-    }
+pub fn bot_settings_allow_channel(settings: &DiscordBotSettings, channel_id: ChannelId) -> bool {
     settings.allowed_channel_ids.is_empty()
         || settings.allowed_channel_ids.contains(&channel_id.get())
-}
-
-pub(crate) fn bot_settings_allow_agent(
-    settings: &DiscordBotSettings,
-    role_binding: Option<&RoleBinding>,
-    is_dm: bool,
-) -> bool {
-    if is_dm {
-        return true;
-    }
-
-    let Some(expected_agent) = settings
-        .agent
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    else {
-        return true;
-    };
-
-    role_binding.is_some_and(|binding| binding.role_id.eq_ignore_ascii_case(expected_agent))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -130,21 +93,28 @@ pub fn validate_bot_channel_routing_with_provider_channel(
     provider_channel_name: Option<&str>,
     is_dm: bool,
 ) -> Result<(), BotChannelRoutingGuardFailure> {
+    if is_dm || !bot_settings_allow_channel(settings, allowlist_channel_id) {
+        return Err(BotChannelRoutingGuardFailure::ChannelNotAllowed);
+    }
     // Always resolve role binding against the same channel identity used for
     // allowlist checks (parent for threads). Do not allow live thread names to
     // influence agent binding resolution.
     let role_binding = resolve_role_binding(allowlist_channel_id, provider_channel_name);
 
-    if !bot_settings_allow_channel(settings, allowlist_channel_id, is_dm) {
-        return Err(BotChannelRoutingGuardFailure::ChannelNotAllowed);
-    }
-    if !bot_settings_allow_agent(settings, role_binding.as_ref(), is_dm) {
+    if let Some(agent) = settings
+        .agent
+        .as_deref()
+        .map(str::trim)
+        .filter(|agent| !agent.is_empty())
+        && !role_binding
+            .as_ref()
+            .is_some_and(|binding| binding.role_id.eq_ignore_ascii_case(agent))
+    {
         return Err(BotChannelRoutingGuardFailure::AgentMismatch);
     }
     if !channel_supports_provider(
         provider,
         provider_channel_name.or(binding_channel_name),
-        is_dm,
         role_binding.as_ref(),
     ) {
         return Err(BotChannelRoutingGuardFailure::ProviderMismatch);

@@ -6,10 +6,6 @@
 //! wiring, and the small `collect_stream_result` helper.
 //!
 //! It deliberately does NOT own:
-//! - long-lived session lifecycle, child stdin handles, or the in-memory
-//!   process session registry — those live in
-//!   [`crate::services::session_backend`] (`SessionBackend` trait,
-//!   `ProcessBackend`, `insert_process_session`/`process_session_*`).
 //! - JSONL stream parsing — also in `session_backend`
 //!   (`parse_stream_message`, `process_stream_line`, …).
 //!

@@ -1,3 +1,4 @@
+pub(in crate::services::discord) use super::super::metrics::recovered_turn_duration_ms;
 use super::*;
 
 pub(super) fn extract_turn_analytics_from_output(
@@ -5,33 +6,6 @@ pub(super) fn extract_turn_analytics_from_output(
     start_offset: u64,
 ) -> (Option<String>, Option<TurnTokenUsage>) {
     crate::services::session_backend::extract_turn_analytics_from_output(output_path, start_offset)
-}
-
-pub(in crate::services::discord) fn recovered_turn_duration_ms(
-    started_at: Option<&str>,
-) -> Option<i64> {
-    let started_at = started_at?.trim();
-    if started_at.is_empty() {
-        return None;
-    }
-    let parsed = chrono::NaiveDateTime::parse_from_str(started_at, "%Y-%m-%d %H:%M:%S").ok()?;
-    let elapsed = chrono::Local::now().naive_local() - parsed;
-    Some(elapsed.num_milliseconds().max(0))
-}
-
-pub(super) async fn lookup_turn_finished_dispatch_kind(
-    dispatch_id: Option<&str>,
-) -> Option<String> {
-    let dispatch_id = dispatch_id?;
-    let body = super::super::internal_api::lookup_dispatch_info(dispatch_id)
-        .await
-        .ok()?;
-    super::super::turn_bridge::classify_turn_finished_dispatch_kind(
-        body.get("dispatch_context")
-            .and_then(|value| value.as_str()),
-        body.get("dispatch_type").and_then(|value| value.as_str()),
-    )
-    .map(str::to_string)
 }
 
 /// Build the transcript turn id for a recovered turn. A message-less recovery

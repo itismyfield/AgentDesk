@@ -3,8 +3,7 @@ import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type { Edge, Node } from "@xyflow/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { getCampaigns, setCampaignAutoQueue, updateCampaignNode, type Campaign } from "../../api/campaigns";
-import { createServerCampaign, editServerCampaignDefinition, sendServerCampaignCommand } from "../../api/serverCampaigns";
+import { getCampaigns, updateCampaignNode, type Campaign } from "../../api/campaigns";
 import type { RawEdgeKey, ViewScope } from "./campaignGraphRouting";
 import { campaignViewKey, editorViewScope, groupViewScope } from "./campaignViewStorage";
 import CampaignRelations from "./CampaignRelations";
@@ -12,12 +11,7 @@ import CampaignsPanel from "./CampaignsPanel";
 import { installMemoryStorage, makeCampaignNode } from "./campaignTestFixtures";
 
 vi.mock("../../api/campaigns", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../api/campaigns")>()), updateCampaignNode: vi.fn(), setCampaignAutoQueue: vi.fn(), getCampaigns: vi.fn(),
-}));
-vi.mock("../../api/serverCampaigns", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../api/serverCampaigns")>()),
-  createServerCampaign: vi.fn(), editServerCampaignDefinition: vi.fn(), sendServerCampaignCommand: vi.fn(),
-  getServerCampaignSummaries: vi.fn().mockResolvedValue([]),
+  ...(await importOriginal<typeof import("../../api/campaigns")>()), updateCampaignNode: vi.fn(), getCampaigns: vi.fn(),
 }));
 
 type FlowProps = { nodes: Node[]; edges: Edge[]; children: ReactNode };
@@ -96,7 +90,7 @@ it("draws the group graph's saved ties as they were left, even with an old showO
   expect(tieNodes().map((element) => element.getAttribute("aria-label"))).toEqual(["Cable tie, 2 lines"]);
   for (const name of ["Tie lines", "Show original lines", "Undo", "Clear all ties"]) expect(button(name)).toBeUndefined();
   expect([writes.mock.calls.length, fetchSpy.mock.calls.length]).toEqual([0, 0]);
-  for (const write of [updateCampaignNode, setCampaignAutoQueue, createServerCampaign, editServerCampaignDefinition, sendServerCampaignCommand]) expect(vi.mocked(write)).not.toHaveBeenCalled();
+  expect(vi.mocked(updateCampaignNode)).not.toHaveBeenCalled();
   // Another tab's save shows up; a damaged or other-version value falls back to the original lines.
   seed(groupScope, [BD], 7);
   await act(async () => { window.dispatchEvent(new StorageEvent("storage", { key, storageArea: localStorage })); });
@@ -107,7 +101,7 @@ it("draws the group graph's saved ties as they were left, even with an old showO
 });
 
 it("cleans saved group ties as the campaign list arrives: deleted dependencies, a view from before revisions, and a campaign that is gone", async () => {
-  const load = (...shown: Campaign[]) => vi.mocked(getCampaigns).mockResolvedValue({ campaigns: shown, live: {}, read: 1 });
+  const load = (...shown: Campaign[]) => vi.mocked(getCampaigns).mockResolvedValue({ campaigns: shown, live: {} });
   seed(groupScope, [AC, BD]);
   load({ ...campaign, revision: 1, nodes: nodes.map((node) => node.id === "D" ? { ...node, dependencies: [] } : node) });
   await act(async () => root.render(<CampaignsPanel language="en" />));

@@ -21,11 +21,68 @@ _unlock_codesign_keychain_if_configured() {
     fi
 }
 
+_check_release_signing_identifier() {
+    local installed="$1" details installed_id installed_signer
+    BUNDLE_ID="${AGENTDESK_BUNDLE_ID:-}"
+    CODESIGN_IDENTITY="${AGENTDESK_CODESIGN_IDENTITY:-}"
+    if [ -f "$installed" ]; then
+        if [ -z "$BUNDLE_ID" ]; then
+            echo "✗ Set AGENTDESK_BUNDLE_ID to the existing signing identifier before upgrading" >&2
+            return 1
+        fi
+        if [ -z "$CODESIGN_IDENTITY" ]; then
+            echo "✗ Set AGENTDESK_CODESIGN_IDENTITY explicitly before upgrading" >&2
+            return 1
+        fi
+        if ! codesign -v --strict "$installed" 2>/dev/null || ! details=$(codesign -dvv "$installed" 2>&1); then
+            echo "✗ Cannot verify the installed binary's signing identity" >&2
+            return 1
+        fi
+        installed_id=$(printf '%s\n' "$details" | sed -n 's/^Identifier=//p')
+        installed_signer=$(printf '%s\n' "$details" | sed -n 's/^Authority=//p' | head -1)
+        if [ "$BUNDLE_ID" != "$installed_id" ]; then
+            echo "✗ AGENTDESK_BUNDLE_ID does not match the installed binary" >&2
+            return 1
+        fi
+        if [ -n "$installed_signer" ]; then
+            if [ "$CODESIGN_IDENTITY" != "$installed_signer" ]; then
+                echo "✗ Set AGENTDESK_CODESIGN_IDENTITY to the installed signing identity" >&2
+                return 1
+            fi
+            ALLOW_ADHOC_RELEASE_SIGN=0
+        elif ! printf '%s\n' "$details" | grep -qxF 'Signature=adhoc'; then
+            echo "✗ Cannot classify the installed binary's signature" >&2
+            return 1
+        fi
+    else
+        BUNDLE_ID="${BUNDLE_ID:-org.agentdesk.cli}"
+    fi
+    if ! [[ "$BUNDLE_ID" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ ]]; then
+        echo "✗ Invalid AGENTDESK_BUNDLE_ID" >&2
+        return 1
+    fi
+}
+
+verify_release_developer_signature() {
+    local target="$1" details="$2"
+    printf '%s\n' "$details" | grep -Eq 'flags=0x[[:xdigit:]]+\(([^)]*,)?runtime[,)]' &&
+        codesign -v --strict -R "=identifier \"$BUNDLE_ID\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists" "$target" 2>/dev/null
+}
+
 sign_binary_with_fallback() {
     local target="$1"
-    local identity="${CODESIGN_IDENTITY:--}"
-    local signature_details=""
-    local current_authority=""
+    local identity="$CODESIGN_IDENTITY" signature_details current_authority current_identifier
+    signature_details=$(codesign -dvv "$target" 2>&1) || signature_details=""
+    current_authority=$(printf '%s\n' "$signature_details" | sed -n 's/^Authority=//p' | head -1)
+    current_identifier=$(printf '%s\n' "$signature_details" | sed -n 's/^Identifier=//p')
+    if [ "$current_identifier" = "$BUNDLE_ID" ] &&
+        [[ "$current_authority" == "Developer ID Application: "* ]] &&
+        { [ -z "$identity" ] || [ "$identity" = "$current_authority" ]; } &&
+        verify_release_developer_signature "$target" "$signature_details"; then
+        RESOLVED_RELEASE_SIGNING_MODE="developer-id"
+        echo "✓ Already signed with matching identity and identifier — skipping re-sign (TCC preserved)"
+        return 0
+    fi
 
     if [ -z "$identity" ]; then
         if [ "$ALLOW_ADHOC_RELEASE_SIGN" = "1" ]; then
@@ -35,71 +92,50 @@ sign_binary_with_fallback() {
             echo "✗ No release signing identity configured"
             echo "  Set AGENTDESK_CODESIGN_IDENTITY to a valid Developer ID Application certificate"
             echo "  or set AGENTDESK_ALLOW_ADHOC_RELEASE_SIGN=1 for an explicit local override"
-            exit 1
-        fi
-    fi
-
-    if [ "$identity" = "-" ] && [ "$ALLOW_ADHOC_RELEASE_SIGN" != "1" ]; then
-        echo "✗ Refusing ad-hoc release signing without AGENTDESK_ALLOW_ADHOC_RELEASE_SIGN=1"
-        exit 1
-    fi
-
-    if [ -n "$identity" ] && [ "$identity" != "-" ] && command -v security >/dev/null 2>&1; then
-        if ! security find-identity -v -p codesigning 2>/dev/null | grep -Fq "$identity"; then
-            if [ "$ALLOW_ADHOC_RELEASE_SIGN" = "1" ]; then
-                echo "⚠ Signing identity not found locally; using explicit ad-hoc release signature override"
-                identity="-"
-            else
-                echo "✗ Signing identity not found locally: $identity"
-                echo "  Refusing release promotion without a valid Developer ID Application certificate"
-                echo "  Set AGENTDESK_ALLOW_ADHOC_RELEASE_SIGN=1 only for an explicit local override"
-                exit 1
-            fi
-        fi
-    fi
-
-    if [ "$identity" != "-" ] && codesign -v "$target" 2>/dev/null; then
-        signature_details=$(codesign -dvv "$target" 2>&1 || true)
-        if printf '%s\n' "$signature_details" | grep -Eq '(^Signature=adhoc$|flags=.*\badhoc\b)'; then
-            echo "▸ Existing ad-hoc signature detected — re-signing with Developer ID"
-        else
-            current_authority=$(printf '%s\n' "$signature_details" | grep "^Authority=" | head -1 || true)
-            current_identifier=$(printf '%s\n' "$signature_details" | grep "^Identifier=" | head -1 || true)
-            identifier_matches=0
-            if [ -n "$current_identifier" ] && printf '%s\n' "$current_identifier" | grep -qF "=$BUNDLE_ID" 2>/dev/null; then
-                identifier_matches=1
-            fi
-            if printf '%s\n' "$current_authority" | grep -qF "$identity" 2>/dev/null && [ "$identifier_matches" = "1" ]; then
-                RESOLVED_RELEASE_SIGNING_MODE="developer-id"
-                echo "✓ Already signed with matching identity and identifier — skipping re-sign (TCC preserved)"
-                return 0
-            fi
+            return 1
         fi
     fi
 
     if [ "$identity" = "-" ]; then
-        RESOLVED_RELEASE_SIGNING_MODE="adhoc"
-        codesign -f -s "$identity" --identifier "$BUNDLE_ID" "$target"
+        if [ "$ALLOW_ADHOC_RELEASE_SIGN" != "1" ] || [ -n "$current_authority" ]; then
+            echo "✗ Refusing ad-hoc release signing without an explicit override or over a certificate signature" >&2
+            return 1
+        fi
+        codesign -f -s - --identifier "$BUNDLE_ID" "$target" || return 1
     else
+        if ! [[ "$identity" == "Developer ID Application: "* ]]; then
+            echo "✗ Set AGENTDESK_CODESIGN_IDENTITY to the exact Developer ID Application identity" >&2
+            return 1
+        fi
+        _unlock_codesign_keychain_if_configured
+        if ! codesign -f -s "$identity" --options runtime --identifier "$BUNDLE_ID" "$target"; then
+            echo "✗ Configured Developer ID signing failed; existing release not replaced" >&2
+            return 1
+        fi
+    fi
+
+    signature_details=$(codesign -dvv "$target" 2>&1) || return 1
+    current_identifier=$(printf '%s\n' "$signature_details" | sed -n 's/^Identifier=//p')
+    current_authority=$(printf '%s\n' "$signature_details" | sed -n 's/^Authority=//p' | head -1)
+    if [ "$current_identifier" != "$BUNDLE_ID" ]; then
+        echo "✗ New signature identifier does not match AGENTDESK_BUNDLE_ID" >&2
+        return 1
+    fi
+    if [ "$identity" = "-" ]; then
+        if [ -n "$current_authority" ] || ! printf '%s\n' "$signature_details" | grep -qxF 'Signature=adhoc' ||
+            ! codesign -v --strict "$target" 2>/dev/null; then
+            echo "✗ Ad-hoc signature verification failed" >&2
+            return 1
+        fi
+        RESOLVED_RELEASE_SIGNING_MODE="adhoc"
+    else
+        if [ "$current_authority" != "$identity" ] ||
+            ! verify_release_developer_signature "$target" "$signature_details"; then
+            echo "✗ Developer ID signature verification failed" >&2
+            return 1
+        fi
         # shellcheck disable=SC2034
         RESOLVED_RELEASE_SIGNING_MODE="developer-id"
-        _unlock_codesign_keychain_if_configured
-        codesign -f -s "$identity" --options runtime --identifier "$BUNDLE_ID" "$target"
-    fi
-
-    if ! codesign -v "$target" 2>/dev/null; then
-        echo "✗ Codesign verification failed — aborting"
-        exit 1
-    fi
-
-    if [ "$identity" != "-" ]; then
-        signature_details=$(codesign -dvv "$target" 2>&1 || true)
-        current_authority=$(printf '%s\n' "$signature_details" | grep "^Authority=" | head -1 || true)
-        if ! printf '%s\n' "$current_authority" | grep -qF "$identity" 2>/dev/null; then
-            echo "✗ Developer ID signature missing after codesign"
-            printf '%s\n' "$signature_details" | grep -E '^(Authority=|Signature=|flags=)' || true
-            exit 1
-        fi
     fi
 }
 
@@ -120,7 +156,6 @@ _extract_yaml_server_port_shell() {
     [ -f "$path" ] || return 1
     awk -v sq="'" '
         function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
-        # Top-level key line (column 0, non-comment) delimits the server block.
         /^[^[:space:]#]/ { in_server = ($0 ~ /^server:[[:space:]]*(#.*)?$/); child_indent = -1; next }
         in_server {
             if ($0 ~ /^[[:space:]]*$/) next          # blank line
@@ -133,7 +168,6 @@ _extract_yaml_server_port_shell() {
             sub(/#.*/, "", v)                        # strip inline comment
             sub(/^[[:space:]]*port:[[:space:]]*/, "", v)  # strip the key
             v = trim(v)
-            # strip a single matching surrounding quote pair (double or single)
             if (v ~ /^".*"$/) v = substr(v, 2, length(v) - 2)
             else if (length(v) >= 2 && substr(v, 1, 1) == sq && substr(v, length(v), 1) == sq) v = substr(v, 2, length(v) - 2)
             v = trim(v)
@@ -203,7 +237,7 @@ _notify_channel() {
     [ -n "$REPORT_CHANNEL_ID" ] || return 0
 
     local payload
-    payload=$(printf '%s' "$content" | jq -Rs --arg source "project-agentdesk" --arg target "channel:$REPORT_CHANNEL_ID" '{target:$target, content: ., source:$source, bot:"notify"}')
+    payload=$(printf '%s' "$content" | jq -Rs --arg source "${AGENTDESK_DEPLOY_REPORT_SOURCE:-release-deploy}" --arg target "channel:$REPORT_CHANNEL_ID" '{target:$target, content: ., source:$source, bot:"notify"}')
 
     local rel_port
     rel_port="${REL_PORT:-$(_resolve_release_server_port)}"

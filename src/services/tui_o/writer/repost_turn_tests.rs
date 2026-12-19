@@ -312,6 +312,7 @@ mod activation {
                 ] {
                     let key = admitted(&pool, &format!("dispatch-warn-{label}"), PAYLOAD).await;
                     let harness = Harness::new();
+                    harness.port.use_fast_settlement();
                     harness.gate.acquired();
                     let (stop, stopped) = watch::channel(false);
                     let mut writer = harness.writer().with_repost_stop(stopped);

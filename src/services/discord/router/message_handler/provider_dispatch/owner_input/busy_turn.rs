@@ -10,6 +10,8 @@ pub(super) fn build<'a>(
     channel: u64,
 ) -> StreamingTurn<'a> {
     StreamingTurn {
+        #[cfg(unix)]
+        native_context: None,
         pool,
         registration_origin: None,
         agy_foreground: None,

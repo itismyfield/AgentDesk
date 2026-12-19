@@ -334,23 +334,69 @@ class FairnessCheckTest(unittest.TestCase):
 
 
 class JvmThreadCapTest(unittest.TestCase):
-    def test_tlc_jvm_caps_gc_and_jit_threads_and_validates_env_overrides(self) -> None:
-        caps, files = ("-XX:ParallelGCThreads=", "-XX:CICompilerCount="), {
-            "M.tla": "---- MODULE M ----\n====\n", "M.cfg": "INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n",
-            "expected/M.tsv": "M.cfg\tM\t-\n", "t.jar": ""}
-        for env, want in (({}, "12"), ({"TLC_GC_THREADS": " "}, "12"), ({"TLC_GC_THREADS": "3", "TLC_JIT_THREADS": "4"}, "34"),
-                          ({"TLC_GC_THREADS": "0"}, None), ({"TLC_GC_THREADS": "x"}, None), ({"TLC_JIT_THREADS": "1"}, None)):
-            with self.subTest(env), tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()), \
-                    contextlib.redirect_stderr(io.StringIO()), mock.patch.object(tlc.subprocess, "Popen") as popen, \
-                    mock.patch.dict(os.environ, {"TLC_GC_THREADS": "", "TLC_JIT_THREADS": "", **env}):
+    def test_tlc_uses_serial_gc_and_preserves_validated_jvm_overrides(self) -> None:
+        files = {
+            "M.tla": "---- MODULE M ----\n====\n",
+            "M.cfg": "SPECIFICATION Spec\nPROPERTY Live\nCHECK_DEADLOCK FALSE\n",
+            "expected/M.tsv": "M.cfg\tM\t-\n",
+            "t.jar": "",
+        }
+        defaults = {"TLC_ACTIVE_PROCESSOR_COUNT": "", "TLC_JIT_THREADS": "", "TLC_GC_THREADS": ""}
+        cases = (
+            (8, {}, (1, 2)),
+            (16, {"TLC_ACTIVE_PROCESSOR_COUNT": "2", "TLC_JIT_THREADS": "4"}, (2, 4)),
+            (7, {"TLC_ACTIVE_PROCESSOR_COUNT": " ", "TLC_JIT_THREADS": " "}, (1, 2)),
+            (2, {"TLC_GC_THREADS": "3"}, (1, 2)),
+            (8, {"TLC_ACTIVE_PROCESSOR_COUNT": "0"}, None),
+            (8, {"TLC_ACTIVE_PROCESSOR_COUNT": "x"}, None),
+            (8, {"TLC_JIT_THREADS": "1"}, None),
+            (2, {"TLC_ACTIVE_PROCESSOR_COUNT": "8"}, (8, 2)),
+        )
+        commands = []
+
+        def java(cmd, *, cwd, **kwargs):
+            if "tlc2.TLC" in cmd:
+                cfg = Path(cwd, cmd[cmd.index("-config") + 1]).read_text(encoding="utf-8")
+                temporal = "PROPERTY" in cfg
+                commands.append(("temporal" if temporal else "safety", cmd))
+                output = TEMPORAL_SUCCESS if temporal else SUCCESS
+            else:
+                commands.append(("fairness", cmd))
+                output = "STATECHART_FAIRNESS_OK assumptions=1 properties=1\n"
+            return mock.Mock(returncode=0, **{"communicate.return_value": (output, None)})
+
+        self.enterContext(mock.patch.object(tlc, "JVM_THREAD_FLAGS", tlc.JVM_THREAD_FLAGS.copy()))
+        self.enterContext(mock.patch.object(tlc.subprocess, "Popen", java))
+        for jobs, env, expected in cases:
+            with self.subTest(jobs=jobs, env=env), tempfile.TemporaryDirectory() as tmp, \
+                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()), \
+                    mock.patch.dict(os.environ, {**defaults, **env}):
                 (Path(tmp) / "expected").mkdir()
                 for name, text in files.items():
                     (Path(tmp) / name).write_text(text, encoding="utf-8")
-                popen.return_value.configure_mock(returncode=0, **{"communicate.return_value": (SUCCESS, None)})
-                with contextlib.nullcontext() if want else self.assertRaises(SystemExit):
-                    self.assertEqual(tlc.main(["--root", tmp, "--jar", f"{tmp}/t.jar"]), 0)
-                self.assertEqual([[a for a in c.args[0][:c.args[0].index("-cp")] if a.startswith(caps)]
-                                  for c in popen.call_args_list], [[c + w for c, w in zip(caps, want)]] if want else [])
+                commands.clear()
+                argv = ["--root", tmp, "--jar", f"{tmp}/t.jar", "--jobs", str(jobs)]
+                if expected is None:
+                    with self.assertRaises(SystemExit) as rejected:
+                        tlc.main(argv)
+                    self.assertEqual(rejected.exception.code, 2)
+                    self.assertFalse(commands)
+                    continue
+                self.assertEqual(tlc.main(argv), 0)
+                self.assertEqual({phase for phase, _ in commands}, {"fairness", "safety", "temporal"})
+                processors, compilers = expected
+                flags = [
+                    "-XX:+UseSerialGC", f"-XX:ActiveProcessorCount={processors}", f"-XX:CICompilerCount={compilers}",
+                ]
+                for phase, cmd in commands:
+                    cp = cmd.index("-cp")
+                    self.assertCountEqual([arg for arg in cmd[:cp] if arg.startswith("-XX:")], flags)
+                    self.assertFalse(any(arg.startswith("-XX:") for arg in cmd[cp:]))
+                    if phase == "fairness":
+                        self.assertIn(str(tlc.FAIRNESS_HELPER), cmd)
+                        self.assertNotIn("-workers", cmd)
+                    else:
+                        self.assertEqual([cmd[i + 1] for i, arg in enumerate(cmd) if arg == "-workers"], ["1"])
 
 
 @unittest.skipUnless(os.environ.get("TLA2TOOLS"), "set TLA2TOOLS to run real TLC regressions")
@@ -757,11 +803,10 @@ class SelectionCliTest(unittest.TestCase):
         rc, out, err, checked = self.run_main()
         self.assertEqual(rc, 1)
         self.assertIn("M.cfg: listed in expectations but the file is gone", err)
-        self.assertIn("FAIL NO_TARGETS:", err)
         self.assertNotRegex(out + err, r"(?m)^NO_TARGETS")
         checked.assert_not_called()
 
-    def test_git_rename_checks_new_config_and_clean_deletion_has_no_targets(self) -> None:
+    def test_git_rename_checks_new_config_and_clean_deletion_skips(self) -> None:
         (self.root / "M.cfg").rename(self.root / "Renamed.cfg")
         self.expected.write_text("Renamed.cfg\tM\t-\n", encoding="utf-8")
         self.commit()
@@ -773,9 +818,8 @@ class SelectionCliTest(unittest.TestCase):
         self.expected.unlink()
         self.commit()
         rc, out, err, checked = self.run_main()
-        self.assertEqual(rc, 1)
-        self.assertIn("FAIL NO_TARGETS:", err)
-        self.assertNotRegex(out + err, r"(?m)^NO_TARGETS")
+        self.assertEqual((rc, err), (0, ""))
+        self.assertIn("NO_TARGETS(skip)", out)
         checked.assert_not_called()
 
     def test_unavailable_base_checks_all_with_an_explicit_fallback(self) -> None:
@@ -853,6 +897,27 @@ class ShardReportTest(unittest.TestCase):
             self.assertEqual((rc, err), (0, ""))
         self.assertCountEqual(checked, tlc.read_expected(self.root / "expected"))
         self.assertEqual(len(checked), len(set(checked)))
+
+    def test_jobs_passes_requested_concurrency_unchanged(self) -> None:
+        selected = self.populate(9)
+        report = self.reports / "tlc-0.json"
+        defaults = {"TLC_ACTIVE_PROCESSOR_COUNT": "", "TLC_JIT_THREADS": ""}
+        for args, env, jobs in (
+            ((), {}, 1),
+            (("--jobs", "4"), {}, 4),
+            (("--jobs", "8"), {"TLC_ACTIVE_PROCESSOR_COUNT": "2", "TLC_JIT_THREADS": "4"}, 8),
+        ):
+            with self.subTest(args=args, env=env), mock.patch.dict(os.environ, {**defaults, **env}), \
+                    mock.patch.object(tlc, "JVM_THREAD_FLAGS", tlc.JVM_THREAD_FLAGS.copy()), \
+                    mock.patch.object(tlc, "ThreadPoolExecutor", wraps=tlc.ThreadPoolExecutor) as pool:
+                rc, out, err = self.run_main(*args, "--report-json", str(report))
+                self.assertEqual((rc, err), (0, ""))
+                self.assertNotIn("TLC_JOBS_CAPPED", out)
+                pool.assert_called_once_with(max_workers=jobs)
+                final = json.loads(report.read_text())
+                self.assertEqual(final["jobs"], pool.call_args.kwargs["max_workers"])
+                self.assertEqual([row["cfg"] for row in final["results"]], selected)
+                self.assertEqual(final["pending"], [])
 
     def test_small_selection_has_successful_empty_shards_and_full_coverage(self) -> None:
         for path in self.root.glob("*.cfg"):
@@ -991,28 +1056,6 @@ class ShardReportTest(unittest.TestCase):
         rc, out, err = self.aggregate()
         self.assertEqual((rc, out), (1, ""))
         self.assertIn("Expecting property name", err)
-
-    def test_slow_campaign_gets_its_recorded_limit_without_reducing_other_budgets(self) -> None:
-        cfg = "campaign-execution/CampaignVerificationClaimKept.cfg"
-        path = self.root / cfg
-        path.parent.mkdir()
-        path.touch()
-        expected = self.root / "expected/campaign-execution/M.tsv"
-        expected.parent.mkdir()
-        expected.write_text(f"{cfg}\tM\t-\n")
-        limits = {}
-
-        def check(root, name, module, rules, java, jar, timeout):
-            limits[name] = timeout
-            return tlc.Result(name, rules, runs=1)
-
-        rc, _, err = self.run_main("--timeout", "300", checked=check)
-        self.assertEqual((rc, err), (0, ""))
-        self.assertEqual(limits.pop(cfg), 600)
-        self.assertEqual(set(limits.values()), {300})
-        rc, _, err = self.run_main("--timeout", "900", checked=check)
-        self.assertEqual((rc, err), (0, ""))
-        self.assertEqual(set(limits.values()), {900})
 
     def test_summary_contains_elapsed_time_and_global_slowest_ten(self) -> None:
         self.populate(15)

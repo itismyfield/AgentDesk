@@ -7,7 +7,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
 };
 use crate::services::discord::adk_session;
 use crate::services::discord::turn_presence::activity::tests::{
-    bind_turn_mode_transcript, settled_reason,
+    bind_turn_mode_transcript, log_turn_source, settled_reason,
 };
 use crate::services::discord::turn_presence::activity::unbound::live::fixture_tests::Rig;
 use crate::services::discord::turn_presence::activity::unbound::live::marker_path;
@@ -30,6 +30,7 @@ enum Case {
     Pending,
     OtherNode,
     OtherExecutionNode,
+    OtherNonce,
     Retired,
     Missing,
 }
@@ -151,6 +152,7 @@ async fn drained(id: u64, case: Case, named: bool) -> (&'static str, bool) {
     seed_row(&rig, &name, case).await;
     match case {
         Case::Withheld => withhold_herdr_execution(&name, Some("restarted")),
+        Case::OtherNonce => admit_herdr_execution(&name, "another-execution"),
         _ => admit_herdr_execution(&name, "restarted"),
     }
     let provider = ProviderKind::Claude;
@@ -169,10 +171,76 @@ async fn drained(id: u64, case: Case, named: bool) -> (&'static str, bool) {
             writeln!(file, r#"{{"type":"system","subtype":"turn_duration"}}"#).unwrap();
         }
         let turn = bind_turn_mode_transcript(&rig.shared, &provider, id, &name, &path);
+        publish_restarted_source(id, &name, &path);
         assert!(rig.shared.tmux_watchers.remove(&channel).is_some());
         turn
     };
     settle_and_take(&rig, case).await
+}
+
+fn publish_restarted_source(id: u64, name: &str, path: &std::path::Path) {
+    log_turn_source(&ProviderKind::Claude, id, name, "restarted", path);
+    crate::services::tui_prompt_dedupe::binding_events::forget_channel_for_tests(id);
+    crate::services::tui_prompt_dedupe::register_tmux_runtime_binding(
+        name,
+        crate::services::tui_prompt_dedupe::TuiRuntimeBinding {
+            runtime_kind: crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
+            output_path: path.display().to_string(),
+            relay_output_path: None,
+            input_fifo_path: None,
+            session_id: Some("parent".into()),
+            last_offset: 0,
+            relay_last_offset: None,
+        },
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_verified_parent_recovers_only_the_thread_own_admitted_execution_pg() {
+    use crate::services::discord::recovery_engine::herdr_reader::first_input_waits;
+    use crate::services::session_host::{
+        surface_policy::{Relation, force_relation_for_test},
+        thread_host,
+    };
+    let id = 71_340_599;
+    let rig = Rig::new_on(
+        crate::services::discord::make_shared_data_for_tests_with_storage,
+        id,
+        true,
+        false,
+    )
+    .await;
+    let name = rig.name();
+    seed_row(&rig, &name, Case::Admitted).await;
+    let parent = id + 1_000;
+    let hosts =
+        crate::config::session_hosts::force_for_test(Some("test-node"), &[(parent, "test-node")]);
+    let relation = force_relation_for_test(id, Relation::Child { parent });
+    let path = rig.root.path().join("thread.jsonl");
+    std::fs::write(&path, b"{}\n").unwrap();
+    publish_restarted_source(id, &name, &path);
+    admit_herdr_execution(&name, "restarted");
+    let provider = ProviderKind::Claude;
+    let admitted = || {
+        crate::services::discord::turn_presence::activity::unbound::herdr_bound::admitted(
+            &rig.shared,
+            &provider,
+            rig.channel,
+        )
+    };
+    assert_eq!(
+        thread_host::current_execution_cached(id),
+        thread_host::Execution::Unknown
+    );
+    assert_eq!(admitted().await, None);
+    assert!(!first_input_waits(&rig.shared, &provider, rig.channel).await);
+    assert_eq!(admitted().await.as_deref(), Some(name.as_str()));
+    crate::services::tui_prompt_dedupe::install_herdr_execution(&name, "other-execution");
+    admit_herdr_execution(&name, "other-execution");
+    assert_eq!(admitted().await, None);
+    thread_host::record_judged(id, &crate::services::provider::ProviderKind::Claude, None);
+    drop(relation);
+    drop(hosts);
 }
 
 /// The reason presence settles on for the rig's channel, then whether the queue gate took the head
@@ -209,6 +277,7 @@ async fn restarted_herdr_channel_drains_only_an_admitted_bound_run_without_a_wat
         (Case::Admitted, true, "closed", true),
         (Case::Open, true, "open", false),
         (Case::Withheld, true, "session_identity_unresolved", false),
+        (Case::OtherNonce, true, "session_identity_unresolved", false),
         (Case::Pending, true, "session_identity_unresolved", false),
         (Case::OtherNode, true, "session_identity_unresolved", false),
         (
@@ -231,6 +300,62 @@ async fn restarted_herdr_channel_drains_only_an_admitted_bound_run_without_a_wat
         }
     }
     assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+#[test]
+fn the_next_quiet_supervisor_tick_sees_the_reconnected_run_without_input_pg() {
+    use crate::services::discord::turn_presence::supervisor::tests::LiveSupervisor;
+    use tokio::time::Instant;
+
+    let id = 71_340_598;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .on_thread_start(move || {
+            std::mem::forget(crate::config::session_hosts::force_for_test(
+                Some("test-node"),
+                &[(id, "test-node")],
+            ));
+            let root = crate::config::runtime_root();
+            crate::services::tui_prompt_dedupe::binding_events::set_test_root(root.as_deref());
+        })
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let make = crate::services::discord::make_shared_data_for_tests_with_storage;
+        let rig = Rig::new_on(make, id, true, false).await;
+        let provider = ProviderKind::Claude;
+        let name = rig.name();
+        rig.shared.core.lock().await.sessions.remove(&rig.channel);
+        seed_row(&rig, &name, Case::Admitted).await;
+        let path = rig.root.path().join("parent.jsonl");
+        std::fs::write(
+            &path,
+            concat!(
+                r#"{"type":"user","uuid":"a","message":{"content":"turn"}}"#,
+                "\n",
+                r#"{"type":"system","subtype":"turn_duration"}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+        let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(id);
+        admit_herdr_execution(&name, "restarted");
+        publish_restarted_source(id, &name, &path);
+        assert_eq!(settled_reason(&rig.shared, &provider, id).await, "closed");
+        withhold_herdr_execution(&name, Some("restarted"));
+        let supervisor = LiveSupervisor::new(rig.shared.clone(), provider.clone(), id);
+        let now = Instant::now();
+        supervisor.tick_at(now).await;
+        assert_eq!(supervisor.state()["reason"], "session_identity_unresolved");
+        let stale = reading_now(&rig.shared, &provider, rig.channel).await;
+        admit_herdr_execution(&name, "restarted");
+        assert!(stale.publish_if_current(|| ()).await.is_none());
+        supervisor
+            .tick_at(now + LiveSupervisor::SUPERVISOR_TICK)
+            .await;
+        assert_ne!(supervisor.state()["reason"], "session_identity_unresolved");
+        assert_eq!(settled_reason(&rig.shared, &provider, id).await, "closed");
+    });
 }
 
 /// Leaves the tmux markers an ended local run of `name` leaves behind.
@@ -412,6 +537,82 @@ async fn restarted_legacy_row_turning_active_in_pg_alone_is_read_next_tick_pg() 
         next.activity,
         Activity::Idle,
         "PG-only change reused old Idle"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn restarted_herdr_legacy_idle_row_drains_and_holds_when_active_pg() {
+    use crate::services::platform::tmux::session_inventory::test_support::ChannelCommand;
+    use std::os::unix::fs::PermissionsExt;
+
+    let id = 71_340_421;
+    let rig = Rig::new_on(
+        crate::services::discord::make_shared_data_for_tests_with_storage,
+        id,
+        true,
+        false,
+    )
+    .await;
+    let name = rig.name();
+    rig.shared.core.lock().await.sessions.remove(&rig.channel);
+    rig.history(&name);
+    let key = seed_legacy(&rig, &name).await;
+    let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(id);
+    let pool = rig.shared.pg_pool.as_ref().unwrap();
+    let executable = rig.root.path().join("legacy-live-inventory");
+    std::fs::write(&executable, "#!/bin/sh\n").unwrap();
+    std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let _inventory = ChannelCommand::new(id, executable.clone());
+    let cases = [
+        ("idle", None, Activity::Idle),
+        ("aborted", None, Activity::Idle),
+        ("turn_active", None, Activity::Unknown),
+        ("idle", Some("dispatch"), Activity::Unknown),
+    ];
+    let mut observed = Vec::new();
+    for (status, dispatch, expected) in cases {
+        sqlx::query(
+            "UPDATE sessions SET status = $2, active_dispatch_id = $3 WHERE session_key = $1",
+        )
+        .bind(&key)
+        .bind(status)
+        .bind(dispatch)
+        .execute(pool)
+        .await
+        .unwrap();
+        let result = tick(&rig).await;
+        observed.push((
+            status,
+            dispatch,
+            result.activity,
+            (expected == Activity::Idle).then_some(result.reason),
+        ));
+    }
+    sqlx::query("UPDATE sessions SET active_dispatch_id = NULL WHERE session_key = $1")
+        .bind(&key)
+        .execute(pool)
+        .await
+        .unwrap();
+    let command = format!(
+        "#!/bin/sh\nprintf '%s\\n' {}\n",
+        crate::services::process::shell_escape(&name)
+    );
+    std::fs::write(&executable, command).unwrap();
+    let live = tick(&rig).await;
+
+    assert_eq!(
+        observed,
+        cases.map(|(status, dispatch, activity)| (
+            status,
+            dispatch,
+            activity,
+            (activity == Activity::Idle).then_some("no_session"),
+        ))
+    );
+    assert_eq!(
+        (live.activity, live.reason),
+        (Activity::Unknown, "watcher_unbound"),
+        "live legacy session"
     );
 }
 

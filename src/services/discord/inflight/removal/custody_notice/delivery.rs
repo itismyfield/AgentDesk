@@ -1,6 +1,6 @@
 use super::{
-    INPUT_NOT_SENT_WARNING, Notice, NoticeKind, episode_markers, needs_notice, notice_or_warn,
-    output_replay, read_episode_marker,
+    INPUT_NOT_SENT_WARNING, Notice, NoticeKind, OUTPUT_WARNING, episode_markers, needs_notice,
+    notice_or_warn, output_replay, read_episode_marker,
 };
 use crate::services::discord::{ProviderKind, runtime_store};
 use crate::services::maintenance::runtime_retention;
@@ -42,10 +42,11 @@ struct LocalCustody {
     _guard: fs::File,
 }
 
-fn notice_action(notice: &Notice, wanted: bool, warning: &str, already_verified: bool) -> Action {
-    let previous = if warning == INPUT_NOT_SENT_WARNING {
+fn notice_action(notice: &Notice, wanted: bool, content: &str, already_verified: bool) -> Action {
+    let previous = if content.starts_with(INPUT_NOT_SENT_WARNING) {
         WarningKind::Input
-    } else if warning == NoticeKind::BootOutput.warning() || warning == NoticeKind::Output.warning()
+    } else if content.starts_with(OUTPUT_WARNING)
+        || content.starts_with("⚠️ 재시작으로 이 턴 출력 일부가 전달되지 않았을 수 있음.")
     {
         WarningKind::Output
     } else {
@@ -89,7 +90,7 @@ async fn lock_notice(
 ) -> Result<Option<(i64, String, bool, bool)>, sqlx::Error> {
     // A processing row whose current lease passed the fence may already be sending.
     sqlx::query_as(
-        "SELECT id, split_part(content, chr(10), 1), custody_notice_validated,
+        "SELECT id, content, custody_notice_validated,
                 status IN ('held','pending') OR (status='processing' AND
                   (delivery_fence_checked_at IS NULL OR claimed_at IS NULL
                     OR delivery_fence_checked_at < claimed_at))
@@ -146,7 +147,7 @@ pub(super) async fn reconcile(
     } else {
         None
     };
-    let Some((id, warning, verified, editable)) = active else {
+    let Some((id, content, verified, editable)) = active else {
         return Ok(Verdict::Ineligible);
     };
     if claimed_id.is_some_and(|claimed| claimed != id) {
@@ -159,7 +160,7 @@ pub(super) async fn reconcile(
             Verdict::Unresolved
         });
     }
-    let action = notice_action(notice, wanted, &warning, verified || registered == Some(id));
+    let action = notice_action(notice, wanted, &content, verified || registered == Some(id));
     let id = match action {
         Action::Unresolved => return Ok(Verdict::Unresolved),
         Action::Keep => id,
@@ -269,7 +270,7 @@ async fn validate_shared_claim(
 ) -> Result<bool, sqlx::Error> {
     let mut tx = pool.begin().await?;
     let Some((verified, input_notice)) = sqlx::query_as::<_, (bool, bool)>(
-        "SELECT custody_notice_validated, split_part(content, chr(10), 1) = $7
+        "SELECT custody_notice_validated, content LIKE $7 || '%'
            FROM message_outbox
           WHERE id=$1 AND target=$2 AND session_key=$3 AND dedupe_key=$4
             AND source='boot_custody_notice' AND reason_code='boot_custody.notice'

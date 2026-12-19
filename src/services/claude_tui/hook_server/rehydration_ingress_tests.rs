@@ -63,25 +63,6 @@ pub(crate) fn claude_home() -> Option<PathBuf> {
     view(|v| v.home.clone())
 }
 
-/// The real single-pane pass under the owner test's known live pane and account home.
-pub(in crate::services::discord) fn rehydrate_owner_pane_for_tests(
-    shared: &Arc<SharedData>,
-    tmux: &str,
-    channel: u64,
-    home: &Path,
-) -> Option<tokio::task::JoinHandle<()>> {
-    VIEW.with_borrow_mut(|v| {
-        *v = Some(View {
-            tmux: tmux.into(),
-            channel,
-            home: home.into(),
-            peers: Vec::new(),
-        })
-    });
-    let _reset = Reset;
-    super::rehydrate_claude_tui_pane(shared, tmux)
-}
-
 fn outer_failure(alias: bool, header: bool) {
     let (root, _env) = crate::services::tui_prompt_dedupe::binding_context::tests::fixture();
     let ingress = Ingress::new();
@@ -281,18 +262,10 @@ fn outer_failure(alias: bool, header: bool) {
 
 #[test]
 fn f4_alias_outer_pass_refuses_until_binding_and_alias_are_ready() {
-    outer_failure(true, false);
+    for (alias, header) in [(true, false), (false, false), (true, true)] {
+        outer_failure(alias, header);
+    }
 }
-#[test]
-fn f4_launch_outer_pass_refuses_until_binding_and_alias_are_ready() {
-    outer_failure(false, false);
-}
-
-#[test]
-fn f4_alias_binding_envelope_uses_the_failed_incarnation() {
-    outer_failure(true, true);
-}
-
 struct RegistrationRace {
     tmux: String,
     channel: u64,
@@ -580,12 +553,9 @@ fn registration_nonce_replacement(independent_failure: bool) {
 
 #[test]
 fn registration_nonce_replacement_retires_old_failure() {
-    registration_nonce_replacement(false);
-}
-
-#[test]
-fn registration_nonce_replacement_preserves_new_failure() {
-    registration_nonce_replacement(true);
+    for independent_failure in [false, true] {
+        registration_nonce_replacement(independent_failure);
+    }
 }
 
 #[test]
@@ -758,12 +728,9 @@ fn ingress_transcript_dir(race: &RegistrationRace) -> PathBuf {
 
 #[test]
 fn a_stale_snapshot_never_re_registers_over_a_hook_adoption() {
-    stale_snapshot_keeps_the_adoption(false);
-}
-
-#[test]
-fn a_stale_snapshot_never_lets_the_launch_script_replace_a_hook_adoption() {
-    stale_snapshot_keeps_the_adoption(true);
+    for launch in [false, true] {
+        stale_snapshot_keeps_the_adoption(launch);
+    }
 }
 
 const NEIGHBOUR_CHILD: &str = "ADK_T3BB_NEIGHBOUR_CHILD";
@@ -800,24 +767,6 @@ fn in_child(name: &str) -> bool {
     assert!(output.status.success(), "{stdout}\n{stderr}");
     assert!(stdout.contains("1 passed; 0 failed; 0 ignored"), "{stdout}");
     false
-}
-
-/// Legacy has started; the stalled pin never reads anything else.
-struct Started;
-
-impl crate::services::tui_o::writer::adoption::LegacyView for Started {
-    fn started(&self) -> bool {
-        true
-    }
-    fn cursor(&self, _: &str) -> crate::services::tui_o::writer::adoption::LegacyCursor {
-        crate::services::tui_o::writer::adoption::LegacyCursor::Unbound
-    }
-    fn frontier(&self, _: u64, _: &str, _: u64) -> Option<u64> {
-        None
-    }
-    fn tail_running(&self, _: &str) -> bool {
-        false
-    }
 }
 
 #[tokio::test]
@@ -862,7 +811,6 @@ async fn a_stalled_adoption_does_not_delay_a_neighbours_first_rehydration() {
     std::fs::write(&a_path, "{\"type\":\"result\"}\n").unwrap();
     let source = crate::services::tui_o::shadow::binding_reader::source_id_for("t3bb", &a_path);
     let io = TestHost::new([(candidate, source.unwrap())]);
-    *io.legacy.lock().unwrap() = Some(Arc::new(Started));
     let (entered_tx, entered) = std::sync::mpsc::channel();
     let (release, released) = std::sync::mpsc::channel::<()>();
     test_hook::set(candidate, test_hook::Step::Snapshot, move || {
@@ -909,7 +857,7 @@ async fn a_stalled_adoption_does_not_delay_a_neighbours_first_rehydration() {
     });
     assert_eq!(
         adoption,
-        crate::services::tui_o::channel_policy::Adoption::Pending,
+        crate::services::tui_o::channel_policy::Adoption::Deferred,
         "A's pin is still stalled"
     );
     let len = std::fs::metadata(&transcript).unwrap().len();

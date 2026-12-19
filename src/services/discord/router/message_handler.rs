@@ -2,11 +2,6 @@ use super::super::gateway::{
     DiscordGateway, HeadlessGateway, LiveDiscordTurnContext, send_intake_placeholder,
 };
 use super::super::*;
-pub(in crate::services::discord) use super::authorization::classify_turn_kind_from_author;
-use super::dispatch_trigger::{
-    dispatch_session_path_should_update, dispatch_should_recover_session_worktree,
-    parse_dispatch_context_hints, resolve_dispatch_target_repo_dir,
-};
 use super::response_format::{
     build_headless_trigger_context, build_memory_injection_plan, build_race_requeued_intervention,
     build_system_discord_context, dispatch_profile_label, wrap_user_prompt_with_author,
@@ -16,21 +11,21 @@ pub(crate) use super::turn_start::{
     HeadlessTurnReservation, HeadlessTurnStartError, HeadlessTurnStartOutcome,
 };
 use super::turn_start::{
-    dispatch_reset_lifecycle_code, emit_planned_session_strategy, log_session_strategy_diagnostic,
-    put_back_session_retry_context, put_back_turn_end_wip_warning,
-    refresh_session_strategy_after_pending_reset, release_mailbox_after_hosted_tui_busy_pre_submit,
+    emit_planned_session_strategy, log_session_strategy_diagnostic, put_back_session_retry_context,
+    put_back_turn_end_wip_warning, refresh_session_strategy_after_pending_reset,
+    release_mailbox_after_hosted_tui_busy_pre_submit,
     release_mailbox_after_placeholder_post_failure, take_and_merge_wip_warning,
     take_session_retry_context, try_intake_runtime_transition_after_redirect,
 };
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::cluster::intake_turn::{IntakeExecution, TurnKind};
 use crate::services::discord::session_runtime::load_session_runtime_state;
-#[cfg(unix)]
-use crate::services::discord::tmux_reaper::heal_stale_busy_mailbox;
 use crate::services::provider::CancelToken;
 use std::sync::Arc;
 use url::Url;
-mod attachments;
+pub(super) mod attachments;
+#[cfg(any(test, feature = "test-support"))]
+pub(in crate::services::discord) use attachments::TEST_DOWNLOADS;
 mod busy_retry;
 mod control;
 mod foreign_row;
@@ -49,6 +44,24 @@ pub(in crate::services::discord) use self::provider_dispatch::{
 };
 #[cfg(all(test, unix))]
 pub(crate) use provider_dispatch::herdr_tests::exact_close_tests::OldTmux as PrivateOldTmuxForTest;
+#[cfg(unix)]
+#[path = "message_handler/intake_turn/agy_recorded.rs"]
+mod agy_recorded;
+#[cfg(unix)]
+pub(in crate::services::discord) use agy_recorded::agy_recorded_input_readiness;
+mod agy_claim {
+    pub(super) fn matches(
+        state: &crate::services::discord::inflight::InflightTurnState,
+        claim: &crate::services::imsg_reply::agy_input::ClaimedInput,
+    ) -> bool {
+        state.channel_id == claim.selection.destination
+            && state.logical_channel_id == Some(claim.selection.logical_channel)
+            && state.user_msg_id == claim.message
+            && state.request_owner_user_id == claim.author
+            && state.agy_imessage_source_sha256.as_deref() == Some(claim.source.digest())
+            && state.input_origin_ids.contains(&claim.guid)
+    }
+}
 mod provider_isolation;
 mod tui_followup;
 mod turn_lifecycle;
@@ -60,8 +73,6 @@ pub(in crate::services::discord) use watchdog::incident_attach;
 
 use self::goal_lifecycle::*;
 pub(in crate::services::discord) use self::provider_dispatch::OwnerTurn;
-#[cfg(test)]
-pub(in crate::services::discord) use self::provider_dispatch::producer_error_test_support::producer_error_frame;
 #[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) use self::provider_dispatch::{
     CLAUDE_LEGACY_PROBE, INPUT_EFFECT_PROBE, InputEffectProbe,
@@ -96,106 +107,47 @@ use self::turn_lifecycle::{
 };
 use self::watchdog::*;
 
-type IntakeClaimContext<'a, 'b, 'c, 'd> = (
-    (Option<&'a str>, &'b ProviderKind, Option<&'c str>),
-    Option<LaunchState<'d>>,
-);
+type IntakeClaimContext<'a> = (Option<&'a str>, &'a ProviderKind, LaunchState<'a>);
 
-/// Claim an intake turn, healing a stale busy mailbox and retrying once when
-/// its managed tmux session is proven absent. On non-Unix platforms the tmux
-/// self-heal is unavailable, so this preserves the ordinary single claim.
-async fn try_start_turn_with_stale_busy_heal(
+async fn try_start_intake_turn(
     shared: &Arc<SharedData>,
     channel_id: serenity::ChannelId,
     cancel_token: Arc<CancelToken>,
     request_owner: serenity::UserId,
     user_msg_id: serenity::MessageId,
-    context: IntakeClaimContext<'_, '_, '_, '_>,
+    context: IntakeClaimContext<'_>,
     front: Option<crate::services::turn_orchestrator::OwnerFront>,
 ) -> bool {
-    let ((session_key, provider, tmux_session_name), mut launch) = context;
+    let (session_key, provider, launch) = context;
     let started = mailbox_try_start_turn_with_terminal_marker_cleanup(
         shared,
         channel_id,
-        cancel_token.clone(),
+        cancel_token,
         request_owner,
         user_msg_id,
-        (session_key, front.clone()),
+        (session_key, front),
     )
     .await;
-
-    #[cfg(unix)]
-    let started = if !started
-        && let Some(tmux_session_name) = tmux_session_name
-        && heal_stale_busy_mailbox(
-            shared,
-            provider,
-            channel_id,
-            tmux_session_name,
-            "discord_intake",
-        )
-        .await
-    {
-        mailbox_try_start_turn_with_terminal_marker_cleanup(
-            shared,
-            channel_id,
-            cancel_token,
-            request_owner,
-            user_msg_id,
-            (session_key, front),
-        )
-        .await
-    } else {
-        started
-    };
-
-    #[cfg(not(unix))]
-    let _ = (provider, tmux_session_name);
-    if started && let Some(launch) = launch.take() {
-        refresh_claimed_runtime_for_launch(
-            shared,
-            provider,
-            channel_id,
-            true,
-            (launch.path, launch.session_id, launch.loaded, launch.reason),
-        )
-        .await;
+    if started {
+        let current = (
+            launch.path.clone(),
+            launch.session_id.clone(),
+            *launch.loaded,
+            *launch.reason,
+        );
+        let runtime =
+            resolve_channel_runtime_for_launch(shared, provider, channel_id, current).await;
+        *launch.path = runtime.0;
+        *launch.session_id = runtime.1;
+        *launch.loaded = runtime.2;
+        *launch.reason = runtime.3;
+        *launch.selector_generation = runtime.6;
     }
     started
 }
 
-fn intake_claim_context<'a>(
-    session_key: Option<&'a str>,
-    provider: &'a ProviderKind,
-    tmux_session_name: Option<&'a str>,
-    path: &'a mut String,
-    session_id: &'a mut Option<String>,
-    loaded: &'a mut bool,
-    reason: &'a mut &'static str,
-) -> IntakeClaimContext<'a, 'a, 'a, 'a> {
-    (
-        (session_key, provider, tmux_session_name),
-        Some(LaunchState::new(path, session_id, loaded, reason)),
-    )
-}
-
-impl<'a> LaunchState<'a> {
-    fn new(
-        path: &'a mut String,
-        session_id: &'a mut Option<String>,
-        loaded: &'a mut bool,
-        reason: &'a mut &'static str,
-    ) -> Self {
-        Self {
-            path,
-            session_id,
-            loaded,
-            reason,
-        }
-    }
-}
-
 struct LaunchState<'a> {
+    selector_generation: &'a mut Option<u64>,
     path: &'a mut String,
     session_id: &'a mut Option<String>,
     loaded: &'a mut bool,
@@ -214,8 +166,13 @@ async fn resolve_channel_runtime_for_launch(
     &'static str,
     Option<String>,
     Option<String>,
+    Option<u64>,
 ) {
     let mut data = shared.core.lock().await;
+    let generation = data
+        .sessions
+        .get(&channel_id)
+        .map(|session| session.selector_generation);
     let channel_name = data
         .sessions
         .get(&channel_id)
@@ -268,31 +225,8 @@ async fn resolve_channel_runtime_for_launch(
         current.3,
         channel_name,
         tmux_session_name,
+        generation,
     )
-}
-
-#[cfg_attr(not(test), allow(dead_code))]
-async fn refresh_claimed_runtime_for_launch(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    channel_id: serenity::ChannelId,
-    started: bool,
-    state: (
-        &mut String,
-        &mut Option<String>,
-        &mut bool,
-        &mut &'static str,
-    ),
-) {
-    if !started {
-        return;
-    }
-    let current = (state.0.clone(), state.1.clone(), *state.2, *state.3);
-    let runtime = resolve_channel_runtime_for_launch(shared, provider, channel_id, current).await;
-    *state.0 = runtime.0;
-    *state.1 = runtime.1;
-    *state.2 = runtime.2;
-    *state.3 = runtime.3;
 }
 
 pub(super) use self::attachments::{

@@ -1,6 +1,7 @@
 use super::*;
 use crate::db::dispatched_sessions::hosted_execution::HostedObservation;
 use crate::services::codex_tui::input::try_with_composer_mutation_lock;
+use crate::services::codex_tui::warm_followup::evidence::LaunchOptionsMismatch;
 use crate::services::termination_audit::host_terminate::CloseAuthority;
 
 pub(super) struct Replacement<'a> {
@@ -8,14 +9,50 @@ pub(super) struct Replacement<'a> {
     reason: LaunchOptionsMismatch,
 }
 
-pub(super) fn required<'a>(
-    turn: &CodexHerdrTurn<'_>,
-    record: &'a HostedExecution,
-) -> Result<Option<Replacement<'a>>, String> {
-    match compare_options(turn, &record.execution_nonce) {
-        Ok(()) => Ok(None),
-        Err(LaunchOptionsMismatch::Foreign) => Err(refused(PromptRefused::LaunchOptionsChanged)),
-        Err(reason) => Ok(Some(Replacement { record, reason })),
+#[cfg(unix)]
+impl<'a> Replacement<'a> {
+    pub(super) fn nonce(&self) -> &'a str {
+        &self.record.execution_nonce
+    }
+}
+
+pub(super) struct TurnSettings<'a> {
+    pub(super) logical: &'a str,
+    pub(super) options: CodexLaunchOptions,
+    pub(super) snapshot: evidence::LaunchOptionsSnapshot,
+}
+
+impl<'a> TurnSettings<'a> {
+    pub(super) fn new(turn: &'a CodexHerdrTurn<'_>) -> Self {
+        let options = launch_options(turn);
+        Self {
+            logical: &turn.owner.logical_key,
+            snapshot: evidence::LaunchOptionsSnapshot::of(&options),
+            options,
+        }
+    }
+
+    fn compare(&self, nonce: &str) -> Result<(), LaunchOptionsMismatch> {
+        evidence::judge_snapshot(self.logical, &self.snapshot, Some(nonce))
+            .inspect_err(|why| why.log(self.logical, "Codex Herdr cannot reuse this execution"))
+    }
+
+    pub(super) fn kept(&self, nonce: &str) -> Result<(), String> {
+        self.compare(nonce)
+            .map_err(|_| refused(PromptRefused::LaunchOptionsChanged))
+    }
+
+    pub(super) fn replacement<'r>(
+        &self,
+        record: &'r HostedExecution,
+    ) -> Result<Option<Replacement<'r>>, String> {
+        match self.compare(&record.execution_nonce) {
+            Ok(()) => Ok(None),
+            Err(LaunchOptionsMismatch::Foreign) => {
+                Err(refused(PromptRefused::LaunchOptionsChanged))
+            }
+            Err(reason) => Ok(Some(Replacement { record, reason })),
+        }
     }
 }
 

@@ -180,18 +180,6 @@ pub(in crate::services::discord) async fn claim_reserved_headless_turn(
 
 // idle/턴수와 무관하게 resume id를 보존한다. 명시적 초기화는 !clear 또는 /clear로 한다.
 
-pub(super) fn dispatch_reset_lifecycle_code(
-    reset_provider_state: bool,
-    recreate_tmux: bool,
-) -> &'static str {
-    match (reset_provider_state, recreate_tmux) {
-        (true, true) => "dispatch_provider_reset_recreate_tmux",
-        (true, false) => "dispatch_provider_reset",
-        (false, true) => "dispatch_recreate_tmux",
-        (false, false) => "dispatch_session_reuse",
-    }
-}
-
 #[derive(Debug, Clone)]
 pub(super) struct FormattedSessionRetryContext {
     pub(super) raw_context: String,
@@ -212,7 +200,7 @@ pub(super) fn count_recovery_message_lines(raw_context: &str) -> usize {
         .count()
 }
 
-pub(super) fn take_session_retry_context(
+pub(super) async fn take_session_retry_context(
     shared: &Arc<SharedData>,
     channel_id: ChannelId,
     turn_id: Option<&str>,
@@ -221,7 +209,8 @@ pub(super) fn take_session_retry_context(
         shared.pg_pool.as_ref(),
         channel_id.get(),
         turn_id,
-    )?;
+    )
+    .await?;
     let formatted_context =
         super::response_format::format_session_retry_context(&context.raw_context)?;
     Some(FormattedSessionRetryContext {
@@ -231,7 +220,7 @@ pub(super) fn take_session_retry_context(
     })
 }
 
-pub(super) fn put_back_session_retry_context(
+pub(super) async fn put_back_session_retry_context(
     shared: &Arc<SharedData>,
     channel_id: ChannelId,
     context: Option<&FormattedSessionRetryContext>,
@@ -246,6 +235,7 @@ pub(super) fn put_back_session_retry_context(
             channel_id.get(),
             &context.raw_context,
         )
+        .await
     {
         tracing::warn!(
             channel_id = channel_id.get(),
@@ -290,7 +280,7 @@ pub(super) async fn take_and_merge_wip_warning(
 }
 
 // Restore a taken WIP warning under the same provider-scoped key when turn start fails.
-pub(super) fn put_back_turn_end_wip_warning(
+pub(super) async fn put_back_turn_end_wip_warning(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel_id: ChannelId,
@@ -307,6 +297,7 @@ pub(super) fn put_back_turn_end_wip_warning(
             channel_id.get(),
             warning,
         )
+        .await
     {
         tracing::warn!(
             channel_id = channel_id.get(),
@@ -327,8 +318,11 @@ pub(super) async fn emit_planned_session_strategy(
     turn_id: &str,
     session_key: Option<&str>,
     dispatch_id: Option<&str>,
-    (selection, host, provider, tmux): (
-        &PlannedSessionSelection,
+    ((selection, token), host, provider, tmux): (
+        (
+            &PlannedSessionSelection,
+            &crate::services::provider::CancelToken,
+        ),
         &crate::services::turn_host::TurnHost,
         &ProviderKind,
         Option<&str>,
@@ -339,6 +333,27 @@ pub(super) async fn emit_planned_session_strategy(
         return;
     };
     let awaits_proof = matches!(host, TurnHost::Herdr(_) | TurnHost::Refused(_));
+    if awaits_proof && selection.0.is_none() && selection.2.is_some() {
+        let event = session_strategy_lifecycle_event(None, selection.1, selection.2);
+        let pool = pool.clone();
+        let turn = turn_id.to_owned();
+        let key = session_key.map(str::to_owned);
+        let dispatch = dispatch_id.map(str::to_owned);
+        let runtime = tokio::runtime::Handle::current();
+        crate::services::provider::session_prompt::on_fresh_launch(token, move |_| {
+            runtime.spawn(async move {
+                emit_session_strategy_lifecycle(
+                    Some(&pool),
+                    channel_id,
+                    &turn,
+                    key.as_deref(),
+                    dispatch.as_deref(),
+                    event,
+                )
+                .await;
+            });
+        });
+    }
     let Some(event) = planned_session_strategy_event(
         awaits_proof,
         selection.0.as_deref(),

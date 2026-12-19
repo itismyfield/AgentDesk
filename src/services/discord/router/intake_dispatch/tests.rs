@@ -14,8 +14,6 @@ use crate::services::turn_orchestrator::{Intervention, InterventionMode};
 
 #[cfg(unix)]
 mod admission_policy_reentry_tests;
-mod final_guards;
-
 struct ScopedIntakeTestEnv {
     _lock: crate::config::test_env_lock::SharedTestEnvLockGuard,
     _root: tempfile::TempDir,

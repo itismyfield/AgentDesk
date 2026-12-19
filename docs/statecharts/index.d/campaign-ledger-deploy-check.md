@@ -1,0 +1,2 @@
+key: campaign-ledger-deploy-check
+| `campaign-ledger` ledger deploy check (#9061 s3) | `ae92c6caa051bb67579855b720d413d04ead38d7` | Untrusted or changed rollout, stale claim, duplicate repair, missing expiry, partial pass and early handoff mutants | The current authenticated rollout is checked before settlement; only a committed full pass releases a dependency. [Model report](campaign-ledger/campaign-ledger-deploy-check.report.md) and [chart](campaign-ledger/campaign-ledger-deploy-check.chart.mmd). |

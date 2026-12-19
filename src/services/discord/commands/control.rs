@@ -2,13 +2,12 @@ use poise::serenity_prelude as serenity;
 use serenity::MessageId;
 use std::sync::Arc;
 
-#[cfg(test)]
-use crate::services::provider::CancelToken;
-use crate::services::provider::ProviderKind;
+use crate::services::provider::{CancelToken, ProviderKind};
 
 use super::super::admin_host_guard::{ManagedReset, host_decision_of};
 use super::super::catch_up::retry_state::clear_channel_discarding_catch_up_backlog;
 use super::super::queue_io::{mailbox_cancel_all_waiting, mailbox_cancel_queued_primary_message};
+use super::super::session_transition::SessionTransitionLease;
 use super::config::claude_local_tui_relaunch_applies as relaunch_applies;
 use super::config::provider_settings::feature_settings_parent;
 use cancel_queued::autocomplete_cancel_queued;
@@ -30,7 +29,7 @@ pub(in crate::services::discord) use managed_reset::reset_managed_process_sessio
 pub(in crate::services::discord) use managed_reset::{
     verified_codex_reset_refusal, verified_codex_reset_refusal_for_target,
 };
-pub(in crate::services::discord) mod native;
+pub(crate) mod native;
 mod relaunch;
 mod relaunch_confirm;
 #[cfg(all(test, unix))]
@@ -43,18 +42,6 @@ use super::config::{
 };
 
 const SETTINGS_CHANGE: &str = "세션 설정 변경";
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum ManagedSessionClearBehavior {
-    ResetManagedProcess,
-    Noop,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum ManagedSessionResetBehavior {
-    ResetManagedProcess,
-    Noop,
-}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct PendingSessionResetPlan {
@@ -72,29 +59,6 @@ enum PendingAction {
     Relaunch,
     /// No process runs, so the next launch already takes the setting.
     ConsumeOnly,
-}
-
-fn managed_session_clear_behavior(provider: &ProviderKind) -> ManagedSessionClearBehavior {
-    match provider {
-        // Claude and Codex keep reusable local wrapper state; `/clear` must
-        // drop that process/tmux state instead of sending provider-native keys.
-        ProviderKind::Claude | ProviderKind::Codex => {
-            ManagedSessionClearBehavior::ResetManagedProcess
-        }
-        ProviderKind::Antigravity | ProviderKind::Unsupported(_) => {
-            ManagedSessionClearBehavior::Noop
-        }
-    }
-}
-
-fn managed_session_reset_behavior(provider: &ProviderKind) -> ManagedSessionResetBehavior {
-    match provider {
-        ProviderKind::Claude => ManagedSessionResetBehavior::ResetManagedProcess,
-        ProviderKind::Codex => ManagedSessionResetBehavior::ResetManagedProcess,
-        ProviderKind::Antigravity | ProviderKind::Unsupported(_) => {
-            ManagedSessionResetBehavior::Noop
-        }
-    }
 }
 
 fn pending_session_reset_plan(
@@ -227,6 +191,22 @@ mod codex_verified_clear_tests;
 mod provider_reset;
 pub(in crate::services::discord) use provider_reset::reset_channel_provider_state;
 
+pub(in crate::services::discord) type ResetStart<'a> = (
+    &'a tokio::sync::OwnedMutexGuard<()>,
+    Option<&'a Arc<CancelToken>>,
+);
+
+fn provider_reset_transition<'a>(
+    shared: &'a SharedData,
+    channel: serenity::ChannelId,
+    start: Option<ResetStart<'a>>,
+) -> Option<SessionTransitionLease<'a, SharedData>> {
+    match start {
+        Some((guard, _)) => SessionTransitionLease::borrow(shared, channel, guard).ok(),
+        None => SessionTransitionLease::try_acquire(shared, channel).ok(),
+    }
+}
+
 /// Apply pending launch settings, or defer them to a new session when the channel uses Herdr.
 /// A reset refused for an unconfirmed host keeps its flags for a later turn.
 pub(in crate::services::discord) async fn reset_provider_session_if_pending(
@@ -235,6 +215,7 @@ pub(in crate::services::discord) async fn reset_provider_session_if_pending(
     provider: &ProviderKind,
     channel_id: serenity::ChannelId,
     fast_mode_channel_id: serenity::ChannelId,
+    start: Option<ResetStart<'_>>,
 ) -> Option<ManagedReset> {
     let fast_mode_reset_pending =
         fast_mode_reset_pending_for_provider(shared, fast_mode_channel_id, provider);
@@ -349,6 +330,7 @@ pub(in crate::services::discord) async fn reset_provider_session_if_pending(
         true,
         false,
         plan.recreate_tmux,
+        start,
     )
     .await;
     // A refused reset keeps its pending flags; the channel is told why it did not apply.
@@ -619,6 +601,18 @@ pub(in crate::services::discord) async fn clear_channel_session_state_with_sessi
     .await
 }
 
+#[cfg(unix)]
+fn native_clear_is_herdr(
+    shared: &SharedData,
+    channel: serenity::ChannelId,
+) -> adk_discord::services::discord::shared_state::PortFuture<'_, bool> {
+    Box::pin(async move {
+        host_decision_of(shared, &ProviderKind::Claude, channel.get())
+            .await
+            .is_herdr()
+    })
+}
+
 async fn clear_channel_session_state_with_audit(
     http: &Arc<serenity::Http>,
     shared: &Arc<SharedData>,
@@ -628,6 +622,32 @@ async fn clear_channel_session_state_with_audit(
     explicit_session_key: Option<&str>,
     mut audit: Option<&mut clear_audit::ClearAudit<'_>>,
 ) -> anyhow::Result<ClearReport> {
+    #[cfg(unix)]
+    if let Some(result) = native::settlement::route_clear(
+        shared,
+        provider,
+        channel_id,
+        false,
+        (
+            explicit_session_key,
+            audit
+                .as_deref_mut()
+                .map(|audit| audit as &mut dyn native::settlement::Checkpoint),
+        ),
+        native::CLEAR_ACTIONS,
+    )
+    .await
+    {
+        return Ok(match result {
+            Ok(progress) => ClearReport::from_native(&progress),
+            Err(detail) => {
+                let mut report = ClearReport::default();
+                report.native_completion = Some(false);
+                report.fail("native_clear", &detail);
+                report
+            }
+        });
+    }
     let mut report = ClearReport::default();
     let first_pause = crate::services::tui_o::cutover::pause_codex_first(channel_id.get());
     // A pane effect holding the transition is waited out for the usual window, then overtaken.
@@ -640,8 +660,10 @@ async fn clear_channel_session_state_with_audit(
     );
     let transition = shared.session_transition_locks.lock(channel_id);
     let wait = super::super::session_transition::SESSION_TRANSITION_LOCK_WAIT_TIMEOUT;
-    let transition_guard = tokio::time::timeout(wait, transition.lock_owned()).await;
-    if transition_guard.is_err() {
+    let mut transition_guard = tokio::time::timeout(wait, transition.lock_owned())
+        .await
+        .ok();
+    if transition_guard.is_none() {
         tracing::warn!(
             channel_id = channel_id.get(),
             "clear proceeds past a held session transition"
@@ -661,7 +683,7 @@ async fn clear_channel_session_state_with_audit(
             shared,
             provider,
             channel_id,
-            transition_guard.as_ref().ok(),
+            &mut transition_guard,
             &mut report,
             audit.as_deref_mut(),
         )
@@ -710,48 +732,22 @@ async fn clear_channel_session_state_with_audit(
     clear_teardown::write_boundary(shared, channel_id, previous, &mut report).await;
     native::clear_session_memory(shared, channel_id).await;
     native::clear_process_reset_pending(shared, channel_id).await;
-    if !stop_released_turn(provider, cleared.removed_token, clear_source).await {
-        report.stop_unconfirmed = true;
-    }
+    let captured_turn = cleared.removed_token.is_some();
+    let stopped = stop_released_turn(provider, cleared.removed_token, clear_source).await;
+    report.stop_unconfirmed = !stopped;
 
     if let (Some(audit), Some(session_key)) = (audit.as_deref_mut(), session_key.as_deref()) {
         audit.record_session_key(session_key).await;
     }
-    match session_key.as_deref() {
-        Some(session_key) => {
-            clear_teardown::forget_selector(shared, session_key, &mut report).await;
-            super::super::adk_session::post_adk_session_status(
-                Some(session_key),
-                None,
-                None,
-                "idle",
-                provider,
-                None,
-                Some(0),
-                None,
-                None,
-                None,
-                Some(channel_id),
-                None,
-                shared.api_port,
-            )
-            .await;
-        }
-        None => report.fail(
-            "session_selector",
-            "no session key resolved for the channel",
-        ),
-    }
-
     let session = (tmux_name.as_deref(), session_key.as_deref());
-    let transition = transition_guard.ok();
+    let transition = transition_guard.take();
     clear_teardown::end_session(
         shared,
         provider,
         channel_id,
         session,
         transition,
-        &clear_epoch,
+        (&clear_epoch, captured_turn && stopped),
         &mut report,
     )
     .await;
@@ -968,7 +964,7 @@ pub(in crate::services::discord) async fn cmd_clear(ctx: Context<'_>) -> Result<
             channel_id = ctx.channel_id().get(),
             provider = ctx.data().provider.as_str(),
             user_name = %user_name,
-            status = "cleared",
+            status = if report.confirmed() { "cleared" } else { "partial" },
         );
         Ok(())
     }
@@ -1088,4 +1084,33 @@ async fn clear_all_fast_mode_reset_markers(
         .channel_fast_mode_reset_pending
         .retain(|entry| entry != &channel_key && !entry.ends_with(&suffix));
     save_bot_settings(token, &settings);
+}
+
+#[cfg(unix)]
+impl native::settlement::Checkpoint for clear_audit::ClearAudit<'_> {
+    fn checkpoint<'a>(
+        &'a mut self,
+        target: Option<(i64, Option<&'a str>)>,
+    ) -> adk_discord::services::discord::shared_state::PortFuture<'a, ()> {
+        Box::pin(async move {
+            match target {
+                Some((row, locator)) => self.checkpoint_hosted(row, locator).await,
+                None => self.checkpoint(None).await,
+            }
+        })
+    }
+}
+
+#[cfg(unix)]
+fn discard_native_cleared(
+    shared: &SharedData,
+    channel: serenity::ChannelId,
+    discarded: std::collections::BTreeSet<u64>,
+) {
+    super::super::catch_up::retry_state::discard_cleared_backlog(
+        shared,
+        &ProviderKind::Claude,
+        channel,
+        discarded.into_iter(),
+    );
 }

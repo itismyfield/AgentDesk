@@ -57,13 +57,9 @@ pub async fn post_serenity_message_with_nonce(
         );
     }
     crate::services::discord::rate_limit_wait(shared, channel_id).await;
-    super::raw_output::request(
-        channel_id,
-        super::raw_output::Operation::Post,
-        channel_id.send_message(http, message),
-    )
-    .await
-    .map(|message| message.id.get().to_string())
+    super::raw_output::request(channel_id, channel_id.send_message(http, message))
+        .await
+        .map(|message| message.id.get().to_string())
 }
 
 /// Short stable fingerprint for outbound idempotency keys. Parts are separated
@@ -335,7 +331,6 @@ impl DiscordOutboundClient for HttpOutboundClient {
     ) -> Result<String, DispatchMessagePostError> {
         super::raw_output::request_for_channel(
             target_channel,
-            super::raw_output::Operation::Post,
             adk_runtime::services::discord_http::raw_message::post_raw_message_once(
                 &self.client,
                 &self.token,
@@ -345,14 +340,6 @@ impl DiscordOutboundClient for HttpOutboundClient {
             ),
         )
         .await
-        .inspect(|id| {
-            if let (Ok(channel), Ok(message)) = (
-                target_channel.parse::<std::num::NonZeroU64>(),
-                id.parse::<std::num::NonZeroU64>(),
-            ) {
-                super::body_census::note_legacy_created(channel.get(), message.get());
-            }
-        })
     }
 
     async fn edit_message(
@@ -363,7 +350,6 @@ impl DiscordOutboundClient for HttpOutboundClient {
     ) -> Result<String, DispatchMessagePostError> {
         super::raw_output::request_for_channel(
             target_channel,
-            super::raw_output::Operation::Edit,
             adk_runtime::services::discord_http::raw_message::edit_raw_message_once(
                 &self.client,
                 &self.token,
@@ -374,55 +360,5 @@ impl DiscordOutboundClient for HttpOutboundClient {
             ),
         )
         .await
-    }
-
-    async fn resolve_dm_channel(&self, user_id: &str) -> Result<String, DispatchMessagePostError> {
-        let url = adk_runtime::services::discord_http::discord_api_url(
-            &self.discord_api_base,
-            "/users/@me/channels",
-        );
-        let response = self
-            .client
-            .post(url)
-            .header("Authorization", format!("Bot {}", self.token))
-            .json(&serde_json::json!({ "recipient_id": user_id }))
-            .send()
-            .await
-            .map_err(|error| {
-                DispatchMessagePostError::new(
-                    DispatchMessagePostErrorKind::Other,
-                    format!("failed to resolve DM channel for user {user_id}: {error}"),
-                )
-            })?;
-
-        let status = response.status();
-        if !status.is_success() {
-            let body = response.text().await.unwrap_or_default();
-            return Err(DispatchMessagePostError::new(
-                DispatchMessagePostErrorKind::Other,
-                format!("failed to resolve DM channel for user {user_id}: HTTP {status} {body}"),
-            ));
-        }
-
-        let body = response
-            .json::<serde_json::Value>()
-            .await
-            .map_err(|error| {
-                DispatchMessagePostError::new(
-                    DispatchMessagePostErrorKind::Other,
-                    format!("failed to parse DM channel response for user {user_id}: {error}"),
-                )
-            })?;
-        body.get("id")
-            .and_then(|value| value.as_str())
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_string)
-            .ok_or_else(|| {
-                DispatchMessagePostError::new(
-                    DispatchMessagePostErrorKind::Other,
-                    format!("DM channel response for user {user_id} omitted channel id"),
-                )
-            })
     }
 }

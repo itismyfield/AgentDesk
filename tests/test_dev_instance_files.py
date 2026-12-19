@@ -129,8 +129,6 @@ class InstanceLiveFilesTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.base = Path(temporary.name).resolve()
         self.worktree = self.base / "worktree"
-        (self.worktree / "policies").mkdir(parents=True)
-        (self.worktree / "policies/default-pipeline.yaml").write_text("name: fixture-pipeline\n")
         self.instance_id = str(uuid.uuid4())
         with patch.object(manifest, "worktree_identity", return_value="1" * 40), \
                 patch.object(manifest, "check_port", side_effect=lambda port, pool: port):
@@ -315,6 +313,83 @@ class InstanceLiveFilesTests(unittest.TestCase):
         result = self.publish({"alive": True}, live_sockets={path: identity})
         self.assertEqual(result[1], (self.root / "runtime/resources-owner.json").stat().st_ino)
 
+    def agy_log_paths(self):
+        link = self.root / "home/.gemini/antigravity-cli/cli.log"
+        target = link.parent / "log/cli-20261215_114603.log"
+        target.parent.mkdir(parents=True)
+        target.write_text("synthetic rotated log")
+        return link, target
+
+    def test_publication_accepts_only_the_exact_relative_agy_log_link(self):
+        link, target = self.agy_log_paths()
+        relative = f"log/{target.name}"
+        target.with_name("cli-.log").touch()
+        target.with_name("other.log").touch()
+        nested = target.parent / "nested" / target.name
+        nested.parent.mkdir()
+        nested.touch()
+        for invalid in (str(target), f"../antigravity-cli/{relative}", f"./{relative}",
+                        f"log//{target.name}", f"{relative}/", f"log/nested/{target.name}",
+                        "log/cli-.log", "log/other.log"):
+            with self.subTest(target=invalid), self.assertRaises(files.InstanceError):
+                link.symlink_to(invalid)
+                try:
+                    self.publish({"owned": True})
+                finally:
+                    link.unlink()
+
+        misplaced = self.root / "outputs/cli.log"
+        (misplaced.parent / relative).parent.mkdir()
+        (misplaced.parent / relative).touch()
+        for other in (misplaced, link.with_name("other.log")):
+            with self.subTest(location=other.relative_to(self.root)):
+                other.symlink_to(relative)
+                with self.assertRaises(files.InstanceError):
+                    self.publish({"owned": True})
+                other.unlink()
+
+        link.symlink_to(relative)
+        publication = self.publish({"owned": True})
+        path = self.root / "runtime/resources-owner.json"
+        self.assertEqual(publication, (path.stat().st_dev, path.stat().st_ino))
+        self.assertEqual(json.loads(path.read_text()), {"owned": True})
+        self.assertEqual(os.readlink(link), relative)
+        self.assertEqual(target.read_text(), "synthetic rotated log")
+
+    def test_agy_log_link_refuses_a_lexically_valid_but_unsafe_destination(self):
+        link, target = self.agy_log_paths()
+        link.symlink_to(f"log/{target.name}")
+        target.unlink()
+        outside = self.base / "outside"
+        outside.mkdir()
+        fixture = outside / target.name
+        fixture.write_text("outside fixture")
+
+        with self.assertRaises(files.InstanceError):
+            files.validate_tree(self.root)
+        target.parent.rmdir()
+        target.parent.symlink_to(outside, target_is_directory=True)
+        with self.assertRaises(files.InstanceError):
+            files.validate_tree(self.root)
+        target.parent.unlink()
+        target.parent.mkdir()
+        for install in (target.symlink_to, lambda path: os.link(path, target)):
+            install(fixture)
+            with self.subTest(mode=target.lstat().st_mode), self.assertRaises(files.InstanceError):
+                files.validate_tree(self.root)
+            target.unlink()
+        self.assertEqual(fixture.read_text(), "outside fixture")
+
+        target.touch()
+        with patch.object(files.os, "geteuid", return_value=os.geteuid() + 1):
+            with self.assertRaises(files.InstanceError):
+                files.validate_tree(self.root)
+        alias = outside / "hardlinked-cli.log"
+        os.link(link, alias, follow_symlinks=False)
+        self.assertEqual(link.lstat().st_nlink, 2)
+        with self.assertRaises(files.InstanceError):
+            files.validate_tree(self.root)
+
     def test_publication_pins_original_fd_across_a_path_replacement(self):
         identity = self.publish({"owned": True})
         path = self.root / "runtime/resources-owner.json"
@@ -332,8 +407,11 @@ class InstanceLiveFilesTests(unittest.TestCase):
         self.assertEqual(json.loads(path.read_text()), {"foreign": True})
 
     def test_resource_spec_is_explicit_bounded_and_never_resolves_a_fallback(self):
-        function = getattr(manifest, "resource_spec", None)
-        self.assertTrue(callable(function), "resource spec API must exist")
+        def function(spec):
+            return manifest.resource_spec(spec, {"PATH": str(self.base)})[0]
+
+        tmux = self.base / "tmux"
+        tmux.touch(mode=0o700)
         value = {"startup_timeout": 60, "stop_grace": 5, "max_aux": 3, "pg_pool": 4, "pg_reserve": 1}
         for key in ("postgres_bin", "initdb_bin", "psql_bin", "herdr_bin"):
             path = self.base / key

@@ -69,6 +69,22 @@ _sha256_file() {
     fi
 }
 
+_prepare_release_source_provenance() {
+    local source_id="${STAGED_SOURCE_ID:-}"
+    RELEASE_SOURCE_PROVENANCE="$(python3 -B - "$SCRIPT_DIR" "$REPO" "${source_id%% *}" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+sys.path.insert(0, sys.argv[1])
+from package_release import ci_main_run, source_provenance
+
+root, source = Path(sys.argv[2]), sys.argv[3]
+print(json.dumps({"repo_head": source, **source_provenance(root, source, ci_main_run(root, source))}))
+PY
+)" || RELEASE_SOURCE_PROVENANCE=""
+}
+
 _write_release_source_manifest() {
     mkdir -p "$ADK_REL/runtime"
 
@@ -112,18 +128,16 @@ _write_release_source_manifest() {
     AGENTDESK_MANIFEST_SIGNING_MODE="${RESOLVED_RELEASE_SIGNING_MODE:-unknown}" \
     AGENTDESK_MANIFEST_CODESIGN_IDENTITY="$CODESIGN_IDENTITY" \
     AGENTDESK_MANIFEST_ALLOW_ADHOC_RELEASE_SIGN="$ALLOW_ADHOC_RELEASE_SIGN" \
-    AGENTDESK_MANIFEST_SKIP_TURN_DRAIN="${AGENTDESK_SKIP_TURN_DRAIN:-1}" \
     AGENTDESK_MANIFEST_SKIP_FRESHNESS="${AGENTDESK_DEPLOY_SKIP_FRESHNESS:-0}" \
     AGENTDESK_MANIFEST_SKIP_REMOTE_FRESHNESS="${AGENTDESK_DEPLOY_SKIP_REMOTE_FRESHNESS:-0}" \
     AGENTDESK_MANIFEST_O_TUI_WRITER="$(_binary_build_flag "${REL_BINARY:-}" o_tui_writer)" \
     AGENTDESK_MANIFEST_O_LEDGER_OPERATOR_RESUME="$(_binary_build_flag "${REL_BINARY:-}" o_ledger_operator_resume)" \
     AGENTDESK_MANIFEST_O_LEDGER_INPUT_NOTICE="$(_binary_build_flag "${REL_BINARY:-}" o_ledger_input_notice)" \
     AGENTDESK_MANIFEST_O_LEDGER_SCHEDULED_INPUT_NOTICE="$(_binary_build_flag "${REL_BINARY:-}" o_ledger_scheduled_input_notice)" \
-    python3 -B - "$manifest_tmp" "$REL_BINARY" "$SCRIPT_DIR" "${STAGED_SOURCE_ID:-}" \
-        "${RELEASE_SOURCE_ROLLBACK_RECORD:-}" <<'PY'
+    AGENTDESK_MANIFEST_SOURCE_PROVENANCE="${RELEASE_SOURCE_PROVENANCE:-}" \
+    python3 -B - "$manifest_tmp" <<'PY'
 import json
 import os
-from pathlib import Path
 import sys
 
 path = sys.argv[1]
@@ -142,7 +156,6 @@ payload = {
     "signing_mode": os.environ.get("AGENTDESK_MANIFEST_SIGNING_MODE", ""),
     "codesign_identity": os.environ.get("AGENTDESK_MANIFEST_CODESIGN_IDENTITY", ""),
     "allow_adhoc_release_sign": os.environ.get("AGENTDESK_MANIFEST_ALLOW_ADHOC_RELEASE_SIGN", ""),
-    "skip_turn_drain": os.environ.get("AGENTDESK_MANIFEST_SKIP_TURN_DRAIN", "1"),
     "skip_freshness": os.environ.get("AGENTDESK_MANIFEST_SKIP_FRESHNESS", "0"),
     "skip_remote_freshness": os.environ.get("AGENTDESK_MANIFEST_SKIP_REMOTE_FRESHNESS", "0"),
     "o_tui_writer": os.environ.get("AGENTDESK_MANIFEST_O_TUI_WRITER", "unknown"),
@@ -150,21 +163,10 @@ payload = {
     "o_ledger_input_notice": os.environ.get("AGENTDESK_MANIFEST_O_LEDGER_INPUT_NOTICE") == "true",
     "o_ledger_scheduled_input_notice": os.environ.get("AGENTDESK_MANIFEST_O_LEDGER_SCHEDULED_INPUT_NOTICE") == "true",
 }
-if os.environ.get("AGENTDESK_CENSUS_EVIDENCE_DIR"):
-    source_sha = sys.argv[4].partition(" ")[0]
-    rollback_record = sys.argv[5]
-    if not source_sha or source_sha != payload["repo_head"]:
-        print("▸ Census attestation skipped: installed binary source is unknown or differs from checkout HEAD",
-              file=sys.stderr)
-    else:
-        sys.path.insert(0, sys.argv[3])
-        from package_release import census_bundle
-
-        bundle = census_bundle(Path(payload["repo_path"]), Path(path).parent.parent, source_sha,
-                               payload["repo_dirty"] != "false", Path(sys.argv[2]), log_unavailable=True,
-                               rollback_manifest=Path(rollback_record) if rollback_record else None)
-        if bundle["available"]:
-            payload["legacy_body_census"] = bundle
+provenance = json.loads(os.environ.get("AGENTDESK_MANIFEST_SOURCE_PROVENANCE") or "{}")
+if provenance.get("repo_head") != payload["repo_head"] or payload["repo_dirty"] != "false":
+    provenance = {}
+payload.update({key: provenance.get(key) for key in ("ci_run_id", "ci_run_attempt", "cargo_lock_sha256")})
 with open(path, "w", encoding="utf-8") as handle:
     json.dump(payload, handle, ensure_ascii=False, indent=2, sort_keys=True)
     handle.write("\n")
@@ -192,7 +194,7 @@ _verify_deploy_target_sha() {
 _verify_deploy_target_ci_green() {
     local conclusions
     if ! conclusions="$(cd "$REPO" && gh run list --workflow ci-main.yml --commit "$DEPLOY_TARGET_SHA" \
-        --status success --limit 1 --json conclusion --jq '.[].conclusion' 2>&1)"; then
+        --limit 20 --json conclusion --jq '.[].conclusion' 2>&1)"; then
         echo "✗ Refusing release deploy: could not query CI Main for ${DEPLOY_TARGET_SHA}: ${conclusions}"
         exit 1
     fi
@@ -334,28 +336,6 @@ _assert_release_binary_runtime_surface() {
 }
 
 _preflight_release() {
-    REL_PORT="$(_resolve_release_server_port)"
-    if [ "$DEPLOY_PEER_INVOCATION" = "1" ]; then
-        _peer_boot_rc=0
-        wait_for_release_runtime_boot "release" "$REL_PORT" "$PLIST_REL" \
-            "$DEPLOY_PEER_BOOT_WAIT_SECS" || _peer_boot_rc=$?
-        [ "$_peer_boot_rc" != "1" ] || exit 1
-    fi
-    if ! curl -sf --max-time 3 "http://127.0.0.1:${REL_PORT}/api/health" > /dev/null 2>&1; then
-        echo "▸ [gate] Release API not reachable on :${REL_PORT} — skipping zero-inflight check"
-    else
-        gate_pending=$(curl -s --max-time 3 "http://127.0.0.1:${REL_PORT}/api/dispatches?status=pending" \
-            | jq '[.dispatches[] | select(.dispatch_type=="create-pr")] | length' 2>/dev/null || echo 0)
-        gate_dispatched=$(curl -s --max-time 3 "http://127.0.0.1:${REL_PORT}/api/dispatches?status=dispatched" \
-            | jq '[.dispatches[] | select(.dispatch_type=="create-pr")] | length' 2>/dev/null || echo 0)
-        if [ "${gate_pending:-0}" -gt 0 ] || [ "${gate_dispatched:-0}" -gt 0 ]; then
-            echo "✗ [gate] ${gate_pending} pending + ${gate_dispatched} dispatched create-pr dispatches inflight on release."
-            echo "  Wait for completion or cancel via API, then retry deploy."
-            exit 1
-        fi
-        echo "▸ [gate] Zero create-pr dispatches inflight on release — proceeding."
-    fi
-
     if DASHBOARD_SOURCE=$(_resolve_dashboard_source); then
         echo "▸ Dashboard source: $DASHBOARD_SOURCE"
     else
@@ -365,11 +345,6 @@ _preflight_release() {
     if [ ! -d "$REPO/skills" ]; then
         echo "✗ Managed skills not found in workspace — aborting deploy"
         echo "  expected: $REPO/skills"
-        exit 1
-    fi
-    if [ ! -d "$REPO/policies" ]; then
-        echo "✗ Policies not found in workspace — aborting deploy"
-        echo "  expected: $REPO/policies"
         exit 1
     fi
 

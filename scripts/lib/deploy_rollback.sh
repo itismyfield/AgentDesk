@@ -169,6 +169,15 @@ PY
     return 0
 }
 
+_rollback_would_revert_agy_acp() {
+    local reason
+    if reason="$(python3 -I "$SCRIPT_DIR/agy_acp_rollback.py" "${ADK_REL:-}" "${REL_BINARY_BACKUP:-}" 2>/dev/null)"; then
+        return 1
+    fi
+    echo "  ▸ [rollback-guard] ${reason:-recorded ACP compatibility could not be checked} — unsafe to roll back" >&2
+    return 0
+}
+
 _external_artifact_would_skip_o_writer() {
     local value
     [ -n "${AGENTDESK_DEPLOY_BINARY:-}" ] || return 1
@@ -279,7 +288,7 @@ _rollback_release_binary() {
         echo "   turning a one-node deploy failure into a cluster-wide outage."
         echo ""
         echo "   FAIL-FORWARD: leaving the NEW binary live (it is what is currently running under"
-        echo "   launchd). The rollback backup at $rel_backup (with policies.prev, if any) is kept for manual use."
+        echo "   launchd). The rollback backup at $rel_backup is kept for manual use."
         echo ""
         echo "   MANUAL INTERVENTION REQUIRED:"
         echo "     1. Check whether the new binary is actually serving:"
@@ -325,6 +334,12 @@ _rollback_release_binary() {
         return 0
     fi
 
+    if _rollback_would_revert_agy_acp; then
+        echo "🛑 ROLLBACK REFUSED — recorded ACP requires compatible relay, O journal and marker readers"
+        echo "   The new binary stays live; $rel_backup is preserved. Fix forward with a compatible build."
+        return 0
+    fi
+
     echo "↩ Rolling back release binary to previous good version..."
     domain="$(_launchd_domain)" || domain="gui/$(id -u 2>/dev/null)"
     if [ -f "$ADK_REL/runtime/dcserver.lock" ]; then
@@ -343,6 +358,10 @@ _rollback_release_binary() {
         echo "🛑 ROLLBACK REFUSED — an O child store floor appeared before the swap"
         echo "   The new binary restarts unswapped; $rel_backup is preserved. Fix forward with a compatible build."
         refused=1
+    elif _rollback_would_revert_agy_acp; then
+        echo "🛑 ROLLBACK REFUSED — recorded ACP needs a compatible reader before the swap"
+        echo "   The new binary restarts unswapped; $rel_backup is preserved. Fix forward with a compatible build."
+        refused=1
     else
         chflags nouchg "$rel_binary" 2>/dev/null || true
         if ! rm -f "$rel_binary.source.json" || ! mv -f "$rel_backup" "$rel_binary"; then
@@ -353,11 +372,6 @@ _rollback_release_binary() {
             mv -f "$rel_backup.source.json" "$rel_binary.source.json" || true
         fi
         if [ -f "${RELEASE_SOURCE_ROLLBACK_RECORD:-}" ]; then
-            local evidence_backup
-            for evidence_backup in "$ADK_REL"/runtime/legacy_body_census-test-{evidence,identity}.json.prev; do
-                [ ! -f "$evidence_backup" ] || mv -f "$evidence_backup" "${evidence_backup%.prev}" \
-                    || echo "⚠ Rollback could not restore census evidence ${evidence_backup##*/}" >&2
-            done
             mv -f "$RELEASE_SOURCE_ROLLBACK_RECORD" "$ADK_REL/runtime/release-source.json" || record_failed=1
         elif [ "${RELEASE_SOURCE_WRITTEN:-0}" = 1 ]; then
             rm -f "$ADK_REL/runtime/release-source.json" || record_failed=1
@@ -366,7 +380,6 @@ _rollback_release_binary() {
             echo "⚠ Rollback could not restore $ADK_REL/runtime/release-source.json — it still describes the new binary" >&2
         fi
         chflags uchg "$rel_binary" 2>/dev/null || true
-        _restore_policy_generation "$ADK_REL"
         echo "↩ Previous binary restored — restarting release..."
     fi
     xattr -d com.apple.quarantine "$HOME/Library/LaunchAgents/$plist.plist" 2>/dev/null || true
@@ -467,15 +480,13 @@ _backup_release_generation() {
     REL_BINARY="$ADK_REL/bin/agentdesk"
     REL_BINARY_BACKUP="$ADK_REL/bin/agentdesk.prev"
     chflags nouchg "$REL_BINARY" 2>/dev/null || true
-    _arm_policy_generation_backup "$ADK_REL" "$REL_BINARY_BACKUP"
     if [ -f "$REL_BINARY_BACKUP" ]; then
         echo "▸ Preserving existing last-known-good backup for rollback (prior deploy left one)..."
         chflags nouchg "$REL_BINARY_BACKUP" 2>/dev/null || true
     elif [ -f "$REL_BINARY" ]; then
         echo "▸ Backing up current release binary for rollback..."
         cp -p "$REL_BINARY" "$REL_BINARY_BACKUP.tmp"
-        rm -f "$REL_BINARY_BACKUP.source.json" "$ADK_REL/runtime/release-source.json.prev" \
-            "$ADK_REL"/runtime/legacy_body_census-test-{evidence,identity}.json.prev
+        rm -f "$REL_BINARY_BACKUP.source.json" "$ADK_REL/runtime/release-source.json.prev"
         mv -f "$REL_BINARY_BACKUP.tmp" "$REL_BINARY_BACKUP"
         REL_BINARY_BACKUP_FRESH=1
         if [ -f "$REL_BINARY.source.json" ] \

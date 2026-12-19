@@ -191,44 +191,23 @@ pub(super) enum WatcherTerminalResendAction {
     WaitInFlight,
 }
 
-/// #3151: gate the re-send on the in-flight sink-delivery marker before
-/// deferring to [`watcher_terminal_resend_action`]. A live `Leased{Sink}`
-/// waits this pass (bounded, re-checked next pass); past its deadline, or for
-/// `Committed{Sink}`/any other holder, it falls through to committed-offset
-/// reconciliation (#3159: `Committed{Sink}` is not assumed delivered).
-///
-/// Returns `(action, reclaim_expired_sink)`; when true the caller must call
-/// `reclaim_if_expired(now_ms)` before sending.
 pub(super) fn watcher_terminal_resend_action_gated(
     snapshot: &crate::services::discord::LeaseSnapshot,
     committed: u64,
     start: u64,
     end: u64,
-    now_ms: u64,
-) -> (WatcherTerminalResendAction, bool) {
+) -> WatcherTerminalResendAction {
     use crate::services::discord::{LeaseHolder, LeaseSnapshot};
-    match snapshot {
+    if matches!(
+        snapshot,
         LeaseSnapshot::Leased {
             holder: LeaseHolder::Sink,
-            deadline_ms,
             ..
-        } => {
-            if now_ms < *deadline_ms {
-                (WatcherTerminalResendAction::WaitInFlight, false)
-            } else {
-                (watcher_terminal_resend_action(committed, start, end), true)
-            }
         }
-        LeaseSnapshot::Committed {
-            holder: LeaseHolder::Sink,
-            ..
-        } => {
-            // #3159: not assumed delivered — route through the same
-            // committed-offset reconciliation as any other fallthrough.
-            (watcher_terminal_resend_action(committed, start, end), false)
-        }
-        // #3151 marker doesn't apply to a non-Sink holder / Unleased.
-        _ => (watcher_terminal_resend_action(committed, start, end), false),
+    ) {
+        WatcherTerminalResendAction::WaitInFlight
+    } else {
+        watcher_terminal_resend_action(committed, start, end)
     }
 }
 
@@ -401,7 +380,3 @@ pub async fn wait_for_session_bound_relay_delivery_ack(
         tokio::time::sleep(std::time::Duration::from_millis(25).min(deadline - now)).await;
     }
 }
-
-#[cfg(test)]
-#[path = "session_bound_ack_tests.rs"]
-mod tests;

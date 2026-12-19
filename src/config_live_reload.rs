@@ -457,7 +457,6 @@ mod tests {
     fn test_bot(token: &str) -> crate::config::BotConfig {
         crate::config::BotConfig {
             token: Some(token.to_string()),
-            description: Some("test bot".to_string()),
             provider: Some("claude".to_string()),
             agent: Some("dispatcher".to_string()),
             auth: crate::config::DiscordBotAuthConfig {
@@ -490,10 +489,9 @@ mod tests {
             ),
             peer_keywords: Vec::new(),
             peer_directory: true,
-            keywords: Vec::new(),
-            department: None,
             avatar_emoji: None,
             preferred_intake_node_labels: None,
+            o_home: None,
             memory_group: None,
             claude: Default::default(),
         }
@@ -614,8 +612,7 @@ mod tests {
                 .any(|line| line.contains("config hot-reload applied"))
         );
 
-        let both =
-            "server:\n  port: 8799\nreview:\n  enabled: false\nroutines:\n  max_due_per_tick: 14\n";
+        let both = "server:\n  port: 8799\nkanban:\n  relay_alert_threshold: 9\nroutines:\n  max_due_per_tick: 14\n";
         write(&path, both);
         let warnings: Vec<_> = logged_lines(&path)
             .into_iter()
@@ -627,7 +624,7 @@ mod tests {
             "{warnings:#?}"
         );
         assert!(
-            warnings[0].contains("seeded_at_boot=\"review.enabled\""),
+            warnings[0].contains("seeded_at_boot=\"kanban.relay_alert_threshold\""),
             "{warnings:#?}"
         );
         assert!(!warnings[0].contains("max_due_per_tick"), "{warnings:#?}");
@@ -731,10 +728,6 @@ mod tests {
         new = old.clone();
         new.data.dir = old.data.dir.join("moved");
         assert_eq!(restart_required_changes(&old, &new), vec!["data.dir"]);
-
-        new = old.clone();
-        new.policies.hook_timeout_ms = old.policies.hook_timeout_ms.wrapping_add(1);
-        assert_eq!(restart_required_changes(&old, &new), vec!["policies"]);
     }
 
     #[test]
@@ -777,11 +770,6 @@ mod tests {
         let mut old = Config::default();
         old.routines.enabled = true;
         let mut new = old.clone();
-        new.routines.max_agent_polls_per_tick =
-            old.routines.max_agent_polls_per_tick.wrapping_add(1);
-        assert!(restart_required_changes(&old, &new).is_empty());
-
-        new = old.clone();
         new.routines.max_due_per_tick = old.routines.max_due_per_tick.wrapping_add(1);
         assert!(restart_required_changes(&old, &new).is_empty());
 
@@ -918,13 +906,6 @@ mod tests {
             vec!["routines.enabled"]
         );
 
-        let mut headless = base.clone();
-        headless.routines.headless_fresh_agents = true;
-        assert_eq!(
-            restart_required_changes(&base, &headless),
-            vec!["routines.headless_fresh_agents"]
-        );
-
         let mut dir = base.clone();
         dir.routines.dir = PathBuf::from("./alternate-routines");
         assert_eq!(restart_required_changes(&base, &dir), vec!["routines.dir"]);
@@ -952,14 +933,6 @@ mod tests {
         assert_eq!(
             restart_required_changes(&base, &timezone),
             vec!["routines.default_timezone"]
-        );
-
-        let mut agent_timeout = base.clone();
-        agent_timeout.routines.agent_timeout_secs =
-            base.routines.agent_timeout_secs.wrapping_add(1);
-        assert_eq!(
-            restart_required_changes(&base, &agent_timeout),
-            vec!["routines.agent_timeout_secs"]
         );
 
         let mut checkpoint_limit = base.clone();

@@ -20,10 +20,10 @@ body() {
 ready() { health_json_is_ready "$1" 1 1 1 "${2:-1}"; }
 expect_ready() { if ready "$2" >/dev/null 2>&1; then pass "$1"; else fail "$1"; fi; }
 expect_blocked() { if ready "$2" "${3:-1}" >/dev/null 2>&1; then fail "$1"; else pass "$1"; fi; }
-INCIDENT=$(body '["tui_o:schema_blocked:1424242424242424241"]')
-MIXED=$(body '["tui_o:schema_blocked:1424242424242424241","tui_o:halted:7"]')
+INCIDENT=$(body '["tui_o:schema_blocked:1420201500000000000"]')
+MIXED=$(body '["tui_o:schema_blocked:1420201500000000000","tui_o:halted:7"]')
 BASE=$(_health_json_deploy_nonblocking_ere_for_body "$INCIDENT" 1 1)
-export AGENTDESK_DEPLOY_ALLOW_DEGRADED='tui_o:schema_blocked:1424242424242424241'
+export AGENTDESK_DEPLOY_ALLOW_DEGRADED='tui_o:schema_blocked:1420201500000000000'
 expect_ready "FIRST: the named degraded cause alone passes" "$INCIDENT"
 [ "$FAILURES" = 0 ] || exit 1
 if ! declare -F _deploy_allow_degraded_validate >/dev/null; then
@@ -44,7 +44,7 @@ for mode in jq fallback; do
     expect_blocked "$mode: a partial reason match cannot waive a suffix" \
         "$(body '["tui_o:schema_blocked:14242424242424242410"]')"
     expect_ready "$mode: an existing nonblocking cause can mix with the named one" \
-        "$(body '["tui_o:schema_blocked:1424242424242424241","relay_verdict_unknown_codex_c1"]')"
+        "$(body '["tui_o:schema_blocked:1420201500000000000","relay_verdict_unknown_codex_c1"]')"
     for axis in server_up db dashboard; do
         expect_blocked "$mode: $axis=false still blocks" "${INCIDENT/\"$axis\":true/\"$axis\":false}"
     done
@@ -72,7 +72,7 @@ for mode in jq fallback; do
                 ;;
         esac
     done
-    AGENTDESK_DEPLOY_ALLOW_DEGRADED='tui_o:schema_blocked:1424242424242424241'
+    AGENTDESK_DEPLOY_ALLOW_DEGRADED='tui_o:schema_blocked:1420201500000000000'
 done
 unset -f _health_json_has_jq
 _health_json_has_jq() { command -v jq >/dev/null 2>&1; }
@@ -167,7 +167,7 @@ for LOG_RC in 0 1; do
     output=$(_deploy_wait_with_allow_degraded fixture 1 1 0 1 1 1 1) || rc=$?
     equal "health wrapper preserves rc=$LOG_RC" "$rc" "$LOG_RC"
     if [ "$output" = \
-        '▸ [allow-degraded] pattern=<tui_o:schema_blocked:[0-9]+> waived=<tui_o:schema_blocked:1424242424242424241>' ]; then
+        '▸ [allow-degraded] pattern=<tui_o:schema_blocked:[0-9]+> waived=<tui_o:schema_blocked:1420201500000000000>' ]; then
         pass "health wrapper logs one exact waiver line on rc=$LOG_RC"
     else
         fail "health wrapper did not log the exact waiver line"

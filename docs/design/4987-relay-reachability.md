@@ -1,6 +1,7 @@
 # 릴레이 도달(reachability) 기반 판정 모델 재설계
+<!-- doc-path-refs: removed src/services/discord/relay_recovery/decision.rs src/services/discord/relay_recovery_auto_heal_apply.rs src/services/discord/relay_recovery_circuit_breaker.rs -->
 
-<!-- doc-path-refs: removed scripts/relay_watchdog.py scripts/check_test_lane_coverage.py scripts/test_lane_coverage_baseline.txt -->
+<!-- doc-path-refs: removed scripts/relay_watchdog.py scripts/check_test_lane_coverage.py scripts/test_lane_coverage_baseline.txt src/services/discord/health/stall_verdict.rs -->
 <!-- doc-path-refs: proposed src/services/discord/health/reachability/reconfirm.rs -->
 
 > 2026-10-04 운영자 결정으로 out-of-band 감시와 외부 verdict 인테이크는
@@ -114,7 +115,7 @@ R2의 두 번째 지적 — *"assistant 블록이 있다"와 "라이브 턴이 �
 **단, 코디네이터 단서 중 하나는 범주 오류다 [확인]:**
 `born_generation`(=50)은 `.generation` 파일의 **내용**(=49)과 비교 대상이 아니다.
 `born_generation`은 **dcserver 재시작 세대**다 — `shared.restart.current_generation`이
-대입되고 [확인 `tmux_reaper.rs:1117,1245,1343`] 같은 값과 비교된다
+대입되고 [확인 `tmux_reaper.rs` (removed; former lines 1117,1245,1343)] 같은 값과 비교된다
 [확인 `tui_direct_pending_start/state.rs` `inflight_generation_precedes_current`]. 서로 다른 카운터가 우연히 인접한 정수였다.
 **따라서 "50 vs 49 불일치"는 그 자체로 이상 증거가 아니다.**
 그럼에도 단서의 결론(*행과 독립인 generation 권위가 디스크에 실재한다*)은 **참이다** —

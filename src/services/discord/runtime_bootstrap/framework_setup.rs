@@ -46,6 +46,7 @@ pub(super) async fn run_bot_framework_setup(
         .http
         .cached_bot_token
         .set(token_for_ready.clone());
+    super::super::decisions::worker::spawn(&shared_for_migrate, health_registry_for_setup.clone());
     super::spawn_turn_completion_idle_queue_listener(
         shared_for_migrate.clone(),
         provider_for_setup.clone(),
@@ -147,11 +148,6 @@ pub(super) async fn run_bot_framework_setup(
     // within the configured threshold.
     super::idle_detector::spawn_idle_detector(shared_clone.clone(), provider_for_setup.clone());
 
-    // Background: periodic reaper for dead tmux sessions that
-    // still show as working in the DB (catches watcher gaps)
-    #[cfg(unix)]
-    super::spawns::run_bot_spawn_dead_tmux_reaper(&shared_clone, &provider_for_setup);
-
     // Background: periodic GC for stale thread sessions in DB.
     // Normal idle/disconnected thread rows expire after 1 hour,
     // but rows still carrying an active_dispatch_id stay until the
@@ -184,7 +180,13 @@ pub(in crate::services::discord) fn run_bot_build_slash_commands()
         commands::cmd_sidecar(),
         commands::cmd_fast(),
         commands::cmd_tool_call(),
-        commands::cmd_goals(),
+        poise::Command {
+            description: Some(
+                "/thinking on|off|status — 이 ACP 채널의 생각 줄을 켜거나 끄거나 상태를 봅니다"
+                    .into(),
+            ),
+            ..commands::cmd_thinking()
+        },
         commands::cmd_effort(),
         commands::cmd_compact(),
         commands::cmd_adk(),

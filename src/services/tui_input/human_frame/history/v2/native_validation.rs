@@ -10,7 +10,7 @@ impl Source {
         self.validate_stored_identity(key)
     }
 
-    pub(super) fn validate_stored_identity(&self, key: &Value) -> Result<(), String> {
+    pub fn validate_stored_identity(&self, key: &Value) -> Result<(), String> {
         let attempt = &key["attempt"];
         let expected = &attempt["source"];
         if attempt["provider"] != self.provider
@@ -75,6 +75,8 @@ impl Settlement {
         {
             return Err("native input ticket does not match registration".into());
         }
+        #[cfg(unix)]
+        self.validate_closed_episode(&registration.namespace)?;
         Ok(())
     }
 }

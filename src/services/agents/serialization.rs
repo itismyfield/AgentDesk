@@ -11,8 +11,7 @@
 use serde::Serialize;
 use serde_json::{Value, json};
 
-pub use adk_runtime::services::transcript_view::TranscriptView;
-
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Debug, Serialize)]
 pub struct AgentSkillView {
     pub id: String,
@@ -58,22 +57,22 @@ pub struct TimelineEventView {
     pub duration_ms: Option<i64>,
 }
 
-pub fn agent_skill_json(
+pub fn agent_skill(
     id: String,
     name: Option<String>,
     description: Option<String>,
     source_path: Option<String>,
     trigger_patterns: Option<String>,
     updated_at: Option<String>,
-) -> Value {
-    json!(AgentSkillView {
+) -> AgentSkillView {
+    AgentSkillView {
         id,
         name,
         description,
         source_path,
         trigger_patterns,
         updated_at,
-    })
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -247,23 +246,23 @@ mod tests {
     #[test]
     fn build_channel_deeplinks_emits_https_and_discord_scheme_pair() {
         let (web, deep) =
-            build_channel_deeplinks(Some("1485506232256168011"), Some("100000000000000071"));
+            build_channel_deeplinks(Some("1482703373600000011"), Some("100000000000000071"));
 
         assert_eq!(
             web.as_deref(),
-            Some("https://discord.com/channels/100000000000000071/1485506232256168011"),
+            Some("https://discord.com/channels/100000000000000071/1482703373600000011"),
         );
         assert_eq!(
             deep.as_deref(),
-            Some("discord://discord.com/channels/100000000000000071/1485506232256168011"),
+            Some("discord://discord.com/channels/100000000000000071/1482703373600000011"),
         );
 
-        let (web_none, deep_none) = build_channel_deeplinks(Some("1485506232256168011"), None);
+        let (web_none, deep_none) = build_channel_deeplinks(Some("1482703373600000011"), None);
         assert!(web_none.is_none());
         assert!(deep_none.is_none());
 
         let (web_bad_guild, deep_bad_guild) =
-            build_channel_deeplinks(Some("1485506232256168011"), Some("123"));
+            build_channel_deeplinks(Some("1482703373600000011"), Some("123"));
         assert!(web_bad_guild.is_none());
         assert!(deep_bad_guild.is_none());
 

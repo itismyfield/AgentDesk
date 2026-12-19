@@ -8,6 +8,7 @@ import re
 import shlex
 import signal
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -509,10 +510,26 @@ class DeploymentWiringTests(unittest.TestCase):
         )
 
     def test_wrapper_is_registered_for_portable_path_lint(self):
-        checker = (REPO_ROOT / "scripts/check-portable-paths.py").read_text(
-            encoding="utf-8"
-        )
-        self.assertIn('"scripts/pg_tunnel.sh"', checker)
+        checker = REPO_ROOT / "scripts/check-portable-paths.py"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            wrapper_rel = WRAPPER.relative_to(REPO_ROOT)
+            wrapper = root / wrapper_rel
+            wrapper.parent.mkdir()
+            (root / "skills").mkdir()
+            (root / "skills/SKILL.md").write_text("Portable fixture\n", encoding="utf-8")
+            source = WRAPPER.read_text(encoding="utf-8")
+            wrapper.write_text(source, encoding="utf-8")
+            subprocess.run(["git", "init", "-q", tmp], check=True)
+            subprocess.run(["git", "-C", tmp, "add", "--", str(wrapper_rel)], check=True)
+            command = [sys.executable, str(checker), "--root", tmp]
+            clean = subprocess.run(command, capture_output=True, text=True)
+            self.assertEqual(clean.returncode, 0, clean.stdout + clean.stderr)
+
+            wrapper.write_text(source + "\nprintf '%s\\n' /Users/fixtureowner/.adk\n", encoding="utf-8")
+            result = subprocess.run(command, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertIn(f"{wrapper_rel.as_posix()}:", result.stderr)
 
     def test_plist_publish_is_atomic_mv(self):
         block = self._pg_block()
@@ -549,7 +566,7 @@ class DeploymentWiringTests(unittest.TestCase):
         migration_at = deploy.index(
             'if ! "$STAGED_BINARY" release-migrate-postgres; then', tunnel_at
         )
-        restart_at = deploy.index("request_restart_drain_mode_or_fail", migration_at)
+        restart_at = deploy.index("request_restart_handoff_or_fail", migration_at)
         persistence_at = deploy.index("wait_for_restart_persistence_or_fail", restart_at)
         stop_at = deploy.index('echo "▸ Stopping release..."', persistence_at)
         self.assertLess(stage_at, tunnel_at)
@@ -564,15 +581,15 @@ class DeploymentWiringTests(unittest.TestCase):
             'if ! "$STAGED_BINARY" release-migrate-postgres; then'
         )
         failure_exit_at = deploy.index("    exit 1", migration_at)
-        restart_at = deploy.index("request_restart_drain_mode_or_fail", migration_at)
+        restart_at = deploy.index("request_restart_handoff_or_fail", migration_at)
         stop_at = deploy.index('echo "▸ Stopping release..."', restart_at)
         migration_failure = deploy[migration_at:failure_exit_at]
         self.assertLess(failure_exit_at, restart_at)
         self.assertLess(restart_at, stop_at)
-        self.assertNotIn("request_restart_drain_mode_or_fail", migration_failure)
+        self.assertNotIn("request_restart_handoff_or_fail", migration_failure)
         self.assertNotIn("restart_pending", migration_failure)
         self.assertNotIn("launchctl bootout", migration_failure)
-        self.assertNotIn("clear_restart_drain_mode", migration_failure)
+        self.assertNotIn("clear_restart_handoff", migration_failure)
         self.assertIn("the existing runtime remains active", migration_failure)
 
     def test_database_migration_failure_preserves_live_runtime_without_marker(self):
@@ -607,7 +624,7 @@ class DeploymentWiringTests(unittest.TestCase):
                     "PLIST_REL=com.agentdesk.release\n"
                     "REL_PORT=8791\n"
                     "export EVENT_LOG\n"
-                    "request_restart_drain_mode_or_fail() { "
+                    "request_restart_handoff_or_fail() { "
                     "printf 'restart-request\\n' >> \"$EVENT_LOG\"; }\n"
                     "_prepare_release_migrations() { :; }\n"
                     "launchctl() { printf 'bootout:%s\\n' \"$*\" >> \"$EVENT_LOG\"; }\n"

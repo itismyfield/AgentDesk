@@ -1,3 +1,4 @@
+<!-- doc-path-refs: removed src/services/dispatches/discord_delivery/guard.rs -->
 # Dispatch Delivery Events Cutover Decision, 2026-05-08
 
 Source issue: #1952
@@ -123,8 +124,8 @@ one `sent` row:
 | created        | 2026-05-08 17:37:49 KST                |
 | status         | `sent`                                 |
 | attempt        | 1                                      |
-| target channel | `1501841431302770725`                  |
-| message id     | `1502228029995483147`                  |
+| target channel | `1501953931035000000`                  |
+| message id     | `1502605241380000000`                  |
 
 Operator note: the panel uses visibility-gated polling. When validating a card,
 scroll the Delivery Events section into view before concluding it is stuck.
@@ -135,7 +136,7 @@ Result: PASS for one routine dashboard usage review.
 
 Rollback procedure:
 
-- `docs/runbooks/dispatch-delivery-cutover-rollback.md`
+- `docs/runbooks/dispatch-delivery-cutover-rollback.md` (removed)
 
 Reviewer sign-off is pending because the current decision is NO-GO and no typed
 authority rollback is being approved today.

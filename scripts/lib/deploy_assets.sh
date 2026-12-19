@@ -33,12 +33,11 @@ _stage_release_dashboard() {
 }
 
 _stage_release_prompts() {
-    OBSIDIAN_DEFAULT_VAULT_ROOT="$HOME/ObsidianVault"
-    if [ -d "$ADK_REL/ObsidianVault" ]; then
-        OBSIDIAN_DEFAULT_VAULT_ROOT="$ADK_REL/ObsidianVault"
+    if [ -f "$REL_LAUNCHD_ENV_FILE" ] && [ "${AGENTDESK_OBSIDIAN_AGENTS_SRC+x}" != x ]; then
+        _apply_launchd_env_file_to_shell "$REL_LAUNCHD_ENV_FILE" --only AGENTDESK_OBSIDIAN_AGENTS_SRC
     fi
-    OBSIDIAN_AGENTS_SRC="${AGENTDESK_OBSIDIAN_AGENTS_SRC:-${OBSIDIAN_VAULT_ROOT:-$OBSIDIAN_DEFAULT_VAULT_ROOT}/RemoteVault/adk-config/agents}"
-    if [ -d "$OBSIDIAN_AGENTS_SRC" ]; then
+    OBSIDIAN_AGENTS_SRC="${AGENTDESK_OBSIDIAN_AGENTS_SRC:-}"
+    if [ -n "$OBSIDIAN_AGENTS_SRC" ] && [ -d "$OBSIDIAN_AGENTS_SRC" ]; then
         echo "▸ Staging agent prompts from Obsidian vault..."
         PROMPTS_STAGED="$ADK_REL/config/agents.new"
         rm -rf "$PROMPTS_STAGED"
@@ -58,10 +57,10 @@ _stage_release_prompts() {
         fi
     else
         if [ -n "${AGENTDESK_OBSIDIAN_AGENTS_SRC:-}" ]; then
-            echo "⚠ Optional connector obsidian_agent_prompts invalid: $OBSIDIAN_AGENTS_SRC"
+            echo "⚠ Optional connector obsidian_agent_prompts has an invalid configured source"
             echo "  state=missing_path reason=missing_path; core release deploy will continue."
         else
-            echo "ℹ Optional connector obsidian_agent_prompts skipped: $OBSIDIAN_AGENTS_SRC"
+            echo "ℹ Optional connector obsidian_agent_prompts skipped"
             echo "  state=missing_config reason=missing_config; core release deploy will continue."
         fi
         echo "  Existing $ADK_REL/config/agents/ will be retained."
@@ -75,37 +74,15 @@ _stage_release_assets() {
     mkdir -p "$SKILLS_STAGED"
     rsync -a --delete "$REPO/skills/" "$SKILLS_STAGED/"
 
-    echo "▸ Staging policies..."
-    POLICIES_STAGED="$ADK_REL/policies.new"
-    rm -rf "$POLICIES_STAGED"
-    mkdir -p "$POLICIES_STAGED"
-    rsync -a --delete "$REPO/policies/" "$POLICIES_STAGED/"
-
     . "$SCRIPT_DIR/lib/deploy_routines.sh"
     ROUTINES_STAGED="$(_stage_release_routines "$REPO" "$ADK_REL")"
 
-    if [ -d "$REPO/scripts/launchd-migrated" ]; then
-        echo "▸ Staging launchd-migrated entrypoints..."
-        LAUNCHD_MIGRATED_STAGED="$ADK_REL/scripts/launchd-migrated.new"
-        rm -rf "$LAUNCHD_MIGRATED_STAGED"
-        mkdir -p "$LAUNCHD_MIGRATED_STAGED"
-        rsync -a --delete "$REPO/scripts/launchd-migrated/" "$LAUNCHD_MIGRATED_STAGED/"
-    else
-        echo "⚠ Launchd-migrated entrypoint source missing: $REPO/scripts/launchd-migrated"
-        echo "  Skipping launchd-migrated entrypoint staging — existing $ADK_REL/scripts/launchd-migrated/ will be retained."
-    fi
-
-    if [ -f "$REPO/scripts/queue-stability-batch.sh" ]; then
+    if [ -f "$REPO/scripts/_defaults.sh" ]; then
         echo "▸ Staging release root script entrypoints..."
         RELEASE_ROOT_SCRIPTS_STAGED="$ADK_REL/scripts.root.new"
         rm -rf "$RELEASE_ROOT_SCRIPTS_STAGED"
         mkdir -p "$RELEASE_ROOT_SCRIPTS_STAGED"
         cp "$REPO/scripts/_defaults.sh" "$RELEASE_ROOT_SCRIPTS_STAGED/_defaults.sh"
-        cp "$REPO/scripts/queue-stability-batch.sh" "$RELEASE_ROOT_SCRIPTS_STAGED/queue-stability-batch.sh"
-        chmod +x "$RELEASE_ROOT_SCRIPTS_STAGED/queue-stability-batch.sh"
-    else
-        echo "⚠ Queue stability entrypoint source missing: $REPO/scripts/queue-stability-batch.sh"
-        echo "  Skipping queue stability entrypoint staging — existing $ADK_REL/scripts/queue-stability-batch.sh will be retained."
     fi
 }
 
@@ -134,86 +111,6 @@ _install_release_skills() {
     rm -rf "$ADK_REL/skills.old"
 }
 
-_sync_release_policy_directory() {
-    AGENTDESK_YAML="$(_release_config_path)"
-    if [ -f "$AGENTDESK_YAML" ]; then
-        POLICIES_DIR_MIGRATION=$(python3 - "$AGENTDESK_YAML" "$ADK_REL/policies" <<'PYEOF' 2>&1
-import os
-import re
-import shutil
-import sys
-import tempfile
-
-path, want = sys.argv[1], sys.argv[2]
-with open(path) as f:
-    lines = f.readlines()
-
-out = []
-in_policies = False
-changed = False
-previous = None
-unsupported = None
-for line in lines:
-    body = line.rstrip("\n")
-    if re.match(r"^policies:\s*\{", body):
-        # Flow-style mapping (policies: {dir: ...}) — refuse to edit rather
-        # than risk a bad rewrite; surfaced as a WARN by the caller.
-        unsupported = "inline-map"
-        in_policies = False
-    elif re.match(r"^policies:\s*(#.*)?$", body):
-        in_policies = True
-    elif in_policies and body.strip() and not body[:1].isspace():
-        in_policies = False
-    if in_policies:
-        # A '#' starts a comment only after whitespace (YAML); an unquoted
-        # value may itself contain '#'. Bare/comment-only dir is healed too.
-        empty = re.match(r"^(\s+dir:)((?:\s+#.*)|\s*)$", body)
-        value = None if empty else re.match(r"^(\s+dir:\s*)([\"']?)(.+?)\2(\s+#.*)?\s*$", body)
-        if empty:
-            previous = ""
-            comment = empty.group(2) if "#" in empty.group(2) else ""
-            line = f"{empty.group(1)} {want}{comment}\n"
-            changed = True
-        elif value:
-            previous = value.group(3)
-            if previous != want:
-                quote = value.group(2)
-                tail = value.group(4) or ""
-                line = f"{value.group(1)}{quote}{want}{quote}{tail}\n"
-                changed = True
-    out.append(line)
-
-if changed:
-    shutil.copy2(path, path + ".bak-policies-dir")
-    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path) or ".", prefix=".agentdesk.yaml.")
-    try:
-        with os.fdopen(fd, "w") as f:
-            f.writelines(out)
-        shutil.copymode(path, tmp)
-        os.replace(tmp, path)
-    except BaseException:
-        os.unlink(tmp)
-        raise
-if unsupported:
-    print(f"changed=unsupported style={unsupported} previous={previous}")
-else:
-    print(f"changed={changed} previous={previous}")
-PYEOF
-    ) || POLICIES_DIR_MIGRATION="error: python exited $?"
-        case "$POLICIES_DIR_MIGRATION" in
-            changed=True*)
-                echo "▸ Migrated policies.dir → $ADK_REL/policies ($POLICIES_DIR_MIGRATION; backup: $AGENTDESK_YAML.bak-policies-dir) [#3288]"
-                ;;
-            changed=False*)
-                ;;
-            *)
-                echo "⚠ policies.dir drift check failed (non-fatal): $POLICIES_DIR_MIGRATION"
-                echo "  Verify $AGENTDESK_YAML policies.dir points at $ADK_REL/policies [#3288]"
-                ;;
-        esac
-    fi
-}
-
 _install_release_assets() {
     if [ -n "${ROUTINES_STAGED:-}" ] && [ -d "$ROUTINES_STAGED" ]; then
         rm -rf "$ADK_REL/routines.old"
@@ -223,20 +120,9 @@ _install_release_assets() {
         rm -rf "$ADK_REL/routines.old"
     fi
 
-    if [ -n "${LAUNCHD_MIGRATED_STAGED:-}" ] && [ -d "$LAUNCHD_MIGRATED_STAGED" ]; then
-        mkdir -p "$ADK_REL/scripts"
-        rm -rf "$ADK_REL/scripts/launchd-migrated.old"
-        [ -d "$ADK_REL/scripts/launchd-migrated" ] && mv "$ADK_REL/scripts/launchd-migrated" "$ADK_REL/scripts/launchd-migrated.old"
-        mv "$LAUNCHD_MIGRATED_STAGED" "$ADK_REL/scripts/launchd-migrated"
-        LAUNCHD_MIGRATED_STAGED=""
-        rm -rf "$ADK_REL/scripts/launchd-migrated.old"
-    fi
-
     if [ -n "${RELEASE_ROOT_SCRIPTS_STAGED:-}" ] && [ -d "$RELEASE_ROOT_SCRIPTS_STAGED" ]; then
         mkdir -p "$ADK_REL/scripts"
         mv -f "$RELEASE_ROOT_SCRIPTS_STAGED/_defaults.sh" "$ADK_REL/scripts/_defaults.sh"
-        mv -f "$RELEASE_ROOT_SCRIPTS_STAGED/queue-stability-batch.sh" "$ADK_REL/scripts/queue-stability-batch.sh"
-        chmod +x "$ADK_REL/scripts/queue-stability-batch.sh"
         rm -rf "$RELEASE_ROOT_SCRIPTS_STAGED"
         RELEASE_ROOT_SCRIPTS_STAGED=""
     fi
@@ -288,11 +174,9 @@ _finish_release_assets() {
     chflags nouchg "$REL_BINARY_BACKUP" 2>/dev/null || true
     rm -f "$REL_BINARY_BACKUP" 2>/dev/null || true
     if [ ! -e "$REL_BINARY_BACKUP" ]; then
-        rm -f "$REL_BINARY_BACKUP.source.json" "$RELEASE_SOURCE_ROLLBACK_RECORD" \
-            "$ADK_REL"/runtime/legacy_body_census-test-{evidence,identity}.json.prev 2>/dev/null || true
+        rm -f "$REL_BINARY_BACKUP.source.json" "$RELEASE_SOURCE_ROLLBACK_RECORD" 2>/dev/null || true
     fi
     rm -f "$REL_BINARY_BACKUP.tmp" 2>/dev/null || true
-    _drop_policy_generation_backup "$ADK_REL" "$REL_BINARY_BACKUP"
 }
 
 _report_release_health() {

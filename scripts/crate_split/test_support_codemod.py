@@ -853,8 +853,6 @@ def plan(tree, exclude_entries, bundles=()):
                       if g["kind"] not in ("method", "field") and g["module"] == tuple(path[:-1])]
             for t in inner:
                 group += own_gates(t)
-            # Three outcomes per target (Sol/WebGPT krxts-3 P1-1): gates to open with it (`inner`), already in
-            # every build (an ungated declaration or `use` binding of the name in that module), or neither.
             # A module that exists is not a target that resolves: `thread_local! { static X }` is neither.
             state = declared.get((tuple(path[:-1]), path[-1]), set())
             if not inner and "plain" not in state:

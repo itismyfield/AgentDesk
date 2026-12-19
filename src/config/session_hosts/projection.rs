@@ -68,11 +68,16 @@ pub(super) fn decode(bytes: &[u8]) -> anyhow::Result<Decoded> {
         return Ok(Decoded::Newer);
     }
     // Schema zero had no mode; serde's default converts it to LegacyDedicated.
-    let projection: Projection = serde_json::from_value(
-        value
-            .get("projection")
-            .cloned()
-            .ok_or_else(|| anyhow::anyhow!("approval snapshot has no projection"))?,
-    )?;
+    let mut projection = value
+        .get("projection")
+        .cloned()
+        .ok_or_else(|| anyhow::anyhow!("approval snapshot has no projection"))?;
+    if let Some(hosts) = projection
+        .get_mut("hosts")
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        hosts.remove("claude_guard_channels");
+    }
+    let projection: Projection = serde_json::from_value(projection)?;
     Ok(Decoded::Known(projection.into_hosts()?))
 }

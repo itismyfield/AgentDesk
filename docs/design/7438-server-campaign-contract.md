@@ -1,8 +1,14 @@
-# 서버 캠페인 실행 계약 — F0
+<!-- doc-path-refs: removed phase_gate.rs policies/auto-queue.js policies/kanban-rules.js policies/lib/auto-queue-phase-gate.js policies/review-automation.js src/db/dispatches/outbox/claim.rs -->
+<!-- doc-path-refs: removed src/dispatch/completion_hooks.rs src/dispatch/dispatch_cancel.rs src/dispatch/dispatch_create.rs src/dispatch/dispatch_status.rs src/dispatch/dispatch_status/review_skip.rs -->
+<!-- doc-path-refs: removed src/engine/transition_executor_pg.rs src/kanban/hooks.rs src/kanban/terminal_cleanup.rs src/kanban/transition_core.rs src/server/routes/kanban.rs src/server/routes/resume.rs -->
+<!-- doc-path-refs: removed src/services/auto_queue/campaign_handoff.rs src/services/auto_queue/fsm.rs -->
+# [폐기] 서버 캠페인 실행 계약 — F0
+
+**폐기됨.** F0~F2 및 M10~M16은 [#7438 r8 단일 엔진 정본](7438-single-engine-r8.md)으로 대체됐다. 아래는 역사적 기록이며 구현 기준이 아니다.
 
 상위 요구사항: [#7438](https://github.com/itismyfield/AgentDesk/issues/7438).
 조사 기준: `24b8a691031de5e3a24efd4d7ec18a9ba4841b08` (2026-10-28).
-이 문서는 구현 계약이며 실제 실행/배포/두 저장소 완주의 증거가 아니다.
+당시의 구현 계약이며 실제 실행/배포/두 저장소 완주의 증거가 아니다.
 
 ## 1. 범위와 착지 경계
 

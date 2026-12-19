@@ -1,8 +1,8 @@
 //! Entries into a channel the input owner holds, through the real route and kickoff: each reaches
 //! the owner and runs none of the legacy steps.
 use super::*;
-use crate::services::discord::queue_io::input_ingress::ADOPTS;
 use crate::services::discord::queue_io::input_owner::admission::{AdmissionState, status};
+use crate::services::discord::queue_io::input_owner::ingress;
 use crate::services::discord::queue_io::input_owner::routine::synthetic_original;
 
 /// An HTTP start on the owner's channel behind a TUI-direct turn is admitted by the owner under its
@@ -27,8 +27,24 @@ async fn an_owner_channel_http_start_is_admitted_by_the_owner_pg() {
         .extension(crate::server::routes::auth::loopback_peer())
         .body(Body::from(json!({ "prompt": prompt }).to_string()))
         .unwrap();
-    let response = ADOPTS.scope(true, fixture.app.clone().oneshot(request));
-    let response = response.await.unwrap();
+    let takes_start = || ingress::takes_start(&ProviderKind::Claude, channel);
+    assert!(!takes_start());
+    let response = ingress::DEFAULT_ADOPTION
+        .scope((), async {
+            ingress::ADOPTS
+                .scope(false, async {
+                    assert!(!takes_start());
+                    let adopted =
+                        ingress::adopt(&fixture.shared, &ProviderKind::Claude, fixture.channel)
+                            .await;
+                    assert_eq!(adopted, Ok(false));
+                })
+                .await;
+            assert!(!ingress::takes_start(&ProviderKind::Antigravity, channel));
+            fixture.app.clone().oneshot(request).await.unwrap()
+        })
+        .await;
+    assert!(!takes_start());
     let code = response.status();
     let body = to_bytes(response.into_body(), 1 << 20).await.unwrap();
     let body: Value = serde_json::from_slice(&body).unwrap();

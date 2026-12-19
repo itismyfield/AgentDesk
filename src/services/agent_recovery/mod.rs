@@ -10,7 +10,7 @@ pub use durable::observe_provider_error;
 pub use wakeup::recovery_wakeup;
 pub mod checkpoint;
 pub mod context;
-pub mod detector;
+pub(crate) mod detector;
 pub mod handoff;
 mod lifecycle;
 pub mod policy;

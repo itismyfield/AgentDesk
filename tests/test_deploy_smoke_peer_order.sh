@@ -8,16 +8,20 @@ TMP_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/deploy-smoke-order.XXXXXX")"
 trap 'rm -r "$TMP_ROOT"' EXIT
 
 extract_function() {
-    awk -v start="$1() {" '$0 == start {copy=1} copy {print} copy && /^}$/ {exit}' "${DEPLOY_SH%/*}/lib/deploy_peers.sh" "${DEPLOY_SH%/*}/lib/deploy_schema_order.sh" "${DEPLOY_SH%/*}/lib/deploy_smoke_core.sh" "${DEPLOY_SH%/*}/lib/deploy_smoke_result.sh"
+    awk -v start="$1() {" '$0 == start {copy=1} copy {print} copy && /^}$/ {exit}' \
+        "${DEPLOY_SH%/*}/lib/deploy_peers.sh" "${DEPLOY_SH%/*}/lib/deploy_schema_order.sh"
 }
 
-for fn in _deploy_to_all_peers _finish_cluster_stage _post_deploy_smoke_note _run_post_deploy_functional_smoke _run_post_deploy_smoke_stage; do
+for fn in _deploy_to_all_peers _finish_cluster_stage; do
     body="$(extract_function "$fn")"
     test -n "$body"
     eval "$body"
 done
+SCRIPT_DIR="$ROOT/scripts"
+smoke_source=$(grep -Fx '. "$SCRIPT_DIR/e2e/post_deploy_smoke.sh"' "$DEPLOY_SH")
+eval "$smoke_source"
 awk '
-    /^\. .*lib\/deploy_smoke_order[.]sh"$/ {tail=1}
+    /^\. "\$SCRIPT_DIR\/lib\/deploy_smoke_order\.sh"$/ {tail=1}
     tail {print}
 ' "$DEPLOY_SH" > "$TMP_ROOT/tail.sh"
 test -s "$TMP_ROOT/tail.sh"

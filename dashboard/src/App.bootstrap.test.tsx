@@ -10,7 +10,10 @@ import { DEFAULT_SETTINGS } from "./types";
 const fetchDashboardBootstrap = vi.hoisted(() => vi.fn());
 const fetchBootstrapSessions = vi.hoisted(() => vi.fn());
 const fetchBootstrapStats = vi.hoisted(() => vi.fn());
-vi.mock("./app/useDashboardSocket", () => ({ useDashboardSocket: () => ({ wsConnected: false, lastEventTs: null }) }));
+vi.mock("./app/useDashboardSocket", () => ({
+  useDashboardSocket: () => ({ wsConnected: false }),
+  useDashboardLastEventTs: () => null,
+}));
 vi.mock("./app/bootstrapQuery", () => ({
   dashboardBootstrapQueryKey: ["dashboard", "bootstrap"],
   dashboardBootstrapSessionsQueryKey: ["dashboard", "bootstrap", "sessions"],
@@ -36,7 +39,7 @@ describe("dashboard bootstrap", () => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     vi.stubGlobal(
       "fetch",
-      vi.fn(async () => new Response(JSON.stringify({ cards: [], dispatches: [] }), { status: 200, headers: { "Content-Type": "application/json" } })),
+      vi.fn(async () => new Response(JSON.stringify({ sessions: [] }), { status: 200, headers: { "Content-Type": "application/json" } })),
     );
   });
   afterEach(async () => {

@@ -11,7 +11,8 @@ trap 'rm -r "$WORK"' EXIT
 # Run the release entry point's blocks against fixtures, without running deploy or SSH.
 awk '/^[[:space:]]+[.] .*lib\/deploy_routines[.]sh"/ { copy = 1 }
      copy { print }
-     copy && /^[[:space:]]+ROUTINES_STAGED=/ { exit }' "$SCRIPT_DIR/lib/deploy_assets.sh" >"$WORK/stage"
+     copy && /^[[:space:]]+ROUTINES_STAGED=/ { found = 1; exit }
+     END { if (!found) exit 1 }' "$SCRIPT_DIR/lib/deploy_assets.sh" >"$WORK/stage"
 awk '/^_deploy_to_one_peer\(\)/ { peer = 1 }
      peer && /^    if \[ -d "\$ADK_REL\/routines" \]; then$/ { copy = 1 }
      copy { print }
@@ -77,12 +78,19 @@ sync_peer() (
     }
 
     mkdir -p "$peer_adk_rel/routines" || exit
+    printf 'leader fixed\n' >"$ADK_REL/routines/stale.js" || exit
+    printf 'peer stale\n' >"$peer_adk_rel/routines/stale.js" || exit
     printf 'peer live\n' >"$peer_adk_rel/routines/briefing.js" || exit
+    printf 'peer only\n' >"$peer_adk_rel/routines/peer-only.js" || exit
+    touch -t 202601010000 "$peer_adk_rel/routines/stale.js" "$ADK_REL/routines/briefing.js" || exit
+    touch -t 202602010000 "$ADK_REL/routines/stale.js" "$peer_adk_rel/routines/briefing.js" || exit
     # shellcheck disable=SC1091 # Extracted from the peer deploy function above.
     . "$WORK/sync" || exit "$?"
-    [ "$(cat "$peer_adk_rel/routines/briefing.js")" = 'peer live' ] &&
+    [ "$(cat "$peer_adk_rel/routines/stale.js")" = 'leader fixed' ] &&
+        [ "$(cat "$peer_adk_rel/routines/briefing.js")" = 'peer live' ] &&
+        [ "$(cat "$peer_adk_rel/routines/peer-only.js")" = 'peer only' ] &&
         cmp "$ADK_REL/routines/$tracked" "$peer_adk_rel/routines/$tracked"
 )
-check peer_preserves_existing_and_copies_missing sync_peer
+check peer_receives_newer_and_keeps_newer_or_peer_only sync_peer
 
 [ "$failures" -eq 0 ]

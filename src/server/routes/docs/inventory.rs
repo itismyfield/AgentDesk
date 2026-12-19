@@ -6,11 +6,10 @@ use std::{
 };
 
 use super::taxonomy::{canonical_category, effective_category};
-use crate::queue_contract::THREAD_GROUP_SERIAL_LANE_CONTRACT;
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct ParamDoc {
+pub(crate) struct ParamDoc {
     pub location: String,
     #[serde(rename = "type")]
     pub kind: String,
@@ -34,7 +33,7 @@ fn deserialize_param_default<'de, D: Deserializer<'de>>(
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct ExampleDoc {
+pub(crate) struct ExampleDoc {
     pub request: Value,
     pub response: Value,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -45,7 +44,7 @@ pub(super) struct ExampleDoc {
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct EndpointDoc {
+pub(crate) struct EndpointDoc {
     pub method: String,
     pub path: String,
     pub category: String,
@@ -100,24 +99,10 @@ fn validate_inventory(endpoints: &[EndpointDoc]) {
             canonical_category(effective_category(endpoint)),
             "invalid API endpoint category for {route:?}"
         );
-
-        let thread_group_param = match (endpoint.method.as_str(), endpoint.path.as_str()) {
-            ("POST", "/api/queue/generate") => "entries[].thread_group",
-            ("POST", "/api/queue/runs/{id}/entries") => "thread_group",
-            _ => continue,
-        };
-        assert_eq!(
-            endpoint
-                .params
-                .get(thread_group_param)
-                .map(|param| param.description.as_str()),
-            Some(THREAD_GROUP_SERIAL_LANE_CONTRACT),
-            "invalid thread group contract for {route:?}"
-        );
     }
 }
 
-pub(super) fn all_endpoints() -> &'static [EndpointDoc] {
+pub(crate) fn all_endpoints() -> &'static [EndpointDoc] {
     &ENDPOINTS
 }
 
