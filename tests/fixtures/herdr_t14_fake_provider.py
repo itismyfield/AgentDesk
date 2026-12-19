@@ -255,18 +255,21 @@ try:
     seq = 0
     bracket = False
     while scripted or seq < 3:
-        chunk = os.read(0, 1)
-        if not chunk:
-            raise RuntimeError("T14 stdin ended before its three real inputs")
-        raw.extend(chunk)
-        if raw.endswith(b"\x1b[200~"):
-            bracket = True
-        elif raw.endswith(b"\x1b[201~"):
-            bracket = False
-        if chunk != b"\r" or bracket:
-            continue
+        if scripted and PROVIDER == "codex" and script["pane_env"] == "TMUX_PANE" and seq == 0:
+            prompt = args[-1]
+        else:
+            chunk = os.read(0, 1)
+            if not chunk:
+                raise RuntimeError("T14 stdin ended before its three real inputs")
+            raw.extend(chunk)
+            if raw.endswith(b"\x1b[200~"):
+                bracket = True
+            elif raw.endswith(b"\x1b[201~"):
+                bracket = False
+            if chunk != b"\r" or bracket:
+                continue
+            prompt = bytes(raw[:-1]).replace(b"\x1b[200~", b"").replace(b"\x1b[201~", b"").decode("utf-8")
         seq += 1
-        prompt = bytes(raw[:-1]).replace(b"\x1b[200~", b"").replace(b"\x1b[201~", b"").decode("utf-8")
         if scripted:
             append(CASE / "provider-inputs.jsonl", {"seq": seq, "at": stamp(), "pid": os.getpid(), "prompt": prompt})
             steps = [value for _, value in sorted((prompt.index(marker), value)

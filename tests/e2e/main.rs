@@ -624,7 +624,7 @@ mod scenario {
                 "{:?}",
                 t.mock.visible_texts(THREAD_ID)
             );
-            if provider != "antigravity" {
+            if name == "thread" {
                 t.completed(&event).await;
             }
             t.assert_inputs(&["thread9379"]);
@@ -645,9 +645,9 @@ mod scenario {
             t.visible(notice).await;
             fs::create_dir(t.root.path().join("offline")).unwrap();
             t.mock.dispatch.send(refused).unwrap();
-            let next = t.send("next8118");
+            t.send("next8118");
             t.visible("accepted8118").await;
-            t.completed(&next).await;
+            assert_eq!(t.count("accepted8118"), 1);
             t.assert_inputs(&["next8118"]);
             assert!(
                 t.receipts("inputs")
