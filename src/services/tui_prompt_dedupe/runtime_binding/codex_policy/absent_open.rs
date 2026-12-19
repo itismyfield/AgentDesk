@@ -66,7 +66,7 @@ pub(super) fn scoped_context(context: &BindingContext, tmux: &str) -> bool {
         ProviderSessionDriver, resolve_provider_session_selection_with_channel,
     };
     local_context(context, tmux)
-        && !crate::services::herdr_launch::herdr_configured_for_tui_launch(Some(CANARY_CHANNEL))
+        && !crate::config::session_hosts::has_herdr_endpoint(CANARY_CHANNEL)
         && runtime_markers_match(tmux)
         && resolve_provider_session_selection_with_channel(
             &crate::services::provider::ProviderKind::Codex,

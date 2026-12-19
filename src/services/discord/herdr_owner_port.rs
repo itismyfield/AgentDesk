@@ -45,6 +45,7 @@ fn retire_bound<'a>(
             HostedRecord::Known(record) if record.state == HostedState::Bound => record,
             _ => return Err("expected a bound execution".into()),
         };
+        super::herdr_terminate::guard_child_close(pool, row).await?;
         let holds = async {
             let current = crate::services::claude::herdr_turn::load(pool, &record.owner).await;
             matches!(current, HostedLookup::Found(current) if &current == row)

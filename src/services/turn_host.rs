@@ -194,7 +194,11 @@ pub async fn for_key(
     let (host, verified_bound) = resolve(pool, provider, channel_id, session_key, execution).await;
     if channel_key && *provider != ProviderKind::Antigravity {
         // Synchronous readers of a thread's current execution read this final judgement.
-        thread_host::record_judged(channel_id, recorded_execution(&host, verified_bound));
+        thread_host::record_judged(
+            channel_id,
+            provider,
+            recorded_execution(&host, verified_bound),
+        );
     }
     host
 }
@@ -204,7 +208,7 @@ pub async fn for_key(
 /// a return, forgets.
 fn recorded_execution(host: &TurnHost, verified_bound: bool) -> Option<bool> {
     match host {
-        TurnHost::Herdr(_) => Some(true),
+        TurnHost::Herdr(_) => verified_bound.then_some(true),
         TurnHost::Tmux => Some(false),
         TurnHost::Refused(
             HerdrRefusal::ProviderUnsupported { .. }
@@ -241,7 +245,11 @@ pub async fn for_planned_turn(
     };
     let execution = (true, true, Some(recorded));
     let (host, verified_bound) = resolve(pool, provider, channel_id, session_key, execution).await;
-    thread_host::record_judged(channel_id, recorded_execution(&host, verified_bound));
+    thread_host::record_judged(
+        channel_id,
+        provider,
+        recorded_execution(&host, verified_bound),
+    );
     host
 }
 
@@ -612,7 +620,8 @@ async fn configured_plan(
         #[cfg(unix)]
         let ready = ready
             || (kind == RuntimeHandoffKind::ClaudeTui
-                && claude_missing_eligible(channel_id, session_key, row.as_ref(), &endpoint));
+                && (claude_missing_eligible(channel_id, session_key, row.as_ref(), &endpoint)
+                    || matches!(thread_host::parent_policy(channel_id), thread_host::PolicyHost::Herdr {via_parent:Some(parent), ..} if crate::services::herdr_launch::ChildLaunchPermit::eligible(channel_id,parent,execution,&Ok(row.clone()),crate::services::tui_o::cutover::claude_thread::launch_policy,o_writer_ready))));
         if ready {
             false
         } else if kind == RuntimeHandoffKind::CodexTui
@@ -684,7 +693,7 @@ async fn recorded_turn(
 }
 
 #[cfg(unix)]
-pub(crate) fn claude_missing_eligible(
+pub fn claude_missing_eligible(
     channel: u64,
     session_key: Option<&str>,
     row: Option<&HostedObservation>,
@@ -830,6 +839,22 @@ pub async fn held_look(
 }
 
 /// The launch endpoint a channel's configured Herdr endpoint names.
+pub(crate) fn seed_child(
+    context: &crate::services::tui_prompt_dedupe::binding_context::BindingContext,
+    channel: u64,
+    endpoint: &HerdrLaunchEndpoint,
+) {
+    if context.channel_id == Some(channel)
+        && let Some(provider) = ProviderKind::from_str(&context.provider)
+        && let Some(parent) = context.thread_parent()
+        && matches!(thread_host::parent_policy(channel),thread_host::PolicyHost::Herdr{via_parent:Some(id),..} if id==parent)
+        && let Some(route) = thread_host::reattach_route(channel)
+        && launch_endpoint(route.endpoint.clone()) == *endpoint
+    {
+        thread_host::record_reconnected(channel, &provider, route);
+    }
+}
+
 pub fn launch_endpoint(endpoint: ChannelEndpoint) -> HerdrLaunchEndpoint {
     HerdrLaunchEndpoint {
         execution_node: endpoint.execution_node,

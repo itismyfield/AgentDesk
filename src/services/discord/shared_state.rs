@@ -562,6 +562,7 @@ type PendingStartResume = Box<dyn FnOnce(&Arc<SharedData>) + Send>;
 /// plain atomic would silently fork the process-global counter per provider
 /// and break the deferred-restart / shutdown barrier arithmetic.
 pub struct RestartLifecycle {
+    pub restoring_inputs: std::sync::atomic::AtomicBool,
     pub pending_starts: std::sync::Mutex<Vec<PendingStartResume>>,
     pub channel_recovery: std::sync::OnceLock<dashmap::DashMap<ChannelId, Vec<RestartWork>>>,
     pub replay_restart:

@@ -44,6 +44,9 @@
 | `ADK_HERDR_ADMISSION` | 미설정이면 허용 | 최초 사용 시 읽음. 설정된 값 중 `on`만 허용하며 나머지는 거절 |
 | `<runtime_root>/herdr/admission-off` | 파일이 없으면 허용 | 발견하면 해당 프로세스 종료까지 정지 상태를 유지 |
 
+
+공유 workspace의 자식 pane을 닫기 직전에는 같은 snapshot에서 부모 pane이 살아 있고 탭이 두 개 이상인지 확인한다. 마지막 pane이거나 판정할 수 없으면 종료를 보류한다. snapshot 조회와 종료는 원자적이지 않다. 조회 직후 외부 UI에서 부모 탭을 닫으면 자식이 마지막 pane이 될 수 있으므로 검증 중에는 해당 workspace의 탭을 직접 조작하지 않는다.
+
 근거: `src/config/session_hosts.rs:33`, `:252`; `src/config/runtime_settings.rs:121`; `src/services/turn_host.rs` (`herdr_turn_switched_on`, `herdr_turn_switched_on_for`, `configured_turn`); `src/services/herdr_launch.rs:65`, `:72`; `src/services/tui_o/channel_policy.rs:1`, `:62`; `src/services/codex/tui_session_launch.rs:416`, `:427`, `:433`, `:436`; `src/services/provider/cancel_token_claude_interrupt.rs:581`, `:598`; `src/services/discord/herdr_terminate.rs:68`; `src/services/herdr_admission.rs:38`, `:48`, `:70`, `:78`.
 
 admission 정지는 새 Herdr 작업을 막으며 pane을 종료하지 않는다. 일반 턴 선택과 입력 gate가 모두 admission을 검사하므로 기존 실행의 후속 입력과 시험 입력도 영향을 받는다. 이를 범용 intake pause나 대기 입력의 안전한 동결·이관 기능으로 취급하지 않는다.

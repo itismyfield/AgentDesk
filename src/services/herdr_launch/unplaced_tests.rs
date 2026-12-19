@@ -43,6 +43,7 @@ fn stamp(pid: u32) -> ProcessStamp {
 
 fn pane(id: &str, label: &str, occupant: PaneOccupant) -> ChannelPane {
     ChannelPane {
+        workspace_id: "workspace".into(),
         pane_id: id.into(),
         label: label.into(),
         token: None,
@@ -274,7 +275,7 @@ async fn a_launch_stays_in_flight_until_its_create_worker_returns_even_when_its_
                 &pool,
                 (&owner, super::super::CHANNEL_OWNER),
                 &endpoint,
-                (command, None),
+                (command, None, super::super::HerdrPlacement::Workspace, None),
                 &host,
                 None,
                 (&in_flight, checked),

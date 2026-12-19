@@ -660,8 +660,10 @@ async fn clear_channel_session_state_with_audit(
     );
     let transition = shared.session_transition_locks.lock(channel_id);
     let wait = super::super::session_transition::SESSION_TRANSITION_LOCK_WAIT_TIMEOUT;
-    let transition_guard = tokio::time::timeout(wait, transition.lock_owned()).await;
-    if transition_guard.is_err() {
+    let mut transition_guard = tokio::time::timeout(wait, transition.lock_owned())
+        .await
+        .ok();
+    if transition_guard.is_none() {
         tracing::warn!(
             channel_id = channel_id.get(),
             "clear proceeds past a held session transition"
@@ -681,7 +683,7 @@ async fn clear_channel_session_state_with_audit(
             shared,
             provider,
             channel_id,
-            transition_guard.as_ref().ok(),
+            &mut transition_guard,
             &mut report,
             audit.as_deref_mut(),
         )
@@ -738,7 +740,7 @@ async fn clear_channel_session_state_with_audit(
         audit.record_session_key(session_key).await;
     }
     let session = (tmux_name.as_deref(), session_key.as_deref());
-    let transition = transition_guard.ok();
+    let transition = transition_guard.take();
     clear_teardown::end_session(
         shared,
         provider,

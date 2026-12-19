@@ -99,6 +99,9 @@ pub(in crate::services::discord::runtime_bootstrap) async fn prepare_native_boot
         )
         .await;
     }
+    #[cfg(unix)]
+    let _restore =
+        crate::services::discord::queue_io::input_owner::restart_gate::BootRestore::begin(shared);
     super::super::super::inflight::reap_inflight_rows_at_boot_blocking(
         provider,
         shared.pg_pool.clone(),
@@ -106,6 +109,16 @@ pub(in crate::services::discord::runtime_bootstrap) async fn prepare_native_boot
     )
     .await;
     true
+}
+
+#[cfg(unix)]
+async fn reconnect(shared: &Arc<SharedData>, provider: &ProviderKind) -> bool {
+    if shared.pg_pool.is_none() || !matches!(provider, ProviderKind::Claude | ProviderKind::Codex) {
+        return true;
+    }
+    let shared = shared.clone();
+    let provider = provider.clone();
+    tokio::task::spawn_blocking(move||crate::services::discord::recovery_engine::herdr_reader::reconnect_restarted_herdr_with_shared(&shared,&provider)).await.is_ok()
 }
 
 /// Repeats `attempt` while restore is held, so a transient hold cannot drop the runtime and its
@@ -125,6 +138,8 @@ where
     use super::super::boot_sigterm;
     use crate::services::discord::health::boot_hold;
     use adk_failure_policy::{Disposition, Failure, RetryBudget, resolve};
+    let _restore =
+        crate::services::discord::queue_io::input_owner::restart_gate::BootRestore::begin(shared);
     let stop_requested = |sigterm: &tokio::sync::watch::Receiver<bool>| {
         *sigterm.borrow() || shared.restart.shutting_down.load(Ordering::SeqCst)
     };
@@ -150,7 +165,7 @@ where
                         "native boot restore completed after retry; runtime startup resumes"
                     );
                 }
-                return true;
+                return reconnect(shared, provider).await;
             }
             NativeBoot::Refused(error) => {
                 boot_hold::hold(provider.as_str(), "native_boot_refused", &error);

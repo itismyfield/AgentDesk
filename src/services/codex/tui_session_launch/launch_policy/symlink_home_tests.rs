@@ -53,7 +53,7 @@ fn adopt_under_symlinked_home(via_alias: bool) -> IngressOutcome {
     SOURCE_MODE_TEST.with(|m| m.set(Some(CodexSourceMode::Verified)));
     let prepared = prepare_codex_tui_incarnation_with_policy(
         CANARY_TMUX,
-        Some(CANARY_CHANNEL),
+        &TeardownClearance::require_tmux(None, Some(CANARY_CHANNEL), ProviderKind::Codex).unwrap(),
         &CodexLaunchOptions::new("symlinked home prompt"),
         &overlay,
         None,

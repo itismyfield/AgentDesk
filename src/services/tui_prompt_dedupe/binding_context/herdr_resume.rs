@@ -223,7 +223,7 @@ pub fn current_transcript_pin(
             if matches!(
                 context.source_policy.as_deref(),
                 None | Some("legacy" | "shadow")
-            ) =>
+            ) || context.thread_parent().is_some() =>
         {
             let event = binding_events::records_strict(channel)
                 .ok()?

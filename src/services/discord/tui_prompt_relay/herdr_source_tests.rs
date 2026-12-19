@@ -218,6 +218,7 @@ impl Herdr {
             })
         };
         let launch = HerdrLaunch {
+            child: None,
             endpoint: Some(endpoint),
             owner: self.owner.clone(),
             channel_id: Some(self.channel),

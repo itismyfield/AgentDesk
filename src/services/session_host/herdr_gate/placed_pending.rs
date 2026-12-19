@@ -44,6 +44,21 @@ struct CloseEvidence {
     root: ProcessStamp,
 }
 
+impl HerdrTarget {
+    pub fn check_child_close(&self, parent_pane_id: &str) -> Result<(), String> {
+        let gate = &self.0;
+        let witness = gate
+            .restore_witness(Mutation::Terminate)
+            .map_err(|why| format!("{why:?}"))?;
+        let snapshot = residue::snapshot_on(gate.transport.as_ref(), &witness, &gate.next_id)?;
+        let marker = workspace_marker(&gate.logical_key, &gate.nonce);
+        if !snapshot.child_close_safe(&gate.pane, &marker, parent_pane_id) {
+            return Err("child close not proven in shared workspace".into());
+        }
+        Ok(())
+    }
+}
+
 impl PlacedPendingTarget {
     pub(crate) fn new(
         endpoint: HerdrEndpoint,
@@ -237,15 +252,15 @@ impl PaneGate {
                 || (workspace.label == self.logical_key
                     && workspace.launch_token() == Some(self.nonce.as_str()))
         };
-        if !snapshot.panes.iter().any(|pane| pane.pane_id == self.pane)
+        let absent = !snapshot.panes.iter().any(|pane| pane.pane_id == self.pane);
+        if absent
             && snapshot
                 .workspaces
                 .as_ref()
                 .is_some_and(|spaces| !spaces.iter().any(owns))
         {
             return Ok(None);
-        }
-        if !residue::single_pane(&snapshot, &self.pane, owns) {
+        } else if !residue::single_pane(&snapshot, &self.pane, owns) {
             return Err("placed Pending workspace no longer names its single pane".into());
         }
         let reads = Reads {

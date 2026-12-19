@@ -8,6 +8,8 @@ use super::HostKind;
 use crate::domain::session_identity::managed::ManagedIdentity;
 #[cfg(unix)]
 use crate::services::agy_acp::relay::launch::{CreateView, RelayLaunch};
+#[cfg(unix)]
+use crate::services::herdr_launch::HerdrPlacement;
 use crate::services::herdr_launch::clear_epoch::EffectPermit;
 use crate::services::herdr_launch::policy::UserDefaultCreateRequest;
 use crate::services::herdr_launch::{HerdrCreateOutcome, HerdrCreateRequest, HerdrLaunchHost};
@@ -218,22 +220,26 @@ pub(super) fn create(kind: HostKind, request: HostCreate<'_>) -> CreateOutcome {
 #[cfg(unix)]
 fn admit_recorded(kind: HostKind, relay: &RelayLaunch, inner: &Request<'_>) -> Result<(), String> {
     let view = match inner {
-        Request::Herdr(_, request) => CreateView {
-            endpoint: &request.endpoint,
-            label: &request.label,
-            nonce: &request.nonce,
-            cwd: &request.cwd,
-            command: &request.command,
-            witness: &request.restore_off_witness,
-        },
-        Request::HerdrUserDefault(_, request) => CreateView {
-            endpoint: &request.endpoint,
-            label: &request.label,
-            nonce: &request.nonce,
-            cwd: &request.cwd,
-            command: &request.command,
-            witness: request.permit.witness(),
-        },
+        Request::Herdr(_, request) if request.placement == HerdrPlacement::Workspace => {
+            CreateView {
+                endpoint: &request.endpoint,
+                label: &request.label,
+                nonce: &request.nonce,
+                cwd: &request.cwd,
+                command: &request.command,
+                witness: &request.restore_off_witness,
+            }
+        }
+        Request::HerdrUserDefault(_, request) if request.placement == HerdrPlacement::Workspace => {
+            CreateView {
+                endpoint: &request.endpoint,
+                label: &request.label,
+                nonce: &request.nonce,
+                cwd: &request.cwd,
+                command: &request.command,
+                witness: request.permit.witness(),
+            }
+        }
         _ => return Err(KIND_MISMATCH.into()),
     };
     if kind != HostKind::Herdr {
@@ -288,6 +294,7 @@ mod tests {
             .begin_effect()
             .unwrap();
         let request = HerdrCreateRequest {
+            placement: crate::services::herdr_launch::HerdrPlacement::Workspace,
             endpoint: HerdrLaunchEndpoint {
                 execution_node: "test-node".into(),
                 config_key: "herdr.default".into(),
@@ -399,6 +406,7 @@ mod tests {
 
         fn request(relay: &RelayLaunch) -> HerdrCreateRequest {
             HerdrCreateRequest {
+                placement: crate::services::herdr_launch::HerdrPlacement::Workspace,
                 endpoint: endpoint(),
                 label: owner(CHANNEL).logical_key,
                 nonce: relay.plan().nonce(),
@@ -451,6 +459,7 @@ mod tests {
                     Mutex::default(),
                 ));
                 let launch = HerdrLaunch {
+                    child: None,
                     endpoint: Some(endpoint()),
                     owner: super::owner(CHANNEL),
                     channel_id: None,
@@ -510,6 +519,7 @@ mod tests {
                 Mutex::default(),
             ));
             let launch = || HerdrLaunch {
+                child: None,
                 endpoint: Some(endpoint()),
                 owner: owner(CHANNEL),
                 channel_id: None,
@@ -586,8 +596,21 @@ mod tests {
                 nonce: uuid::Uuid::new_v4().simple().to_string(),
                 ..planned.clone()
             };
+            let other_placement = HerdrCreateRequest {
+                placement: HerdrPlacement::ParentTab {
+                    workspace_id: "w1".into(),
+                    parent: crate::services::herdr_launch::policy::ParentExecutionIdentity {
+                        pane: "w1:p1".into(),
+                        provider: "claude".into(),
+                        nonce: planned.nonce.clone(),
+                        root: (1, "a".into()),
+                        process: (2, "b".into()),
+                    },
+                },
+                ..planned.clone()
+            };
             let herdr = host_for(HostKind::Herdr);
-            for request in [&other_server, &other_owner] {
+            for request in [&other_server, &other_owner, &other_placement] {
                 let created = create(herdr, &host, request, &relay);
                 assert!(matches!(created, HostCreation::NotSent(_)), "{request:?}");
             }

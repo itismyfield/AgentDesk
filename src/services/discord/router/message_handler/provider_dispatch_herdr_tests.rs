@@ -154,6 +154,14 @@ struct Ports<'a> {
 }
 
 impl HerdrTurnPorts for Ports<'_> {
+    fn child(
+        &self,
+        turn: &crate::services::claude::herdr_turn::HerdrTurn<'_>,
+        nonce: &str,
+    ) -> Result<Option<Arc<dyn crate::services::claude::herdr_turn::ChildExecution>>, String> {
+        crate::services::claude::herdr_turn::child::of(turn, nonce)
+    }
+
     fn owner_port(&self) -> crate::services::herdr_launch::OwnerPort {
         crate::services::discord::HERDR_OWNER_PORT
     }
@@ -575,7 +583,7 @@ impl Fixture {
                     Some(pin)
                 } else { None };
                 let _strict = strict_pin.clone().map(|pin| crate::services::tui_o::exact_submission::install(pool.clone(), pin));
-                let run = || crate::services::tui_o::exact_submission::dispatch(|| herdr_turn::execute(turn, ports, sender));
+                let run = || crate::services::tui_o::exact_submission::dispatch(|| herdr_turn::dispatch::execute(turn, ports, sender));
                 let result = match dispatched {
                     Some(context) => crate::services::platform::with_provider_execution_context(context, run),
                     None => run(),

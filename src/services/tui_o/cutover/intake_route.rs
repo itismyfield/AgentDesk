@@ -266,7 +266,6 @@ pub fn prelaunch_reserved(channel: u64) -> bool {
 
 fn prelaunch_in(snapshot: &super::BootChannels, channel: u64) -> bool {
     use super::channel_policy::Adoption;
-    use crate::services::herdr_launch::launch_awaits_o_writer;
     let reserved = snapshot.output_candidate(channel).is_some_and(|candidate| {
         candidate.peek() == Adoption::Deferred
             && candidate.late_adopt_origin()
@@ -276,9 +275,8 @@ fn prelaunch_in(snapshot: &super::BootChannels, channel: u64) -> bool {
         && snapshot.child(channel).is_none()
         && snapshot.hosts_output(channel)
         && matches!(snapshot.site(channel), super::Site::Home)
-        && snapshot
-            .kind(channel)
-            .is_some_and(|kind| launch_awaits_o_writer(channel, kind))
+        && snapshot.kind(channel) == Some(RuntimeHandoffKind::ClaudeTui)
+        && crate::config::session_hosts::has_herdr_endpoint(channel)
 }
 
 fn judge_with(

@@ -261,7 +261,12 @@ impl Hold {
 
 pub fn restart_held(shared: &SharedData, channel: ChannelId) -> bool {
     use std::sync::atomic::Ordering::Relaxed;
-    shared.channel_restart_recovery_pending(channel) || shared.restart.restart_pending.load(Relaxed)
+    shared
+        .restart
+        .restoring_inputs
+        .load(std::sync::atomic::Ordering::Acquire)
+        || shared.channel_restart_recovery_pending(channel)
+        || shared.restart.restart_pending.load(Relaxed)
 }
 
 #[cfg(unix)]

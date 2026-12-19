@@ -340,8 +340,12 @@ fn boot_entries_select_approved_hosts_pg() {
             use crate::services::session_host::surface_policy::{
                 Relation, force_relation_for_test,
             };
+            use crate::services::session_host::{
+                SessionPresence, host_decision::force_presence_for_test,
+            };
             use crate::services::turn_host::{TurnHost, for_observation};
-            let vacant = Some("no-such-session");
+            force_presence_for_test("boot-vacant", SessionPresence::Missing);
+            let vacant = Some("mac-mini:boot-vacant");
             assert_eq!(health["configured_channels"], serde_json::json!(["41"]));
             assert!(matches!(
                 for_observation(Some(&pool), &Claude, 41, vacant).await,
@@ -354,7 +358,7 @@ fn boot_entries_select_approved_hosts_pg() {
             let _thread = force_relation_for_test(43, Relation::Child { parent: 41 });
             assert!(matches!(
                 for_observation(Some(&pool), &Claude, 43, vacant).await,
-                TurnHost::Tmux
+                TurnHost::Herdr(_)
             ));
             if entry != "cli" {
                 let Loaded::Known(approved, None) = store.load() else {

@@ -66,6 +66,7 @@ async fn thread_launch_decision_table_pg() {
     #[derive(Debug, PartialEq, Eq)]
     enum Answer {
         Fresh,
+        ChildFresh,
         Bound,
         Tmux,
         Hold,
@@ -88,14 +89,15 @@ async fn thread_launch_decision_table_pg() {
             assert_eq!(selected, endpoint);
             match kind {
                 HerdrLaunchKind::Fresh => Fresh,
+                HerdrLaunchKind::ChildFresh => ChildFresh,
                 HerdrLaunchKind::Bound => Bound,
             }
         }
     };
     // The nested option distinguishes a missing row from a row with SQL NULL.
     let cases = [
-        ("NewThread", None, None, Missing, Fresh),
-        ("FreshAfterKill", Some(None), None, Missing, Fresh),
+        ("NewThread", None, None, Missing, ChildFresh),
+        ("FreshAfterKill", Some(None), None, Missing, ChildFresh),
         ("ResumeTmux", Some(Some("tmux-id")), None, Missing, Tmux),
         ("LiveTmuxNoSel", Some(None), None, Present, Tmux),
         ("TmuxParentThread", None, None, Missing, Tmux),
@@ -104,7 +106,7 @@ async fn thread_launch_decision_table_pg() {
             Some(Some("native-id")),
             Some(HostedState::Retired),
             Missing,
-            Fresh,
+            ChildFresh,
         ),
         (
             "RetiredMismatch",
@@ -127,7 +129,7 @@ async fn thread_launch_decision_table_pg() {
             Some(None),
             Some(HostedState::Pending),
             Missing,
-            Hold,
+            Fresh,
         ),
         #[cfg(unix)]
         (
@@ -140,6 +142,16 @@ async fn thread_launch_decision_table_pg() {
         ("Unread", None, None, Missing, Hold),
     ];
     let provider = ProviderKind::Claude;
+    let unknown = 8_118_489;
+    let unresolved = force_relation_for_test(unknown, Relation::Unresolved);
+    for query in [ThreadLaunchQuery::Turn, ThreadLaunchQuery::Bootstrap] {
+        let facts = ThreadLaunchFacts::new(unknown, query);
+        assert_eq!(
+            facts.judge(&provider),
+            ThreadLaunch::Hold(HoldReason::RelationUnresolved),
+        );
+    }
+    drop(unresolved);
     for (i, (entry, row_selector, state, presence, want)) in cases.into_iter().enumerate() {
         let channel = 8_118_490 + i as u64;
         let parent = if entry == "TmuxParentThread" {
@@ -183,16 +195,16 @@ async fn thread_launch_decision_table_pg() {
         let row = turn_host::read_row(Some(&pool), Some(&key)).await;
         let facts = ThreadLaunchFacts::new(channel, ThreadLaunchQuery::Command)
             .with_observation(Some(&key), &row);
-        let assert_flag_off = async || {
+        let assert_same_host = async || {
             let actual = match facts.judge(&provider) {
                 ThreadLaunch::Herdr { endpoint, .. } => HostDecision::herdr(endpoint),
                 ThreadLaunch::Tmux => HostDecision::Tmux,
                 ThreadLaunch::Hold(reason) => HostDecision::Hold(reason),
             };
             let base = host_decision_for_key(Some(&pool), &key, Some(&provider), channel).await;
-            assert_eq!(actual, base, "{entry} with flag off");
+            assert_eq!(actual, base, "{entry}");
         };
-        assert_flag_off().await;
+        assert_same_host().await;
         #[cfg(unix)]
         let rig = (want == Bound)
             .then(crate::services::session_host::herdr_socket_rig_tests::HerdrRig::start);
@@ -208,30 +220,24 @@ async fn thread_launch_decision_table_pg() {
         });
         #[cfg(unix)]
         if let Some(rig) = &rig {
-            assert_eq!(
-                classify(facts.judge_with_fresh_policy(&provider, true)),
-                Hold
-            );
-            assert_flag_off().await;
+            assert_eq!(classify(facts.judge(&provider)), Hold);
+            assert_same_host().await;
             rig.show_panes(&["pane-1"]);
         }
-        assert_eq!(
-            classify(facts.judge_with_fresh_policy(&provider, true)),
-            want,
-            "{entry}"
-        );
+        assert_eq!(classify(facts.judge(&provider)), want, "{entry}");
         assert!(
             !thread_host::next_is_herdr(channel),
             "{entry} before any cached judgement"
         );
 
-        assert!(
+        assert_eq!(
             admits_thread_bootstrap(Some(&pool), TOKEN, &provider, channel).await,
+            want == Tmux,
             "{entry}"
         );
         assert_eq!(
             input_runs_herdr(Some(&pool), TOKEN, &provider, channel).await,
-            want == Bound,
+            matches!(want, Bound | Fresh | ChildFresh) && row_selector.is_some(),
             "{entry}",
         );
 
@@ -239,8 +245,8 @@ async fn thread_launch_decision_table_pg() {
             let observation =
                 turn_host::for_observation(Some(&pool), &provider, channel, Some(&key));
             let turn = turn_host::for_turn(Some(&pool), &provider, channel, Some(&key));
-            assert!(matches!(observation.await, turn_host::TurnHost::Tmux));
-            assert!(matches!(turn.await, turn_host::TurnHost::Tmux));
+            assert!(matches!(observation.await, turn_host::TurnHost::Refused(_)));
+            assert!(matches!(turn.await, turn_host::TurnHost::Refused(_)));
             assert_eq!(
                 facts.judge(&provider),
                 ThreadLaunch::Hold(HoldReason::Execution("tmux probe failed".into())),
@@ -248,10 +254,6 @@ async fn thread_launch_decision_table_pg() {
         }
 
         if entry == "NewThread" {
-            assert_eq!(
-                classify(facts.judge_with_fresh_policy(&ProviderKind::Codex, true)),
-                Tmux
-            );
             // The synchronous caller receives the last judged execution as a separate input.
             let mut other = endpoint.clone();
             other.key = "other-endpoint".into();
@@ -336,4 +338,113 @@ async fn set_up_launch_execution(
             Ok(Written)
         );
     }
+}
+
+#[tokio::test]
+async fn codex_child_fresh_and_own_pending_never_fall_back_to_tmux_pg() {
+    use super::super::test_support::InjectedPresenceGuard;
+    use super::super::thread_launch::HerdrLaunchKind;
+    use crate::db::dispatched_sessions::hosted_execution::{
+        list_local_unplaced_pending_pg, test_support,
+    };
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let (parent, child) = (8118510, 8118511);
+    let _hosts = force_hosts(Some("test-node"), &[(parent, "test-node")]);
+    let _child = force_relation_for_test(child, Relation::Child { parent });
+    let provider = ProviderKind::Codex;
+    let key = "codex/discord_0123456789abcdef/test-node:AgentDesk-codex-child";
+    let owner = turn_host::expected_owner(&provider, child, Some(key)).unwrap();
+    let _presence = InjectedPresenceGuard::set(
+        HostSessionRef::tmux(&owner.logical_key),
+        HostPresence::Missing,
+    );
+    let decide = async || {
+        let row = turn_host::read_row(Some(&pool), Some(key)).await;
+        ThreadLaunchFacts::new(child, ThreadLaunchQuery::Turn)
+            .with_observation(Some(key), &row)
+            .judge(&provider)
+    };
+    let fresh = decide().await;
+    #[cfg(unix)]
+    {
+        use crate::services::agent_protocol::RuntimeHandoffKind::CodexTui;
+        use crate::services::herdr_admission::{Admission, force_for_test, stop_file_path};
+        use crate::services::herdr_launch::{force_writer_accepts, o_store_for_test};
+        use crate::services::turn_host::{HerdrRefusal, TurnHost};
+        let _on = turn_host::force_codex_switch_for_test(Some(true));
+        let _open = force_for_test(Admission::new(true, stop_file_path()));
+        let _selected =
+            crate::services::tui_o::cutover::test_override::force_channels(&[(child, CodexTui)]);
+        let _writer = force_writer_accepts(Some(true));
+        let (store, era) = o_store_for_test(_root.path(), &[child]);
+        let judge = || turn_host::for_turn(Some(&pool), &provider, child, Some(key));
+        let before = judge().await;
+        assert!(
+            matches!(before, TurnHost::Refused(HerdrRefusal::OWriterNotReady)),
+            "{before:?}"
+        );
+        store
+            .open_channel(&era, child)
+            .unwrap()
+            .unwrap()
+            .set_binding_checkpoint(0)
+            .unwrap();
+        let host = judge().await;
+        let TurnHost::Herdr(plan) = host else {
+            panic!("{host:?}")
+        };
+        assert!(
+            plan.codex_child(child, Some(key), &owner)
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(
+            thread_host::execution_for(child, &provider),
+            thread_host::Execution::Unknown
+        );
+    }
+    let route = thread_host::reattach_route(child).unwrap();
+    assert!(thread_host::record_reconnected(
+        child,
+        &ProviderKind::Claude,
+        route
+    ));
+    thread_host::record_judged(child, &provider, Some(false));
+    assert!(
+        thread_host::execution_for(child, &ProviderKind::Claude)
+            .endpoint()
+            .is_some()
+    );
+    assert_eq!(
+        thread_host::execution_for(child, &provider),
+        thread_host::Execution::Tmux
+    );
+    let pending = test_support::pending(&owner, "pending-child");
+    sqlx::query("INSERT INTO sessions (session_key,provider,status,identity_kind,discord_token_hash,channel_id,hosted_execution) VALUES ($1,'codex','idle','discord_channel',$2,$3,$4)")
+        .bind(key).bind(&owner.discord_token_hash).bind(child.to_string()).bind(test_support::wire(&pending)).execute(&pool).await.unwrap();
+    let resume = decide().await;
+    let listed = list_local_unplaced_pending_pg(&pool, "test-node")
+        .await
+        .unwrap();
+    assert!(
+        matches!(
+            fresh,
+            ThreadLaunch::Herdr {
+                kind: HerdrLaunchKind::ChildFresh,
+                ..
+            }
+        ) && matches!(
+            resume,
+            ThreadLaunch::Herdr {
+                kind: HerdrLaunchKind::Fresh,
+                ..
+            }
+        ),
+        "{fresh:?} {resume:?}"
+    );
+    assert_eq!(listed[0].session_key(), Some(key));
+    pool.close().await;
+    db.drop().await;
 }

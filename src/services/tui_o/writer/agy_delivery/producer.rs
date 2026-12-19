@@ -600,6 +600,7 @@ pub(super) async fn launch_bound(
     let create = herdr_launch::launch_herdr_session_as(
         pool,
         HerdrLaunch {
+            child: None,
             endpoint: Some(plan.endpoint.clone()),
             owner: owner.clone(),
             channel_id: Some(channel),

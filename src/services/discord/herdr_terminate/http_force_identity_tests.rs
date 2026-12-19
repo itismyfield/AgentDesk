@@ -433,6 +433,7 @@ async fn launch_fresh(
         })
     };
     let launch = HerdrLaunch {
+        child: None,
         endpoint: Some(endpoint),
         owner,
         channel_id: Some(CHANNEL),

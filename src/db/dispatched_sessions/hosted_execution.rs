@@ -421,7 +421,7 @@ pub async fn list_local_herdr_rows_pg(
     states: &[&str],
 ) -> Result<Vec<HostedObservation>, String> {
     let rows = sqlx::query(
-        "SELECT id, provider, identity_kind, discord_token_hash, channel_id, hosted_execution
+        "SELECT id, session_key, provider, identity_kind, discord_token_hash, channel_id, hosted_execution
          FROM sessions
          WHERE hosted_execution->'location'->>'host' = $1
            AND hosted_execution->'location'->>'execution_node' = $2
@@ -444,7 +444,7 @@ pub async fn list_local_unplaced_pending_pg(
     node: &str,
 ) -> Result<Vec<HostedObservation>, String> {
     let rows = sqlx::query(
-        "SELECT id, provider, identity_kind, discord_token_hash, channel_id, hosted_execution
+        "SELECT id, session_key, provider, identity_kind, discord_token_hash, channel_id, hosted_execution
          FROM sessions
          WHERE hosted_execution->>'state' = 'pending'
            AND jsonb_typeof(hosted_execution->'location') = 'null'
@@ -466,7 +466,7 @@ pub async fn lock_idle_workspace_channel(
     channel: &str,
 ) -> Result<(Vec<HostedRecord>, bool), sqlx::Error> {
     let rows = sqlx::query(
-        "SELECT id, provider, identity_kind, discord_token_hash, channel_id, hosted_execution,
+        "SELECT id, session_key, provider, identity_kind, discord_token_hash, channel_id, hosted_execution,
                 active_dispatch_id IS NOT NULL AS dispatch_in_flight
          FROM sessions WHERE channel_id = $1 OR thread_channel_id = $1
          ORDER BY id FOR UPDATE NOWAIT",
@@ -500,7 +500,7 @@ fn observe_listed(row: &PgRow) -> Result<HostedObservation, sqlx::Error> {
     };
     Ok(HostedObservation {
         session_id: row.try_get("id")?,
-        session_key: None,
+        session_key: row.try_get("session_key")?,
         raw,
         record,
         status: None,

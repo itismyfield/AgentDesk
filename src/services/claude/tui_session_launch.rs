@@ -113,7 +113,7 @@ pub fn prepare_and_create_claude_tui_session_for_test(
         false,
         "",
         None,
-        Some(channel_id),
+        &TeardownClearance::require_tmux(None, Some(channel_id), ProviderKind::Claude)?,
         false,
         None,
     )
@@ -133,7 +133,7 @@ pub fn prepare_and_create_claude_tui_session(
     resume: bool,
     auth_env_lines: &str,
     claude_home: Option<&std::path::Path>,
-    channel_id: Option<u64>,
+    permit: &crate::services::herdr_launch::TmuxCreatePermit,
     respawn: bool,
     publisher_observation: Option<
         crate::services::tmux_common::runtime_hint_fence::TmuxPublisherObservation,
@@ -146,11 +146,7 @@ pub fn prepare_and_create_claude_tui_session(
     ),
     String,
 > {
-    use crate::services::herdr_launch::{HERDR_NOT_ADMITTED, herdr_configured_for_tui_launch};
-    // The host is chosen before any launch I/O; a Herdr channel never gets a tmux session.
-    if herdr_configured_for_tui_launch(channel_id) {
-        return Err(HERDR_NOT_ADMITTED.to_string());
-    }
+    let channel_id = permit.channel_for(ProviderKind::Claude)?;
     // A launch that fails after its cleanup puts back the account markers, so the next launch still
     // resumes the session under the account it ran on.
     let publisher_observation = match publisher_observation {
@@ -163,9 +159,6 @@ pub fn prepare_and_create_claude_tui_session(
     };
     let fence = publisher_observation.acquire()?;
     fence.validate_tmux_publisher(tmux_session_name)?;
-    if herdr_configured_for_tui_launch(channel_id) {
-        return Err(HERDR_NOT_ADMITTED.to_string());
-    }
     let launch = crate::services::claude_tui::session::ClaudeTuiLaunchSettings {
         code_mode: launch_code_mode(channel_id, resume, (resolved_session_id, transcript), None)?,
         ..launch
@@ -213,6 +206,7 @@ pub fn prepare_and_create_claude_tui_session(
         )?;
         // A returned session's dead pane is started again in place, never replaced.
         fence.validate_tmux_publisher(tmux_session_name)?;
+        permit.verify(prepared.context.channel_id, ProviderKind::Claude)?;
         let host = session_host::TmuxHost;
         let result = if respawn {
             host.respawn_dead_pane(tmux_session_name, Some(working_dir), &command)?
@@ -579,7 +573,11 @@ mod tests {
                     false,
                     "",
                     None,
-                    None,
+                    &super::TeardownClearance::require_tmux(
+                        None,
+                        None,
+                        super::ProviderKind::Claude,
+                    )?,
                     false,
                     None,
                 )
@@ -646,7 +644,11 @@ mod herdr_off_tests {
                 false,
                 "",
                 None,
-                Some(channel),
+                &super::TeardownClearance::require_tmux(
+                    None,
+                    Some(channel),
+                    super::ProviderKind::Claude,
+                )?,
                 false,
                 None,
             )
@@ -889,7 +891,8 @@ fi
                 native.1.is_some(),
                 &auth,
                 None,
-                channel,
+                &super::TeardownClearance::require_tmux(None, channel, super::ProviderKind::Claude)
+                    .unwrap(),
                 false,
                 None,
             )

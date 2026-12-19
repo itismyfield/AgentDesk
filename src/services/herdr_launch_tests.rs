@@ -47,6 +47,7 @@ fn endpoint() -> HerdrLaunchEndpoint {
 
 fn launch(endpoint: Option<HerdrLaunchEndpoint>) -> HerdrLaunch {
     HerdrLaunch {
+        child: None,
         endpoint,
         owner: owner(CHANNEL),
         channel_id: Some(1),

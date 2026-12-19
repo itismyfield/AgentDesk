@@ -23,15 +23,15 @@ pub(super) async fn clear(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,
-    guard: Option<&OwnedMutexGuard<()>>,
+    guard: &mut Option<OwnedMutexGuard<()>>,
     report: &mut ClearReport,
     audit: Option<&mut ClearAudit<'_>>,
 ) -> bool {
     // A thread's execution runs on its parent's endpoint.
     use crate::services::session_host::thread_host::{PolicyHost, parent_policy};
-    if !matches!(parent_policy(channel.get()), PolicyHost::Herdr { .. }) {
+    let PolicyHost::Herdr { via_parent, .. } = parent_policy(channel.get()) else {
         return false;
-    }
+    };
     let Some(pool) = shared.pg_pool.as_ref() else {
         return false;
     };
@@ -87,7 +87,27 @@ pub(super) async fn clear(
     let (original, excluded) = original_execution(shared, provider, channel).await;
     let reason = original.err();
     discard_waiting(shared, provider, channel, Some(&logical), &excluded, report).await;
+    if via_parent.is_some() && record.state == HostedState::Retired {
+        use super::clear_teardown::{HerdrEnd, end_herdr};
+        if reason.is_some() || guard.is_none() {
+            report.end_unconfirmed = true;
+        } else if end_herdr(
+            shared,
+            provider,
+            (channel.get(), row.session_key()),
+            guard,
+            report,
+            Some(&row),
+        )
+        .await
+            == HerdrEnd::Ended
+        {
+            commit_conversation_reset(shared, channel, previous, report).await;
+        }
+        return true;
+    }
     let lease = guard
+        .as_ref()
         .and_then(|guard| SessionTransitionLease::borrow(shared.as_ref(), channel, guard).ok());
     let result = if let Some(reason) = reason {
         Recovery::Held(reason)
