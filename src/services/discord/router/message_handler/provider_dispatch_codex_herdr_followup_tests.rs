@@ -509,6 +509,39 @@ fn codex_bound_child_replaces_changed_options_in_parent_workspace_pg() {
     assert_eq!(first, Ok(()));
     assert_eq!(texts(&messages), ["답"]);
     let _changed = fx.reasoning_effort("high");
+    let predecessor = fx.record();
+    let HostedRecord::Known(child) = &predecessor else {
+        panic!("missing bound child")
+    };
+    let marker =
+        crate::services::herdr_launch::workspace_marker(fx.logical(), &child.execution_nonce);
+    let show_workspace = |with_parent: bool| {
+        let mut tabs =
+            vec![json!({"workspace_id":"w1","tab_id":"w1:1","label":marker,"pane_count":1})];
+        let pane = |id: &str, tab: &str| {
+            json!({"pane_id":id,"terminal_id":id,"workspace_id":"w1",
+            "tab_id":tab,"focused":false,"agent_status":"idle","revision":7})
+        };
+        let mut panes = vec![pane(PANE, "w1:1")];
+        if with_parent {
+            tabs.push(json!({"workspace_id":"w1","tab_id":"w1:2","label":"1","pane_count":1}));
+            panes.push(pane("parent-pane", "w1:2"));
+        }
+        fx.rig.answer("session.snapshot", json!({"type":"session_snapshot","snapshot":{
+            "version":"0.9.3","protocol":22,"workspaces":[{"workspace_id":"w1","label":"parent",
+            "pane_count":panes.len(),"tab_count":tabs.len()}],"tabs":tabs,"panes":panes,"layouts":[],"agents":[]
+        }}));
+    };
+    show_workspace(false);
+    assert!(replace(&fx, &ports, None).is_err());
+    assert_eq!(fx.record(), predecessor);
+    assert!(
+        fx.rig
+            .requests()
+            .iter()
+            .all(|r| r["method"] != SINGLE_PANE_TERMINATION)
+    );
+    show_workspace(true);
     let path = replace(&fx, &ports, None).unwrap();
     reuse(&fx, &ports, &path, "child-followup");
     assert!(
