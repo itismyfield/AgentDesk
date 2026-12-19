@@ -135,7 +135,7 @@ impl ChannelRelayVerdict {
                 || session
                     .inflight
                     .as_ref()
-                    .is_some_and(crate::services::discord::host_liveness::unfinished_tmux_output)
+                    .is_some_and(|row| row.has_unfinished_tmux_output())
                 || (!owner_unrecorded
                     && entry
                         .shared

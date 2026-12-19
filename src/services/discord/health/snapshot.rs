@@ -37,14 +37,8 @@ use crate::services::provider::ProviderKind;
 #[cfg(unix)]
 use relay_probe::{RelayPolaritySinks, detail_executor_witness, relay_verdict_probe_operands};
 
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum HealthStatus {
-    Healthy,
-    Degraded,
-    Unhealthy,
-}
+mod status;
+pub use status::HealthStatus;
 
 /// #964 / #1133: per-channel watcher + relay state surfaced via
 /// `GET /api/channels/:id/watcher-state`.
@@ -195,28 +189,6 @@ pub(super) fn append_cell_alarms(body: &mut Value, alarms: impl Iterator<Item = 
     match &mut cells["alarms"] {
         Value::Array(existing) => existing.extend(alarms),
         slot => *slot = Value::Array(alarms.collect()),
-    }
-}
-
-impl HealthStatus {
-    fn rank(self) -> u8 {
-        match self {
-            Self::Healthy => 0,
-            Self::Degraded => 1,
-            Self::Unhealthy => 2,
-        }
-    }
-
-    pub fn worsen(self, other: Self) -> Self {
-        if self.rank() >= other.rank() {
-            self
-        } else {
-            other
-        }
-    }
-
-    pub fn is_http_ready(self) -> bool {
-        matches!(self, Self::Healthy | Self::Degraded)
     }
 }
 
