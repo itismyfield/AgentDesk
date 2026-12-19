@@ -8,6 +8,104 @@ use crate::services::turn_orchestrator::{
 };
 use sha2::{Digest, Sha256};
 
+impl Attribution {
+    fn live(
+        channel: u64,
+        epoch: u64,
+        key: &AttemptRef,
+        followers: &[QueueIdentity],
+        owning_episode: Option<Episode>,
+        digest: [u8; 32],
+        frame_class_hash: String,
+    ) -> Result<Self, StoreError> {
+        let key_json =
+            serde_json::to_value(key).map_err(|e| StoreError::Reservation(e.to_string()))?;
+        Ok(Self {
+            key: key.clone(),
+            followers: followers.to_vec(),
+            owning_episode: owning_episode.clone(),
+            history_digest: None,
+            live: Some(Box::new(LiveRegistration {
+                ticket: native::Ticket {
+                    key: key_json,
+                    channel_id: channel,
+                    source: None,
+                    owning_episode,
+                    extra: Default::default(),
+                },
+                exact_frame_hash: hex::encode(digest),
+                frame_class_hash,
+                receipts: Vec::new(),
+                absorbed_membership: None,
+                queue_refusal: None,
+                source_grant: None,
+                planned_epoch: epoch,
+            })),
+        })
+    }
+}
+
+#[cfg(unix)]
+impl ChannelSettlement {
+    pub(super) fn inherit_keyed(
+        reg: &native::EvidenceRegistration,
+        key: &AttemptRef,
+        followers: &[QueueIdentity],
+        ordinal: u64,
+    ) -> Option<(Self, SourceId, SourceBinding)> {
+        let ticket = &reg.ticket;
+        let channel = ticket.channel_id;
+        let episode = ticket.owning_episode.as_ref()?;
+        let source = ticket.source.as_ref()?;
+        let (id, binding) =
+            SourceBinding::for_source(&reg.namespace, channel, source, ordinal).ok()?;
+        let mut state = Self::new(channel, 1, Budget::default());
+        let mut digest = [0; 32];
+        hex::decode_to_slice(&reg.exact_frame_hash, &mut digest).ok()?;
+        let attribution = Attribution::live(
+            channel,
+            state.epoch(),
+            key,
+            followers,
+            Some(episode.clone()),
+            digest,
+            reg.frame_hash.clone(),
+        )
+        .ok()?;
+        let (attempt, original) = attribution.ids(&reg.namespace);
+        for event in [
+            SettlementEvent::Plan {
+                attempt: attempt.clone(),
+                ticket: original,
+                frame: attribution.frame(digest),
+                attribution: Some(Box::new(attribution)),
+            },
+            SettlementEvent::BindExactSource {
+                attempt: attempt.clone(),
+                source: source.clone(),
+                handle: SourceHandle {
+                    owner: channel,
+                    source: id.clone(),
+                    generation: episode.generation,
+                    range: [source.offset; 2],
+                    ordinal,
+                },
+                authority: Some(Box::new((binding.clone(), None))),
+            },
+            SettlementEvent::Attempt {
+                attempt,
+                command: Command::MarkKeyed,
+            },
+        ] {
+            let revision = state.apply(state.epoch(), event).ok()??;
+            if !state.commit_ack(revision) {
+                return None;
+            }
+        }
+        Some((state, id, binding))
+    }
+}
+
 impl ChannelStore {
     #[cfg(any(test, feature = "test-support"))]
     pub async fn with_first_key<R>(
@@ -139,30 +237,16 @@ impl ChannelStore {
         owning_episode: Option<Episode>,
     ) -> Result<AttemptId, StoreError> {
         let state = self.settlement();
-        let key_json =
-            serde_json::to_value(key).map_err(|e| StoreError::Reservation(e.to_string()))?;
-        let attribution = Attribution {
-            key: key.clone(),
-            followers: followers.to_vec(),
-            owning_episode: owning_episode.clone(),
-            history_digest: None,
-            live: Some(Box::new(LiveRegistration {
-                ticket: native::Ticket {
-                    key: key_json,
-                    channel_id: state.channel(),
-                    source: None,
-                    owning_episode,
-                    extra: Default::default(),
-                },
-                exact_frame_hash: format!("{:x}", Sha256::digest(frame.as_bytes())),
-                frame_class_hash: format!("{:x}", Sha256::digest(frame.trim().as_bytes())),
-                receipts: Vec::new(),
-                absorbed_membership: None,
-                queue_refusal: None,
-                source_grant: None,
-                planned_epoch: epoch,
-            })),
-        };
+        let digest = Sha256::digest(frame.as_bytes()).into();
+        let attribution = Attribution::live(
+            state.channel(),
+            epoch,
+            key,
+            followers,
+            owning_episode,
+            digest,
+            format!("{:x}", Sha256::digest(frame.trim().as_bytes())),
+        )?;
         for input in attribution.originals() {
             state
                 .committed
@@ -181,7 +265,7 @@ impl ChannelStore {
         let plan = SettlementEvent::Plan {
             attempt: attempt.clone(),
             ticket,
-            frame: attribution.frame(Sha256::digest(frame.as_bytes()).into()),
+            frame: attribution.frame(digest),
             attribution: Some(Box::new(attribution)),
         };
         self.commit_new(epoch, plan).await?;
