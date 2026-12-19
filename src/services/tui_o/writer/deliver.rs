@@ -739,27 +739,22 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
             return self.close_open_image();
         }
         let (payload, anchor) = (open.payload.clone(), ledger.anchor());
-        let earlier_same_payload =
-            (0..serial)
-                .filter_map(|earlier| ledger.piece(earlier))
-                .any(|piece| {
-                    let unsettled = matches!(
-                        piece.outcome,
-                        Some(
-                            PieceOutcome::NotFound
-                                | PieceOutcome::Ambiguous(_)
-                                | PieceOutcome::Unresolved(_)
-                        )
-                    );
-                    unsettled && piece.payload == payload
-                });
-        // This bot's latest posts here, newest first; one read back by id proves history readable.
-        let posted = (0..serial)
-            .rev()
-            .filter_map(|earlier| match ledger.piece(earlier)?.outcome {
-                Some(PieceOutcome::Posted(msg_id)) => Some(msg_id),
-                _ => None,
-            });
+        let earlier = (0..serial).filter_map(|index| ledger.piece(index));
+        let echo = confirm::echo_text(&payload);
+        let earlier_same_payload = earlier.clone().any(|piece| {
+            matches!(
+                piece.outcome,
+                Some(
+                    PieceOutcome::NotFound
+                        | PieceOutcome::Ambiguous(_)
+                        | PieceOutcome::Unresolved(_)
+                )
+            ) && confirm::echo_text(&piece.payload) == echo
+        });
+        let posted = earlier.rev().filter_map(|piece| match piece.outcome {
+            Some(PieceOutcome::Posted(msg_id)) => Some(msg_id),
+            _ => None,
+        });
         let proof_ids: Vec<u64> = posted.take(confirm::PROOF_IDS).collect();
         let verdict = if open.unit_key.kind == crate::services::tui_o::shadow::UnitKind::InputNotice
         {
