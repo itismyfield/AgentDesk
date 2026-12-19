@@ -1521,6 +1521,13 @@ mod native_redesign_red {
 
     #[tokio::test]
     async fn r3_not_sent_sibling_never_contests_the_absorbed_attempt_across_restart_pg() {
+        if let Ok(filter) = std::env::var("RUST_LOG") {
+            let _ = tracing_subscriber::fmt()
+                .with_env_filter(filter)
+                .with_test_writer()
+                .with_ansi(false)
+                .try_init();
+        }
         use crate::services::claude_tui::owner_input;
         use crate::services::turn_orchestrator::native_settlement::{
             AttemptPhase, Disposition, Provenance, ReceiptKind,

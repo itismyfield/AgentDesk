@@ -506,7 +506,14 @@ async fn settle(
         } else if current.selector_result() == Some(SelectorResult::Superseded) {
             Some(ClearHostResult::Superseded)
         } else {
-            None
+            fence
+                .host
+                .as_ref()
+                .filter(|host| {
+                    host.execution.state
+                        == crate::db::dispatched_sessions::hosted_execution::HostedState::Retired
+                })
+                .map(|host| ClearHostResult::ExactEnd(Box::new(host.clone())))
         }
     });
     drop(state);

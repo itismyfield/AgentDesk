@@ -281,6 +281,13 @@ impl Intake {
         (launch, thread): (bool, Option<(u64, bool)>),
         (writer_runtime, posts): (Option<tokio::runtime::Runtime>, Arc<Posts>),
     ) -> Self {
+        if let Ok(filter) = std::env::var("RUST_LOG") {
+            let _ = tracing_subscriber::fmt()
+                .with_env_filter(filter)
+                .with_test_writer()
+                .with_ansi(false)
+                .try_init();
+        }
         let generation = discord::runtime_store::generation_path().unwrap();
         std::fs::create_dir_all(generation.parent().unwrap()).unwrap();
         std::fs::write(generation, "1").unwrap();

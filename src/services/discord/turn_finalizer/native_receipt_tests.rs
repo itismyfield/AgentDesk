@@ -653,6 +653,13 @@ const ORIGINAL: &str = "C 원문 그대로 전달";
 
 #[test]
 fn an_old_receipt_beside_a_not_sent_sibling_does_not_hold_the_next_turn_open_pg() {
+    if let Ok(filter) = std::env::var("RUST_LOG") {
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter(filter)
+            .with_test_writer()
+            .with_ansi(false)
+            .try_init();
+    }
     use crate::config::TestEnvVarGuard as Guard;
     use crate::services::herdr_admission;
     use crate::services::tui_o::{

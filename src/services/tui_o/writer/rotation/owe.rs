@@ -1038,6 +1038,7 @@ impl<B: BindingEvents> Sources<B> {
             let Some(native) = self.native.as_ref() else {
                 continue;
             };
+            let mut offer_held = false;
             for index in 0..observed.evidence.len() {
                 let Some(target) = observed.evidence[index]
                     .ticket
@@ -1050,11 +1051,13 @@ impl<B: BindingEvents> Sources<B> {
                 let Ok(origin) =
                     self.native_origin(&mut log, &source, &record, Lookup::Ticket(target))
                 else {
+                    offer_held = true;
                     continue;
                 };
                 let mut offered = observed.clone();
                 offered.binding_seq = origin.binding_seq;
                 let Ok(snapshot) = port.inner.snapshot(origin.clone()).await else {
+                    offer_held = true;
                     break;
                 };
                 // A proof holds only while the capture still shows the tail it was read from.
@@ -1063,17 +1066,26 @@ impl<B: BindingEvents> Sources<B> {
                     .and_then(|(_, raw)| self.reuse_raw_witness(&source, raw));
                 let Ok((current, _)) = native.observe(scope, &source, &origin, &snapshot, raw)
                 else {
+                    offer_held = true;
                     break;
                 };
-                if let Err(error) = port
+                match port
                     .inner
                     .offer(offered, current, index, origin.clone())
                     .await
                 {
-                    tracing::debug!(channel=self.channel, %error, "native input offer held");
+                    Ok(true) => {}
+                    Ok(false) => offer_held = true,
+                    Err(error) => {
+                        offer_held = true;
+                        tracing::debug!(channel=self.channel, %error, "native input offer held");
+                    }
                 }
             }
-            if (kept.has_open_barrier || !barriers.is_empty()) && self.native_idle(&source) {
+            if !offer_held
+                && (kept.has_open_barrier || !barriers.is_empty())
+                && self.native_idle(&source)
+            {
                 let Ok(origin) = self.native_origin(&mut log, &source, &record, Lookup::Latest)
                 else {
                     continue;
