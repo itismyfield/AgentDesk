@@ -125,10 +125,13 @@ async fn producer_scenario(scenario: &str, config: &Config, path: &Path, pool: &
 
 fn run_child(scenario: &str) {
     let test = std::thread::current();
+    let root = tempfile::tempdir().unwrap();
     let test_id = test.name().unwrap();
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", test_id, "--nocapture"])
         .env(CHILD, scenario)
+        .env("HOME", root.path())
+        .env("CODEX_HOME", root.path().join(".codex"))
         .env_remove("AGENTDESK_CONFIG")
         .output()
         .unwrap();
