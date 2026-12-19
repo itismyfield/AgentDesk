@@ -119,7 +119,8 @@ mod tests {
         };
         use crate::services::agy_acp::relay::steering_tests;
         use crate::services::discord::{
-            health::HealthRegistry, make_shared_data_for_tests_with_storage,
+            health::{HealthRegistry, test_support::gateway_ready_for_tests},
+            make_shared_data_for_tests_with_storage,
         };
         use crate::services::provider::ProviderKind;
         use crate::services::tui_o::{
@@ -159,6 +160,12 @@ mod tests {
             "tui_o": {"writer": {"channels": [claude, codex, agy], "all_tui": false}}
         }))
         .unwrap();
+        let fixture = root.path().join("health-fixture.yaml");
+        std::fs::write(&fixture, serde_yaml::to_string(&config).unwrap()).unwrap();
+        let _config = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+            "AGENTDESK_CONFIG",
+            &fixture,
+        );
         let boot = BootChannels::validate(&config).unwrap();
         assert!(boot.agy_target(agy).is_some());
         let _boot = test_override::force_boot(boot.adopted(Adoption::Committed));
@@ -175,6 +182,7 @@ mod tests {
                     .min_connections(0)
                     .acquire_timeout(std::time::Duration::from_millis(100))
                     .connect_lazy_with(PgConnectOptions::new().socket(root.path()));
+                let mut failures = Vec::new();
                 for (case, owners, accepts) in [
                     ("initial_scan", Some(&[(Some(agy), true)][..]), false),
                     ("ready", Some(&[(Some(agy), true)][..]), true),
@@ -182,6 +190,23 @@ mod tests {
                         "owner_not_first",
                         Some(&[(Some(agy + 1), false), (Some(agy), true)][..]),
                         true,
+                    ),
+                    ("live_match_empty_allowed", Some(&[(None, true)][..]), true),
+                    ("deadline_exceeded", Some(&[(Some(agy), true)][..]), false),
+                    (
+                        "gateway_without_context",
+                        Some(&[(Some(agy), true)][..]),
+                        false,
+                    ),
+                    (
+                        "standby_with_peer_gateway",
+                        Some(&[(Some(agy + 1), true), (Some(agy), true)][..]),
+                        false,
+                    ),
+                    (
+                        "dual_gateway_ambiguous_gate",
+                        Some(&[(Some(agy + 1), true), (Some(agy), true)][..]),
+                        false,
                     ),
                     ("no_pool", Some(&[(Some(agy), true)][..]), false),
                     ("reconciling", Some(&[(Some(agy), false)][..]), false),
@@ -203,6 +228,7 @@ mod tests {
                     if case == "lost_epoch" {
                         gate.lost();
                     }
+                    let mut gateways = Vec::new();
                     let registry = if let Some(owners) = owners {
                         let registry = Arc::new(HealthRegistry::new());
                         for &(channel, reconciled) in owners {
@@ -224,15 +250,44 @@ mod tests {
                                 .restart
                                 .shutting_down
                                 .store(case == "shutting_down", Ordering::Release);
-                            registry
-                                .register(provider.as_str().to_owned(), shared)
-                                .await;
+                            let name = provider.as_str().to_owned();
+                            if (case == "owner_not_first" && channel != Some(agy))
+                                || (case == "standby_with_peer_gateway" && channel == Some(agy))
+                            {
+                                registry.register_standby(name, shared).await;
+                            } else {
+                                if !matches!(case, "gateway_without_context" | "unbound") {
+                                    gateways.push(
+                                        gateway_ready_for_tests(&shared, &[channel.unwrap_or(agy)])
+                                            .await,
+                                    );
+                                }
+                                registry.register(name, shared).await;
+                            }
                         }
                         Some(registry)
                     } else {
                         None
                     };
-                    let detail = health_body("/health/detail", registry.clone()).await;
+                    let detail = if case == "deadline_exceeded" {
+                        use super::super::{db_deadline_tests, response};
+                        let state =
+                            db_deadline_tests::state(&pool, registry.clone(), Default::default());
+                        let response = response::registry_response(
+                            &state,
+                            registry.as_deref().unwrap(),
+                            true,
+                            tokio::time::Instant::now(),
+                            async { response::RegistrySnapshot::Injected(json!({})) },
+                        )
+                        .await;
+                        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                            .await
+                            .unwrap();
+                        serde_json::from_slice(&body).unwrap()
+                    } else {
+                        health_body("/health/detail", registry.clone()).await
+                    };
                     let rows = detail["tui_o_writer_readiness"].as_array().unwrap();
                     assert_eq!(rows.len(), 3, "{case}: {rows:?}");
                     assert_eq!(
@@ -248,23 +303,23 @@ mod tests {
                     let row = &rows[2];
                     assert_eq!(row["provider"], "antigravity", "{case}");
                     assert_eq!(row["channel_id"], agy.to_string(), "{case}");
-                    assert_eq!(row["accepts"], accepts, "{case}");
+
                     assert_eq!(row["notice_pending_count"], 0, "{case}");
                     assert_eq!(row["notice_pending_oldest_age_secs"], Value::Null, "{case}");
-                    if accepts {
-                        assert_eq!(row["hold_reason"], Value::Null, "{case}");
+                    let reason = &row["hold_reason"];
+                    let valid_reason = if accepts {
+                        reason == &Value::Null
                     } else {
-                        assert!(
-                            row["hold_reason"]
-                                .as_str()
-                                .is_some_and(|reason| !reason.is_empty()),
-                            "{case}"
-                        );
+                        reason.as_str().is_some_and(|value| !value.is_empty())
+                    };
+                    if row["accepts"] != accepts || !valid_reason {
+                        failures.push(format!("{case}: expected accepts={accepts}, got {row}"));
                     }
 
                     let public = health_body("/health", registry).await;
                     assert!(public.get("tui_o_writer_readiness").is_none(), "{case}");
                 }
+                assert!(failures.is_empty(), "{}", failures.join("\n"));
             });
     }
 
