@@ -3,12 +3,39 @@
 use std::future::Future;
 use std::pin::Pin;
 
-use super::{HerdrCreateOutcome, HerdrLaunchEndpoint};
+mod endpoint {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+    pub struct HerdrLaunchEndpoint {
+        pub execution_node: String,
+        pub config_key: String,
+        pub socket_addr: String,
+        pub herdr_session: String,
+    }
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct ParentExecutionIdentity {
+        pub pane: String,
+        pub provider: String,
+        pub nonce: String,
+        pub root: (u32, String),
+        pub process: (u32, String),
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub enum HerdrPlacement {
+        Workspace,
+        ParentTab {
+            workspace_id: String,
+            parent: ParentExecutionIdentity,
+        },
+    }
+}
 use crate::services::session_host::policy::permit::{CreatePermit, LaunchAdmissionGrant};
+pub use endpoint::{HerdrLaunchEndpoint, HerdrPlacement, ParentExecutionIdentity};
 
 pub type PermitFuture<'a> = Pin<Box<dyn Future<Output = Result<CreatePermit, String>> + Send + 'a>>;
 
 pub struct UserDefaultCreateRequest {
+    pub placement: HerdrPlacement,
     pub endpoint: HerdrLaunchEndpoint,
     pub label: String,
     pub nonce: String,
@@ -43,7 +70,3 @@ impl LaunchGrantStore for UnintroducedGrantStore {
     }
 }
 pub static UNINTRODUCED: UnintroducedGrantStore = UnintroducedGrantStore;
-
-pub(crate) fn unsupported_create() -> HerdrCreateOutcome {
-    HerdrCreateOutcome::NotSent("user-default create adapter unavailable".into())
-}

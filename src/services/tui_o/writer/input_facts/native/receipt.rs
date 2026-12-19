@@ -4,6 +4,7 @@ use sha2::{Digest, Sha256};
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct MembershipReceipt {
+    pub joined: bool,
     namespace: String,
     ticket: Ticket,
     row: String,
@@ -22,9 +23,9 @@ impl MembershipReceipt {
 }
 
 pub(super) struct Fact {
-    row: String,
+    pub(super) row: String,
     kind: String,
-    range: (u64, u64),
+    pub(super) range: (u64, u64),
     pub(super) hashes: Vec<String>,
     digest: String,
     classifier_task: bool,
@@ -97,6 +98,23 @@ pub(super) fn read(
 }
 
 impl Fact {
+    pub(super) fn rollout(line: &[u8], range: (u64, u64), hash: String) -> Self {
+        let digest = format!(
+            "{:x}",
+            Sha256::new()
+                .chain_update(line)
+                .chain_update(b"\n")
+                .finalize()
+        );
+        Self {
+            row: format!("{}:{digest}", range.0),
+            kind: "user".into(),
+            range,
+            hashes: vec![hash],
+            classifier_task: false,
+            digest,
+        }
+    }
     pub(super) fn is_command(&self) -> bool {
         self.kind == "command"
     }
@@ -266,6 +284,7 @@ pub(super) fn candidates(
             continue;
         };
         result.push(MembershipReceipt {
+            joined: false,
             namespace: owner.namespace.clone(),
             ticket: owner.ticket.clone(),
             row: fact.row.clone(),

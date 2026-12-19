@@ -3,11 +3,11 @@
 #![cfg_attr(not(test), allow(dead_code))]
 
 use std::path::PathBuf;
-use std::sync::Arc;
-#[cfg(not(test))]
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
-use super::herdr::contract::{HerdrOutcome, HerdrTransport, ServerHello, ServerWitness, Witnessed};
+use super::herdr::contract::{
+    HerdrOutcome, HerdrTransport, ServerHello, ServerWitness, Witnessed, WriteAdmission,
+};
 #[cfg(unix)]
 use super::herdr::launch_host::SocketHerdrLaunchHost;
 use super::herdr::model::{HerdrCall, HerdrEndpoint};
@@ -52,6 +52,16 @@ impl HerdrTransport for Shared {
 
     fn call_with_witness(&self, call: &HerdrCall, expected: &ServerWitness) -> HerdrOutcome {
         self.transport.call_with_witness(call, expected)
+    }
+
+    fn call_with_admission(
+        &self,
+        call: &HerdrCall,
+        expected: &ServerWitness,
+        admission: Option<&WriteAdmission>,
+    ) -> HerdrOutcome {
+        self.transport
+            .call_with_admission(call, expected, admission)
     }
 
     fn hello(&self) -> Result<ServerHello, RestoreUnverified> {
@@ -185,8 +195,42 @@ impl HerdrRegistry {
 
     /// Reads whole registered endpoints. A changed server or exceeded budget is not a census.
     pub fn read_pane_census(&self, limit: usize) -> Result<Vec<(String, Vec<String>)>, String> {
-        use super::herdr::model::{HERDR_PROTOCOL, HerdrRequest, HerdrResult};
         let mut census = Vec::new();
+        self.visit_panes(limit, |registered, before, panes| {
+            census.push((
+                format!("{}:{before:?}", registered.endpoint.config_key()),
+                panes,
+            ));
+            Ok(())
+        })?;
+        census.sort();
+        Ok(census)
+    }
+
+    pub fn live_working_dirs(&self) -> Result<Vec<PathBuf>, String> {
+        let mut paths = Vec::new();
+        self.visit_panes(65_536, |registered, witness, panes| {
+            let mut transport = registered.transport.clone();
+            transport.witness = Some(witness.clone());
+            let host = HerdrHost::new(registered.endpoint.clone(), transport);
+            for pane in panes {
+                let path = host
+                    .current_working_dir(HostSessionRef::herdr_pane(&pane))
+                    .map_err(|_| "Herdr pane cwd probe failed")?
+                    .ok_or("Herdr pane cwd missing")?;
+                paths.push(path);
+            }
+            Ok(())
+        })?;
+        Ok(paths)
+    }
+
+    fn visit_panes(
+        &self,
+        limit: usize,
+        mut visit: impl FnMut(&Registered, &ServerWitness, Vec<String>) -> Result<(), String>,
+    ) -> Result<(), String> {
+        use super::herdr::model::{HERDR_PROTOCOL, HerdrRequest, HerdrResult};
         let mut count = self.endpoints.len();
         for registered in &self.endpoints {
             if count > limit {
@@ -204,9 +248,7 @@ impl HerdrRegistry {
                 request: HerdrRequest::SessionSnapshot {},
             };
             let (outcome, answered) = registered.transport.call(&call);
-            if answered.as_ref() != Ok(&before)
-                || registered.transport.server_witness().as_ref() != Ok(&before)
-            {
+            if answered.as_ref() != Ok(&before) {
                 return Err("Herdr census server changed".into());
             }
             let reply = outcome.map_err(|e| format!("{e:?}"))?;
@@ -236,23 +278,18 @@ impl HerdrRegistry {
             if count > limit {
                 return Err("Herdr census budget exceeded".into());
             }
-            census.push((
-                format!("{}:{before:?}", registered.endpoint.config_key()),
-                panes,
-            ));
+            visit(registered, &before, panes)?;
+            if registered.transport.server_witness().as_ref() != Ok(&before) {
+                return Err("Herdr census server changed".into());
+            }
         }
-        census.sort();
-        Ok(census)
+        Ok(())
     }
 
     /// Reads cwd only on the endpoint named by this execution, never another endpoint's pane.
     pub fn working_dir(&self, stored: &HostedExecution) -> Option<PathBuf> {
-        let entry = self.endpoints.iter().find(|entry| {
-            HerdrPaneView::new(&entry.endpoint, Arc::new(entry.transport.clone()), stored).is_some()
-        })?;
-        let pane = &stored.location.as_ref()?.pane_id;
-        let reference = HostSessionRef::herdr_pane(pane);
-        entry.host.current_working_dir(reference).ok().flatten()
+        let (_, cwd) = self.read_execution(stored, InteractiveSessionHost::current_working_dir)?;
+        cwd.ok().flatten()
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -268,11 +305,19 @@ impl HerdrRegistry {
         }
     }
 
-    pub fn idle_cleanup_support(
+    pub(super) fn idle_cleanup_support(
         &self,
         stored: Option<&HostedExecution>,
     ) -> Result<(), &'static str> {
         stored
+            .filter(|record| {
+                record.state == HostedState::Bound
+                    && record.expected.is_some()
+                    && record
+                        .location
+                        .as_ref()
+                        .is_some_and(|location| location.execution_node == record.owner.owner_node)
+            })
             .and_then(|stored| self.host_for_execution(stored))
             .map(|host| host as &dyn InteractiveSessionHost)
             .unwrap_or(&UnconfiguredHerdrHost)
@@ -373,6 +418,14 @@ impl HerdrRegistry {
         stored: &HostedExecution,
         scroll_back: i32,
     ) -> Option<(&'static str, Result<String, HostError>)> {
+        self.read_execution(stored, |host, pane| host.capture_screen(pane, scroll_back))
+    }
+
+    fn read_execution<T>(
+        &self,
+        stored: &HostedExecution,
+        read: impl FnOnce(&HerdrHost<Shared>, HostSessionRef<'_>) -> Result<T, HostError>,
+    ) -> Option<(&'static str, Result<T, HostError>)> {
         if stored.state != HostedState::Bound {
             return None;
         }
@@ -382,20 +435,22 @@ impl HerdrRegistry {
         transport.witness = Some(transport.server_witness().ok()?);
         let view = self.view_on(stored, &entry.endpoint, transport.clone())?;
         let matches_execution = || {
-            matches!(view.read_execution(), PaneReading::Present {
-            root, provider: PaneProvider::Execution(provider),
-        } if root == expected.root && provider == expected.provider_process)
+            matches!(
+                view.read_execution(),
+                PaneReading::Present { root, provider: PaneProvider::Execution(provider) }
+                    if root == expected.root && provider == expected.provider_process
+            )
         };
         if !matches_execution() {
             return None;
         }
 
         let host = HerdrHost::new(entry.endpoint.clone(), transport);
-        let screen = host.capture_screen(HostSessionRef::herdr_pane(view.pane_id()), scroll_back);
-        if screen.is_ok() && !matches_execution() {
+        let result = read(&host, HostSessionRef::herdr_pane(view.pane_id()));
+        if result.is_ok() && !matches_execution() {
             return None;
         }
-        Some((host.kind().as_str(), screen))
+        Some((host.kind().as_str(), result))
     }
 
     #[cfg(unix)]
@@ -553,25 +608,32 @@ impl Registered {
 }
 
 static EMPTY: HerdrRegistry = HerdrRegistry::EMPTY;
-#[cfg(not(any(test, feature = "test-support")))]
-static REGISTRY: OnceLock<HerdrRegistry> = OnceLock::new();
+type Build<'a> = dyn Fn(&BootSessionHosts) -> &'a HerdrRegistry + 'a;
 
-/// The registry of the boot section, fixed on first use after boot installed it.
-#[cfg(not(any(test, feature = "test-support")))]
-pub fn registry() -> &'static HerdrRegistry {
-    if let Some(registry) = REGISTRY.get() {
+fn cached_registry<'a>(
+    cell: &'a OnceLock<HerdrRegistry>,
+    supply: impl FnOnce(&Build<'a>) -> Option<&'a HerdrRegistry>,
+) -> &'a HerdrRegistry {
+    if let Some(registry) = cell.get() {
         return registry;
     }
-    crate::config::session_hosts::with_boot(|boot| match boot {
-        Some(boot) => REGISTRY.get_or_init(|| HerdrRegistry::build(boot)),
-        None => &EMPTY,
-    })
+    supply(&move |boot| cell.get_or_init(|| HerdrRegistry::build(boot))).unwrap_or(&EMPTY)
 }
 
-/// Tests see only a registry they installed on their own thread.
-#[cfg(any(test, feature = "test-support"))]
 pub fn registry() -> &'static HerdrRegistry {
-    FORCED.with(|forced| forced.get()).unwrap_or(&EMPTY)
+    static REGISTRY: OnceLock<HerdrRegistry> = OnceLock::new();
+    let supply =
+        |build: &Build<'static>| crate::config::session_hosts::with_boot(|boot| boot.map(build));
+    #[cfg(any(test, feature = "test-support"))]
+    let supply = isolated_supply(supply);
+    cached_registry(&REGISTRY, supply)
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn isolated_supply(
+    _boot: impl FnOnce(&Build<'static>) -> Option<&'static HerdrRegistry>,
+) -> impl FnOnce(&Build<'static>) -> Option<&'static HerdrRegistry> {
+    |_| FORCED.with(|forced| forced.get())
 }
 
 #[cfg(any(test, feature = "test-support"))]

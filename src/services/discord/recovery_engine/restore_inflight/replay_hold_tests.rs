@@ -6,20 +6,11 @@ use crate::services::discord::inflight;
 use crate::services::provider::ProviderKind;
 use poise::serenity_prelude::{self as serenity, MessageId};
 
-#[path = "replay_hold_tests/routine_presentation_tests.rs"]
-mod routine_presentation_tests;
-
-use crate::services::discord::catch_up::classification_order_tests::i7441_tests::assert_aged_delivery_settled;
 use crate::services::discord::host_teardown_fixture_test_host::shared_on;
 use crate::services::discord::host_teardown_gate::test_support::{Stored, channel_key, seed};
-use crate::services::discord::outbound::{
-    completed_turn_ledger, o_delivery_evidence::tests::Fixture,
-    restart_report_types::RestartReportContext,
-};
+use crate::services::discord::outbound::restart_report_types::RestartReportContext;
 use crate::services::discord::recovery_engine::o_cut_recorder;
-use crate::services::discord::recovery_engine::restore_inflight;
 use crate::services::discord::recovery_engine::restore_inflight_turns;
-use crate::services::discord::replay_policy::activation::test_activation;
 use crate::services::discord::restart_report;
 use crate::services::session_host::test_support::{InjectedLivenessGuard, InjectedPresenceGuard};
 use crate::services::session_host::{HostLiveness, HostPresence, HostSessionRef};
@@ -106,7 +97,7 @@ async fn replay_hold_restore_delivers_debt_without_finalizing_or_readopting_pg()
     .into_iter()
     .enumerate()
     {
-        let channel = 1_479_671_301_387_170_000 + n as u64;
+        let channel = 1_479_671_301_337_000_000 + n as u64;
         let name = provider.build_tmux_session_name(&format!("replay-held-{n}"));
         let key = channel_key(&shared, &name);
         seed(&pool, &key, &name, channel, Stored::Legacy).await;
@@ -244,6 +235,24 @@ async fn replay_hold_restore_delivers_debt_without_finalizing_or_readopting_pg()
     db.drop().await;
 }
 
+async fn assert_retained_replay_debt(
+    shared: &crate::services::discord::SharedData,
+    original: &inflight::InflightTurnState,
+    retained: &inflight::InflightTurnState,
+) {
+    assert_eq!(retained.full_response, original.full_response);
+    assert_eq!(retained.user_text, original.user_text);
+    assert_eq!(retained.session_id, original.session_id);
+    assert_eq!(
+        retained.streaming_rollover_frozen_msg_ids,
+        original.streaming_rollover_frozen_msg_ids,
+    );
+    assert_eq!(retained.response_sent_offset, original.response_sent_offset);
+    assert!(!retained.terminal_delivery_completed());
+    assert!(shared.core.lock().await.sessions.is_empty());
+    assert_eq!(shared.tmux_watchers.len(), 0);
+}
+
 #[tokio::test]
 async fn replay_hold_restore_missing_receipt_keeps_request_and_frozen_state_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -251,7 +260,7 @@ async fn replay_hold_restore_missing_receipt_keeps_request_and_frozen_state_pg()
     let (db, pool) = fixture().await;
     let shared = shared_on(&pool).await;
     let provider = ProviderKind::Claude;
-    let mut original = row(1_479_671_301_387_171_000, "missing-receipt".into());
+    let mut original = row(1_479_671_301_420_000_000, "missing-receipt".into());
     original.replay_receipt_id = Some(i64::MAX);
     original.response_sent_offset = original.full_response.len();
     inflight::save_inflight_state_create_new(&original).unwrap();
@@ -270,18 +279,8 @@ async fn replay_hold_restore_missing_receipt_keeps_request_and_frozen_state_pg()
     assert!(state.replay_hold_reasons.is_empty());
     assert_eq!(state.replay_receipt_id, original.replay_receipt_id);
     assert_eq!(std::fs::read(&path).unwrap(), before);
-    assert_eq!(state.full_response, original.full_response);
-    assert_eq!(state.user_text, original.user_text);
-    assert_eq!(state.session_id, original.session_id);
-    assert_eq!(
-        state.streaming_rollover_frozen_msg_ids,
-        original.streaming_rollover_frozen_msg_ids
-    );
-    assert_eq!(state.response_sent_offset, original.response_sent_offset);
-    assert!(!state.terminal_delivery_completed());
     assert!(discord.contents().is_empty());
-    assert!(shared.core.lock().await.sessions.is_empty());
-    assert_eq!(shared.tmux_watchers.len(), 0);
+    assert_retained_replay_debt(&shared, &original, &state).await;
     pool.close().await;
     db.drop().await;
 }
@@ -293,7 +292,7 @@ async fn replay_hold_restore_failed_delivery_retains_the_original_debt_pg() {
     let (db, pool) = fixture().await;
     let shared = shared_on(&pool).await;
     let provider = ProviderKind::Claude;
-    let mut original = row(1_479_671_301_387_172_000, "failed-held-delivery".into());
+    let mut original = row(1_479_671_301_587_000_000, "failed-held-delivery".into());
     original.replay_receipt_id = Some(receipt(&pool, &original, "withheld").await);
     inflight::save_inflight_state_create_new(&original).unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -316,18 +315,8 @@ async fn replay_hold_restore_failed_delivery_retains_the_original_debt_pg() {
     let state = inflight::load_inflight_state(&provider, original.channel_id)
         .expect("failed relay keeps debt");
     assert!(state.replay_rerun_blocked());
-    assert_eq!(state.full_response, original.full_response);
-    assert_eq!(state.user_text, original.user_text);
-    assert_eq!(state.session_id, original.session_id);
-    assert_eq!(
-        state.streaming_rollover_frozen_msg_ids,
-        original.streaming_rollover_frozen_msg_ids
-    );
-    assert_eq!(state.response_sent_offset, original.response_sent_offset);
-    assert!(!state.terminal_delivery_completed());
     assert!(state.recovery_relay_attempts > original.recovery_relay_attempts);
-    assert!(shared.core.lock().await.sessions.is_empty());
-    assert_eq!(shared.tmux_watchers.len(), 0);
+    assert_retained_replay_debt(&shared, &original, &state).await;
     server.abort();
     pool.close().await;
     db.drop().await;
@@ -349,7 +338,7 @@ async fn replay_hold_restore_projected_read_errors_keep_bytes_until_authority_re
     let mut rows = Vec::new();
     let mut probes = Vec::new();
     for n in 0..2 {
-        let channel = 1_479_671_301_387_179_000 + n;
+        let channel = 1_479_671_301_754_000_000 + n;
         let name = provider.build_tmux_session_name(&format!("replay-projected-read-error-{n}"));
         seed(
             &pool,
@@ -411,78 +400,63 @@ async fn replay_hold_restore_projected_read_errors_keep_bytes_until_authority_re
 
 #[tokio::test]
 async fn replay_hold_restore_keeps_already_visible_prefix_at_the_same_anchor_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let _legacy = crate::services::tui_o::cutover::test_override::force_channels(&[]);
-    let (db, pool) = fixture().await;
-    let shared = shared_on(&pool).await;
-    let provider = ProviderKind::Claude;
-    let mut original = row(1_479_671_301_387_176_000, "held-current-anchor".into());
-    original.streaming_rollover_frozen_msg_ids.clear();
-    original.full_response = "current anchor prefix\nsaved partial result".into();
-    original.response_sent_offset = "current anchor prefix\n".len();
-    original.replay_receipt_id = Some(receipt(&pool, &original, "withheld").await);
-    inflight::save_inflight_state_create_new(&original).unwrap();
-    let discord = o_cut_recorder::start(original.channel_id).await;
-    crate::services::discord::http::edit_channel_message(
-        &discord.http,
-        ChannelId::new(original.channel_id),
-        MessageId::new(original.current_msg_id),
-        "current anchor prefix\n",
-    )
-    .await
-    .unwrap();
+    for (channel, name, unadopted_tui) in [
+        (1_479_671_301_671_000_000, "held-current-anchor", false),
+        (9_425_021, "held-unadopted-tui", true),
+    ] {
+        let root = crate::config::TestRuntimeRootGuard::new();
+        let legacy = crate::services::tui_o::cutover::test_override::force_channels(&[]);
+        let (db, pool) = fixture().await;
+        let shared = shared_on(&pool).await;
+        let provider = ProviderKind::Claude;
+        let mut original = row(channel, name.into());
+        original.streaming_rollover_frozen_msg_ids.clear();
+        original.full_response = "current anchor prefix\nsaved partial result".into();
+        original.response_sent_offset = "current anchor prefix\n".len();
+        if unadopted_tui {
+            original.runtime_kind =
+                Some(crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui);
+        }
+        original.replay_receipt_id = Some(receipt(&pool, &original, "withheld").await);
+        inflight::save_inflight_state_create_new(&original).unwrap();
+        let discord = o_cut_recorder::start(channel).await;
+        if !unadopted_tui {
+            crate::services::discord::http::edit_channel_message(
+                &discord.http,
+                ChannelId::new(channel),
+                MessageId::new(original.current_msg_id),
+                "current anchor prefix\n",
+            )
+            .await
+            .unwrap();
+        }
 
-    restore_inflight_turns(&discord.http, &shared, &provider).await;
+        restore_inflight_turns(&discord.http, &shared, &provider).await;
 
-    let bodies = discord.contents();
-    let replaced = bodies
-        .last()
-        .expect("the held debt should replace its captured anchor");
-    assert!(
-        replaced.contains("current anchor prefix"),
-        "replacing the current anchor must retain its visible prefix"
-    );
-    assert!(replaced.contains("saved partial result"));
-    let state = inflight::load_inflight_state(&provider, original.channel_id)
-        .expect("held episode must remain");
-    assert_eq!(state.full_response, original.full_response);
-    assert_eq!(state.current_msg_id, original.current_msg_id);
-    assert!(state.terminal_delivery_completed());
-    assert!(state.streaming_rollover_frozen_msg_ids.is_empty());
-    pool.close().await;
-    db.drop().await;
-}
-
-/// Replay debt on a confirmed TUI channel O has not adopted is no restart settlement: nothing is
-/// sent over its anchor and the row keeps its cursor and undelivered debt.
-#[tokio::test]
-async fn replay_hold_restore_keeps_unadopted_tui_debt_unsent_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let _legacy = crate::services::tui_o::cutover::test_override::force_channels(&[]);
-    let (db, pool) = fixture().await;
-    let shared = shared_on(&pool).await;
-    let provider = ProviderKind::Claude;
-    let mut original = row(9_425_021, "held-unadopted-tui".into());
-    original.streaming_rollover_frozen_msg_ids.clear();
-    original.full_response = "current anchor prefix\nsaved partial result".into();
-    original.response_sent_offset = "current anchor prefix\n".len();
-    original.runtime_kind = Some(crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui);
-    original.replay_receipt_id = Some(receipt(&pool, &original, "withheld").await);
-    inflight::save_inflight_state_create_new(&original).unwrap();
-    let discord = o_cut_recorder::start(original.channel_id).await;
-
-    restore_inflight_turns(&discord.http, &shared, &provider).await;
-
-    assert_eq!(discord.contents(), Vec::<String>::new());
-    let state = inflight::load_inflight_state(&provider, original.channel_id)
-        .expect("held episode must remain");
-    assert!(state.replay_rerun_blocked());
-    assert_eq!(state.full_response, original.full_response);
-    assert_eq!(state.response_sent_offset, original.response_sent_offset);
-    assert!(!state.terminal_delivery_committed);
-    assert!(!state.terminal_delivery_completed());
-    pool.close().await;
-    db.drop().await;
+        let state =
+            inflight::load_inflight_state(&provider, channel).expect("held episode must remain");
+        assert_eq!(state.full_response, original.full_response);
+        let bodies = discord.contents();
+        if unadopted_tui {
+            assert!(bodies.is_empty());
+            assert!(state.replay_rerun_blocked());
+            assert_eq!(state.response_sent_offset, original.response_sent_offset);
+            assert!(!state.terminal_delivery_committed);
+            assert!(!state.terminal_delivery_completed());
+        } else {
+            let replaced = bodies
+                .last()
+                .expect("the held debt should replace its captured anchor");
+            assert!(replaced.contains("current anchor prefix"));
+            assert!(replaced.contains("saved partial result"));
+            assert_eq!(state.current_msg_id, original.current_msg_id);
+            assert!(state.terminal_delivery_completed());
+            assert!(state.streaming_rollover_frozen_msg_ids.is_empty());
+        }
+        pool.close().await;
+        db.drop().await;
+        drop((discord, shared, legacy, root));
+    }
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -491,8 +465,7 @@ async fn p3_restart_backfills_old_withheld_without_readopting_pg() {
     let _legacy = crate::services::tui_o::cutover::test_override::force_channels(&[]);
     let (db, pool) = fixture().await;
     let shared = shared_on(&pool).await;
-    let channel = 1_479_671_301_387_171_100;
-    let _active = test_activation::activate(channel);
+    let channel = 1_479_671_301_504_000_000;
     let mut state = row(channel, "p3-old-held".into());
     state.full_response.clear();
     state.response_sent_offset = 0;
@@ -545,11 +518,9 @@ async fn recovery_malformed_notice_retains_raw_episode_and_has_a_healthy_control
     let _root = crate::config::TestRuntimeRootGuard::new();
     let (db, pool) = fixture().await;
     let shared = shared_on(&pool).await;
-    let mut guards = Vec::new();
     let mut damaged = None;
     for (n, malformed) in [true, false].into_iter().enumerate() {
-        let channel = 1_479_671_301_387_181_000 + n as u64 * 10;
-        guards.push(test_activation::activate(channel));
+        let channel = 1_479_671_301_921_000_000 + n as u64 * 10;
         let mut state = row(channel, "malformed-no-runtime".into());
         state.full_response.clear();
         state.response_sent_offset = 0;
@@ -580,7 +551,7 @@ async fn recovery_malformed_notice_retains_raw_episode_and_has_a_healthy_control
             ));
         }
     }
-    let discord = o_cut_recorder::start(1_479_671_301_387_181_000).await;
+    let discord = o_cut_recorder::start(1_479_671_301_921_000_000).await;
     restore_inflight_turns(&discord.http, &shared, &ProviderKind::Claude).await;
     let (state, bytes) = damaged.unwrap();
     assert_eq!(
@@ -641,8 +612,7 @@ async fn recovery_history_retry_reads_the_canonical_fence_before_and_after_http_
     );
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     for (n, when) in ["before", "during", "unprotected"].into_iter().enumerate() {
-        let channel = 1_479_671_301_387_182_000 + n as u64 * 10;
-        let _active = test_activation::activate(channel);
+        let channel = 1_479_671_302_005_000_000 + n as u64 * 10;
         let state = row(channel, "canonical-history-no-runtime".into());
         if when == "before" {
             receipt(&pool, &state, "withheld").await;
@@ -700,8 +670,7 @@ async fn recovery_history_retry_reads_the_canonical_fence_before_and_after_http_
 async fn recovery_unprojected_lookup_failure_retains_bytes_until_authority_returns_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let (db, pool) = fixture().await;
-    let channel = 1_479_671_301_387_184_000;
-    let _active = test_activation::activate(channel);
+    let channel = 1_479_671_302_088_000_000;
     let mut state = row(channel, "read-error-no-runtime".into());
     state.full_response.clear();
     state.response_sent_offset = 0;
@@ -741,235 +710,6 @@ async fn recovery_unprojected_lookup_failure_retains_bytes_until_authority_retur
         notices, 1,
         "a transient failure must recover to one durable event"
     );
-    pool.close().await;
-    db.drop().await;
-}
-
-#[tokio::test]
-async fn i7441b_restore_marker_three_completion_paths_then_aged_scan_pg() {
-    let _env = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
-        "i7441b_restore",
-        "O marker recovery",
-    )
-    .await;
-    let pool = db.connect_and_migrate().await;
-    use crate::services::discord::{runtime_bootstrap::commit_restart_for_tests, runtime_store};
-    use completed_turn_ledger::o_pending;
-    let claude = ProviderKind::Claude;
-    let mut first_database = None;
-    for mode in 0..3 {
-        for variant in 0..5 {
-            let root = tempfile::tempdir().unwrap();
-            let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-                "AGENTDESK_ROOT_DIR",
-                root.path(),
-            );
-            let database: String = sqlx::query_scalar("SELECT current_database()::text")
-                .fetch_one(&pool)
-                .await
-                .unwrap();
-            let first = first_database.get_or_insert_with(|| database.clone());
-            assert_eq!(
-                database, *first,
-                "all recovery cases share the same test DB"
-            );
-            let covered = variant == 0;
-            let _birth = crate::services::discord::runtime_store::allocate_and_publish_process_generation_for_tests(true);
-            let f = Fixture::new(
-                744140 + mode * 10 + variant,
-                ProviderKind::Claude,
-                &["restored prefix. ", "tail"],
-            )
-            .await;
-            let (http, _http) = f.http().await;
-            let shared = crate::services::discord::make_shared_data_for_tests_with_storage(Some(
-                pool.clone(),
-            ));
-            {
-                let mut settings = shared.settings.write().await;
-                settings.allow_all_users = true;
-                settings.owner_user_id = Some(7);
-            }
-            let _o = force_channels(&[(
-                f.row.channel_id,
-                crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
-            )]);
-            let mut row = f.row.clone();
-            // The snowflake timestamp can be identical across cases using the shared pool.
-            row.user_msg_id |= mode * 5 + variant;
-            row.last_offset = 0;
-            if mode == 2 {
-                row.full_response.clear();
-            }
-            match variant {
-                1 => f.port.messages.lock().unwrap().clear(),
-                2 => {
-                    f.port.messages.lock().unwrap().remove(0);
-                }
-                3 => row.user_text = "another episode".into(),
-                4 => row.tui_terminal_source_file_identity = Some((f.source.dev, f.source.ino + 1)),
-                _ => {}
-            }
-            use std::io::Write;
-            let terminal = serde_json::json!({"type":"result","subtype":"success","is_error":false,"result":f.body,"session_id":"native-session"});
-            writeln!(
-                std::fs::OpenOptions::new()
-                    .append(true)
-                    .open(&f.source.path)
-                    .unwrap(),
-                "{terminal}"
-            )
-            .unwrap();
-            if mode == 0 {
-                row.input_origin_ids = vec![format!("origin-{}", row.channel_id)];
-            }
-            inflight::save_inflight_state(&row).unwrap();
-            let context = restart_report::RestartReportContext::from_bridge(
-                claude.clone(),
-                row.channel_id,
-                None,
-                None,
-            );
-            if mode == 0 {
-                commit_restart_for_tests(&shared, &context, uuid::Uuid::new_v4().to_string())
-                    .await
-                    .unwrap();
-            }
-            let _restart = crate::services::discord::runtime_store::allocate_and_publish_process_generation_for_tests(true);
-            let session = HostSessionRef::tmux(row.tmux_session_name.as_ref().unwrap());
-            let _live = InjectedLivenessGuard::set(session.clone(), HostLiveness::Live);
-            let _present = InjectedPresenceGuard::set(session, HostPresence::Present);
-            if mode == 0 {
-                restore_inflight_turns(&http, &shared, &ProviderKind::Claude).await;
-                assert!(!sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM turns WHERE turn_id=$1 AND terminal_outcome IS NOT NULL)")
-                    .bind(crate::db::turns::discord_turn_id(row.channel_id, row.user_msg_id))
-                    .fetch_one(&pool).await.unwrap());
-            } else {
-                restore_inflight::restore_inflight_states(
-                    &http,
-                    &shared,
-                    &ProviderKind::Claude,
-                    vec![row.clone()],
-                    &mut Default::default(),
-                )
-                .await;
-            }
-            assert!(
-                inflight::load_inflight_state(&ProviderKind::Claude, row.channel_id).is_none(),
-                "restore mode {mode} must clear its captured row"
-            );
-            assert!(
-                completed_turn_ledger::read_ledger(&ProviderKind::Claude, row.channel_id).is_none(),
-                "marker is not whole-body proof"
-            );
-            if covered {
-                let pending = crate::services::discord::runtime_store::runtime_root()
-                    .unwrap()
-                    .join("discord_pending_o_deliveries/claude")
-                    .join(format!("{}.json", row.channel_id));
-                if mode == 0 {
-                    let messages = std::mem::take(&mut *f.port.messages.lock().unwrap());
-                    let original = std::fs::read(&pending).unwrap();
-                    o_pending::project(&shared, &claude, row.channel_id).await;
-                    assert_eq!(std::fs::read(&pending).unwrap(), original);
-                    *f.port.messages.lock().unwrap() = messages;
-                    sqlx::query("ALTER TABLE turns ADD CONSTRAINT reject_receipt CHECK (terminal_outcome <> 'completed') NOT VALID")
-                        .execute(&pool).await.unwrap();
-                    o_pending::project(&shared, &claude, row.channel_id).await;
-                    let retained: serde_json::Value =
-                        serde_json::from_slice(&std::fs::read(&pending).unwrap()).unwrap();
-                    assert_eq!(retained[0]["origins"][0], row.input_origin_ids[0]);
-                    let mut earlier = row.clone();
-                    earlier.output_path = None;
-                    for n in 1..500 {
-                        earlier.user_msg_id = row.user_msg_id + n;
-                        earlier.turn_nonce = Some(format!("unsettled-{n}"));
-                        earlier.input_origin_ids = vec![format!("origin-{n}")];
-                        assert!(o_pending::capture(&claude, &earlier).await);
-                    }
-                    let before = std::fs::read(&pending).unwrap();
-                    let mut next = row.clone();
-                    next.user_msg_id += 500;
-                    next.turn_nonce = Some("next-episode".into());
-                    next.user_text = "next input".into();
-                    next.input_origin_ids = vec!["origin-B".into()];
-                    next.born_generation = runtime_store::process_generation();
-                    inflight::save_inflight_state_create_new(&next).unwrap();
-                    commit_restart_for_tests(&shared, &context, uuid::Uuid::new_v4().to_string())
-                        .await
-                        .unwrap();
-                    let _boot =
-                        runtime_store::allocate_and_publish_process_generation_for_tests(true);
-                    restore_inflight_turns(&http, &shared, &claude).await;
-                    assert!(
-                        inflight::load_inflight_state_read_only(&claude, row.channel_id).is_some(),
-                        "full pending ledger released B"
-                    );
-                    assert!(std::fs::read(&pending).unwrap() == before);
-                    sqlx::query("ALTER TABLE turns DROP CONSTRAINT reject_receipt")
-                        .execute(&pool)
-                        .await
-                        .unwrap();
-                    o_pending::project(&shared, &claude, row.channel_id).await;
-                    restore_inflight_turns(&http, &shared, &claude).await;
-                    assert!(
-                        inflight::load_inflight_state_read_only(&claude, row.channel_id).is_none()
-                    );
-                    let accepted: serde_json::Value =
-                        serde_json::from_slice(&std::fs::read(&pending).unwrap()).unwrap();
-                    assert_eq!(accepted[499]["origins"][0], "origin-B");
-                }
-                assert_aged_delivery_settled(
-                    root.path(),
-                    &shared,
-                    &ProviderKind::Claude,
-                    ChannelId::new(row.channel_id),
-                    MessageId::new(row.user_msg_id),
-                )
-                .await;
-            } else {
-                completed_turn_ledger::o_pending::project(
-                    &shared,
-                    &ProviderKind::Claude,
-                    row.channel_id,
-                )
-                .await;
-                assert!(
-                    completed_turn_ledger::read_ledger(&ProviderKind::Claude, row.channel_id)
-                        .is_none()
-                );
-                crate::services::discord::catch_up::classification_order_tests::i7441_tests::assert_aged_o_unsettled(root.path(),&shared,ChannelId::new(row.channel_id),MessageId::new(row.user_msg_id)).await;
-            }
-            let turn = crate::db::turns::discord_turn_id(row.channel_id, row.user_msg_id);
-            if mode == 0 && covered {
-                let receipt: (Vec<String>, String) = sqlx::query_as(
-                    "SELECT consumed_origin_ids,terminal_outcome FROM turns WHERE turn_id=$1",
-                )
-                .bind(&turn)
-                .fetch_one(&pool)
-                .await
-                .unwrap();
-                assert_eq!(
-                    receipt
-                        .0
-                        .iter()
-                        .filter(|id| **id == row.input_origin_ids[0])
-                        .count(),
-                    1
-                );
-                assert_eq!(receipt.1, "completed");
-            }
-            let delivered = crate::db::turns::delivered_discord_turn_ids(&pool, &[&turn])
-                .await
-                .unwrap();
-            assert_eq!(
-                delivered.contains(&turn),
-                covered,
-                "restore mode {mode} variant {variant}: shared proof requires the whole body"
-            );
-        }
-    }
     pool.close().await;
     db.drop().await;
 }
@@ -1025,8 +765,8 @@ async fn downtime_tui_interrupts_without_reposting_and_hands_off_the_original_on
         effect::{Completion, PreparedPayload},
         pump,
     };
-    use crate::services::discord::recovery_engine::interrupted_recovery_message_for_test;
     use crate::services::discord::{runtime_bootstrap, runtime_store};
+    use crate::services::tui_o::store::restart_notice::INCOMPLETE_RESPONSE_NOTICE;
     use crate::services::turn_orchestrator::ChannelMailboxRegistry;
     use crate::test_support::wait::{WAIT_CAP, poll_within};
     use poise::serenity_prelude::ChannelId;
@@ -1045,6 +785,7 @@ async fn downtime_tui_interrupts_without_reposting_and_hands_off_the_original_on
         (ProviderKind::Claude, ClaudeTui, "old wrapper answer", false),
         (ProviderKind::Codex, CodexTui, "", false),
         (ProviderKind::Claude, ClaudeTui, "already delivered", true),
+        (ProviderKind::Codex, CodexTui, "", false),
     ]
     .into_iter()
     .enumerate()
@@ -1055,6 +796,8 @@ async fn downtime_tui_interrupts_without_reposting_and_hands_off_the_original_on
             root_dir.path(),
         );
         let cancelled = case == 0;
+        let no_answer = case == 4;
+        let expects_notice = !published && !no_answer;
         let _birth = next_boot(true);
         let mut shared = shared_on(&pool).await;
         shared.settings.write().await.provider = provider.clone();
@@ -1087,25 +830,6 @@ async fn downtime_tui_interrupts_without_reposting_and_hands_off_the_original_on
             None,
             0,
         );
-        if provider == ProviderKind::Claude {
-            let did = format!("work-{id}");
-            let mut config = crate::config::Config::default();
-            config.policies.dir = transcripts.path().to_owned();
-            config.policies.hot_reload = false;
-            Arc::get_mut(&mut shared).unwrap().policy.engine = Some(
-                crate::engine::PolicyEngine::new_with_pg(
-                    &config,
-                    Some(pool.clone()),
-                    crate::services::discord::health::slot_row_host_refusal,
-                )
-                .unwrap(),
-            );
-            sqlx::query("INSERT INTO task_dispatches (id, status, dispatch_type, thread_id) VALUES ($1, 'pending', 'implementation', $2)")
-                .bind(&did).bind(id.to_string()).execute(&pool).await.unwrap();
-            row.user_text = format!("DISPATCH:{did} - prompt");
-            row.thread_id = Some(id);
-            row.dispatch_id = Some(did);
-        }
         row.runtime_kind = Some(kind);
         row.channel_name = Some(
             if provider == ProviderKind::Claude {
@@ -1125,7 +849,7 @@ async fn downtime_tui_interrupts_without_reposting_and_hands_off_the_original_on
                         turn_id: &turn_id,
                         channel_id: Some(&id.to_string()),
                         provider: Some(provider.as_str()),
-                        dispatch_id: row.dispatch_id.as_deref(),
+                        dispatch_id: None,
                         user_message: &row.user_text,
                         assistant_message: result,
                         session_key: Some("published-session"),
@@ -1139,7 +863,12 @@ async fn downtime_tui_interrupts_without_reposting_and_hands_off_the_original_on
                 .unwrap()
             );
         }
-        row.full_response = "old captured answer".into();
+        if published {
+            row.terminal_delivery_committed = true;
+            row.full_response = result.to_owned();
+        } else if !no_answer {
+            row.full_response = "old captured answer".into();
+        }
         row.input_origin_ids = vec![format!("origin-{id}")];
         inflight::save_inflight_state_create_new(&row).unwrap();
         let context = RestartReportContext::from_bridge(provider.clone(), id, None, None);
@@ -1259,11 +988,6 @@ async fn downtime_tui_interrupts_without_reposting_and_hands_off_the_original_on
         let previous =
             set_owner_wake_for_tests(channel, Some(Arc::new(move || drive::wake(wake.clone()))));
         let discord = o_cut_recorder::start(id).await;
-        let dispatch_state = async |did: &str| {
-            sqlx::query_as::<_, (String, i64)>(
-                "SELECT status, (SELECT count(*) FROM dispatch_outbox WHERE dispatch_id = $1 AND action = 'followup') FROM task_dispatches WHERE id = $1",
-            ).bind(did).fetch_one(&pool).await.unwrap()
-        };
         if !published {
             let mut sibling = shared_on(&pool).await;
             Arc::get_mut(&mut sibling).unwrap().token_hash = "sibling".to_owned();
@@ -1287,27 +1011,15 @@ async fn downtime_tui_interrupts_without_reposting_and_hands_off_the_original_on
                 .exists();
             let receipt = sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM turns WHERE turn_id=$1 AND terminal_outcome IS NOT NULL)")
                 .bind(&turn_id).fetch_one(&pool).await.unwrap();
-            let dispatched = if let Some(did) = row.dispatch_id.as_deref() {
-                dispatch_state(did).await != ("pending".into(), 0)
-                    || sqlx::query_scalar::<_, bool>(
-                        "SELECT EXISTS(SELECT FROM session_transcripts WHERE dispatch_id=$1)",
-                    )
-                    .bind(did)
-                    .fetch_one(&pool)
-                    .await
-                    .unwrap()
-            } else {
-                false
-            };
             let cleared = inflight::load_inflight_state_read_only(&provider, id).is_none();
             let wakes = owner_wakes(channel);
-            let effects = (posts, reserved, receipt, dispatched, cleared, wakes);
-            if effects != (0, false, false, false, false, 0)
+            let effects = (posts, reserved, receipt, cleared, wakes);
+            if effects != (0, false, false, false, 0)
                 || !submissions.is_empty()
                 || !report_path.is_file()
             {
                 eprintln!(
-                    "cancelled={cancelled} denied={denied} (POST, reserved, receipt, dispatch, clear, wake)={effects:?}"
+                    "cancelled={cancelled} denied={denied} (POST, reserved, receipt, clear, wake)={effects:?}"
                 );
                 violations.push((cancelled, denied, effects));
                 set_owner_wake_for_tests(channel, previous);
@@ -1319,7 +1031,7 @@ async fn downtime_tui_interrupts_without_reposting_and_hands_off_the_original_on
                 continue;
             }
         }
-        if provider == ProviderKind::Codex {
+        if provider == ProviderKind::Codex && expects_notice {
             let blocked = crate::config::runtime_root()
                 .unwrap()
                 .join("o_restart_notices")
@@ -1336,52 +1048,36 @@ async fn downtime_tui_interrupts_without_reposting_and_hands_off_the_original_on
                 .bind(&turn_id).fetch_one(&pool).await.unwrap());
             std::fs::remove_file(blocked).unwrap();
         }
-        if let Some(did) = row.dispatch_id.as_deref() {
-            sqlx::query("ALTER TABLE task_dispatches ADD CONSTRAINT reject_completion CHECK (status <> 'completed') NOT VALID")
-                .execute(&pool).await.unwrap();
-            restore_inflight_turns(&discord.http, &shared, &provider).await;
-            assert_eq!(dispatch_state(did).await, ("pending".into(), 0));
-            let evidence: (String, bool) = sqlx::query_as(
-                "SELECT assistant_message, channel_context FROM session_transcripts WHERE dispatch_id = $1",
-            ).bind(did).fetch_one(&pool).await.unwrap();
-            assert_eq!(evidence, (result.to_owned(), published));
-            if published {
-                let duration: i64 = sqlx::query_scalar(
-                    "SELECT duration_ms::bigint FROM session_transcripts WHERE turn_id=$1",
-                )
-                .bind(&turn_id)
-                .fetch_one(&pool)
+        if provider == ProviderKind::Claude && expects_notice {
+            sqlx::query("ALTER TABLE turns ADD CONSTRAINT reject_interrupted_receipt CHECK (terminal_outcome <> 'failed') NOT VALID")
+                .execute(&pool)
                 .await
                 .unwrap();
-                assert_eq!(duration, 77);
-            }
+            restore_inflight_turns(&discord.http, &shared, &provider).await;
             let retained = inflight::load_inflight_state_read_only(&provider, id).unwrap();
             assert_eq!(retained.restart_attempt.as_deref(), Some(attempt.as_str()));
             assert!(report_path.exists());
-            let receipt: (Vec<String>, String) = sqlx::query_as(
-                "SELECT consumed_origin_ids,terminal_outcome FROM turns WHERE turn_id=$1",
-            )
-            .bind(&turn_id)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-            assert_eq!(receipt, (row.input_origin_ids.clone(), "failed".into()));
-            if !published {
-                let gateway = o_cut_recorder::start(id).await;
-                restart_report::flush_restart_reports(&gateway.http, &shared, &provider).await;
-                assert_eq!(gateway.contents().len(), 1);
-                assert!(!report_path.exists());
-                let proof = std::fs::read(&ack).unwrap();
-                commit(&shared, &context, uuid::Uuid::new_v4().to_string())
-                    .await
-                    .unwrap();
-                let carried = inflight::load_inflight_state_read_only(&provider, id).unwrap();
-                assert_eq!(carried.restart_generation, retained.restart_generation);
-                assert_eq!(carried.restart_attempt, retained.restart_attempt);
-                assert_eq!(std::fs::read(&ack).unwrap(), proof);
-            }
+            assert!(!sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT FROM turns WHERE turn_id = $1 AND terminal_outcome IS NOT NULL)")
+                .bind(&turn_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap());
+            assert_eq!(owner_wakes(channel), 0);
+            assert!(drive.mailbox.v2_holds_source(next).await.unwrap());
+            let gateway = o_cut_recorder::start(id).await;
+            restart_report::flush_restart_reports(&gateway.http, &shared, &provider).await;
+            assert!(gateway.contents().is_empty());
+            assert!(!report_path.exists());
+            let proof = std::fs::read(&ack).unwrap();
+            commit(&shared, &context, uuid::Uuid::new_v4().to_string())
+                .await
+                .unwrap();
+            let carried = inflight::load_inflight_state_read_only(&provider, id).unwrap();
+            assert_eq!(carried.restart_generation, retained.restart_generation);
+            assert_eq!(carried.restart_attempt, retained.restart_attempt);
+            assert_eq!(std::fs::read(&ack).unwrap(), proof);
             assert!(submissions.is_empty());
-            sqlx::query("ALTER TABLE task_dispatches DROP CONSTRAINT reject_completion")
+            sqlx::query("ALTER TABLE turns DROP CONSTRAINT reject_interrupted_receipt")
                 .execute(&pool)
                 .await
                 .unwrap();
@@ -1395,11 +1091,8 @@ async fn downtime_tui_interrupts_without_reposting_and_hands_off_the_original_on
             Some(InflightRestartMode::DrainRestart)
         );
         assert_eq!(resumed.restart_attempt.as_deref(), Some(attempt.as_str()));
-        let marker = interrupted_recovery_message_for_test(&resumed, "");
+        let expected_posts = usize::from(expects_notice);
         restore_inflight_turns(&discord.http, &shared, &provider).await;
-        if let Some(did) = row.dispatch_id.as_deref() {
-            assert_eq!(dispatch_state(did).await, ("completed".into(), 1));
-        }
         let observed = poll_within(
             async || {
                 let writes: Vec<_> = discord
@@ -1411,9 +1104,9 @@ async fn downtime_tui_interrupts_without_reposting_and_hands_off_the_original_on
                     .collect();
                 let unexpected = writes
                     .iter()
-                    .any(|call| call.content.as_ref() != Some(&marker));
+                    .any(|call| call.content.as_deref() != Some(INCOMPLETE_RESPONSE_NOTICE));
                 let handed_off = !submissions.is_empty() && !drive::running_for_test(id);
-                (unexpected || (!writes.is_empty() && handed_off))
+                (unexpected || (writes.len() >= expected_posts && handed_off))
                     .then_some(writes)
                     .ok_or_else(|| format!("waiting for notice and handoff on {id}"))
             },
@@ -1424,14 +1117,26 @@ async fn downtime_tui_interrupts_without_reposting_and_hands_off_the_original_on
         set_owner_wake_for_tests(channel, previous);
         assert_eq!(owner_wakes(channel), 1);
         let writes = observed.unwrap();
-        assert_eq!(writes.len(), 1, "{writes:?}");
-        let notice = &writes[0];
-        assert_eq!(notice.content.as_ref(), Some(&marker), "legacy body POST");
-        assert!(
-            notice.route.starts_with("POST ")
-                && notice.route.ends_with(&format!("/channels/{id}/messages")),
-            "{notice:?}"
+        assert_eq!(writes.len(), expected_posts, "{writes:?}");
+        let reserved = crate::config::runtime_root()
+            .unwrap()
+            .join("o_restart_notices")
+            .join(id.to_string())
+            .exists();
+        assert_eq!(
+            reserved, expects_notice,
+            "only a failed delivery reserves a notice"
         );
+        if let Some(notice) = writes.first() {
+            assert_eq!(notice.content.as_deref(), Some(INCOMPLETE_RESPONSE_NOTICE));
+            assert!(
+                notice.route.starts_with("POST ")
+                    && notice.route.ends_with(&format!("/channels/{id}/messages")),
+                "{notice:?}"
+            );
+        }
+        restore_inflight_turns(&discord.http, &shared, &provider).await;
+        assert_eq!(discord.contents().len(), expected_posts);
         assert_eq!(
             submissions.try_recv().unwrap(),
             (next, "waiting original".to_owned())
@@ -1454,12 +1159,30 @@ async fn downtime_tui_interrupts_without_reposting_and_hands_off_the_original_on
         .fetch_one(&pool)
         .await
         .unwrap();
-        assert_eq!(receipt, (row.input_origin_ids, "failed".into()));
+        let terminal = if published {
+            "completed"
+        } else if no_answer {
+            "empty"
+        } else {
+            "failed"
+        };
+        assert_eq!(receipt, (row.input_origin_ids, terminal.into()));
+        let published_body: Option<(String, bool, i64)> = sqlx::query_as(
+            "SELECT assistant_message, channel_context, duration_ms::bigint FROM session_transcripts WHERE turn_id = $1",
+        )
+        .bind(&turn_id)
+        .fetch_optional(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            published_body,
+            published.then(|| (result.to_owned(), true, 77))
+        );
     }
     pool.close().await;
     db.drop().await;
     assert!(
         violations.is_empty(),
-        "cancelled, denied, (POST, reserved, receipt, dispatch, clear, wake): {violations:?}"
+        "cancelled, denied, (POST, reserved, receipt, clear, wake): {violations:?}"
     );
 }

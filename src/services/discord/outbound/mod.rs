@@ -5,7 +5,6 @@
 //! primitives.
 
 use std::sync::OnceLock;
-pub mod body_census;
 pub mod bot_http;
 
 pub mod completed_turn_ledger; // #4564
@@ -25,7 +24,6 @@ pub mod o_delivery_evidence;
 #[cfg(unix)]
 pub(in crate::services::discord) mod o_delivery_manifest;
 pub mod o_writer_io;
-pub mod o_writer_legacy;
 #[cfg(test)]
 mod outbound_delivery_port_tests;
 pub(crate) mod policy;

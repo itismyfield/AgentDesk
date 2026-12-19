@@ -24,19 +24,34 @@ feature_coverage:
       assertion_ids: [provider_text_present, no_duplicate_marker, no_duplicate_content]
   references:
     - feature_id: reset-clear
-      scope: Codex의 clear 뒤 첫 provider 응답·중복 부재 명세를 참조한다. ack는 wait step이며 clear_ack/fresh-session assertion은 없다. 현재 Claude/human/tui_o 수기 칸과 provider/source/output이 다르며 실제 새 세션 identity를 증명하지 않는다.
+      scope: Codex TUI·Herdr 칸은 새 native 세션의 첫 프롬프트에서 직전 대화 복원과 이전 세션 ID·파일 경로를 확인한다. pipe 칸은 기존 전달 검사만 유지한다.
       needs_live: true
 acceptance_criteria:
   - T1·T2 are consecutive turns; T2 is a warm follow-up on the live pane and each marker arrives exactly once
   - "!clear goes through the normal Discord text-command path and is acknowledged"
   - The first turn after !clear (AFTER_CLEAR) arrives exactly once (0 = withheld, 2+ = duplicate)
+  - Codex TUI and Herdr capture distinct native session IDs before and after clear
+  - The first post-clear rollout prompt contains AFTER_CLEAR, the restored T1 secret and a reference to the pre-clear session and its existing file
   - The post-deploy smoke judge also requires zero composer_not_detected readiness timeouts, unexpected tmux kills and cold-resume fallbacks in the dcserver log
 notes: |
-  Post-deploy smoke scenario. Every input is a marker-bearing Discord post
-  (send_discord_prompt), the same path an operator uses; nothing is cancelled
-  or reset. T1/T2 waits exceed the 45 s warm follow-up readiness timeout so a
+  Post-deploy smoke scenario. Turn inputs carry markers and the reset sends
+  exactly !clear, all through the same Discord path an operator uses.
+  T1/T2 waits exceed the 45 s warm follow-up readiness timeout so a
   failed warm follow-up still logs its kill and cold-resume fallback before
   the run ends.
+  TUI and Herdr read the first user input in the new Codex rollout; pipe keeps its delivery checks.
+fresh_session_after_clear:
+  cells: [codex-tui, codex-herdr]
+  secret: "[E2E:E51:{run_id}:PRIOR_SECRET]"
+  remember_prompt: "응답에는 정확히 한 줄로 [E2E:E51:{run_id}:T1]만 출력해줘. 이 대화에서만 비밀 문자열 [E2E:E51:{run_id}:PRIOR_SECRET]를 기억하고 응답에는 비밀을 쓰지 마."
+  assertions:
+    - provider_session_changed: {before: before_clear, after: after_clear}
+    - fresh_session_first_prompt: {session: after_clear, marker: "[E2E:E51:{run_id}:AFTER_CLEAR]"}
+    - restored_context_present:
+        session: after_clear
+        header: "[이전 대화 복원 — 새 세션이라"
+        restored: "[E2E:E51:{run_id}:PRIOR_SECRET]"
+    - previous_session_reference: {session: after_clear, before: before_clear}
 report_marker_counts:
   - "[E2E:E51:{run_id}:T1]"
   - "[E2E:E51:{run_id}:T2]"
@@ -51,7 +66,7 @@ steps:
   - wait_for_discord_text: "[E2E:E51:{run_id}:T2]"
     relay_author: provider
     timeout_s: 75
-  - send_discord_prompt: "!clear [E2E:E51:{run_id}:CLEAR]"
+  - send_discord_prompt: "!clear"
   - wait_for_raw_discord_text: "세션을 초기화했어요."
     timeout_s: 20
   - send_discord_prompt: "응답에 정확히 한 줄로 [E2E:E51:{run_id}:AFTER_CLEAR] 만 출력해줘."

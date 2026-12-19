@@ -18,24 +18,27 @@ from unittest.mock import patch
 import yaml
 
 from scripts.ci import script_check_inputs as selector
+from scripts.ci.check_action_pins import action_pin
 from scripts.ci.nextest_required import SCRIPT_JOBS
 from scripts.ci.script_check_registry import check_files, registry_text, runner_prelude
 
 
 ROOT = Path(__file__).resolve().parents[1]
+BASH = shutil.which("bash") or "/bin/bash"
 HELPER = ROOT / "scripts/ci/script_check_inputs.py"
 TIMING = "scripts/ci/script_check_timing.sh"
+QUALITY = "Python source quality"
 SRC_SCAN_CHECKS = {
     "hrot transition sender surface",
     "Destructive call-site per-file ratchet (#5071 T3-A4)",
     "Durable frontier writer per-file call-site allowlist (#5071)",
     "Input thread mapping census",
     "Dependency crate test-only cfg ratchet",
-    "TUI O writer census: Legacy send sites and cutover gates",
+    "Production-only Rust cfg ratchet (#9106)",
+    "TUI O activation and retired panel boot wiring",
     "Config snapshot disk-reader zero guard",
     "Dormant boot retirement census",
     "Intake-outbox done writer per-file call-site allowlist (#5071 T2)",
-    "Run-owner raw owner-write allowlist",
     "Rust test source wiring and PG classification",
     "Process-global Mutex<()> poison-recovery gate (#5185)",
 }
@@ -74,7 +77,8 @@ class ScriptCheckInputSelection(unittest.TestCase):
         selected = {"User feature map static check", "User feature map generation contract"}
         expected = "".join(
             f"{title}\t{' '.join(selector.COMMON_INPUTS + inputs)}\n"
-            for title, inputs in selector.SELF_TEST_INPUTS.items() if title not in selected
+            for title, inputs in (selector.SELF_TEST_INPUTS | {QUALITY: selector.SOURCE_SCAN_INPUTS[QUALITY]}).items()
+            if title not in selected
         )
         with (
             patch.dict(os.environ, env),
@@ -103,6 +107,21 @@ class ScriptCheckInputSelection(unittest.TestCase):
                 changed = inputs[0].replace("**", "nested/changed.py")
                 self.assertNotIn(title, self.cli(SCRIPT_CHECK_CHANGED_FILES=json.dumps([changed])))
 
+    def test_python_source_quality_and_dashboard_follow_their_inputs(self) -> None:
+        self.assertNotIn(QUALITY, selector.SELF_TEST_INPUTS)
+        for path in ("scripts/abc.py", "scripts/ci/nested/file.py", "tests/a/b/test_nested.py",
+                     "scripts/ci/ruff.toml", "scripts/ci/mypy.ini", "scripts/ci/python-quality-requirements.txt",
+                     "scripts/ci/ruff-baseline.json", "dashboard/eslint-baseline.json"):
+            with self.subTest(path=path):
+                self.assertNotIn(QUALITY, selector.skipped_checks(self.env(SCRIPT_CHECK_CHANGED_FILES=json.dumps([path]))))
+        for path, python_skipped, dashboard_skipped in (("docs/notes.md", True, True), ("defaults.json", True, False),
+                ("dashboard/src/app.tsx", True, False), ("scripts/new.py", False, True),
+                ("dashboard/eslint-baseline.json", False, False)):
+            with self.subTest(path=path):
+                skipped = selector.gate_skips(self.env(SCRIPT_CHECK_CHANGED_FILES=json.dumps([path])))
+                self.assertEqual(QUALITY in skipped, python_skipped)
+                self.assertEqual("dashboard build/test" in skipped, dashboard_skipped)
+
     def test_common_input_changes_select_every_bundle(self) -> None:
         for path in ("scripts/ci-script-checks.sh", "scripts/ci/script_check_inputs.py",
                      "tests/test_script_check_inputs.py", ".github/workflows/nested/ci.yml"):
@@ -129,6 +148,8 @@ class ScriptCheckInputSelection(unittest.TestCase):
                 "PR infrastructure failure rerun classifier (#4392/#5207)",
             ".github/actions/ensure-swap/nested/helper.sh":
                 "Lib test build and clippy swap + memory probe contract",
+            ".github/actions/nested/action.yml":
+                "GitHub Actions are pinned to commit SHAs",
         }
         for path, title in cases.items():
             with self.subTest(path=path):
@@ -203,11 +224,11 @@ class ScriptCheckInputSelection(unittest.TestCase):
 
     def test_event_fallback_and_github_event_precedence(self) -> None:
         self.assertEqual(set(self.cli(GITHUB_EVENT_NAME="", GFP_EVENT_NAME="pull_request")),
-                         set(selector.SELF_TEST_INPUTS))
+                         set(selector.SELF_TEST_INPUTS) | {QUALITY})
         self.assertEqual(self.cli(GITHUB_EVENT_NAME="push", GFP_EVENT_NAME="pull_request"), {})
 
     def test_every_self_test_is_registered_with_a_real_runner_shard(self) -> None:
-        done = subprocess.run(["/bin/bash", str(ROOT / "scripts/ci-script-checks.sh")],
+        done = subprocess.run([BASH, str(ROOT / "scripts/ci-script-checks.sh")],
                               cwd=ROOT, env=self.env(PYTHON=sys.executable, SCRIPT_CHECK_LIST="1"),
                               capture_output=True, text=True, timeout=30)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
@@ -263,12 +284,24 @@ class ScriptCheckInputSelection(unittest.TestCase):
                 self.assertEqual(len(runners), 1)
                 self.assertEqual(runners[0][1]["env"]["SCRIPT_CHECK_SELF_TESTS_ONLY"], "1")
 
+    def test_nightly_runs_source_only_shell_and_path_checks_through_the_registry(self) -> None:
+        nightly = yaml.safe_load((ROOT / ".github/workflows/ci-nightly.yml").read_text())
+        job = nightly["jobs"]["scripts"]
+        for title, prerequisite in (("shellcheck scripts", "command -v shellcheck >/dev/null && "),
+                                    ("Path integrity check", "")):
+            steps = [step for step in job["steps"] if step.get("name") == title]
+            self.assertEqual(steps, [{
+                "name": title, "shell": "bash", "env": {"BASH_ENV": "/dev/null", "PYTHON": "python3"},
+                "run": f'{prerequisite}./scripts/ci-script-checks.sh --check "{title}"',
+            }])
+            self.assertNotIn(title, selector.SELF_TEST_INPUTS)
+
     def test_nightly_credential_bundle_has_the_pr_cargo_shards_rust_setup(self) -> None:
         pr = yaml.safe_load((ROOT / ".github/workflows/ci-pr.yml").read_text())
         nightly = yaml.safe_load((ROOT / ".github/workflows/ci-nightly.yml").read_text())
         title = "Isolated instance credential binary tests"
         listed = subprocess.run(
-            ["/bin/bash", str(ROOT / "scripts/ci-script-checks.sh")], cwd=ROOT,
+            [BASH, str(ROOT / "scripts/ci-script-checks.sh")], cwd=ROOT,
             env=self.env(PYTHON=sys.executable, SCRIPT_CHECK_LIST="1"),
             capture_output=True, text=True, timeout=30)
         self.assertEqual(listed.returncode, 0, listed.stdout + listed.stderr)
@@ -292,7 +325,8 @@ class ScriptCheckInputSelection(unittest.TestCase):
         self.assertEqual(run["env"]["SCRIPT_CHECK_SELF_TESTS_ONLY"], "1")
         self.assertEqual(nightly["env"]["RUSTC_WRAPPER"], "sccache")
         sccache_action = "./.github/actions/sccache-or-nothing"
-        for action in ("dtolnay/rust-toolchain@master", sccache_action):
+        rust_action = action_pin(pr_job["steps"], "dtolnay/rust-toolchain")
+        for action in (rust_action, sccache_action):
             with self.subTest(action=action):
                 setup = [step for step in job["steps"] if step.get("uses") == action]
                 self.assertEqual(len(setup), 1, f"nightly credential bundle needs {action}")
@@ -330,7 +364,7 @@ class ScriptCheckInputSelection(unittest.TestCase):
             (root / TIMING).write_bytes((ROOT / TIMING).read_bytes())
             runner = root / "scripts/ci-script-checks.sh"
             runner.write_text(prefix + "\n".join(bodies))
-            return subprocess.run(["/bin/bash", str(runner)], cwd=root,
+            return subprocess.run([BASH, str(runner)], cwd=root,
                                   env=self.env(PYTHON=sys.executable, SCRIPT_CHECK_SHARD="guards", **extra),
                                   capture_output=True, text=True, timeout=30)
 
@@ -368,7 +402,7 @@ class ScriptCheckInputSelection(unittest.TestCase):
                 with self.subTest(fail_file=fail_file):
                     log.write_text("")
                     done = subprocess.run(
-                        ["/bin/bash", str(runner)], cwd=root,
+                        [BASH, str(runner)], cwd=root,
                         env=self.env(PYTHON=sys.executable, SCRIPT_CHECK_SHARD="guards",
                                      PATH=f"{root}{os.pathsep}{os.defpath}", BASH_ENV="/dev/null",
                                      GITHUB_STEP_SUMMARY="", SHELLCHECK_LOG=str(log),
@@ -384,18 +418,18 @@ class ScriptCheckInputSelection(unittest.TestCase):
                     self.assertEqual(done.returncode == 0, expected_status == 0,
                                      done.stdout + done.stderr)
 
-    def test_tui_o_writer_census_block_keeps_census_without_retired_delete_gate(self) -> None:
+    def test_tui_o_activation_block_keeps_activation_and_boot_wiring(self) -> None:
         aggregate = registry_text(ROOT)
         sections = re.split(r"(?=^if run_check )", aggregate, flags=re.MULTILINE)
         blocks = [block for block in sections[1:]
-                  if '"TUI O writer census: ' in block.splitlines()[0]]
+                  if '"TUI O activation and retired panel boot wiring' in block.splitlines()[0]]
         self.assertEqual(len(blocks), 1)
         self.assertIn("run_check census ", blocks[0].splitlines()[0])
         calls = [line.strip() for line in blocks[0].split("\nfi", 1)[0].splitlines()[1:]
                  if line.startswith('"$PYTHON"')]
-        self.assertEqual(calls.count('"$PYTHON" scripts/check_tui_o_writer_census.py'), 1)
-        self.assertEqual(calls.count('"$PYTHON" -m unittest tests.test_check_tui_o_writer_census'), 1)
-        self.assertEqual(calls.count('"$PYTHON" -m unittest tests.test_terminal_notice_census'), 1)
+        self.assertEqual(calls.count('"$PYTHON" -m unittest tests.test_retired_panel_boot_wiring'), 1)
+        self.assertEqual(calls.count('"$PYTHON" scripts/check_tui_o_admission.py'), 1)
+        self.assertEqual(calls.count('"$PYTHON" -m unittest tests.test_check_tui_o_admission'), 1)
         self.assertEqual(aggregate.count("Legacy restart replay activation validator (#5925)"), 0)
         self.assertEqual(calls.count('"$PYTHON" -m unittest tests.test_check_p5925_activation'), 1)
         self.assertEqual(aggregate.count("p5925_activation"), 1)
@@ -421,7 +455,7 @@ class ScriptCheckInputSelection(unittest.TestCase):
             runner = root / "checks.sh"
             runner.write_text(runner_prelude(ROOT) + "".join(blocks))
             done = subprocess.run(
-                ["/bin/bash", str(runner)], cwd=ROOT,
+                [BASH, str(runner)], cwd=ROOT,
                 env={"PATH": str(tools), "PYTHON": sys.executable, "BASH_ENV": "/dev/null",
                      "GITHUB_EVENT_NAME": "pull_request", "SCRIPT_CHECK_SHARD": "guards",
                      "SCRIPT_CHECK_CHANGES_RESULT": "success",
@@ -454,7 +488,7 @@ class ScriptCheckInputSelection(unittest.TestCase):
         self.assertEqual(done.stdout.count("skipped: 입력 변경 없음 ("), len(selector.SELF_TEST_INPUTS) - 3)
 
     def test_src_scan_checks_skip_without_rust_and_run_on_rust_script_baseline_or_lexer(self) -> None:
-        self.assertEqual(SRC_SCAN_CHECKS, set(selector.SOURCE_SCAN_INPUTS))
+        self.assertEqual(SRC_SCAN_CHECKS | {QUALITY}, set(selector.SOURCE_SCAN_INPUTS))
         self.assertTrue(SRC_SCAN_CHECKS.isdisjoint(selector.SELF_TEST_INPUTS))
         skipped = self.cli(SCRIPT_CHECK_CHANGED_FILES=json.dumps(["docs/notes.md", "scripts/other.sh"]))
         self.assertLessEqual(SRC_SCAN_CHECKS, skipped.keys())
@@ -469,14 +503,18 @@ class ScriptCheckInputSelection(unittest.TestCase):
                 self.assertTrue(lexer_users.isdisjoint(
                     self.cli(SCRIPT_CHECK_CHANGED_FILES=json.dumps([path]))))
         owned = {
+            "scripts/ci/tmux_boundary.py": "Destructive call-site per-file ratchet (#5071 T3-A4)",
             "scripts/destructive_call_site_baseline.json": "Destructive call-site per-file ratchet (#5071 T3-A4)",
             "scripts/crate_cfg_test_baseline.txt": "Dependency crate test-only cfg ratchet",
+            "scripts/production_cfg_baseline.json": "Dependency crate test-only cfg ratchet",
             "crates/adk-base/Cargo.toml": "Dependency crate test-only cfg ratchet",
+            "scripts/cfg_not_test_baseline.json": "Production-only Rust cfg ratchet (#9106)",
+            "scripts/ci/rust_include_reads.py": "Production-only Rust cfg ratchet (#9106)",
+            "tests/test_cfg_not_test_ratchet.py": "Production-only Rust cfg ratchet (#9106)",
+            "tests/test_ci_script_checks_registry.py": "Production-only Rust cfg ratchet (#9106)",
             "scripts/config_snapshot_reader_exceptions.json": "Config snapshot disk-reader zero guard",
-            "scripts/tui_o_body_probes.json": "TUI O writer census: Legacy send sites and cutover gates",
-            "scripts/check_p5925_activation.py": "TUI O writer census: Legacy send sites and cutover gates",
-            "tests/test_check_p5925_activation.py": "TUI O writer census: Legacy send sites and cutover gates",
-            "policies/lib/auto-queue-log.js": "Run-owner raw owner-write allowlist",
+            "scripts/check_p5925_activation.py": "TUI O activation and retired panel boot wiring",
+            "tests/test_check_p5925_activation.py": "TUI O activation and retired panel boot wiring",
             "scripts/ci/test_wait_allowlist.txt": "Rust test source wiring and PG classification",
             "tests/runtime_root.rs": "Rust test source wiring and PG classification",
             "scripts/check_test_mutex_poison_recovery.py": MUTEX_TITLE,
@@ -506,8 +544,8 @@ class ScriptCheckInputSelection(unittest.TestCase):
             for changed, failed in ((["src/lib.rs"], True), (["docs/notes.md"], False)):
                 with self.subTest(changed=changed):
                     done = subprocess.run(
-                        ["/bin/bash", str(runner)], cwd=root,
-                        env=self.env(PYTHON=sys.executable, SCRIPT_CHECK_SHARD="contracts",
+                        [BASH, str(runner)], cwd=root,
+                        env=self.env(PYTHON=sys.executable, SCRIPT_CHECK_SHARD=block.split(maxsplit=3)[2],
                                      BASH_ENV="/dev/null", GITHUB_STEP_SUMMARY="",
                                      SCRIPT_CHECK_CHANGED_FILES=json.dumps(changed)),
                         capture_output=True, text=True, timeout=60)
@@ -585,14 +623,14 @@ class ScriptCheckInputSelection(unittest.TestCase):
             python.chmod(0o755)
             for run_refresh, fail, status, generations in ((True, "", 0, 1),
                                                            (False, "", 0, 1),
-                                                           (True, "1", 2, 0)):
+                                                           (True, "1", 2, 1)):
                 with self.subTest(run_refresh=run_refresh, fail=fail):
                     log.write_text("")
                     if run_refresh:
                         shutil.copyfile(refresh, checks / refresh.name)
                     else:
                         (checks / refresh.name).unlink(missing_ok=True)
-                    done = subprocess.run(["/bin/bash", str(runner)], cwd=root,
+                    done = subprocess.run([BASH, str(runner)], cwd=root,
                                           env=self.env(PYTHON=str(python), SCRIPT_CHECK_SHARD="cargo",
                                                        BASH_ENV="/dev/null", GFP_FAIL=fail),
                                           capture_output=True, text=True, timeout=60)

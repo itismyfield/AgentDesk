@@ -4,11 +4,12 @@ import { useQuery } from "@tanstack/react-query";
 import { PanelLeftClose, PanelLeftOpen, type LucideIcon } from "lucide-react";
 import { getServerVersion } from "../api/settingsRuntime";
 import type { AgentManagerTab } from "../components/agent-manager/useAgentManagerController";
-import { Cap, CountBadge, ROW_HOVER_CLASS, StatusDot, cn } from "../components/common/KitPrimitives";
+import { Cap, ROW_HOVER_CLASS, StatusDot, cn } from "../components/common/KitPrimitives";
 import { Separator } from "../kit/free/separator-clean";
 import { useNow } from "../lib/useNow";
 import type { AppRouteEntry, AppRouteId, AppSectionId } from "./routes";
 import { formatRelativeTime } from "./shellFormatting";
+import { useDashboardLastEventTs } from "./useDashboardSocket";
 
 interface AppSidebarProps {
   collapsed?: boolean;
@@ -16,12 +17,57 @@ interface AppSidebarProps {
   currentRouteId: AppRouteId | null;
   iconForRoute: (routeId: AppRouteId) => LucideIcon;
   isKo: boolean;
-  routeBadge: (routeId: AppRouteId) => number | undefined;
   routes: AppRouteEntry[];
   sections: AppSectionId[];
   setAgentsPageTab: Dispatch<SetStateAction<AgentManagerTab>>;
   wsConnected: boolean;
-  wsLastEventTs: number | null;
+  wsLastEventTs?: number | null;
+}
+
+interface SidebarConnectionStatusProps {
+  collapsed: boolean;
+  isKo: boolean;
+  wsConnected: boolean;
+  wsLastEventTs?: number | null;
+}
+
+function SidebarConnectionStatus({
+  collapsed,
+  isKo,
+  wsConnected,
+  wsLastEventTs,
+}: SidebarConnectionStatusProps) {
+  const tr = (ko: string, en: string) => (isKo ? ko : en);
+  const liveLastEventTs = useDashboardLastEventTs();
+  const effectiveLastEventTs = wsLastEventTs === undefined ? liveLastEventTs : wsLastEventTs;
+  useNow(5_000, wsConnected && effectiveLastEventTs != null);
+  const lastEvent =
+    wsConnected && effectiveLastEventTs != null
+      ? formatRelativeTime(effectiveLastEventTs, isKo)
+      : null;
+  const statusText = wsConnected
+    ? lastEvent
+      ? tr(`실시간 연결 · 서버 ${lastEvent}`, `Live · server ${lastEvent}`)
+      : tr("실시간 연결", "Live")
+    : tr("연결 끊김", "Disconnected");
+
+  return (
+    <div
+      data-testid="sidebar-connection-status"
+      title={statusText}
+      className={cn(
+        "mt-2 flex shrink-0 items-center rounded-[var(--r-sm)] border border-[var(--line-soft)] text-xs leading-4 text-[var(--fg-muted)]",
+        collapsed ? "justify-center p-2.5" : "gap-2 p-2.5",
+      )}
+    >
+      <StatusDot tone={wsConnected ? "ok" : "err"} />
+      {collapsed ? (
+        <span className="sr-only">{statusText}</span>
+      ) : (
+        <span className="min-w-0 truncate">{statusText}</span>
+      )}
+    </div>
+  );
 }
 
 const EXPANDED_NAV_CLASS = `flex h-10 w-full items-center gap-2.5 rounded-[var(--r-sm)] px-2.5 text-sm leading-5 font-medium text-[var(--fg-dim)] ${ROW_HOVER_CLASS} aria-[current=page]:bg-[var(--bg-3)] aria-[current=page]:text-[var(--fg)] pointer-coarse:h-11`;
@@ -34,27 +80,12 @@ const RAIL_SEPARATOR_STYLE = {
   width: "calc(100% - 8px)",
 } as CSSProperties;
 
-const RAIL_COUNT_BADGE_STYLE = {
-  fontSize: "11px",
-  fontWeight: 600,
-  paddingInline: "6px",
-} as CSSProperties;
-
-const COLLAPSED_BADGE_STYLE = {
-  "--h": "15px",
-  padding: "0 4px",
-  fontSize: "10px",
-  fontWeight: 600,
-  boxShadow: "0 0 0 2px var(--bg-1)",
-} as CSSProperties;
-
 export function AppSidebar({
   collapsed = false,
   onToggleCollapsed,
   currentRouteId,
   iconForRoute,
   isKo,
-  routeBadge,
   routes,
   sections,
   setAgentsPageTab,
@@ -63,13 +94,6 @@ export function AppSidebar({
 }: AppSidebarProps) {
   const tr = (ko: string, en: string) => (isKo ? ko : en);
   const version = useQuery({ queryKey: ["shell", "server-version"], queryFn: getServerVersion, staleTime: Infinity, retry: false }).data;
-  useNow(5_000, wsConnected && wsLastEventTs != null);
-  const lastEvent = wsConnected && wsLastEventTs != null ? formatRelativeTime(wsLastEventTs, isKo) : null;
-  const statusText = wsConnected
-    ? lastEvent
-      ? tr(`실시간 연결 · 서버 ${lastEvent}`, `Live · server ${lastEvent}`)
-      : tr("실시간 연결", "Live")
-    : tr("연결 끊김", "Disconnected");
   const toggleLabel = collapsed
     ? tr("사이드바 펼치기", "Expand sidebar")
     : tr("사이드바 접기", "Collapse sidebar");
@@ -131,13 +155,7 @@ export function AppSidebar({
               .filter((route) => route.section === sectionId)
               .map((route) => {
                 const Icon = iconForRoute(route.id);
-                const badge = routeBadge(route.id);
                 const label = isKo ? route.labelKo : route.labelEn;
-                const ariaLabel = badge
-                  ? `${label}, ${tr(`확인할 일 ${badge}건`, `${badge} need attention`)}`
-                  : collapsed
-                    ? label
-                    : undefined;
                 return (
                   <Link
                     key={route.id}
@@ -148,24 +166,11 @@ export function AppSidebar({
                     className={collapsed ? COLLAPSED_NAV_CLASS : EXPANDED_NAV_CLASS}
                     title={collapsed ? label : (isKo ? route.descriptionKo : route.descriptionEn)}
                     aria-current={currentRouteId === route.id ? "page" : undefined}
-                    aria-label={ariaLabel}
+                    aria-label={collapsed ? label : undefined}
                   >
                     <Icon size={18} aria-hidden className="shrink-0" />
-                    {collapsed ? (
-                      badge ? (
-                        <span aria-hidden className="pointer-events-none absolute top-0.5 right-0.5 flex">
-                          <CountBadge count={badge} max={9} tone="warn" style={COLLAPSED_BADGE_STYLE} />
-                        </span>
-                      ) : null
-                    ) : (
-                      <>
-                        <span className="min-w-0 flex-1 truncate">{label}</span>
-                        {badge ? (
-                          <span aria-hidden className="ml-auto flex shrink-0">
-                            <CountBadge count={badge} tone="warn" style={RAIL_COUNT_BADGE_STYLE} />
-                          </span>
-                        ) : null}
-                      </>
+                    {!collapsed && (
+                      <span className="min-w-0 flex-1 truncate">{label}</span>
                     )}
                   </Link>
                 );
@@ -174,21 +179,12 @@ export function AppSidebar({
         ))}
       </div>
 
-      <div
-        data-testid="sidebar-connection-status"
-        title={statusText}
-        className={cn(
-          "mt-2 flex shrink-0 items-center rounded-[var(--r-sm)] border border-[var(--line-soft)] text-xs leading-4 text-[var(--fg-muted)]",
-          collapsed ? "justify-center p-2.5" : "gap-2 p-2.5",
-        )}
-      >
-        <StatusDot tone={wsConnected ? "ok" : "err"} />
-        {collapsed ? (
-          <span className="sr-only">{statusText}</span>
-        ) : (
-          <span className="min-w-0 truncate">{statusText}</span>
-        )}
-      </div>
+      <SidebarConnectionStatus
+        collapsed={collapsed}
+        isKo={isKo}
+        wsConnected={wsConnected}
+        wsLastEventTs={wsLastEventTs}
+      />
     </nav>
   );
 }

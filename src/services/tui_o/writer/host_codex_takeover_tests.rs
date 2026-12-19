@@ -77,7 +77,7 @@ async fn hosted_over_old(channel: u64) -> Takeover {
     harness.gate.acquired();
     let reserved = reserve(channel);
     p5::set_test_root(Some(harness._runtime.path()));
-    let old = [metadata("s-codex"), answer("msg_0", "old answer")].concat();
+    let old = [prompted("s-codex"), answer("msg_0", "old answer")].concat();
     let (old, _) = rollout(&harness, "rollout-old.jsonl", &old);
     bind_late(channel, &old);
     let (io, ready) = (TestIo::over(&harness), Arc::new(Readiness::default()));
@@ -87,7 +87,7 @@ async fn hosted_over_old(channel: u64) -> Takeover {
     assert_eq!(
         adoption(channel),
         Adoption::Deferred,
-        "the old rollout stays Legacy's"
+        "the old rollout is still open"
     );
     assert!(!harness.store.has_channel_dir(channel));
     Takeover {
@@ -161,16 +161,14 @@ async fn a_takeover_cut_off_before_its_era_seal_recovers_its_store_on_the_next_s
 }
 
 fn confirm_fresh(harness: &Harness) {
-    use crate::services::discord::tui_direct_pending_start::turn_retirement::codex::{
-        Confirmation, confirm_current,
-    };
-    use crate::services::tui_o::turn_mode::TestConfirmation;
-    let _root = crate::config::set_agentdesk_root_for_test(harness._runtime.path());
     let channel = harness.channel_id;
-    let turn = cutover::codex_turn_awaited(channel).unwrap();
-    assert_eq!(confirm_current(channel, &turn), Confirmation::Confirmed);
-    let _confirmed = TestConfirmation::confirmed(channel);
-    assert!(cutover::codex_turn_awaited(channel).is_none());
+    let confirmed =
+        crate::services::discord::tui_direct_pending_start::turn_retirement::confirm_at_boot(
+            &crate::services::provider::ProviderKind::Codex,
+            Some(&crate::services::tui_o::shadow::tap::TuiOConfig::default()),
+        );
+    assert!(confirmed.contains(&channel));
+    drop(crate::services::tui_o::turn_mode::TestConfirmation::confirmed(channel));
 }
 
 #[tokio::test(start_paused = true)]
@@ -209,7 +207,13 @@ async fn an_old_rollout_legacy_left_quiet_is_taken_at_its_end_after_the_stall() 
         _reserved,
     } = hosted_over_old(CODEX).await;
     let old = harness._runtime.path().join("rollout-old.jsonl");
-    tokio::time::sleep(std::time::Duration::from_secs(41 * 60)).await;
+    append(
+        &old,
+        &codex_line(
+            serde_json::json!({"type": "event_msg", "timestamp": Utc::now(),
+            "payload": {"type": "task_complete", "turn_id": "t1"}}),
+        ),
+    );
     polls(3).await;
     assert_eq!(
         adoption(CODEX),
@@ -222,6 +226,7 @@ async fn an_old_rollout_legacy_left_quiet_is_taken_at_its_end_after_the_stall() 
         .map(|(_, start)| start)
         .collect();
     assert_eq!(starts, [len]);
+    assert!(harness.port.posts().is_empty());
     confirm_fresh(&harness);
     append(&old, &answer("msg_1", "after the takeover"));
     polls(3).await;
@@ -230,3 +235,53 @@ async fn an_old_rollout_legacy_left_quiet_is_taken_at_its_end_after_the_stall() 
 
 #[path = "host_codex_first_proof_tests.rs"]
 mod first_proof;
+
+#[tokio::test]
+async fn fresh_codex_thread_prelaunch_commits_empty_o_init_before_first_key_and_rejects_saved_session_pg()
+ {
+    use crate::services::session_host::surface_policy::VerifiedSurface;
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    for (channel, saved) in [(8118531u64, true), (8118532, false)] {
+        let parent = 8118530;
+        let harness = fresh_on(channel);
+        harness.gate.acquired();
+        let boot = booted(parent, |_, _| {
+            Ok(BTreeMap::from([(parent, Adoption::Pending)]))
+        });
+        let thread = serde_json::from_value(serde_json::json!({"id":channel.to_string(),"parent_id":parent.to_string(),"type":11,"name":"test"})).unwrap();
+        boot.reserve_boot_children(&[(channel, parent)]);
+        assert!(boot.resolve_child_for_test(
+            channel,
+            VerifiedSurface::from_discord_for_test(&thread, CodexTui).unwrap(),
+            false
+        ));
+        let _reserved = test_override::force_boot(boot);
+        if saved {
+            sqlx::query("INSERT INTO sessions(session_key,provider,status,identity_kind,discord_token_hash,channel_id,raw_provider_session_id) VALUES ('previous','codex','disconnected','discord_channel','0123456789abcdef',$1,'previous')")
+                .bind(channel.to_string()).execute(&pool).await.unwrap();
+        }
+        sqlx::query("INSERT INTO intake_outbox(target_instance_id,forwarded_by_instance_id,channel_id,user_msg_id,request_owner_id,user_text,turn_kind,agent_id,provider,status) VALUES ('first-fixture','leader',$1,$1,'user','hi','standard','agent','codex','pending')")
+            .bind(channel.to_string()).execute(&pool).await.unwrap();
+        let io = TestIo::for_late_adoption(&harness);
+        *io.intake_pool.lock().unwrap() = Some(pool.clone());
+        let tasks = start_codex(&harness, &io, &Arc::default());
+        polls(3).await;
+        let init = harness.store.read_init(channel).unwrap();
+        if saved {
+            assert!(init.is_none());
+        } else {
+            let init = init.unwrap();
+            assert_eq!(init.policy_parent, Some(parent));
+            assert!(init.sources.is_empty());
+            assert_eq!(
+                harness.store.peek_binding_checkpoint(channel).unwrap(),
+                Some(0)
+            );
+        }
+        abort(tasks);
+    }
+    pool.close().await;
+    db.drop().await;
+}

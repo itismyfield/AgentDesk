@@ -33,16 +33,6 @@ enum NoticeKind {
     InputNotSent { channel: u64, anchor: u64 },
 }
 
-impl NoticeKind {
-    fn warning(self) -> &'static str {
-        match self {
-            Self::BootOutput => "⚠️ 재시작으로 이 턴 출력 일부가 전달되지 않았을 수 있음.",
-            Self::Output => "⚠️ 이 턴 출력 일부가 전달되지 않았을 수 있음.",
-            Self::InputNotSent { .. } => INPUT_NOT_SENT_WARNING,
-        }
-    }
-}
-
 #[derive(Debug)]
 struct TurnDelivery {
     committed: bool,
@@ -52,6 +42,7 @@ struct TurnDelivery {
 const FAILED: &str =
     "보존 실패: 일부 사본을 남기지 못했습니다. 보존본의 manifest에 원본 위치와 오류가 있습니다.";
 const INPUT_NOT_SENT_WARNING: &str = "⚠️ 이 턴의 입력이 전달되지 않았습니다.";
+const OUTPUT_WARNING: &str = "⚠️ 이 턴 출력 일부가 전달되지 않았을 수 있음.";
 
 /// The outbox address and notice eligibility of one retained custody episode.
 #[derive(Debug)]
@@ -636,14 +627,18 @@ fn row_delivery(row: &Value, episode: &Value, provider: &ProviderKind) -> Option
 /// The warning, episode and failed-copy detail, capped to one Discord message.
 fn notice_text(provider: &str, dir: &Path, kind: NoticeKind) -> String {
     let episode = dir.file_name().unwrap_or_default().to_string_lossy();
-    let mut lines = vec![
-        kind.warning().to_string(),
-        format!("보존본: `discord_custody/{provider}/{episode}`"),
-    ];
+    let episode = episode.replace(char::is_whitespace, " ");
+    let warning = match kind {
+        NoticeKind::InputNotSent { anchor, .. } => {
+            format!("{INPUT_NOT_SENT_WARNING} 메시지 {anchor}")
+        }
+        NoticeKind::BootOutput | NoticeKind::Output => OUTPUT_WARNING.to_owned(),
+    };
+    let mut text = format!("{warning} · 보존본: {provider}/{episode}");
     if !preserved_completely(dir) {
-        lines.push(FAILED.to_string());
+        text.push_str(" · ");
+        text.push_str(FAILED);
     }
-    let text = lines.join("\n");
     text.chars().take(DISCORD_SAFE_LIMIT_CHARS).collect()
 }
 

@@ -33,7 +33,6 @@ APPROVAL_REQUIRED_METHODS = frozenset({"installer", "native", "npm-g", "rustup"}
 DEFAULT_TIMEOUT_SECONDS = 20
 DEFAULT_UPDATE_TIMEOUT_SECONDS = 1800
 BUILD_UPDATE_TIMEOUT_SECONDS = 7200
-IDLE_QUEUE_STATUSES = frozenset({"canceled", "cancelled", "completed", "failed", "idle"})
 _SEMVER_RE = re.compile(
     r"(?<![0-9A-Za-z])v?(\d+)\.(\d+)\.(\d+)(?:[-+][0-9A-Za-z.-]+)?(?![0-9A-Za-z])"
 )
@@ -133,10 +132,10 @@ def _command_probe(
 
 
 def _memento_probe(runner: Runner, base_url: str) -> ValueProbe:
-    headers: dict[str, str] = {}
+    if not base_url:
+        return ValueProbe(False, "not-configured", "Set AGENTDESK_TOOLCHAIN_MEMENTO_URL")
     token = os.environ.get("MEMENTO_ACCESS_KEY", "").strip()
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
     try:
         payload = runner.get_json(f"{base_url.rstrip('/')}/health", timeout=3, headers=headers)
     except (OSError, ValueError, urllib.error.URLError) as error:
@@ -846,21 +845,11 @@ def assert_safe_window(runner: Runner) -> None:
     try:
         payload = json.loads(status.stdout)
         sessions = payload["sessions"]
-        queue = payload["queue"]
         working = int(sessions["working"])
-        active_dispatches = int(sessions["with_active_dispatch"])
-        queue_status = queue.get("status")
-        if queue_status is not None and not isinstance(queue_status, str):
-            raise TypeError("queue.status must be a string or null")
-        queue_busy = queue_status is not None and queue_status not in IDLE_QUEUE_STATUSES
     except (KeyError, TypeError, ValueError, json.JSONDecodeError) as error:
         raise ToolchainError(f"safe-window status shape is invalid: {error}") from error
-    if working or active_dispatches or queue_busy:
-        raise ToolchainError(
-            "safe window is busy: "
-            f"working_sessions={working}, active_dispatches={active_dispatches}, "
-            f"queue_status={queue_status or 'idle'}"
-        )
+    if working:
+        raise ToolchainError(f"safe window is busy: working_sessions={working}")
     for process in ("cargo", "rustc"):
         running = runner.run(("pgrep", "-x", process), timeout=5)
         if running.returncode == 0:

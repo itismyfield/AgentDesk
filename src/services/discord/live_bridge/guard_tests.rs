@@ -8,7 +8,7 @@ use crate::services::discord::SharedData;
 use crate::services::discord::inflight::InflightTurnState;
 use crate::services::discord::live_bridge::{
     START_WAIT, is_live, register_or_requeue, register_original, retain_original, slot,
-    try_recovery, try_respawn_recovery,
+    try_recovery, try_respawn_recovery, with_fresh_guard_config,
 };
 use crate::services::provider::{CancelToken, ProviderKind};
 
@@ -204,6 +204,7 @@ fn bridge_context(row: InflightTurnState, gateway: Arc<dyn TurnGateway>) -> Turn
         response_sent_offset: 0,
         full_response: String::new(),
         tmux_last_offset: None,
+        selector_generation: None,
         new_session_id: None,
         defer_watcher_resume: false,
         reuse_status_panel_message: false,
@@ -316,6 +317,7 @@ async fn t08_fallback_death_respawn_preserves_row_one_reader_and_body_before_nex
     let (killed_tx, killed_rx) = tokio::sync::oneshot::channel();
     let (release_tx, release_rx) = mpsc::channel();
     let terminal = StreamMessage::CodexTuiTerminalDone {
+        error: None,
         result: BODY.into(),
         session_id: Some("fixture-session".into()),
         rollout_path: rollout.display().to_string(),
@@ -715,47 +717,84 @@ async fn row_loss_keeps_original_registration_and_blocks_self_heal_until_both_ow
     drop(successor);
 }
 
-#[tokio::test]
-async fn off_entries_do_not_register_wait_or_block_existing_recovery() {
-    let root = tempfile::tempdir().unwrap();
-    let _env = crate::config::set_agentdesk_root_for_test(root.path());
-    let _legacy = crate::services::tui_o::cutover::test_override::force_channels(&[]);
-    let _off = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
-        "AGENTDESK_CODEX_LIVE_BRIDGE_GUARD",
-        std::ffi::OsStr::new("0"),
-    );
-    let provider = ProviderKind::Codex;
-    let channel = 655_208_001;
-    let held = slot(&provider, channel).gate.clone().write_owned().await;
-    let token = Arc::new(CancelToken::new());
+const CODEX_GUARD: &str = "AGENTDESK_CODEX_LIVE_BRIDGE_GUARD";
+const CLAUDE_GUARD: &str = "AGENTDESK_CLAUDE_LIVE_BRIDGE_GUARD";
+
+fn set_guard(key: &'static str, value: &str) -> crate::config::TestEnvVarGuard {
+    crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(key, value.as_ref())
+}
+
+async fn assert_unguarded(provider: &ProviderKind, channel: u64, token: &Arc<CancelToken>) {
+    let slot = slot(provider, channel);
+    let _held = slot.gate.write().await;
     assert!(
-        register_original(&provider, channel, &token)
+        register_original(provider, channel, token)
             .await
             .unwrap()
             .is_none()
     );
-    assert!(!is_live(&provider, channel));
-    assert!(retain_original(&provider, channel, &token).is_none());
-    assert!(!try_recovery(&provider, channel).unwrap().is_guarded());
-    drop(held);
-    let shared = discord::make_shared_data_for_tests();
-    let recorder = discord::recovery_engine::o_cut_recorder::start(channel).await;
+    assert!(!is_live(provider, channel));
+    assert!(retain_original(provider, channel, token).is_none());
+    assert!(!try_recovery(provider, channel).unwrap().is_guarded());
     assert!(
-        discord::tmux_restart_handoff::start_restart_handoff_from_state(
-            ChannelId::new(channel),
-            &recorder.http,
-            &shared,
-            &provider,
-            row(channel, &token),
-            BODY
-        )
-        .await
+        !try_respawn_recovery(provider, channel)
+            .unwrap()
+            .is_guarded()
     );
-    assert_eq!(
-        recorder.contents(),
-        vec![discord::turn_stop::stale_inflight_message("")],
-        "Codex hands off only the marker, never the saved partial"
-    );
+}
+
+#[tokio::test]
+async fn guard_settings_freeze_on_each_providers_first_read() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let _off = (set_guard(CODEX_GUARD, "0"), set_guard(CLAUDE_GUARD, "0"));
+    let token = Arc::new(CancelToken::new());
+    let channel = 655_208_002;
+    let codex = &ProviderKind::Codex;
+    with_fresh_guard_config(async {
+        let on = (set_guard(CODEX_GUARD, "1"), set_guard(CLAUDE_GUARD, "1"));
+        let _original = register_original(codex, channel, &token)
+            .await
+            .unwrap()
+            .unwrap();
+        drop(on);
+        assert!(is_live(codex, channel));
+        assert!(try_recovery(codex, channel).is_err());
+        assert_unguarded(&ProviderKind::Claude, channel, &token).await;
+    })
+    .await;
+    with_fresh_guard_config(assert_unguarded(codex, channel, &token)).await;
+}
+
+#[tokio::test]
+async fn off_entries_do_not_register_wait_or_block_existing_recovery() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let _legacy = crate::services::tui_o::cutover::test_override::force_channels(&[]);
+    let _off = set_guard(CODEX_GUARD, "0");
+    let provider = ProviderKind::Codex;
+    let channel = 655_208_001;
+    let token = Arc::new(CancelToken::new());
+    with_fresh_guard_config(async {
+        assert_unguarded(&provider, channel, &token).await;
+        let shared = discord::make_shared_data_for_tests();
+        let recorder = discord::recovery_engine::o_cut_recorder::start(channel).await;
+        assert!(
+            discord::tmux_restart_handoff::start_restart_handoff_from_state(
+                ChannelId::new(channel),
+                &recorder.http,
+                &shared,
+                &provider,
+                row(channel, &token),
+                BODY
+            )
+            .await
+        );
+        assert_eq!(
+            recorder.contents(),
+            vec![discord::turn_stop::stale_inflight_message("")],
+            "Codex hands off only the marker, never the saved partial"
+        );
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -914,20 +953,7 @@ async fn recovery_first_release_revalidates_actor_and_preserves_successor() {
 async fn other_providers_do_not_register_or_block_recovery() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let token = Arc::new(CancelToken::new());
-    let provider = ProviderKind::Antigravity;
-    assert!(
-        register_original(&provider, 655_213_001, &token)
-            .await
-            .unwrap()
-            .is_none()
-    );
-    assert!(!try_recovery(&provider, 655_213_001).unwrap().is_guarded());
-    assert!(
-        !try_respawn_recovery(&provider, 655_213_001)
-            .unwrap()
-            .is_guarded()
-    );
-    assert!(!is_live(&provider, 655_213_001));
+    assert_unguarded(&ProviderKind::Antigravity, 655_213_001, &token).await;
 }
 
 #[tokio::test]
@@ -950,25 +976,6 @@ async fn a_claude_original_blocks_only_watcher_respawn() {
             .unwrap()
             .is_guarded()
     );
-    let _off = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
-        "AGENTDESK_CLAUDE_LIVE_BRIDGE_GUARD",
-        std::ffi::OsStr::new("0"),
-    );
-    let held = slot(&provider, 655_213_002)
-        .gate
-        .clone()
-        .write_owned()
-        .await;
-    assert!(
-        register_original(&provider, 655_213_002, &token)
-            .await
-            .unwrap()
-            .is_none()
-    );
-    assert!(
-        !try_respawn_recovery(&provider, 655_213_002)
-            .unwrap()
-            .is_guarded()
-    );
-    drop(held);
+    let _off = set_guard(CLAUDE_GUARD, "0");
+    with_fresh_guard_config(assert_unguarded(&provider, 655_213_002, &token)).await;
 }

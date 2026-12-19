@@ -11,10 +11,6 @@ pub enum AnnounceActor {
     ServerAdmin,
     Loopback,
     Unauthenticated,
-    #[cfg(unix)]
-    CliUid(libc::uid_t),
-    #[cfg(not(unix))]
-    UnauthenticatedCli,
 }
 
 impl From<AuthStrength> for AnnounceActor {
@@ -27,35 +23,11 @@ impl From<AuthStrength> for AnnounceActor {
     }
 }
 
-impl AnnounceActor {
-    pub fn direct_cli() -> Self {
-        #[cfg(unix)]
-        {
-            // SAFETY: geteuid takes no arguments and returns this process's effective UID.
-            Self::CliUid(unsafe { libc::geteuid() })
-        }
-        #[cfg(not(unix))]
-        Self::UnauthenticatedCli
-    }
-}
-
-fn actor_label(actor: AnnounceActor) -> (String, bool) {
-    match actor {
-        AnnounceActor::ServerAdmin => ("api:server-admin".into(), false),
-        AnnounceActor::Loopback => ("api:loopback".into(), false),
-        AnnounceActor::Unauthenticated => ("api:unauthenticated".into(), true),
-        #[cfg(unix)]
-        AnnounceActor::CliUid(uid) => (format!("cli:uid:{uid}"), false),
-        #[cfg(not(unix))]
-        AnnounceActor::UnauthenticatedCli => ("cli:unauthenticated".into(), true),
-    }
-}
-
 pub struct AnnouncePostIntent<'a> {
     pool: &'a PgPool,
     event_key: String,
     channel_id: String,
-    actor: String,
+    actor: &'static str,
     unauthenticated: bool,
     intent: PrePostIntent,
 }
@@ -68,7 +40,11 @@ pub async fn begin_post<'a>(
     channel_id: u64,
 ) -> io::Result<AnnouncePostIntent<'a>> {
     let channel_id = channel_id.to_string();
-    let (actor, unauthenticated) = actor_label(actor);
+    let (actor, unauthenticated) = match actor {
+        AnnounceActor::ServerAdmin => ("api:server-admin", false),
+        AnnounceActor::Loopback => ("api:loopback", false),
+        AnnounceActor::Unauthenticated => ("api:unauthenticated", true),
+    };
     let event_key = format!("inject:{channel_id}:attempt:{}", uuid::Uuid::new_v4());
     let mut detail = json!({
         "channel_id": channel_id,
@@ -82,7 +58,7 @@ pub async fn begin_post<'a>(
         entity_type: "channel",
         entity_id: &channel_id,
         action: "inject",
-        actor: &actor,
+        actor,
         detail,
     };
     let intent = discord_audit::record_intent(pool, event).await?;
@@ -132,7 +108,7 @@ impl AnnouncePostIntent<'_> {
             entity_type: "channel",
             entity_id: &self.channel_id,
             action: "inject",
-            actor: &self.actor,
+            actor: self.actor,
             detail,
         };
         match discord_audit::stage(self.pool, event).await {

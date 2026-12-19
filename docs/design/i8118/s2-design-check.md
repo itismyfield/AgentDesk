@@ -1,4 +1,6 @@
 <!-- doc-path-refs: removed src/services/discord/router/herdr_consent/admission.rs src/services/discord/turn_presence/activity/unbound/completed_scheduled.rs -->
+<!-- doc-path-refs: removed src/services/discord/router/herdr_consent/admission.rs -->
+<!-- doc-path-refs: removed src/services/auto_queue/runtime.rs -->
 # #8118 S2a 착수 1 — 설계 ↔ 코드 대조, 겹침, 구현 계획
 
 
@@ -38,9 +40,9 @@
 | F17 | O kind는 O 선택 기반이다(Q14) | `tui_o/channel_policy.rs:253-280`(`selected_kinds`) | 확인 | — |
 | F18 | 정상 fresh dispatch는 `Adoption::Pending`, late는 `reserved_late`다(Q3) | `children.rs:205-212` | 확인 | — |
 | F19 | late 정책 조건(Q3, S2c) | `tui_o/cutover/claude_thread.rs:14-22` | 확인 | S2a는 쓰지 않는다 |
-| F20 | `herdr_consent::endpoint`는 자기 boot의 user_default만 본다(E34) | `discord/router/herdr_consent.rs:31-43` | 확인·주의 | 호출부가 12곳이다: `herdr_consent.rs:60,133,216,291`, `herdr_consent/transport.rs:100`, `herdr_consent/return_input.rs:31`, `herdr_consent/admission.rs:42,49`, `intake_dispatch.rs:587,617,896`, `commands/control/clear_report.rs:147`, `recovery_engine/herdr_server_replaced.rs:28`. 함수 자체를 부모 해석으로 바꾸면 return_input(`:31`)·동의 카드·명령 경로까지 자식으로 넓어진다. 설계(E34 "endpoint 선택과 입력 identity 분리", return_input own guard 유지)를 지키려면 실행 서버 선택용 함수를 따로 두고, 호출부를 하나씩 고른다. 카드·명령 경로(`:60,:133,:216,:291`, `transport.rs:100`)를 자식에서 어떻게 할지는 설계에 명시가 없다(미확인 U-A) |
+| F20 | `herdr_consent::endpoint`는 자기 boot의 user_default만 본다(E34) | `discord/router/herdr_consent.rs:31-43` | 확인·주의 | 호출부가 12곳이다: `herdr_consent.rs:60,133,216,291`, `herdr_consent/transport.rs:100`, `herdr_consent/return_input.rs:31`, `herdr_consent/admission.rs:42,49`, [intake의 세 호출](https://github.com/itismyfield/AgentDesk/blob/b52e052e24e13781569050ec940eb35b9496ed54/src/services/discord/router/intake_dispatch.rs#L585-L901), `commands/control/clear_report.rs:147`, `recovery_engine/herdr_server_replaced.rs:28`. 함수 자체를 부모 해석으로 바꾸면 return_input(`:31`)·동의 카드·명령 경로까지 자식으로 넓어진다. 설계(E34 "endpoint 선택과 입력 identity 분리", return_input own guard 유지)를 지키려면 실행 서버 선택용 함수를 따로 두고, 호출부를 하나씩 고른다. 카드·명령 경로(`:60,:133,:216,:291`, `transport.rs:100`)를 자식에서 어떻게 할지는 설계에 명시가 없다(미확인 U-A) |
 | F21 | return_input은 own mapping guard를 쓴다 | `herdr_consent/return_input.rs:14` `session_hosts::herdr_endpoint(channel)` | 확인 | `:31`은 `endpoint()`를 다시 부른다(F20 주의) |
-| F22 | intake checkpoint가 own endpoint로 대기 여부를 정한다(E35) | `discord/router/intake_dispatch.rs:585-591,615-617,895-901` | 확인 | — |
+| F22 | intake checkpoint가 own endpoint로 대기 여부를 정한다(E35) | [L585-591](https://github.com/itismyfield/AgentDesk/blob/b52e052e24e13781569050ec940eb35b9496ed54/src/services/discord/router/intake_dispatch.rs#L585-L591), [L615-617](https://github.com/itismyfield/AgentDesk/blob/b52e052e24e13781569050ec940eb35b9496ed54/src/services/discord/router/intake_dispatch.rs#L615-L617), [L895-901](https://github.com/itismyfield/AgentDesk/blob/b52e052e24e13781569050ec940eb35b9496ed54/src/services/discord/router/intake_dispatch.rs#L895-L901) | 확인 | — |
 | F23 | clear의 동의 정산이 own endpoint로 문을 연다(E47) | `commands/control/clear_report.rs:136-170`(`:147`) | 확인 | — |
 | F24 | server-replaced endpoint가 동의 endpoint(own)다(E74) | `recovery_engine/herdr_server_replaced.rs:27-31`; `demand`·`ensure_server` `:33-44` | 확인 | — |
 | F25 | preclaim이 부모 정책을 본 뒤 own `local_endpoint`를 쓴다(E56) | `discord/herdr_terminate/root_replaced/preclaim.rs:23-26`(부모), `:49-55`(`replaced::local_endpoint`) | 확인 | F24를 고치면 preclaim은 파일 변경 없이 따라온다 |

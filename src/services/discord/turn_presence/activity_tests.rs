@@ -8,7 +8,7 @@ use crate::services::discord::turn_presence::activity::tests::{
 };
 use crate::services::discord::turn_presence::activity::{
     Activity, CHUNK_BUDGET, LivePorts, MAX_TRANSCRIPT_BYTES, Outcome, Ports, Reading,
-    STALE_OPEN_AFTER, Stamp, Target, WATCHES, activity_now, judge, lock, reading_now, tail,
+    STALE_OPEN_AFTER, Target, WATCHES, activity_now, judge, lock, reading_now, tail,
 };
 use crate::services::provider::ProviderKind;
 use crate::services::provider::session_probe::SessionLiveness;
@@ -365,37 +365,6 @@ fn b2_stamped_unknown_advances_revision_and_revokes_busy() {
 }
 
 #[test]
-fn b2_generic_observer_keeps_its_existing_unknown_policy() {
-    let root = tempfile::tempdir().unwrap();
-    let (probe, _) = codex_probe(root.path(), &[codex("task_started", "A")]);
-    assert_eq!(probe.settle(), (Activity::Busy, "open"));
-    let ports: Arc<dyn Ports> = probe.fake.clone();
-    let busy = judge(
-        &probe.watch,
-        &ports,
-        probe.provider,
-        CHANNEL,
-        probe.target.clone(),
-    );
-    probe.age(STALE_OPEN_AFTER + Duration::from_secs(1));
-    let unknown = judge(
-        &probe.watch,
-        &ports,
-        probe.provider,
-        CHANNEL,
-        probe.target.clone(),
-    );
-    assert_eq!(unknown.0.activity, Activity::Unknown);
-    // Ageing alone leaves the watch position; only the stamp's per-answer notice differs.
-    let position = |stamp: &Option<Stamp>| {
-        stamp
-            .as_ref()
-            .map(|s| (s.key.clone(), s.generation, s.revision, s.source.clone()))
-    };
-    assert_eq!(position(&busy.1), position(&unknown.1));
-}
-
-#[test]
 fn b2_superseded_host_read_cannot_borrow_successor_stamp() {
     let root = tempfile::tempdir().unwrap();
     for (host_read, activity, reason) in [
@@ -444,73 +413,6 @@ fn b2_superseded_host_read_cannot_borrow_successor_stamp() {
             assert_eq!(calls, 1);
         });
     }
-}
-
-/// Each stored outcome answers from memory for the same key; only an unreadable one retries,
-/// once, after its delay.
-#[test]
-fn a_finished_rebuild_is_kept_for_its_key() {
-    let root = tempfile::tempdir().unwrap();
-    let probe = Probe::new(ShadowProvider::Claude, Vec::new());
-    assert_eq!(probe.ask(), (Activity::Unknown, "catching_up"));
-    assert_eq!(probe.run_jobs(), 1);
-    for _ in 0..10 {
-        assert_eq!(probe.ask(), (Activity::Idle, "no_turn_evidence_ready"));
-    }
-    assert_eq!(probe.counts(), (1, 1), "no source: one fold, one worker");
-
-    let pending = BindingTarget::Pending {
-        payload_session_id: "parent".into(),
-        payload_transcript_path: root.path().join("later.jsonl"),
-    };
-    let pending = Probe::new(
-        ShadowProvider::Claude,
-        vec![event(1, SESSION, ShadowProvider::Claude, record(pending))],
-    );
-    let (broken, path) = claude(&root.path().join("broken"), &[prompt("a")]);
-    writeln!(
-        std::fs::OpenOptions::new()
-            .append(true)
-            .open(&path)
-            .unwrap(),
-        "not json"
-    )
-    .unwrap();
-    let (large, path) = claude(&root.path().join("large"), &[]);
-    std::fs::File::options()
-        .write(true)
-        .open(&path)
-        .unwrap()
-        .set_len(MAX_TRANSCRIPT_BYTES + 1)
-        .unwrap();
-    for (probe, reason) in [
-        (&pending, "binding_pending"),
-        (&broken, "facts_halted"),
-        (&large, "catching_up"),
-    ] {
-        assert_eq!(probe.settle(), (Activity::Unknown, reason));
-        let before = probe.counts();
-        for _ in 0..5 {
-            assert_eq!(probe.ask(), (Activity::Unknown, reason));
-        }
-        assert_eq!(probe.counts(), before, "{reason}");
-    }
-
-    let (unreadable, _) = claude(&root.path().join("u"), &[]);
-    *lock(&unreadable.fake.events) = Err("log unreadable".into());
-    assert_eq!(
-        unreadable.settle(),
-        (Activity::Unknown, "binding_unreadable")
-    );
-    assert_eq!(unreadable.ask(), (Activity::Unknown, "binding_unreadable"));
-    assert_eq!(unreadable.counts(), (1, 1));
-    if let Outcome::Unreadable { retry_at } = &mut lock(&unreadable.watch).outcome {
-        *retry_at = Instant::now();
-    }
-    assert_eq!(unreadable.ask(), (Activity::Unknown, "catching_up"));
-    assert_eq!(unreadable.run_jobs(), 1);
-    assert_eq!(unreadable.ask(), (Activity::Unknown, "binding_unreadable"));
-    assert_eq!(unreadable.counts(), (2, 2), "one retry after the delay");
 }
 
 /// The watcher's session is part of the key even when the log did not move, and records of

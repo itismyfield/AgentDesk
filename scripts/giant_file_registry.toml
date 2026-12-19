@@ -51,35 +51,12 @@ grandfathered_baseline_paths = [
   "src/cli/migrate/source.rs",
   "src/cli/provider_cli/mod.rs",
   "src/config.rs",
-  "src/db/auto_queue/entries.rs",
-  "src/db/auto_queue/phase_gates.rs",
-  "src/db/dispatched_sessions.rs",
-  "src/db/dispatches/mod.rs",
   "src/db/postgres.rs",
-  "src/dispatch/dispatch_context.rs",
-  "src/dispatch/dispatch_create.rs",
-  "src/dispatch/dispatch_status.rs",
-  "src/engine/loader.rs",
-  "src/engine/mod.rs",
-  "src/engine/ops/db_ops.rs",
-  "src/engine/ops/kanban_ops.rs",
-  "src/engine/ops/review_automation_ops.rs",
   "src/github/sync.rs",
-  "src/pipeline.rs",
   "src/receipt.rs",
-  "src/reconcile.rs",
   "src/runtime_layout/mod.rs",
   "src/server/mod.rs",
   "src/server/routes/agents.rs",
-  "src/server/routes/agents_crud.rs",
-  "src/server/routes/dispatches/thread_reuse.rs",
-  "src/server/routes/escalation.rs",
-  "src/server/routes/health_api.rs",
-  "src/server/routes/kanban.rs",
-  "src/server/routes/resume.rs",
-  "src/server/routes/review_verdict/decision_route.rs",
-  "src/services/auto_queue.rs",
-  "src/services/auto_queue/activate_command.rs",
   "src/services/claude.rs",
   "src/services/claude_tui/input.rs",
   "src/services/codex.rs",
@@ -141,15 +118,12 @@ grandfathered_baseline_paths = [
   # cannot be re-grandfathered — it would have to land as a full [[entry]] or
   # shrink). The split outputs stay sub-threshold and are not ratcheted.
   "src/services/dispatched_sessions.rs",
-  "src/services/dispatches/discord_delivery/orchestration.rs",
-  "src/services/dispatches/outbox_route.rs",
   "src/services/observability/pg_io.rs",
   "src/services/onboarding/mod.rs",
   "src/services/platform/binary_resolver.rs",
   "src/services/provider.rs",
   "src/services/routines/agent_executor.rs",
   "src/services/routines/discord_log.rs",
-  "src/services/routines/migrated.rs",
   "src/services/routines/store.rs",
   "src/services/settings.rs",
   "src/services/turn_orchestrator.rs",
@@ -230,81 +204,11 @@ deadline = "2027-01-31"
 decompose_issue = "#4710"
 
 [[entry]]
-file = "src/db/auto_queue/entries.rs"
-decision = "shrink"
-owner = "automation-pipeline"
-deadline = "2027-01-31"
-decompose_issue = "#4711"
-
-[[entry]]
-file = "src/db/auto_queue/phase_gates.rs"
-decision = "shrink"
-owner = "automation-pipeline"
-deadline = "2027-01-31"
-decompose_issue = "#4711"
-
-[[entry]]
-file = "src/db/dispatched_sessions.rs"
-decision = "shrink"
-owner = "automation-pipeline"
-deadline = "2027-01-31"
-decompose_issue = "#4711"
-
-[[entry]]
-file = "src/db/dispatches/mod.rs"
-decision = "shrink"
-owner = "automation-pipeline"
-deadline = "2027-01-31"
-decompose_issue = "#4711"
-
-[[entry]]
 file = "src/db/postgres.rs"
 decision = "shrink"
 owner = "server-runtime"
 deadline = "2027-01-31"
 decompose_issue = "#4710"
-
-[[entry]]
-file = "src/dispatch/dispatch_context.rs"
-decision = "shrink"
-owner = "automation-pipeline"
-deadline = "2027-01-31"
-decompose_issue = "#4711"
-
-[[entry]]
-file = "src/dispatch/dispatch_create.rs"
-decision = "shrink"
-owner = "automation-pipeline"
-deadline = "2027-01-31"
-decompose_issue = "#4711"
-
-[[entry]]
-file = "src/dispatch/dispatch_status.rs"
-decision = "shrink"
-owner = "automation-pipeline"
-deadline = "2027-01-31"
-decompose_issue = "#4711"
-
-[[entry]]
-file = "src/engine/loader.rs"
-decision = "shrink"
-owner = "automation-pipeline"
-deadline = "2027-01-31"
-decompose_issue = "#4711"
-
-[[entry]]
-file = "src/engine/mod.rs"
-decision = "shrink"
-owner = "automation-pipeline"
-deadline = "2027-01-31"
-decompose_issue = "#4711"
-
-[[entry]]
-file = "src/engine/ops/db_ops.rs"
-decision = "shrink"
-owner = "automation-pipeline"
-deadline = "2027-01-31"
-decompose_issue = "#4711"
 
 [[entry]]
 file = "src/github/sync.rs"
@@ -314,21 +218,7 @@ deadline = "2027-01-31"
 decompose_issue = "#4711"
 
 [[entry]]
-file = "src/pipeline.rs"
-decision = "shrink"
-owner = "automation-pipeline"
-deadline = "2027-01-31"
-decompose_issue = "#4711"
-
-[[entry]]
 file = "src/receipt.rs"
-decision = "shrink"
-owner = "automation-pipeline"
-deadline = "2027-01-31"
-decompose_issue = "#4711"
-
-[[entry]]
-file = "src/reconcile.rs"
 decision = "shrink"
 owner = "automation-pipeline"
 deadline = "2027-01-31"
@@ -347,41 +237,6 @@ decision = "shrink"
 owner = "server-runtime"
 deadline = "2027-01-31"
 decompose_issue = "#4710"
-
-[[entry]]
-file = "src/server/routes/agents_crud.rs"
-decision = "shrink"
-owner = "server-runtime"
-deadline = "2027-01-31"
-decompose_issue = "#4710"
-
-[[entry]]
-file = "src/server/routes/health_api.rs"
-decision = "shrink"
-owner = "server-runtime"
-deadline = "2027-01-31"
-decompose_issue = "#4710"
-
-[[entry]]
-file = "src/server/routes/kanban.rs"
-decision = "shrink"
-owner = "server-runtime"
-deadline = "2027-01-31"
-decompose_issue = "#4710"
-
-[[entry]]
-file = "src/services/auto_queue.rs"
-decision = "shrink"
-owner = "automation-pipeline"
-deadline = "2027-01-31"
-decompose_issue = "#4711"
-
-[[entry]]
-file = "src/services/auto_queue/activate_command.rs"
-decision = "shrink"
-owner = "automation-pipeline"
-deadline = "2027-01-31"
-decompose_issue = "#4711"
 
 [[entry]]
 file = "src/services/claude.rs"
@@ -442,20 +297,6 @@ keep_reason = "Headless turn admission, provider/session selection, dispatch, an
 
 [[entry]]
 file = "src/services/dispatched_sessions.rs"
-decision = "shrink"
-owner = "automation-pipeline"
-deadline = "2027-01-31"
-decompose_issue = "#4711"
-
-[[entry]]
-file = "src/services/dispatches/discord_delivery/orchestration.rs"
-decision = "shrink"
-owner = "automation-pipeline"
-deadline = "2027-01-31"
-decompose_issue = "#4711"
-
-[[entry]]
-file = "src/services/dispatches/outbox_route.rs"
 decision = "shrink"
 owner = "automation-pipeline"
 deadline = "2027-01-31"
@@ -526,42 +367,6 @@ decompose_issue = "#4710"
 
 # Planning metadata is advisory: shrink records owner/deadline/issue, while
 # keep records owner/reason. The generator warns about missing or stale fields.
-
-[[entry]]
-# #5142: the auto-queue run-cleanup transactional outbox. Enqueue-on-tx, claim,
-# drain, replay, attempt-cap dead-lettering, and the backlog gauge projection are
-# all statements about one row lifecycle in `auto_queue_run_cleanup_tasks`; the
-# at-most-once emit invariant is only checkable while they sit together.
-#
-# `decision = "keep"` re-judged in #5142 r5, because the landing round chose it
-# without review and this file — unlike every other entry here — is NEW, so it is
-# registered as a giant on the same commit that creates it. Two measurements
-# decide it:
-#
-#   * Of 1135 production lines, 663 are code and 427 are comment/doc lines (39%
-#     of all non-blank lines; 45 blank). The file crosses the 1000-line signal
-#     on documentation density, not on code volume; its executable body is a
-#     third under the threshold. Splitting it would move prose, not complexity.
-#     Reproduce with `scripts/generate_inventory_docs.py`'s
-#     `split_prod_test_lines` for the production total (test=0 here, since the
-#     tests live in the sibling `cleanup_tasks_pg_tests.rs`) and a `//`-prefix
-#     classification of the non-blank remainder for the code/comment split.
-#   * The 15 top-level functions are one row lifecycle. The at-most-once emit
-#     invariant is enforced by the interaction of the `emitted` mark, the mark's
-#     ordering against the emit, the claim lease and the attempt cap. A split
-#     that put the mark and the emit in different modules would spread that
-#     invariant across a boundary the compiler cannot hold — and that invariant
-#     is exactly what rounds 3-5 of this issue kept getting wrong.
-#
-# `shrink` was rejected as well as unearned: every `decompose_issue` in this
-# registry points at #4710/#4711/#4712, all three of which are CLOSED on GitHub
-# while `giant_file_issue_metadata.json` still records them as `"open"`. Adding a
-# fourth dead deadline pointer would register debt nobody tracks. That snapshot
-# defect is out of scope here and is filed as a follow-up (see the r5 report).
-file = "src/services/auto_queue/cleanup_tasks.rs"
-owner = "automation-pipeline"
-decision = "keep"
-keep_reason = "Enqueue-on-transaction, claim/drain, replay, attempt-cap dead-lettering, and the backlog gauge are one durable row-lifecycle contract for auto_queue_run_cleanup_tasks; splitting them separates the at-most-once emit invariant from the code that enforces it. Measured 663 code lines against 427 comment lines, so the file exceeds the giant signal on documentation density rather than code volume, and a split would relocate prose while breaking a compiler-unenforceable invariant."
 
 [[entry]]
 # #3721 first-batch promotion: largest relay hotfile by prod LoC, raw ratchet
@@ -674,3 +479,29 @@ owner = "discord-relay"
 deadline = "2026-10-31"
 decompose_issue = "#4712"
 
+
+[script_line_caps]
+"scripts/_defaults.sh" = 2623
+"scripts/check-ci-runner-hardening.sh" = 1549
+"scripts/check_destructive_call_site_ratchet.py" = 1137
+"scripts/ci/infra-failure-rerun.sh" = 1165
+"scripts/ci/nextest_ci.py" = 943
+"scripts/ci/pg_test_classifier.py" = 1258
+"scripts/ci/rust_test_sources.py" = 1092
+"scripts/crate_split/test_support_codemod.py" = 1061
+"scripts/crate_split/tests/test_vistool.py" = 1574
+"scripts/crate_split/vistool.py" = 1835
+"scripts/deploy-release.sh" = 3776
+"scripts/e2e/run_multi_provider_matrix.py" = 1759
+"scripts/e2e/run_tui_relay.py" = 5544
+"scripts/e2e/tui_relay/assertions.py" = 1035
+"scripts/e2e/tui_relay/test_assertions.py" = 2431
+"scripts/e2e/tui_relay/test_driver_health.py" = 4414
+"scripts/e2e/tui_relay/test_herdr_observe.py" = 1198
+"scripts/e2e/tui_relay/test_matrix_runner.py" = 1088
+"scripts/e2e/tui_relay/test_post_deploy_turn_smoke.py" = 1525
+"scripts/e2e/tui_relay/test_source_compare.py" = 1008
+"scripts/generate_inventory_docs.py" = 2153
+"scripts/main-ci-triage.sh" = 2031
+"scripts/manage_dawn_launchdaemons.py" = 1006
+"scripts/toolchain_update.py" = 1113

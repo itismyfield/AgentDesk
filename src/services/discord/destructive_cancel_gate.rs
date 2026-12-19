@@ -6,9 +6,9 @@ use std::time::Duration;
 #[path = "destructive_cancel_capture.rs"]
 mod destructive_cancel_capture;
 pub mod idle_tmux_readiness;
-use super::{DeliveryLeaseKey, SharedData, inflight, mailbox_snapshot};
+use super::{DeliveryLeaseKey, SharedData, inflight, mailbox_active_user_msg_within_deadline};
 use destructive_cancel_capture::{CaptureProgressEvidence, fresh_watcher_heartbeat_blocks_rebind};
-use poise::serenity_prelude::{ChannelId, MessageId};
+use poise::serenity_prelude::ChannelId;
 
 use crate::services::provider::ProviderKind;
 
@@ -222,6 +222,8 @@ impl DestructiveCancelGate {
     }
 }
 
+pub const MAILBOX_UNREACHABLE_ON_REPROBE: &str = "mailbox_unreachable_on_reprobe";
+
 pub async fn evaluate(
     shared: &SharedData,
     provider: &ProviderKind,
@@ -292,13 +294,14 @@ pub async fn evaluate(
     for _ in 0..DESTRUCTIVE_CANCEL_REPROBE_ATTEMPTS {
         tokio::time::sleep(DESTRUCTIVE_CANCEL_REPROBE_DELAY).await;
 
-        let Some(current) = inflight::load_inflight_state(provider, channel.get()) else {
+        let Some(current) = inflight::legacy_channel_state(provider, channel.get()) else {
             return DestructiveCancelGate::Denied("inflight_missing_on_reprobe");
         };
-        let mailbox_active_user_msg_id = mailbox_snapshot(shared, channel)
-            .await
-            .active_user_message_id
-            .map(MessageId::get);
+        let Ok(mailbox_active_user_msg_id) =
+            mailbox_active_user_msg_within_deadline(shared, channel).await
+        else {
+            return DestructiveCancelGate::Denied(MAILBOX_UNREACHABLE_ON_REPROBE);
+        };
         if !snapshot.pin.matches_state(&current)
             || mailbox_active_user_msg_id != snapshot.pin.mailbox_active_user_msg_id
         {

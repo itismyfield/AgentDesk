@@ -25,20 +25,6 @@ const ROWS: [&str; 10] = [
     "hydrated-control",
 ];
 
-fn hydrate_rig(name: &str) -> Option<(herdr::P11TerminationRig, tokio::runtime::Runtime)> {
-    if !herdr::in_child(&format!("{}::{name}", module_path!()), CHANNEL) {
-        return None;
-    }
-    let rig = herdr::P11TerminationRig::boot_with(CHANNEL, false);
-    rig.thread_installer()();
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .on_thread_start(rig.thread_installer())
-        .build()
-        .unwrap();
-    Some((rig, runtime))
-}
-
 fn own_file(token: &str) -> std::path::PathBuf {
     let root = crate::services::discord::runtime_store::discord_pending_queue_root().unwrap();
     let dir = root.join("claude").join(token);
@@ -145,14 +131,17 @@ async fn prepared(rig: &herdr::P11TerminationRig, row: &str) -> (Node, String) {
 // absorb, or input after the capture, is never purged unseen, and a restart restores nothing purged.
 #[test]
 fn e07_force_absorbs_unhydrated_own_queue_pg() {
-    let Some((rig, runtime)) = hydrate_rig("e07_force_absorbs_unhydrated_own_queue_pg") else {
+    let name = "e07_force_absorbs_unhydrated_own_queue_pg";
+    let Some((rig, runtime)) = test_rig(module_path!(), CHANNEL, name, false) else {
         return;
     };
+    let module = module_path!().split_once("::").unwrap().1;
+    let selected = std::env::args().skip_while(|arg| arg != "--exact").nth(1);
+    assert_eq!(selected, Some(format!("{module}::{name}")));
     let _root = crate::config::TestRuntimeRootGuard::new();
     runtime.block_on(async {
         let mut rows = 0;
         for row in ROWS {
-            clear_disk();
             let (node, token) = prepared(&rig, row).await;
             let own = node.shared.token_hash.clone();
             let path = own_file(&own);
@@ -209,11 +198,7 @@ fn e07_force_absorbs_unhydrated_own_queue_pg() {
                 | "hydrated-control" => {
                     assert!(reached, "{row}: the purge was asked");
                     assert_eq!(status, StatusCode::OK, "{row}: {reply}");
-                    let claims = (
-                        &reply["queue_purged"],
-                        &reply["queue_dead_lettered_message_ids"],
-                    );
-                    assert_eq!(claims, (&json!(1), &json!([61])), "{row}: {reply}");
+                    assert_purged(&reply, &[61], row);
                     assert_eq!(recorded, dead(&[61]), "{row}: the removal is recorded");
                     assert_eq!(actor(&mailbox).await, (vec![], None), "{row}");
                     assert_eq!(on_disk(&token), (vec![], None), "{row}");
@@ -269,11 +254,7 @@ fn e07_force_absorbs_unhydrated_own_queue_pg() {
                 _ => {
                     assert!(reached, "{row}: the purge was asked");
                     assert_eq!(status, StatusCode::OK, "{row}: {reply}");
-                    let claims = (
-                        &reply["queue_purged"],
-                        &reply["queue_dead_lettered_message_ids"],
-                    );
-                    assert_eq!(claims, (&json!(0), &json!([])), "{row}: {reply}");
+                    assert_purged(&reply, &[], row);
                     let (held, _) = probed.clone().unwrap();
                     assert_eq!(
                         held,

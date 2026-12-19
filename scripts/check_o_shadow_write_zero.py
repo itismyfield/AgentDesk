@@ -6,7 +6,6 @@ import sys
 from itertools import accumulate
 from pathlib import Path
 
-from generate_inventory_docs import ParseError as InventoryParseError, scan_balanced
 from rust_cfg import find_test_only_cfg_attributes
 from rust_lex import ParseError as LexParseError, cfg_item_end
 
@@ -68,8 +67,8 @@ def test_gate_spans(code: str, source: str):
                 yield 0, len(code)
             continue
         try:
-            end = cfg_item_end(code, gate.attribute_end(), scan_balanced)
-        except (InventoryParseError, LexParseError):
+            end = cfg_item_end(source, gate.attribute_end())
+        except LexParseError:
             continue
         yield gate.start(), end
 

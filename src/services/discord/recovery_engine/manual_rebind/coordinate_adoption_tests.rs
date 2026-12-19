@@ -64,7 +64,6 @@ fn a_cancelled_respawn_keeps_the_slot_until_its_blocking_adoption_returns() {
                     coordinate_adoption::AdoptionCoordinates {
                         tmux_session_name: "normalized-tmux",
                         output_path: "/normalized/transcript.jsonl",
-                        input_fifo_for_state: &None,
                         existing_offset_rebase_to_output: None,
                         runtime_kind_for_state: Some(RuntimeHandoffKind::ClaudeTui),
                         session_id_for_state: &None,

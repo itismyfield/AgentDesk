@@ -42,7 +42,7 @@ async fn submit_claim(
     mailbox: &ChannelMailboxHandle,
     channel: u64,
     claim: FrontClaim,
-) -> Result<Completion, String> {
+) -> Result<Completion, Failure> {
     let text = std::iter::once(&claim.front().1)
         .chain(claim.followers())
         .map(|item| item.text.as_str())

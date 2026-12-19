@@ -1,11 +1,10 @@
+use super::super::resolution::CLASSIFIER_ABORT_SOURCE;
 use super::*;
 use crate::services::discord::{
     inflight, reaction_lifecycle, recovery_known_ids, tui_direct_abort_marker,
     tui_direct_pending_start,
 };
 use crate::services::maintenance::runtime_retention;
-#[cfg(unix)]
-use crate::services::tui_input::human_frame::history::v2::Registry;
 use crate::services::tui_input::human_frame::history::v2::native_delivery::settled_first_inputs;
 use crate::services::turn_orchestrator::{
     load_channel_pending_dispatch_marker_checked, queue_holds_source,
@@ -20,6 +19,7 @@ struct Candidate {
     path: PathBuf,
     target: TurnViewTarget,
     native_generation: Option<u64>,
+    classifier_abort: Option<(u64, TurnStartAttempt)>,
 }
 
 pub(super) async fn sweep(
@@ -38,7 +38,8 @@ pub(super) async fn sweep(
     let Ok(entries) = fs::read_dir(dir) else {
         return 0;
     };
-    let settled = if shared.provider == ProviderKind::Claude {
+    let claude = shared.provider == ProviderKind::Claude;
+    let settled = if claude {
         let Some(root) = crate::services::discord::runtime_store::runtime_root() else {
             return 0;
         };
@@ -64,9 +65,9 @@ pub(super) async fn sweep(
         let Some(modified) = runtime_retention::regular_file_modified(&path) else {
             continue;
         };
-        let native_generation = (!settled.is_empty())
-            .then(|| read_target(&path))
-            .flatten()
+        let record = claude.then(|| read_target(&path)).flatten();
+        let native_generation = record
+            .as_ref()
             .filter(|record| {
                 is_native_residue(shared, record, target)
                     && settled.contains(&(
@@ -76,11 +77,15 @@ pub(super) async fn sweep(
                     ))
             })
             .map(|record| record.owner_generation);
-        if modified <= cutoff || native_generation.is_some() {
+        let classifier_abort = record
+            .as_ref()
+            .and_then(|record| classifier_abort_attempt(shared, record, target));
+        if modified <= cutoff || native_generation.is_some() || classifier_abort.is_some() {
             candidates.push(Candidate {
                 path,
                 target,
                 native_generation,
+                classifier_abort,
             });
         }
     }
@@ -149,7 +154,9 @@ async fn clear(
             channel_id = candidate.target.channel_id.get(),
             message_id = candidate.target.message_id.get(),
             native_residue,
-            source = if native_residue {
+            source = if candidate.classifier_abort.is_some() {
+                CLASSIFIER_ABORT_SOURCE
+            } else if native_residue {
                 NATIVE_RESIDUE
             } else {
                 INTAKE_RETENTION_SOURCE
@@ -187,6 +194,25 @@ fn is_native_residue(
         && matches!(record.applied.as_str(), "pending" | "queued")
 }
 
+fn classifier_abort_attempt(
+    shared: &SharedData,
+    record: &PersistedTargetState,
+    target: TurnViewTarget,
+) -> Option<(u64, TurnStartAttempt)> {
+    let attempt = record.classifier_abort_attempt_id?;
+    let owner = TurnViewOwner::for_message(
+        target.channel_id,
+        target.message_id,
+        record.owner_generation,
+    );
+    (record.applied == TurnViewState::Pending.as_str()
+        && record.owner_turn_id == owner.turn_id
+        && record.start_attempt_id == Some(attempt)
+        && record.token_hash.as_deref() == Some(shared.token_hash.as_str())
+        && reaction_lifecycle::is_real_discord_message_id(target.message_id))
+    .then_some((owner.generation, TurnStartAttempt(attempt)))
+}
+
 async fn clear_locked(
     reconciler: &TurnViewReconciler,
     shared: &SharedData,
@@ -198,6 +224,7 @@ async fn clear_locked(
         path,
         target,
         native_generation,
+        classifier_abort,
     } = candidate;
     let target = *target;
     let Some(modified) = runtime_retention::regular_file_modified(path) else {
@@ -223,7 +250,7 @@ async fn clear_locked(
     let native = native_generation.is_some_and(|generation| {
         record.owner_generation == generation && is_native_residue(shared, &record, target)
     });
-    if !native && (native_generation.is_some() || modified > cutoff) {
+    if !native && classifier_abort.is_none() && (native_generation.is_some() || modified > cutoff) {
         return Err(("intake_candidate_changed", None));
     }
     let terminal = TurnViewState::from_str(&record.applied).is_some_and(TurnViewState::terminal);
@@ -235,8 +262,11 @@ async fn clear_locked(
     {
         return Err((reason, None));
     }
+    let settled_generation =
+        native_generation.or_else(|| classifier_abort.map(|(generation, _)| generation));
     if !terminal
-        && let Some((reason, detail)) = native_hold_reason(shared, target, *native_generation).await
+        && let Some((reason, detail)) =
+            native_hold_reason(shared, target, settled_generation).await?
     {
         let Ok(overdue) = cutoff.duration_since(modified) else {
             return Err((reason, detail));
@@ -254,6 +284,26 @@ async fn clear_locked(
     }
     if runtime_retention::regular_file_modified(path) != Some(modified) {
         return Err(("intake_modified_during_recheck", None));
+    }
+    if let Some((generation, attempt)) = classifier_abort {
+        if classifier_abort_attempt(shared, &record, target) != Some((*generation, *attempt)) {
+            return Err(("classifier_abort_attempt_changed", None));
+        }
+        let owner = TurnViewOwner::for_message(target.channel_id, target.message_id, *generation);
+        let Some(view) = reconciler.classifier_abort_view_locked(shared, target, &owner, *attempt)
+        else {
+            return Err(("classifier_abort_view_changed", None));
+        };
+        return match reconciler
+            .clear_classifier_abort_locked(shared, target, &view, lock)
+            .await
+        {
+            TurnViewDelivery::Failed => Err(("reaction_delivery_failed", None)),
+            _ if matches!(fs::symlink_metadata(path), Err(error) if error.kind() == std::io::ErrorKind::NotFound) => {
+                Ok(())
+            }
+            _ => Err(("intake_delete_unconfirmed", None)),
+        };
     }
     let source = if native {
         NATIVE_RESIDUE
@@ -302,64 +352,68 @@ async fn clear_locked(
     Ok(())
 }
 
-// A not-sent copy cannot hold an input settled in the same generation.
 async fn native_hold_reason(
     shared: &SharedData,
     target: TurnViewTarget,
     settled_generation: Option<u64>,
-) -> Option<Deferral> {
+) -> Result<Option<Deferral>, Deferral> {
     if shared.provider != ProviderKind::Claude {
-        return None;
+        return Ok(None);
     }
     #[cfg(unix)]
     {
-        let Some(root) = crate::services::discord::runtime_store::runtime_root() else {
-            return Some(("native_runtime_root_unavailable", None));
+        use crate::services::turn_orchestrator::native_settlement::AttemptPhase;
+        let Some(owners) = shared.restart.native_channel_owners.get() else {
+            return if shared
+                .restart
+                .reconcile_done
+                .load(std::sync::atomic::Ordering::Acquire)
+            {
+                Err(("native_owner_unavailable", None))
+            } else {
+                Ok(None)
+            };
         };
-        return tokio::task::spawn_blocking(move || {
-            let history = Registry::at(root.join("injected_frames.json"));
-            let (records, mut held) =
-                match inflight::native_boot_records_held(&root, &ProviderKind::Claude) {
-                    Ok(evidence) => evidence,
-                    Err(error) => return Some(("native_custody_unreadable", Some(error))),
+        let owner = match owners.existing(target.channel_id.get()).await {
+            Ok(Some(owner)) => owner,
+            Ok(None) => return Ok(None),
+            Err(error) => return Err(("native_custody_channel_refused", Some(error))),
+        };
+        let guard = owner.try_lock().map_err(|_| ("native_owner_busy", None))?;
+        let state = guard.settlement();
+        let message = target.message_id.get();
+        Ok(state
+            .attempts()
+            .any(|(id, attempt)| {
+                let Some(attribution) = attempt.attribution.as_ref() else {
+                    return attempt.ticket.input == message
+                        && (attempt.phase.unresolved()
+                            || state.pending_effects().any(|(debt, _)| debt == id));
                 };
-            if let Some(error) = held.remove(&target.channel_id.get()) {
-                return Some(("native_custody_channel_refused", Some(error)));
-            }
-            records
-                .iter()
-                .any(|record| {
-                    let ticket = &record.settlement.ticket;
-                    let identity = &ticket.key["identity"];
-                    let message = target.message_id.get();
-                    let superseded = settled_generation.is_some_and(|generation| {
-                        record.settlement.not_sent()
-                            && ticket
-                                .owning_episode
-                                .as_ref()
-                                .is_some_and(|episode| episode.generation == generation)
-                    });
-                    !record.settlement.cleanup_complete
-                        && !superseded
-                        && ticket.channel_id == target.channel_id.get()
-                        && (identity["primary"] == message
-                            || identity["sources"].as_array().is_some_and(|sources| {
-                                sources.iter().any(|source| source["message_id"] == message)
-                            }))
-                        // An archived revision can predate cleanup of this same ticket.
-                        && !history
-                            .try_native_settlement(&record.namespace, ticket)
-                            .is_ok_and(|current| current.cleanup_complete)
-                })
-                .then_some(("native_input_owned", None))
-        })
-        .await
-        .unwrap_or_else(|error| Some(("native_custody_probe_failed", Some(error.to_string()))));
+                let superseded = matches!(attempt.phase, AttemptPhase::NotSent { .. })
+                    && attribution
+                        .owning_episode
+                        .as_ref()
+                        .is_some_and(|episode| settled_generation == Some(episode.generation));
+                !superseded
+                    && std::iter::once(&attribution.key.identity)
+                        .chain(&attribution.followers)
+                        .any(|identity| {
+                            identity.primary == message
+                                || identity
+                                    .sources
+                                    .iter()
+                                    .any(|source| source.message_id == message)
+                        })
+                    && (attempt.phase.unresolved()
+                        || state.pending_effects().any(|(debt, _)| debt == id))
+            })
+            .then_some(("native_input_owned", None)))
     }
     #[cfg(not(unix))]
     {
         let _ = (target, settled_generation);
-        None
+        Ok(None)
     }
 }
 
@@ -444,5 +498,43 @@ fn retention_hold(provider: &ProviderKind, target: TurnViewTarget) -> Option<&'s
         }
         Err(_) => Some("inflight_unreadable"),
         _ => None,
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn busy_native_owner_defers_only_its_own_channel_without_reading_legacy_custody() {
+        let root = crate::config::TestRuntimeRootGuard::new();
+        let shared = crate::services::discord::make_shared_data_for_tests();
+        crate::services::discord::turn_finalizer::native_prepare::fixtures::activate(
+            &shared,
+            root.path(),
+        );
+        let owners = shared.restart.native_channel_owners.get().unwrap();
+        let owner = owners.channel(101).await.unwrap();
+        let held = owner.lock().await;
+        let target = |channel| {
+            TurnViewTarget::intake_user_message(ChannelId::new(channel), MessageId::new(300))
+        };
+        let legacy = root.path().join("runtime/injected_frames.json");
+        fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+        fs::write(&legacy, b"unreadable legacy custody").unwrap();
+
+        assert_eq!(
+            native_hold_reason(&shared, target(101), None).await,
+            Err(("native_owner_busy", None))
+        );
+        assert_eq!(
+            native_hold_reason(&shared, target(102), None).await,
+            Ok(None)
+        );
+        drop(held);
+        assert_eq!(
+            native_hold_reason(&shared, target(101), None).await,
+            Ok(None)
+        );
     }
 }

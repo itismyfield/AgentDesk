@@ -124,6 +124,7 @@ fn context(driver: &TerminalDeliveryDriver) -> TurnBridgeContext {
         response_sent_offset: 0,
         full_response: String::new(),
         tmux_last_offset: None,
+        selector_generation: None,
         new_session_id: None,
         defer_watcher_resume: false,
         reuse_status_panel_message: false,
@@ -442,6 +443,7 @@ async fn live_case(mut body: String, tool: bool, control: &str) {
                     use std::os::unix::fs::MetadataExt;
                     let metadata = std::fs::metadata(&path).unwrap();
                     StreamMessage::CodexTuiTerminalDone {
+                    error: None,
                     result: if control == "nonprefix" {
                         "replacement 답".into()
                     } else {

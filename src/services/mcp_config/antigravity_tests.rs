@@ -33,7 +33,7 @@ impl Server {
         let (tool_list, fail, stop) = (tools.clone(), failed.clone(), stopped.clone());
         let protocol = if sse { "2025-11-25" } else { "2025-06-18" };
         let worker = std::thread::spawn(move || {
-            while !stop.load(Ordering::SeqCst) {
+            'accept: while !stop.load(Ordering::SeqCst) {
                 let (mut stream, _) = match listener.accept() {
                     Ok(value) => value,
                     Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
@@ -56,6 +56,9 @@ impl Server {
                         let headers = String::from_utf8(bytes[..end].to_vec())
                             .unwrap()
                             .to_ascii_lowercase();
+                        if !headers.starts_with("post /mcp ") {
+                            continue 'accept;
+                        }
                         let len: usize = headers
                             .lines()
                             .find_map(|line| line.strip_prefix("content-length:"))
@@ -155,6 +158,90 @@ fn state_path() -> PathBuf {
 }
 
 #[test]
+fn antigravity_publishes_over_blank_first_run_config() {
+    isolated(|home| {
+        let server = Server::new(false);
+        let path = config_path(home);
+        write(
+            &home.join(".claude.json"),
+            &json!({"mcpServers":{"memento":{"url":server.url}}}).to_string(),
+        );
+        for blank in ["", " \t\r\n"] {
+            write(&path, blank);
+            sync(&Config::default()).unwrap();
+            assert_eq!(
+                read(&path)["mcpServers"]["memento"]["serverUrl"],
+                server.url
+            );
+        }
+        write(&path, "{");
+        assert!(sync(&Config::default()).is_err());
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "{");
+    });
+}
+
+#[test]
+fn antigravity_keeps_configured_bearer_over_claude_headers_helper() {
+    isolated(|home| {
+        let server = Server::new(false);
+        let mut runtime = Config::default();
+        runtime.mcp_servers.insert(
+            "memento".into(),
+            McpServerConfig {
+                url: server.url.clone(),
+                auth: Some(crate::config::McpServerAuthConfig {
+                    auth_type: McpServerAuthType::Bearer,
+                    token_env_var: Some("ADK_PROVIDER_SYNC_TEST".into()),
+                }),
+            },
+        );
+        write(
+            &config_path(home),
+            r#"{"mcpServers":{"memento":{"command":"old","args":[]}}}"#,
+        );
+        write(
+            &home.join(".claude.json"),
+            &json!({"mcpServers":{"memento":{"url":server.url,"headersHelper":"helper"}}})
+                .to_string(),
+        );
+        sync(&runtime).unwrap();
+        let entry = &read(&config_path(home))["mcpServers"]["memento"];
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(config_path(home))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        let fixture = std::env::var("ADK_PROVIDER_SYNC_TEST").unwrap();
+        assert!(entry["headers"]["Authorization"] == format!("Bearer {fixture}"));
+        assert_eq!(entry["serverUrl"], server.url);
+        assert!(entry.get("command").is_none() && entry.get("args").is_none());
+    });
+}
+
+#[test]
+fn antigravity_skips_catalog_servers_requiring_headers_helper() {
+    isolated(|home| {
+        let server = Server::new(false);
+        write(
+            &home.join(".claude.json"),
+            &json!({"mcpServers":{
+                "dynamic":{"url":server.url,"headersHelper":"helper"},
+                "static":{"url":server.url,"headersHelper":"helper","headers":{"X-Fixture":"test"}}
+            }})
+            .to_string(),
+        );
+        sync(&Config::default()).unwrap();
+        let servers = &read(&config_path(home))["mcpServers"];
+        assert!(servers.get("dynamic").is_none());
+        assert_eq!(servers["static"]["headers"]["X-Fixture"], "test");
+    });
+}
+
+#[test]
 fn antigravity_syncs_http_servers_and_specific_permissions_from_user_scope() {
     isolated(|home| {
         let server = Server::new(true);
@@ -171,7 +258,7 @@ fn antigravity_syncs_http_servers_and_specific_permissions_from_user_scope() {
         runtime.mcp_servers.insert(
             "memento".into(),
             McpServerConfig {
-                url: "http://runtime-default.test/mcp".into(),
+                url: server.url.clone(),
                 auth: None,
             },
         );
@@ -186,7 +273,7 @@ fn antigravity_syncs_http_servers_and_specific_permissions_from_user_scope() {
         let target = read(&config_path(home));
         assert_eq!(
             target["mcpServers"]["memento"],
-            json!({"disabled":false,"serverUrl":server.url,"headers":{"Authorization":"Bearer fake-bearer-secret"}})
+            json!({"disabled":false,"serverUrl":server.url})
         );
         assert_eq!(target["mcpServers"]["manual"]["command"], "user");
         assert_eq!(target["theme"], "user");

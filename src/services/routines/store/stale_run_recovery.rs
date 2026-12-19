@@ -23,9 +23,6 @@ impl RoutineStore {
                 WHERE status = 'running'
                   AND lease_expires_at IS NOT NULL
                   AND lease_expires_at < NOW()
-                  AND (run_spec->>'retry_after_start' IS DISTINCT FROM 'false'
-                       OR action IS DISTINCT FROM 'agent' OR turn_id IS NULL
-                       OR jsonb_typeof(result_json->'owner_input') IS DISTINCT FROM 'object')
                 FOR UPDATE SKIP LOCKED
             ),
             closed AS (
@@ -40,19 +37,16 @@ impl RoutineStore {
                   AND rr.status = 'running'
                   AND rr.lease_expires_at IS NOT NULL
                   AND rr.lease_expires_at < NOW()
-                RETURNING rr.id, rr.routine_id, rr.owned_tmux_session, rr.run_spec
+                RETURNING rr.id, rr.routine_id, rr.run_spec
             )
             SELECT closed.id AS run_id,
                    r.id AS routine_id,
                    CASE WHEN closed.run_spec IS NULL THEN r.agent_id
                         ELSE closed.run_spec ->> 'agent_id' END AS agent_id,
-                   COALESCE(r.script_ref, r.runner->>'program') AS script_ref,
+                   COALESCE(r.script_ref, '') AS script_ref,
                    r.name,
                    CASE WHEN closed.run_spec IS NULL THEN r.discord_thread_id
-                        ELSE closed.run_spec ->> 'discord_thread_id' END AS discord_thread_id,
-                   CASE WHEN closed.run_spec IS NULL THEN r.execution_strategy
-                        ELSE closed.run_spec ->> 'execution_strategy' END AS execution_strategy,
-                   closed.owned_tmux_session
+                        ELSE closed.run_spec ->> 'discord_thread_id' END AS discord_thread_id
             FROM closed
             JOIN routines r ON r.id = closed.routine_id
             "#,

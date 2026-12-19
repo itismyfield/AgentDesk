@@ -216,14 +216,17 @@ impl Running {
         let manager = client.shard_manager.clone();
         let (lease_task, held) = match breaker {
             Some(breaker) => (
-                Some(run_bot_spawn_gateway_lease_keepalive(
-                    acquired.lease,
-                    &shared,
-                    &ProviderKind::Claude,
-                    TOKEN.into(),
-                    manager.clone(),
-                    breaker,
-                )),
+                Some(
+                    run_bot_spawn_gateway_lease_keepalive(
+                        acquired.lease,
+                        &shared,
+                        &ProviderKind::Claude,
+                        TOKEN.into(),
+                        manager.clone(),
+                        breaker,
+                    )
+                    .expect("live gateway"),
+                ),
                 None,
             ),
             None => (None, Some(acquired.lease)),
@@ -476,7 +479,7 @@ async fn cancelled_deferred_restart_keeps_the_serving_holders_lease_pg() {
     let fixture = Fixture::new().await;
     fixture.advertise(false).await;
     let backup = fixture.backup().await;
-    fixture.ticks(1).await;
+    mock::observe_keepalives(&fixture, 1).await;
     let pid = mock::observe_deferred_restart(&fixture, &backup).await;
     // The restart request is cancelled: the runtime stays up and must keep serving.
     backup.shared.restart.legacy_deferred_rollback();
@@ -489,7 +492,7 @@ async fn cancelled_deferred_restart_keeps_the_serving_holders_lease_pg() {
         Some(pid),
         "a cancelled deferred restart must leave the serving gateway holding its lease"
     );
-    fixture.ticks(1).await;
+    mock::observe_keepalives(&fixture, 1).await;
     assert!(
         try_acquire_discord_gateway_lease(&fixture.pool, TOKEN, &ProviderKind::Claude)
             .await
@@ -760,6 +763,7 @@ async fn handback_health_restores_legacy_manual_state_and_clears_after_observed_
     std::fs::write(&path, legacy).unwrap();
     let expected =
         vec!["provider:claude:gateway_handback_breaker:manual:empty=4:activations=1".to_owned()];
+    mock::observe_keepalives(&fixture, 1).await;
     mock::wait_for_handback_health(&registry, &expected).await;
     assert_eq!(handback_health(&registry).await, expected);
     let manual = serde_json::to_value(health::build_health_snapshot(&registry).await).unwrap();
@@ -780,6 +784,7 @@ async fn handback_health_restores_legacy_manual_state_and_clears_after_observed_
         expected,
         "health reads the cached observation without disk I/O"
     );
+    mock::observe_keepalives(&fixture, 1).await;
     mock::wait_for_handback_health(&registry, &[]).await;
     assert!(handback_health(&registry).await.is_empty());
     let cleared = serde_json::to_value(health::build_health_snapshot(&registry).await).unwrap();
@@ -954,7 +959,7 @@ async fn idle_expired_holder_loses_the_lease_to_a_peer_and_self_fences_pg() {
     mock::advance_lease_keepalive().await;
     tokio::time::timeout(Duration::from_secs(5), async {
         while !running.backend.is_finished() {
-            peer.keepalive().await.unwrap();
+            peer.ping().await.unwrap();
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     })
@@ -1037,6 +1042,8 @@ async fn gateway_snapshot_first_lease_uses_prepared_boot_config_pg() {
             .args(["--exact", &qualified, "--nocapture"])
             .env(CHILD, "1")
             .env("AGENTDESK_ROOT_DIR", root.path())
+            .env("HOME", root.path())
+            .env("CODEX_HOME", root.path().join(".codex"))
             .env_remove("AGENTDESK_CONFIG")
             .output()
             .unwrap();
@@ -1399,8 +1406,7 @@ async fn operator_release_reports_a_failed_unlock_and_still_fences_pg() {
     fixture.hold_handbacks_for(600);
     fixture.advertise(true).await;
     // Right after a keepalive, so the next tick cannot see the dead session before the release does.
-    fixture.ticks(1).await;
-    let pid = fixture.holder().await.unwrap();
+    let (pid, _) = mock::observe_keepalives(&fixture, 1).await;
     sqlx::query("SELECT pg_terminate_backend($1)")
         .bind(pid)
         .execute(&fixture.pool)

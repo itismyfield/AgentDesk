@@ -1,12 +1,10 @@
-//! A Codex anchorless turn-mode stop across a restart: boot confirmation waits on its row, restore
-//! settles it from the saved fact and turn mode returns; rows without the fact keep the hold.
 use super::*;
 use crate::services::agent_protocol::{NativeTerminalKind, RuntimeHandoffKind};
 use crate::services::session_host;
 use crate::services::tui_o::channel_policy::{Adoption, BootChannels};
 use crate::services::tui_o::turn_mode::{TestConfirmation, transcript_turns};
 
-const CHANNEL: u64 = 1_479_671_301_387_207_507;
+const CHANNEL: u64 = 900_000_000_084_769_004;
 const USER: u64 = 2;
 const ANCHOR: u64 = 3;
 const NOTICE: u64 = 900_001;
@@ -28,8 +26,6 @@ struct Case {
     stop: Stop,
     anchor: u64,
     turn_mode: bool,
-    replies: usize,
-    settles: bool,
 }
 
 /// The new process's boot snapshot: the Codex channel O owns and the turn selection names.
@@ -128,17 +124,17 @@ async fn restart(case: &Case) -> (Vec<Option<String>>, bool, bool) {
             &provider,
             Some(&tui_o),
         );
-    assert!(
-        confirmed.is_empty(),
-        "{:?}: the saved row holds boot",
-        case.stop
-    );
-    assert!(!transcript_turns(CHANNEL));
+    assert!(confirmed.contains(&CHANNEL));
+    assert!(transcript_turns(CHANNEL));
     let discord = super::o_cut_recorder::start(CHANNEL).await;
     super::restore_inflight_turns(&discord.http, &shared, &provider).await;
     let calls = discord.calls();
     for call in &calls {
         assert!(call.route.starts_with("POST "), "{:?}: {call:?}", case.stop);
+        assert!(
+            call.route
+                .ends_with(&format!("/channels/{CHANNEL}/messages"))
+        );
         assert_eq!(
             call.content.as_deref(),
             Some(super::herdr_admitted_restart::ADMITTED_ABORT_NOTICE)
@@ -147,10 +143,6 @@ async fn restart(case: &Case) -> (Vec<Option<String>>, bool, bool) {
     let gone = inflight::load_inflight_state(&provider, CHANNEL).is_none();
     let confirmed = transcript_turns(CHANNEL);
     if confirmed {
-        assert!(
-            crate::services::tui_o::cutover::codex_turn_awaited(CHANNEL).is_none(),
-            "a confirmed channel no longer holds its input for turn mode"
-        );
         drop(TestConfirmation::confirmed(CHANNEL));
     }
     (
@@ -160,52 +152,38 @@ async fn restart(case: &Case) -> (Vec<Option<String>>, bool, bool) {
     )
 }
 
-/// Each stop point settles its anchorless turn-mode row and turn mode returns; a real anchor
-/// settles as before, and a row without the saved fact keeps the Legacy hold.
 #[tokio::test(flavor = "current_thread")]
-async fn a_codex_anchorless_stop_settles_across_restart_and_turn_mode_returns() {
+async fn codex_restart_confirms_immediately_and_legacy_restore_leaves_the_row_alone() {
     let cases = [
         Case {
             stop: Stop::AfterReceipt,
             anchor: 0,
             turn_mode: true,
-            replies: 1,
-            settles: true,
         },
         Case {
             stop: Stop::AfterNoticeAck,
             anchor: 0,
             turn_mode: true,
-            replies: 0,
-            settles: true,
         },
         Case {
             stop: Stop::NativeAborted,
             anchor: 0,
             turn_mode: true,
-            replies: 1,
-            settles: true,
         },
         Case {
             stop: Stop::AfterReceipt,
             anchor: ANCHOR,
             turn_mode: false,
-            replies: 1,
-            settles: true,
         },
         Case {
             stop: Stop::AfterReceipt,
             anchor: 0,
             turn_mode: false,
-            replies: 0,
-            settles: false,
         },
         Case {
             stop: Stop::NativeAborted,
             anchor: 0,
             turn_mode: false,
-            replies: 0,
-            settles: false,
         },
     ];
     for case in cases {
@@ -214,15 +192,8 @@ async fn a_codex_anchorless_stop_settles_across_restart_and_turn_mode_returns() 
             case.stop, case.anchor, case.turn_mode
         );
         let (replies, gone, confirmed) = restart(&case).await;
-        assert_eq!(replies.len(), case.replies, "{label}: {replies:?}");
-        let target = if case.anchor == 0 { USER } else { ANCHOR };
-        assert!(
-            replies
-                .iter()
-                .all(|to| to.as_deref() == Some(target.to_string().as_str())),
-            "{label}: {replies:?}"
-        );
-        assert_eq!(gone, case.settles, "{label}: the row");
-        assert_eq!(confirmed, case.settles, "{label}: turn mode");
+        assert!(replies.is_empty(), "{label}");
+        assert!(!gone, "{label}");
+        assert!(confirmed, "{label}");
     }
 }

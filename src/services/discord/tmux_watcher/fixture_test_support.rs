@@ -356,52 +356,6 @@ exit 0
         pub(in super::super) visible: BTreeMap<u64, String>,
         pub(in super::super) shown: Vec<String>,
         calls: usize,
-        pub(in super::super) post_retry: Option<Arc<PostRetry>>,
-    }
-
-    /// Rejects one matching POST without storing it, then holds its retry for state inspection.
-    pub struct PostRetry {
-        content: &'static str,
-        pub(in super::super) attempts: AtomicU64,
-        pub(in super::super) release: tokio::sync::Notify,
-    }
-
-    impl PostRetry {
-        pub fn new(content: &'static str) -> Arc<Self> {
-            Arc::new(Self {
-                content,
-                attempts: AtomicU64::new(0),
-                release: tokio::sync::Notify::new(),
-            })
-        }
-
-        async fn intercept(&self, method: &Method, uri: &Uri, body: &Bytes) -> Option<Response> {
-            let payload: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
-            if method != Method::POST
-                || !uri.path().ends_with("/messages")
-                || !payload["content"]
-                    .as_str()
-                    .is_some_and(|s| s.contains(self.content))
-            {
-                return None;
-            }
-            match self.attempts.fetch_add(1, Ordering::AcqRel) {
-                0 => Some(
-                    (
-                        StatusCode::SERVICE_UNAVAILABLE,
-                        axum::Json(
-                            serde_json::json!({"message": "temporary card POST failure", "code": 0}),
-                        ),
-                    )
-                        .into_response(),
-                ),
-                1 => {
-                    self.release.notified().await;
-                    None
-                }
-                _ => None,
-            }
-        }
     }
 
     impl Discord {
@@ -481,10 +435,6 @@ exit 0
     }
 
     impl Harness {
-        pub fn watcher_cancel_token(&self) -> Arc<AtomicBool> {
-            self.watcher.as_ref().unwrap().cancel.clone()
-        }
-
         /// [`Harness::new`] on the caller's runtime.
         pub async fn on_shared(case: u64, seed: &str, shared: Arc<SharedData>) -> Self {
             let root = std::env::var("AGENTDESK_ROOT_DIR").unwrap();
@@ -501,12 +451,6 @@ exit 0
                 move |method: Method, uri: Uri, body: Bytes| {
                     let discord = discord.clone();
                     async move {
-                        let retry = discord.lock().unwrap().post_retry.clone();
-                        if let Some(retry) = retry
-                            && let Some(response) = retry.intercept(&method, &uri, &body).await
-                        {
-                            return response;
-                        }
                         discord
                             .lock()
                             .unwrap()
@@ -788,13 +732,6 @@ exit 0
             let channel = format!(" channel_id={} ", self.channel.get());
             let lines = Self::logged(needle).into_iter();
             lines.filter(|line| line.contains(&channel)).collect()
-        }
-
-        /// Soft terminals this channel dropped with no committed owner for their bytes.
-        pub fn unowned_drops(&self) -> u64 {
-            let rows = crate::services::observability::metrics::snapshot().into_iter();
-            let rows = rows.filter(|row| row.channel_id == self.channel.get());
-            rows.map(|row| row.relay_terminal_authority_denied).sum()
         }
 
         pub fn frames(&self) -> Vec<(u64, u64, String)> {

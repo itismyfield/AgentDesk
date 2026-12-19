@@ -1,6 +1,6 @@
 import type { DashboardStats, TokenAnalyticsResponse } from "../types";
 import {
-  request,
+  requestUnchecked,
   readCachedGet,
   SLOW_AGGREGATE_GET,
   type CachedGetEntry,
@@ -8,7 +8,7 @@ import {
 } from "./httpClient";
 
 export async function getStats(): Promise<DashboardStats> {
-  return request("/api/stats");
+  return requestUnchecked("/api/stats");
 }
 
 export async function getTokenAnalytics(
@@ -27,7 +27,7 @@ export async function getTokenAnalytics(
   // Together these restore the explicit-refresh contract Codex flagged on
   // PR #1258 while still letting background traffic skip the ~9s scan.
   const force = opts?.forceRefresh ? "&fresh=1" : "";
-  return request(`/api/token-analytics?period=${period}${force}`, {
+  return requestUnchecked(`/api/token-analytics?period=${period}${force}`, {
     ...SLOW_AGGREGATE_GET,
     signal: opts?.signal,
     cache: opts?.forceRefresh ? "reload" : "default",
@@ -43,48 +43,3 @@ export function getCachedTokenAnalytics(
   );
 }
 
-// ── Home KPI sparklines (#1242) ──
-export interface HomeKpiSeries {
-  label: string;
-  unit: string;
-  values: number[];
-}
-
-export interface HomeKpiRateLimitProvider {
-  provider: string;
-  current_pct: number | null;
-  unsupported: boolean;
-  stale: boolean;
-  reason: string | null;
-  values: number[];
-}
-
-export interface HomeKpiRateLimit {
-  label: string;
-  unit: string;
-  providers: HomeKpiRateLimitProvider[];
-}
-
-export interface HomeKpiTrendsResponse {
-  days: number;
-  generated_at: string;
-  dates: string[];
-  tokens: HomeKpiSeries;
-  cost: HomeKpiSeries;
-  in_progress: HomeKpiSeries;
-  rate_limit: HomeKpiRateLimit;
-}
-
-export async function getHomeKpiTrends(
-  days: number = 14,
-  opts?: { signal?: AbortSignal },
-): Promise<HomeKpiTrendsResponse> {
-  return request(`/api/home/kpi-trends?days=${days}`, {
-    signal: opts?.signal,
-  });
-}
-
-// ── Kanban & Dispatches ──
-
-// #2050 P2 finding 5 — surface server-side filters (status / repo_id /
-// assignee_agent_id) the API already supports, so callers no longer have to

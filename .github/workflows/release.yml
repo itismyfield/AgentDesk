@@ -41,10 +41,11 @@ jobs:
       tag: ${{ steps.release.outputs.tag }}
       publish: ${{ steps.release.outputs.publish }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           fetch-depth: 0
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: '3.12'
       - name: Validate release identity and packaging
@@ -76,15 +77,17 @@ jobs:
     needs: validate
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version-file: '.nvmrc'
           cache: npm
           cache-dependency-path: dashboard/package-lock.json
       - name: Verify and build shared dashboard
         run: bash scripts/verify-dashboard.sh
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: release-dashboard
           path: dashboard/dist/
@@ -109,14 +112,16 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: '3.12'
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: '1.94.1'
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           cache-targets: false
           cache-bin: false
@@ -136,42 +141,31 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libclang-dev pkg-config
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-dashboard
           path: dashboard/dist/
-      - name: Find current source CI evidence
-        id: census_ci
+      - name: Find CI Main evidence for this source
+        id: source_ci
         continue-on-error: true
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          run="$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/ci-main.yml/runs" \
-            -f head_sha="$GITHUB_SHA" -f per_page=1 \
-            --jq '.workflow_runs[0] | select(.status == "completed" and .conclusion == "success") | "\(.id) \(.run_attempt)"')" || exit 0
-          read -r run_id attempt <<< "$run"
-          if [[ "$run_id" =~ ^[0-9]+$ && "$attempt" = 1 ]]; then
-            echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
-            echo "attempt=$attempt" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Download current source CI evidence
-        if: steps.census_ci.outputs.run_id != ''
-        continue-on-error: true
-        uses: actions/download-artifact@v4
-        with:
-          name: legacy-body-census-test-evidence-${{ steps.census_ci.outputs.attempt }}
-          path: ${{ runner.temp }}/census-evidence
-          github-token: ${{ github.token }}
-          run-id: ${{ steps.census_ci.outputs.run_id }}
+          PYTHONPATH=scripts python - <<'PY'
+          import json, os
+          from pathlib import Path
+          from package_release import ci_main_run
+          run = ci_main_run(Path.cwd(), os.environ["GITHUB_SHA"])
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              output.write(f"run={json.dumps(run)}\n")
+          PY
       - name: Package native release with the shared build script
         shell: bash
         env:
           RELEASE_TARGET: ${{ matrix.target }}
           RELEASE_VERSION: ${{ needs.validate.outputs.version }}
-          AGENTDESK_CENSUS_EVIDENCE_DIR: ${{ runner.temp }}/census-evidence
-          AGENTDESK_CENSUS_CI_RUN_ID: ${{ steps.census_ci.outputs.run_id }}
-          AGENTDESK_CENSUS_CI_RUN_ATTEMPT: ${{ steps.census_ci.outputs.attempt }}
+          AGENTDESK_RELEASE_CI_RUN: ${{ steps.source_ci.outputs.run }}
         run: |
           python -m unittest tests.test_package_release
           bash scripts/build-release.sh --target "$RELEASE_TARGET" --profile release-fast --prebuilt-dashboard
@@ -179,7 +173,7 @@ jobs:
           if [ "$RUNNER_OS" = Windows ]; then binary="$binary.exe"; fi
           "$binary" --version
           python scripts/verify_release_artifacts.py dist --commit "$GITHUB_SHA" --version "$RELEASE_VERSION" --target "$RELEASE_TARGET" --profile release-fast
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: agentdesk-${{ matrix.target }}
           path: |
@@ -191,16 +185,18 @@ jobs:
 
   publish:
     needs: [validate, native]
-    if: needs.validate.outputs.publish == 'true'
+    if: github.event_name != 'pull_request' && needs.validate.outputs.publish == 'true'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: '3.12'
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: agentdesk-*
           path: dist/

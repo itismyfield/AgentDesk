@@ -3,6 +3,18 @@ use crate::db::dispatched_sessions::hosted_execution::HostedOwner;
 use crate::services::herdr_launch::clear_epoch;
 use crate::services::session_host::{HostCreate, HostKind, host_for};
 
+const RESTORE_OWNER_CHANNEL: &str = "900000000084781001";
+
+#[test]
+fn restore_owner_channel_is_synthetic() {
+    let channel = RESTORE_OWNER_CHANNEL.parse::<u64>().unwrap();
+    assert!(
+        channel == 900_000_000_084_781_001,
+        "expected a synthetic owner channel"
+    );
+    assert_eq!(RESTORE_OWNER_CHANNEL, channel.to_string());
+}
+
 fn nonce(provider: &str) -> String {
     format!("w1-{provider}")
 }
@@ -22,7 +34,7 @@ pub(super) fn create(
     let owner = HostedOwner {
         provider: provider.into(),
         discord_token_hash: "w1-fixture".into(),
-        channel_id: "1479671301387059404".into(),
+        channel_id: RESTORE_OWNER_CHANNEL.into(),
         logical_key: label(provider),
         owner_node: endpoint.execution_node.clone(),
         runtime_root: server.dir.display().to_string(),
@@ -30,6 +42,7 @@ pub(super) fn create(
     let launching = clear_epoch::Launching::for_launch(&owner).unwrap();
     let permit = launching.scope_for_test().effect_permit_for_test().unwrap();
     let request = HerdrCreateRequest {
+        placement: crate::services::herdr_launch::HerdrPlacement::Workspace,
         endpoint,
         label: owner.logical_key.clone(),
         nonce: nonce(provider),

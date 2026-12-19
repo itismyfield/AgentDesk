@@ -1,3 +1,4 @@
+import { routineDefaults } from "../../../tests/routineDefaults";
 // @vitest-environment happy-dom
 
 import { act } from "react";
@@ -27,17 +28,15 @@ function routine(id: string, status: string): RoutineRecord {
   return {
     id,
     agent_id: null,
-    script_ref: `${id}.js`,
+    ...routineDefaults, script_ref: `${id}.js`,
     name: id,
     status,
-    execution_strategy: "fresh",
     schedule: "0 9 * * *",
     next_due_at: null,
     last_run_at: null,
     last_result: null,
     checkpoint: null,
     discord_thread_id: null,
-    timeout_secs: null,
     in_flight_run_id: null,
     created_at: "2026-11-01T00:00:00Z",
     updated_at: "2026-11-01T00:00:00Z",
@@ -243,6 +242,28 @@ describe("RoutinesTimelineWidget pause and resume", () => {
     expect(container.querySelector("[data-testid='routines-refresh-error']")).toBeTruthy();
     expect(container.textContent).toContain("fresh");
     vi.useRealTimers();
+  });
+
+  it("shows historical results without exposing retired run placement", async () => {
+    const row = routine("history", "enabled");
+    api.getRoutines.mockResolvedValue([row]);
+    api.getRoutineRuns.mockResolvedValue([
+      { id: "legacy", routine_id: row.id, status: "succeeded", started_at: row.created_at,
+        finished_at: null, error: null, result_json: { outcome_summary: "이전 실행 성공" },
+        run_spec: { placement: { execution_instance_id: "historical-instance", fallback_reason: "placement_inactive" } } },
+      { id: "current", routine_id: row.id, status: "failed", started_at: row.created_at,
+        finished_at: null, error: "현재 실행 실패", result_json: null },
+    ]);
+    await mount();
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-row="history"]')!.click());
+    await flush();
+
+    const history = container.querySelector("[data-testid='routine-run-history']")?.textContent;
+    expect(history).toContain("이전 실행 성공");
+    expect(history).toContain("현재 실행 실패");
+    expect(history).not.toContain("historical-instance");
+    expect(history).not.toContain("실행 위치 미확인");
+    expect(container.querySelector("[data-testid='routine-execution-node']")).toBeNull();
   });
 
   it("renders English ScheduledRuns labels without Korean leaks when language='en'", async () => {

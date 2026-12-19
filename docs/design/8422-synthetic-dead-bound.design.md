@@ -1,4 +1,5 @@
 # #8422 설계 — 죽은 Bound 실행이 있는 Herdr 채널에서 synthetic 입력이 claim 전에 영구 보류된다
+<!-- doc-path-refs: removed src/services/discord/relay_recovery_auto_heal_apply.rs -->
 
 - 개정: **rev2**(WebGPT pro 설계 리뷰 `review-design-1.out.md`의 P1 3·P2 2 반영). rev1 대비 바뀐 곳은 0절, 1절 4단계, 3절 사람·HttpStart 행, 4절, 5~7절이다.
 - 코드 기준: `82b96fa94b`(#8399 S3b-1 w3. `refs/review/i8399-s3b1-w4`는 아직 없다). 아래 file:line은 모두 이 SHA에서 다시 확인했다.
@@ -75,7 +76,7 @@ START_WAITS를 돌려주는 곳은 R1·R2·R3·R4·R5 다섯 곳이다(정의 ow
 | B10 | recovery_engine/herdr_row_end.rs:418, 509; herdr_row_end_live.rs:70, 136 | inflight 행 끝 정리 | `execution_end==Ended` + CAS | **inflight 행이 있을 때만** 돈다 |
 | B11 | herdr_terminate/restart_recovery.rs:74, 143-152; commands/restart/herdr.rs:396 | restart 명령 회수 | `execution_end==Ended` | restart 범위 |
 | B12 | herdr_terminate/root_replaced.rs:539 | root 교체 회수 | root 교체 증명 | 회수 범위 |
-| B13 | turn_finalizer/native_terminal.rs:133 | native terminal 판독 | `execution_end` | 턴 끝 |
+| B13 | [native_terminal (묶음 A 기록 L133)](https://github.com/itismyfield/AgentDesk/blob/b6f5f0a28ba37156e77c5035eb7f0cba80b88ceb/src/services/discord/turn_finalizer/native_terminal.rs#L133) | native terminal 판독 | `execution_end` | 턴 끝 |
 | B14 | claude/herdr_return.rs:84; herdr_launch.rs:711; herdr_server_replaced.rs:286 | tmux 복귀·launch 교체·server 교체 | 각자 CAS | 각 경로 |
 
 inflight 행이 없는 채널의 Bound 행을, 사람 입력 없이 자동으로 retire하는 경로는 없다. B10은 행이 있어야 돌고, B9는 Pending만 받고, B3은 Missing만 받는다.
@@ -99,7 +100,7 @@ inflight 행이 없는 채널의 Bound 행을, 사람 입력 없이 자동으로
 
 | 출처 | 만드는 곳 | `start_waits`를 타나 | 수리 영향 |
 |---|---|---|---|
-| HttpStart(wake-watch 재개·`agents/turn/start`) | headless_turn/admission.rs:111 → owner_input.rs:713, context `origin:"headless"`(start.rs:95) | 탄다. `keyed_to_channel=Some(true)`(owner_input_start_wait.rs:24-30) | **주 대상**: Claude·Codex 모두 죽은 Bound를 retire하고 Cold로 전달 |
+| HttpStart(wake-watch 재개·`agents/turn/start`) | headless_turn/admission.rs → owner_input.rs:713, context `origin:"headless"`(start.rs:95) | 탄다. `keyed_to_channel=Some(true)`(owner_input_start_wait.rs:24-30) | **주 대상**: Claude·Codex 모두 죽은 Bound를 retire하고 Cold로 전달 |
 | Routine | routines/agent_executor/owner_input.rs | 탄다. 채널 키 여부는 `owner_start_takes_channel` | 채널 키면 같은 수리, 아니면 Legacy(변화 없음) |
 | EffortContinue | v2_types/effort_restart.rs:64 | `start_idle`에서는 탄다(owner_drive가 handoff만 건너뛴다, owner_input.rs:235-237) | 같은 수리 |
 | Decision | decision_drain | 탄다(`is_person`이지만 `joins_running_turn=false`, origin.rs:36-38) | 같은 수리. 거절 시 원 event 실패 정산을 지킨다(`NotSent` 반환, decision_drain.rs:172-179) |
@@ -147,7 +148,7 @@ held_watch는 Gone을 wake 없이 끝낸다(held_watch.rs:65-71, 모델 `GoneNoR
   - `LeaseRef::Borrow(&OwnedMutexGuard<()>)`: 이미 intake transition 안에 있는 사람 입력이 쓴다(`borrow`, :46-62). guard는 `IntakeRuntimeTransition`의 private `_guard`(turn_start.rs::IntakeRuntimeTransition)라서 `fn guard(&self) -> &OwnedMutexGuard<()>` accessor를 더하고, `OwnerTurn::early`에 인자로 넘긴다(intake_turn.rs:985 호출 교체). 자기 lock에 막히지 않는다.
   - lease 아래 순서: ① lease 획득 → ② `mailbox.has_active_turn()==Ok(false)` → ③ `load_inflight_state_read_only_result(provider, channel)==Ok(None)` → ④ `root_replaced::current` → ⑤ `retire::observed(Scope::Ended)`(pane 판독 + nonce CAS) → ⑥ hold 해제 확인·`withhold_herdr_execution` → ⑦ lease 해제 → ⑧ host 재판정. ②~⑤가 한 lease 안에 있어야 한다.
   - 배제 근거: headless claim은 같은 lock을 `acquire`한 뒤에야 token을 등록한다(turn_start.rs:151 → :161-172). 사람 입력은 guard를 쥔 채 mailbox claim을 한다(intake_turn.rs:1010). 그래서 ② 뒤 ⑤ 전에 이 두 경로의 새 token이 끼어들 수 없다. 반대로 headless claim이 먼저 lock을 쥐면 ①이 Busy로 Reobserve가 된다. 다만 headless claim의 `acquire`는 최대 3초 기다리므로(session_transition.rs:4-5) ①~⑦은 짧아야 한다. ⑤는 pane snapshot과 process 판독뿐이고 close를 보내지 않는다.
-  - lock 밖 token 등록 경로 감사(구현 레그 첫 단계): `mailbox_try_start_turn*` prod 호출자 중 위 두 경로 밖에 있는 것은 mailbox_ops.rs, recovery_engine/runtime.rs, tmux_reaper.rs, relay_recovery_auto_heal_apply.rs, idle_detector.rs, turn_finalizer/{finalize.rs, cleanup/terminal_release.rs}, tui_prompt_relay/synthetic_start/bridge_handoff.rs(admission_fence가 lease를 씀, admission_fence.rs:40-44), outbound/o_writer_io/agy.rs다. 각 호출이 lock 아래인지, 아니면 증명된 죽은 Herdr 실행에 token을 걸 수 없는 경로(tmux·살아 있는 watcher 복원)인지 표로 남긴다. 둘 다 아니면 그 호출에 lease를 더하는 것까지 이 조각에 넣는다.
+  - lock 밖 token 등록 경로 감사(구현 레그 첫 단계): `mailbox_try_start_turn*` prod 호출자 중 위 두 경로 밖에 있는 것은 mailbox_ops.rs, recovery_engine/runtime.rs, relay_recovery_auto_heal_apply.rs, idle_detector.rs, turn_finalizer/{finalize.rs, cleanup/terminal_release.rs}, tui_prompt_relay/synthetic_start/bridge_handoff.rs(admission_fence가 lease를 씀, admission_fence.rs:40-44), outbound/o_writer_io/agy.rs다. 각 호출이 lock 아래인지, 아니면 증명된 죽은 Herdr 실행에 token을 걸 수 없는 경로(tmux·살아 있는 watcher 복원)인지 표로 남긴다. 둘 다 아니면 그 호출에 lease를 더하는 것까지 이 조각에 넣는다.
   - held_watch 순서(held_watch.rs:121-132: probe(:123) → `leads`(:125) → generation(:130)): recovery의 부작용은 lead·generation 확인보다 먼저 일어날 수 있다. 그래도 안전 조건(무턴·inflight·증명)은 모두 lease 안 ②~⑤에서 다시 보므로, front가 더는 선두가 아니어도 retire 자체는 맞다(죽은 실행만 Retired). lead·generation은 wake 여부만 정한다. 다음 front는 Retired 행을 읽고 Cold로 간다.
 - **T(무턴 판독, 리뷰 P2-1)**: inflight는 `load_inflight_state_read_only_result`(inflight.rs:930-945)로 읽는다. `Ok(None)`만 통과한다. `Ok(Some(_))`는 `Reobserve("inflight row")`, `Err(_)`는 `Reobserve("inflight unreadable")`다. `.ok().flatten()`인 `load_inflight_state_read_only`(:912-920)는 쓰지 않는다. `start_waits`의 non-Managed 검사(owner_input.rs:778-783)는 지금처럼 둔다. 판독 오류는 거기서 None으로 지나가도 recovery에서 다시 막힌다.
 - **R(거절 정산, 리뷰 P1-3)**: `Failure::discard`(start_failure.rs:117-176) → `complete_claimed_locally`(control.rs:337-363, 항상 `TerminalOutcome::Completed`)는 쓰지 않는다.
@@ -174,7 +175,7 @@ held_watch는 Gone을 wake 없이 끝낸다(held_watch.rs:65-71, 모델 `GoneNoR
 
 추정: prod 9파일(신규 1 + 수정 8), 순 코드 증가 약 **+190**(+310/−119). 감사 결과에 따라 최대 11파일/+220. 상한 30파일/+1500, 정지선 +1200 안이다.
 giant 규칙: intake_turn.rs(인자 1개)와 owner_input.rs(closure 블록 이동·arm 호출)에는 호출 교체만 넣는다. 본체는 `dead_bound.rs`·`owner_input_start_wait.rs`·`start_failure.rs`·`control.rs`에 둔다.
-시험 추정: +600 안팎(새 `owner_input_start_wait_tests.rs`, `owned_busy/dead_bound_tests.rs`, control·start_failure 단위 시험).
+시험 추정: +600 안팎(당시 추가한 [당시 start-wait 시험](https://github.com/itismyfield/AgentDesk/blob/80fd088005872462e1af934d1950cf055523fd22/src/services/discord/router/message_handler/provider_dispatch/owner_input_start_wait_tests.rs) (삭제 전), `owned_busy/dead_bound_tests.rs`, control·start_failure 단위 시험).
 
 ### 5.3 수용 시험(수정 전 RED → 수정 후 GREEN)
 
@@ -266,9 +267,9 @@ token 등록(`mailbox_try_start_turn*`, `try_start_turn_with_stale_busy_heal`, `
 | 8 | tmux.rs:614-680 `start_monitor_auto_turn_when_available`(+ monitor_auto_turn_inflight.rs:54) | token(+ 뒤따르는 inflight) | 없었음 | 예(같은 watcher) | **lease 적용**: headless claim처럼 `acquire`(최대 3초), 실패는 기존 deferred 경로 |
 | 9 | recovery_engine/manual_rebind/mod.rs:770 | inflight | 없음 | 아니오: 운영자 `/rebind`, 살아 있는 tmux 세션 확인이 먼저 | 근거만 |
 | 10 | turn_orchestrator.rs:799 `restore_active_turn_kinded` | (정의 wrapper) | — | — | 해당 없음 |
-| 11 | recovery_engine/restore_inflight.rs:2248 → queue_io/turn_admission.rs:219-245 `mailbox_recovery_kickoff` | token | 없음 | 부팅 inflight 복원 안에서만 돈다 | 부팅 barrier: 복원 완료(`reconcile_done`) 전에는 ingress가 `Hold::RestartRecovery`(input_owner/ingress.rs:191-198)이고 `start_waits`도 `boot_ready` 전에는 Event(owner_input.rs:771-774)라 recovery와 겹치지 않는다. 완료 뒤 owner wake. 기존 시험 `owner_ingress_tests::automatic_ingress_and_handoff_keep_the_first_hold_reason`, `owner_input_idle_tests::active_reconcile_completion_resumes_the_busy_owner_once` |
+| 11 | `recovery_engine/restore_inflight.rs`의 `restore_inflight_states` → `queue_io/turn_admission.rs`의 `mailbox_recovery_kickoff` | token | 없음 | 부팅 inflight 복원 안에서만 돈다 | 부팅 barrier: 복원 완료(`reconcile_done`) 전에는 ingress가 `Hold::RestartRecovery`(input_owner/ingress.rs:191-198)이고 `start_waits`도 `boot_ready` 전에는 Event(owner_input.rs:771-774)라 recovery와 겹치지 않는다. 완료 뒤 owner wake. 기존 시험 `owner_ingress_tests::automatic_ingress_and_handoff_keep_the_first_hold_reason`, `owner_input_idle_tests::active_reconcile_completion_resumes_the_busy_owner_once` |
 
-시험 전용 호출(분리): outbound/o_writer_io/agy.rs:184·199, tmux_reaper.rs:951·996·1085·1160·1210·1305·1476, turn_finalizer/cleanup/terminal_release.rs:182·205·264·284, tui_prompt_relay/bridge_completion.rs:121·135·150·205·281·360, watchers/lifecycle/restore_legacy_tests.rs `redrive_reclaim::live_tmux_redrive_reclaim_cycle_terminates_4299`, health/turn_deliver.rs:696(`seed_*_for_tests`), health/{recovery,watcher_respawn,snapshot}.rs의 시험 모듈, turn_finalizer/episode.rs:884, router/message_handler/turn_lifecycle.rs:242.
+시험 전용 호출(분리): outbound/o_writer_io/agy.rs:184·199, `tmux_reaper.rs` (removed; former lines 951·996·1085·1160·1210·1305·1476), turn_finalizer/cleanup/terminal_release.rs:182·205·264·284, `src/services/discord/tui_prompt_relay/bridge_completion.rs` (삭제됨; 당시 121·135·150·205·281·360행), watchers/lifecycle/restore_legacy_tests.rs `redrive_reclaim::live_tmux_redrive_reclaim_cycle_terminates_4299`, health/turn_deliver.rs:696(`seed_*_for_tests`), health/{recovery,watcher_respawn,snapshot}.rs의 시험 모듈, turn_finalizer/episode.rs:884, router/message_handler/turn_lifecycle.rs:242.
 감사 경로 11, lease 적용 2(#7 보수적 보호, #8). 상태 차트의 `InflightStart`(watcher의 inflight 단독 생성)와 뮤턴트 `inflightNoLease`는 보수적 경합 모델이다. 실제 Herdr #7 경로의 도달 증거가 아니다.
 
 ### 8.3 리뷰 xh P2-2: 사람 입력의 Ended 확장과 Missing watch
@@ -293,3 +294,5 @@ Codex 판독 경로의 조기 반환은 코드에서 없앴다(두 provider가 �
 | P2-3 직접 timeout | 새 시험의 직접 `tokio::time::timeout` 8곳을 `await_within`/`poll_within`으로 바꿨다 |
 
 Codex owner 단계 E2E(닫힌 rollout Idle을 먼저 확인한 뒤 물리 상태만 바꾸고 실제 wake-watch HttpStart, retire CAS 1·new nonce·Cold 1·old pane write 0·retained 0)는 이 저장소에 Codex Herdr owner rig가 없어 작성하지 않았다. 대신 판정 함수 시험과 HerdrRig 위의 생존 판독 시험으로 고정했다.
+
+<!-- doc-path-refs: removed routines/agent_executor/owner_input.rs -->

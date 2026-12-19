@@ -6,9 +6,7 @@ mod codex_observation;
 #[path = "tui_followup/nameless_gate.rs"]
 mod nameless_gate;
 #[cfg(unix)]
-pub(super) use codex_observation::{
-    codex_native_end, codex_verdict, observe_codex_tui_rollout_state_for_cwd,
-};
+pub(super) use codex_observation::{codex_verdict, observe_codex_tui_rollout_state_for_cwd};
 pub(in crate::services::discord) use nameless_gate::hosted_tui_promote_readiness_blocked;
 
 use super::*;
@@ -382,7 +380,7 @@ pub(super) fn tui_busy_followup_diagnostic(
         })
         .unwrap_or(("missing", None));
     let previous_inflight =
-        super::super::super::inflight::load_inflight_state(provider, channel_id.get());
+        super::super::super::inflight::legacy_channel_state(provider, channel_id.get());
     let inflight_state = classify_inflight_diagnostic_state(previous_inflight.as_ref());
     let transcript_turn_state = match provider {
         ProviderKind::Claude => observe_claude_tui_transcript_state_for_session(
@@ -893,14 +891,16 @@ pub(super) async fn apply_tui_busy_enqueue_refusal(
         channel_id,
         session_retry_context,
         refusal_reason.map(|reason| reason.as_str()),
-    );
+    )
+    .await;
     put_back_turn_end_wip_warning(
         shared,
         provider,
         channel_id,
         wip_warning,
         refusal_reason.map(|reason| reason.as_str()),
-    );
+    )
+    .await;
     let notice = claude_tui_busy_followup_refusal_notice(refusal_reason);
     let Some(placeholder_msg_id) = placeholder_msg_id else {
         // Without a placeholder the dropped input still learns why, as a reply to it.

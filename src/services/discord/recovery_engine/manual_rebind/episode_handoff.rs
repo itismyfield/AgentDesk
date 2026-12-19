@@ -54,6 +54,7 @@ pub(super) async fn commit_episode_side_effects(
                 .and_then(|_| authoritative_state.session_id.clone())
                 .or_else(|| existing_session_id.clone()),
             memento_context_loaded: false,
+            selector_generation: 0,
             memento_reflected: false,
             current_path: None,
             history: Vec::new(),

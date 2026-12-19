@@ -14,14 +14,13 @@ import tempfile
 REPO = Path(__file__).resolve().parents[1]
 DEPLOY_END = "\n_clean_release_build_cache_after_staging\n"
 # Shell files deploy-release.sh sources, copied verbatim into the dry repo.
-HELPERS = ("_deploy_policy_generation.sh", "lib/deploy_allow_degraded.sh", "lib/deploy_preexisting_degraded.sh",
+HELPERS = ("lib/deploy_allow_degraded.sh", "lib/deploy_preexisting_degraded.sh",
            "lib/deploy_peer_verdict.sh", "lib/deploy_runtime_guide.sh", "lib/dashboard_build_commit.sh",
-           "lib/deploy_routines.sh")
+           "lib/deploy_routines.sh", "e2e/post_deploy_smoke.sh", "e2e/post_deploy_smoke_log.sh")
 DEFAULTS = """
 ADK_DEFAULT_PORT=1
 setup_sccache_env() { return 1; }
 _preflight_resource_contention() { return 0; }
-wait_for_live_turns_to_drain_or_fail() { return 0; }
 _restart_report_origin() { return 0; }
 """
 SHELL_ENV = """
@@ -37,7 +36,14 @@ STUBS = """cargo python3 bash rustc dirname uname sed git curl jq npm node mkdir
 cp rm rsync chmod touch mktemp xattr codesign ps launchctl ssh tmux nohup env
 lockf flock security gh cat head tail tr awk find sort shasum sha256sum date
 mv stat strings sleep id lsof chflags ruby psql cksum install pgrep pkill
-basename ln wc hostname cmp""".split()
+basename ln wc hostname cmp grep""".split()
+
+
+def copy_helpers(repo: Path, scripts: Path) -> None:
+    for helper in HELPERS:
+        target = scripts / helper
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(repo / "scripts" / helper, target)
 
 
 def prepare(root: Path, repo: Path, script: str) -> dict[str, str]:
@@ -47,15 +53,14 @@ def prepare(root: Path, repo: Path, script: str) -> dict[str, str]:
         if source.count(DEPLOY_END) != 1:
             raise ValueError("dry boundary: expected one deploy cleanup completion")
         source = source.split(DEPLOY_END)[0] + DEPLOY_END
-    for name in ("bin", "home", "tmp", "repo/scripts/lib", "repo/skills", "repo/policies",
+    for name in ("bin", "home", "tmp", "repo/scripts", "repo/skills", "repo/policies",
                  "repo/dashboard/dist", "release/bin", "target"):
         (root / name).mkdir(parents=True)
     scripts = root / "repo/scripts"
     (scripts / script).write_text(source + '\nprintf complete > "$DRY_ROOT/completed"\n')
     (scripts / "_defaults.sh").write_text(DEFAULTS)
     shutil.copyfile(repo / "scripts/release_source.py", scripts / "release_source.py")
-    for helper in HELPERS:
-        (scripts / helper).write_text((repo / "scripts" / helper).read_text())
+    copy_helpers(repo, scripts)
     (root / "shell-env").write_text(SHELL_ENV)
     (root / "repo/dashboard/dist/index.html").write_text("dry dashboard")
     token_source = (repo / "scripts/build_token.py").read_text()
@@ -79,6 +84,7 @@ def prepare(root: Path, repo: Path, script: str) -> dict[str, str]:
         "AGENTDESK_ROOT_DIR": str(root / "release"),
         "AGENTDESK_DEPLOY_NO_DETACH": "1", "AGENTDESK_DEPLOY_LOCK_HELD": "1",
         "AGENTDESK_CODESIGN_IDENTITY": "-", "AGENTDESK_ALLOW_ADHOC_RELEASE_SIGN": "1",
+        "AGENTDESK_BUNDLE_ID": "org.example.agentdesk",
         "AGENTDESK_DEPLOY_SKIP_FRESHNESS": "1",
     }
 
@@ -125,12 +131,15 @@ def observe(repo: Path, script: str, profile: str, *, evidence: Path | None = No
             if call["release"] and not call["held"]:
                 errors.append(f"release cargo outside build token: {call['argv']}")
         phases = {call["argv"][0] for call in cargo if call["release"]}
+        builds = sum(call["argv"][:1] == ["build"] for call in cargo)
+        if builds > 1:
+            errors.append(f"dry coverage: expected one Cargo build, observed {builds}")
         required = {"build", "clean"} if script == "deploy-release.sh" else {"build"}
         if not required <= phases:
             errors.append(f"dry coverage: missing Cargo phases {sorted(required - phases)}")
         records = [json.loads(path.read_text()) for path in (root / "release/bin").glob("*.source.json")]
         report = {"script": script, "profile": profile, "target": target, "errors": errors,
-                  "staged_records": records,
+                  "staged_records": records, "builds": builds,
                   "cargo": cargo, "events": events, "stdout": result.stdout, "stderr": result.stderr}
         if evidence:
             evidence.mkdir(parents=True, exist_ok=True)
@@ -151,7 +160,8 @@ def main() -> int:
             for error in report["errors"]:
                 print(f"{script} {profile}: {error}", file=sys.stderr)
             failed |= bool(report["errors"])
-            print(f"{script} {profile}: {len(report['cargo'])} Cargo calls, "
+            print(f"{script} {profile}: {report['builds']} Cargo build call(s), "
+                  f"{len(report['cargo'])} total Cargo invocations, "
                   f"{'FAIL' if report['errors'] else 'PASS'}")
     return int(failed)
 

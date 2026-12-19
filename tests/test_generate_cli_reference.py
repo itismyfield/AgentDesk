@@ -16,7 +16,7 @@ class NamingTests(unittest.TestCase):
         cases = {
             "SendToAgent": "send-to-agent",
             "Ismcptool": "ismcptool",
-            "DiscordSenddm": "discord-senddm",
+            "DiscordSendmessage": "discord-sendmessage",
             "ReleaseMigratePostgres": "release-migrate-postgres",
             "InputMode": "input-mode",
             "report_channel_id": "report-channel-id",
@@ -136,14 +136,16 @@ class RepositoryTests(unittest.TestCase):
         paths = {" ".join(command.path) for command in self.flat}
         for required in (
             "send-to-agent",
-            "query",
             "health",
             "machine-compare",
             "provider-cli status",
             "discord thread-create",
         ):
             self.assertIn(required, paths, required)
+        self.assertNotIn("query", paths)
         by_path = {" ".join(command.path): command for command in self.flat}
+        for name in ("send", "send-to-agent", "force-kill"):
+            self.assertIn("loopback Full server", by_path[name].summary, name)
         flavor = next(arg for arg in by_path["emit-launchd-plist"].args if arg.display.startswith("--flavor"))
         self.assertEqual(flavor.value, "`release`")  # no `dev` variant exists
         expect_reply = next(arg for arg in by_path["send-to-agent"].args if arg.display.startswith("--expect-reply"))

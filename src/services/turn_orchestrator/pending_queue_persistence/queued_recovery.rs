@@ -85,17 +85,42 @@ pub fn load_pending_queues_checked(
     recovery
 }
 
+#[cfg(unix)]
+fn recover_v2(provider: &ProviderKind, snapshot: &SnapshotRead) -> bool {
+    snapshot.v2_holds_input()
+        || (*provider == ProviderKind::Claude
+            && (snapshot.unfinished_claude_handoff() || snapshot.v2_owes_source_ack()))
+}
+
+pub fn boot_queue_channels(
+    provider: &ProviderKind,
+    token_hash: &str,
+) -> (Vec<ChannelId>, Vec<ChannelId>) {
+    let catalog = read_catalog(provider, token_hash);
+    let mut queues = (Vec::new(), Vec::new());
+    for (channel, snapshot) in catalog.snapshots {
+        #[cfg(unix)]
+        if recover_v2(provider, &snapshot) {
+            queues.1.push(channel);
+            continue;
+        }
+        if snapshot.holds_input() {
+            queues.0.push(channel);
+        }
+    }
+    queues
+        .0
+        .extend(catalog.quarantined.into_iter().map(|(channel, _)| channel));
+    queues
+}
+
 /// Channels whose V2 queue file still holds an input, or for Claude a pre-key source pin, for the
 /// boot recovery that re-adopts them. Any other file stays untouched until the channel's next input.
 #[cfg(unix)]
 pub fn v2_channels(provider: &ProviderKind, token_hash: &str) -> Vec<ChannelId> {
     let snapshots = read_catalog(provider, token_hash).snapshots.into_iter();
     // Receipts and the admission sequence are history the untouched file keeps for that owner.
-    let v2 = snapshots.filter(|(_, snapshot)| {
-        snapshot.v2_holds_input()
-            || (*provider == ProviderKind::Claude
-                && (snapshot.unfinished_claude_handoff() || snapshot.v2_owes_source_ack()))
-    });
+    let v2 = snapshots.filter(|(_, snapshot)| recover_v2(provider, snapshot));
     v2.map(|(channel, _)| channel).collect()
 }
 

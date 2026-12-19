@@ -199,7 +199,7 @@ impl Custody {
 
     pub fn advance(&mut self, owner: &mut Owner) -> Result<Admitted, AdmitError> {
         if let Some(ticket) = self.ticket.clone() {
-            return self.advance_ticket(&ticket, owner);
+            return self.advance_ticket(&ticket, owner, false);
         }
         match &self.state {
             State::Done => return Ok(Admitted::Duplicate),
@@ -262,6 +262,7 @@ impl Custody {
         &mut self,
         ticket: &Ticket,
         owner: &mut Owner,
+        history: bool,
     ) -> Result<Admitted, AdmitError> {
         let receipt = ticket.receipt(&self.original);
         let prefix = ticket.prefix();
@@ -292,7 +293,13 @@ impl Custody {
             return Err(AdmitError::SourceAlreadyKnown);
         };
         next.bind_admitted(&receipt, outcome, &digest(&canonical(&self.original)));
-        match owner.admit_commit(next, Some(receipt.clone())) {
+        let moved = history && outcome == Admitted::Queued && owner.place_recovered(&mut next);
+        let result = owner.admit_commit(next, Some(receipt.clone()));
+        if moved && matches!(result, Ok(()) | Err(AdmitError::Pending)) {
+            owner.revoke_front();
+            owner.held = None;
+        }
+        match result {
             Ok(()) => {
                 self.state = State::Done;
                 Ok(outcome)
@@ -460,7 +467,7 @@ impl SnapshotV2 {
         self.items.get(index).map(original_digest)
     }
 
-    pub(in super::super) fn closes_opaque_bind(&self, receipt: &str) -> bool {
+    pub(crate) fn closes_opaque_bind(&self, receipt: &str) -> bool {
         self.unattempted_retention(receipt)
             .is_some_and(|entry| !entry.owed_to_owner())
     }
@@ -869,7 +876,7 @@ impl super::super::super::ChannelMailboxHandle {
         ticket: String,
         same_input: fn(&PendingQueueItem, &PendingQueueItem) -> bool,
     ) -> Result<(Admitted, PendingQueueItem), AdmitError> {
-        self.v2_resume_ticket_at_head(original, ticket, same_input)
+        self.v2_resume_ticket_at_head(original, ticket, same_input, false)
             .await
             .map(|(admitted, item, _)| (admitted, item))
     }
@@ -880,6 +887,7 @@ impl super::super::super::ChannelMailboxHandle {
         original: PendingQueueItem,
         ticket: String,
         same_input: fn(&PendingQueueItem, &PendingQueueItem) -> bool,
+        history: bool,
     ) -> Result<(Admitted, PendingQueueItem, bool), AdmitError> {
         let ticket = Ticket::new(&ticket).map_err(AdmitError::NotCommitted)?;
         self.v2_turn_with_activity(move |slot, v1_holds, turn_active| {
@@ -899,7 +907,7 @@ impl super::super::super::ChannelMailboxHandle {
                 }
                 None => original,
             };
-            let admitted = Custody::resume(&chosen, ticket).advance(owner);
+            let admitted = Custody::new(&chosen).advance_ticket(&ticket, owner, history);
             Ok(admitted.map(|admitted| {
                 let opened = admitted == Admitted::Queued
                     && !v1_holds

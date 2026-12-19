@@ -28,6 +28,7 @@
 //! pre-send value.
 
 use poise::serenity_prelude::{ChannelId, MessageId};
+use std::sync::Arc;
 
 use super::super::gateway::TurnGateway;
 use super::super::inflight::RelayOwnerKind;
@@ -40,155 +41,78 @@ use super::super::replace_outcome_policy::{
 };
 use super::super::turn_finalizer::TurnKey;
 use super::super::{
-    DELIVERY_LEASE_DEADLINE_MS, DeliveryLeaseCell, DeliveryLeaseKey, LeaseHolder, LeaseOutcome,
-    LeaseSnapshot, lease_now_ms,
+    DELIVERY_LEASE_DEADLINE_MS, DeliveryLeaseCell, DeliveryLeaseHeartbeat, DeliveryLeaseKey,
+    LeaseHolder, LeaseOutcome, LeaseToken, lease_now_ms,
 };
 use crate::services::tui_o::cutover::{BodyClaim, BodySend, BodySite, claim_then_send_at};
 use transport::{TransportResult, drive_transport, post_send_finalize};
 
 pub mod transport;
 
-/// The narrow delivery-lease surface the turn-output controller drives
-/// (acquire → commit → release, plus `read` for the tests). Abstracting the
-/// concrete [`DeliveryLeaseCell`] behind this trait lets the controller's tests
-/// hang a **commit recorder** directly on the lease (codex review-fix M4): a
-/// recording wrapper counts every `commit` call, so a mutation that commits on
-/// the ambiguous (Transient/Unknown) arm — even a silent "commit then
-/// immediately release" with no intervening await — is caught the moment it
-/// invokes `commit`, not only if a later gateway await happens to observe the
-/// `Committed` state.
-///
-/// `DeliveryLeaseCell` (the frozen #3041 cell) implements this by simple
-/// delegation, so the live path is unchanged and A1 stays a pure add.
 pub trait DeliveryLease {
-    fn try_acquire(
+    fn acquire(
         &self,
         key: DeliveryLeaseKey,
         holder: LeaseHolder,
         start: u64,
         end: u64,
         deadline_ms: u64,
-    ) -> bool;
-    fn commit(
+    ) -> Option<LeaseToken>;
+    fn commit_after(
         &self,
-        holder: LeaseHolder,
-        key: DeliveryLeaseKey,
-        start: u64,
-        end: u64,
-        outcome: LeaseOutcome,
-    ) -> bool;
-    fn release(&self, holder: LeaseHolder, key: DeliveryLeaseKey, start: u64, end: u64) -> bool;
-    /// Push this `(holder, key)` lease deadline to `new_deadline_ms` (range is
-    /// not matched — see [`DeliveryLeaseCell::renew`]). A no-op `false` once the
-    /// lease is no longer ours (committed / released / reclaimed). The A2a POST
-    /// heartbeat ([`PostHeartbeat`]) calls this on a fixed interval so the
-    /// `Leased{holder, fresh}` deadline stays ahead of the reconciler while a slow
-    /// POST is in flight (#3151) — replacing A1's fixed-TTL acquire.
-    #[allow(dead_code)] // #3089 A2a: driven by the owner's PostHeartbeat at A2b cutover.
-    fn renew(&self, holder: LeaseHolder, key: DeliveryLeaseKey, new_deadline_ms: u64) -> bool;
-    #[allow(dead_code)] // #3089 A1: read by the controller's own tests only.
-    fn read(&self) -> LeaseSnapshot;
+        epoch: LeaseToken,
+        effect: &mut dyn FnMut() -> LeaseOutcome,
+    ) -> Option<LeaseOutcome>;
+    fn release(&self, epoch: LeaseToken) -> bool;
 }
 
 impl DeliveryLease for DeliveryLeaseCell {
-    fn try_acquire(
+    fn acquire(
         &self,
         key: DeliveryLeaseKey,
         holder: LeaseHolder,
         start: u64,
         end: u64,
         deadline_ms: u64,
-    ) -> bool {
-        DeliveryLeaseCell::try_acquire(self, key, holder, start, end, deadline_ms)
+    ) -> Option<LeaseToken> {
+        DeliveryLeaseCell::acquire(self, key, holder, start, end, deadline_ms)
     }
-    fn commit(
+    fn commit_after(
         &self,
-        holder: LeaseHolder,
-        key: DeliveryLeaseKey,
-        start: u64,
-        end: u64,
-        outcome: LeaseOutcome,
-    ) -> bool {
-        DeliveryLeaseCell::commit(self, holder, key, start, end, outcome)
+        epoch: LeaseToken,
+        effect: &mut dyn FnMut() -> LeaseOutcome,
+    ) -> Option<LeaseOutcome> {
+        DeliveryLeaseCell::commit_after(self, epoch, effect)
     }
-    fn release(&self, holder: LeaseHolder, key: DeliveryLeaseKey, start: u64, end: u64) -> bool {
-        DeliveryLeaseCell::release(self, holder, key, start, end)
-    }
-    fn renew(&self, holder: LeaseHolder, key: DeliveryLeaseKey, new_deadline_ms: u64) -> bool {
-        DeliveryLeaseCell::renew(self, holder, key, new_deadline_ms)
-    }
-    fn read(&self) -> LeaseSnapshot {
-        DeliveryLeaseCell::read(self)
+    fn release(&self, epoch: LeaseToken) -> bool {
+        DeliveryLeaseCell::release(self, epoch)
     }
 }
 
-/// #3089 A3: a zero-sized no-op [`DeliveryLease`] for transport-only owners that
-/// legacy never held a lease (standby_relay — no `DeliveryLeaseCell`, no offset
-/// authority, no heartbeat). `try_acquire` ALWAYS returns `false`, so the
-/// controller takes the `ProceedMarkerless` acquire-failure path: it holds no
-/// lease (`lease_guard = None`, `heartbeat_guard = None`) and never commits or
-/// releases — a pure transport. `commit`/`release`/`renew` are no-ops returning
-/// `false` (unreachable on the markerless path, but a defensible answer keeps the
-/// trait honest), and `read` reports `Unleased` (nothing was ever held).
-/// Combined with `advance: None`, `commit_and_finalize` treats every confirmed
-/// transport as `advanced = true` → `Delivered`, reproducing legacy standby
-/// short-replace (transport-only, no state mutation).
 pub struct NoLease;
 
 impl DeliveryLease for NoLease {
-    fn try_acquire(
+    fn acquire(
         &self,
         _key: DeliveryLeaseKey,
         _holder: LeaseHolder,
         _start: u64,
         _end: u64,
         _deadline_ms: u64,
-    ) -> bool {
-        // ALWAYS fail the acquire → controller takes `ProceedMarkerless`
-        // (transport-only, no lease held). This is the whole point of `NoLease`.
-        false
+    ) -> Option<LeaseToken> {
+        None
     }
-    fn commit(
+    fn commit_after(
         &self,
-        _holder: LeaseHolder,
-        _key: DeliveryLeaseKey,
-        _start: u64,
-        _end: u64,
-        _outcome: LeaseOutcome,
-    ) -> bool {
-        // Unreachable on the markerless path (`lease_guard == None` ⇒ no commit);
-        // a no-op keeps the trait honest.
-        false
+        _epoch: LeaseToken,
+        _effect: &mut dyn FnMut() -> LeaseOutcome,
+    ) -> Option<LeaseOutcome> {
+        None
     }
-    fn release(
-        &self,
-        _holder: LeaseHolder,
-        _key: DeliveryLeaseKey,
-        _start: u64,
-        _end: u64,
-    ) -> bool {
+    fn release(&self, _epoch: LeaseToken) -> bool {
         false
-    }
-    fn renew(&self, _holder: LeaseHolder, _key: DeliveryLeaseKey, _new_deadline_ms: u64) -> bool {
-        false
-    }
-    fn read(&self) -> LeaseSnapshot {
-        // Never held → `Unleased`.
-        LeaseSnapshot::Unleased
     }
 }
-
-/// Initial acquire deadline (process-monotonic ms) the controller stamps on the
-/// delivery lease for a single `deliver_turn_output` attempt. A1 recorded a
-/// fixed 60s TTL because nothing renewed it; A2a instead matches the sink/watcher
-/// HOLDER-LIVENESS contract — acquire with the shared
-/// [`DELIVERY_LEASE_DEADLINE_MS`] (15s) and keep the deadline fresh with a POST
-/// heartbeat ([`spawn_post_heartbeat`]). The deadline is therefore a liveness
-/// signal, NOT a hard cap on delivery duration: a slow multi-chunk POST stays
-/// leased because the heartbeat re-extends within one interval, while a dead
-/// controller stops renewing and the lease lapses within ~one deadline (the
-/// #3151 contract the sink uses at `session_relay_sink.rs:338`).
-const TURN_OUTPUT_LEASE_TTL_MS: u64 = DELIVERY_LEASE_DEADLINE_MS;
 
 /// The placeholder slot carried in the delivery context.
 ///
@@ -385,35 +309,11 @@ pub enum FallbackCommitPolicy {
     NoCommitOnFallback,
 }
 
-/// What the controller does when the delivery-lease acquire FAILS (another
-/// holder owns the `(channel, turn, range)` coordinate). Explicit, with NO
-/// `Default` — each owner must pin its acquire-failure semantics, because the
-/// two existing behaviours diverge and a silent default would either drop a send
-/// or reintroduce a duplicate:
-///
-/// - `Transient` — the A1 behaviour: do NOT send; return
-///   [`DeliveryOutcome::Transient`] so the owner retries. The watcher/bridge
-///   terminal-delivery paths use this — a lost acquire means the range is being
-///   handled elsewhere and a blind send would duplicate.
-/// - `ProceedMarkerless` — the SINK behaviour (`session_relay_sink.rs:777-795`):
-///   a failed acquire yields no marker, so the sink POSTs WITHOUT the lease and
-///   WITHOUT a heartbeat. It never blocks delivery on a lost acquire (no
-///   self-black-hole), and no duplicate arises because the OTHER holder owns the
-///   range (single-winner CAS). Because the lease is not held on this path the
-///   controller cannot commit it, so the advance is delegated to the owner
-///   callback exactly as on the held path (the marker only gated the watcher; it
-///   was never the advance authority).
-///
-/// Constructed by owners at cutover (A2+); A1/A2a prod has no owner, so both
-/// arms are dormant outside the controller's own tests.
-#[allow(dead_code)] // #3089 A2a: pure add; owners pin a mode at cutover (A2b+).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum AcquireFailureMode {
     /// A lost acquire is a not-now: do not send, return `Transient` (A1 /
     /// watcher / bridge).
     Transient,
-    /// A lost acquire still POSTs, markerless and heartbeat-less (sink,
-    /// `session_relay_sink.rs:777-795`).
     ProceedMarkerless,
 }
 
@@ -454,102 +354,42 @@ pub enum AcquireFailureMode {
 pub(in crate::services::discord) type ConfirmedAdvance<'a> =
     &'a (dyn Fn((u64, u64)) -> bool + Send + Sync + 'a);
 
-/// Internal RAII guard owning the controller's WON acquire, mirroring legacy
-/// `SinkDeliveryLeaseGuard::Drop` (`session_relay_sink.rs:354`): the lease is
-/// `release`d on EVERY exit — the normal commit/release arms AND an unwind /
-/// future-cancellation between the acquire (`:480`) and the inline commit
-/// (`:514` transport await). Without it a dropped/panicking `deliver_turn_output`
-/// future stopped the heartbeat (its own Drop) but left the lease `Leased` until
-/// the deadline — a leak the legacy guard never had (review-fix H1 r2).
-///
-/// `release` is full-identity-gated and valid from BOTH `Leased` (failure) and
-/// `Committed` (success), so dropping the guard after a commit clears ONLY our
-/// own `(holder, key, [start,end))` marker — a newer turn that re-leased the
-/// cell survives, exactly as the legacy guard. `disarm` (via `release_and_disarm`)
-/// is called once an explicit release has run so the Drop cannot double-release
-/// (a second release is a no-op under the identity gate, but disarming keeps the
-/// contract crisp). Only the held path arms it; a markerless send holds no lease.
 struct ControllerLeaseGuard<'a, L: DeliveryLease + ?Sized> {
     lease: &'a L,
-    holder: LeaseHolder,
-    key: DeliveryLeaseKey,
-    start: u64,
-    end: u64,
-    armed: bool,
+    epoch: Option<LeaseToken>,
 }
 
-impl<'a, L: DeliveryLease + ?Sized> ControllerLeaseGuard<'a, L> {
-    fn arm(lease: &'a L, holder: LeaseHolder, key: DeliveryLeaseKey, start: u64, end: u64) -> Self {
-        Self {
-            lease,
-            holder,
-            key,
-            start,
-            end,
-            armed: true,
-        }
+impl<L: DeliveryLease + ?Sized> ControllerLeaseGuard<'_, L> {
+    fn commit_after(&self, effect: &mut dyn FnMut() -> LeaseOutcome) -> Option<LeaseOutcome> {
+        self.lease.commit_after(self.epoch?, effect)
     }
 
-    fn lease_key(&self) -> DeliveryLeaseKey {
-        self.key.clone()
-    }
-
-    /// Release now and disarm so the Drop is a no-op. Used by the normal arms so
-    /// the release ORDERING (AFTER `post_send_finalize`, I1) stays explicit while
-    /// the Drop is the cancel/panic safety net only.
     fn release_and_disarm(&mut self) {
-        if self.armed {
-            self.armed = false;
-            self.lease
-                .release(self.holder, self.key.clone(), self.start, self.end);
+        if let Some(epoch) = self.epoch.take() {
+            self.lease.release(epoch);
         }
     }
 }
 
 impl<L: DeliveryLease + ?Sized> Drop for ControllerLeaseGuard<'_, L> {
     fn drop(&mut self) {
-        if self.armed {
-            self.lease
-                .release(self.holder, self.key.clone(), self.start, self.end);
-        }
+        self.release_and_disarm();
     }
 }
 
-/// The POST-duration heartbeat the controller drives (A2a capability 3).
-///
-/// A1 stamped a single fixed 60s TTL at acquire and never renewed it; the sink
-/// (`session_relay_sink.rs:343`) and watcher instead acquire a short
-/// [`DELIVERY_LEASE_DEADLINE_MS`] (15s) and spawn a
-/// [`super::super::DeliveryLeaseHeartbeat`] that `renew`s the deadline every
-/// [`super::super::DELIVERY_LEASE_HEARTBEAT_MS`] while the POST is in flight,
-/// `stop()`ing it BEFORE the inline commit so the renew loop can never race the
-/// commit (#3151).
-///
-/// The controller cannot own the concrete `DeliveryLeaseHeartbeat` here because
-/// it drives the lease behind the [`DeliveryLease`] trait (a borrowed `&L`, not
-/// the `Arc<DeliveryLeaseCell>` the heartbeat task needs). So an owner supplies a
-/// heartbeat through this trait: `start` is called right after a winning acquire
-/// (returning an opaque RAII guard whose `Drop` aborts the task on any early
-/// return / panic), and the guard is dropped — equivalently `stop`ped — BEFORE
-/// the inline commit. The production impl (wired by owners at A2b+) is a thin
-/// adapter over `DeliveryLeaseHeartbeat::spawn`; A2a's tests use a recorder that
-/// counts `renew` ticks.
-// `Send + Sync` (#3089 A2b): see `ConfirmedAdvance` — the sink owner drives this
-// from a `Send` `async_trait` future, so the borrowed `&dyn PostHeartbeat` and
-// the boxed guard held across the POST await must both be `Send`.
 pub trait PostHeartbeat: Send + Sync {
-    /// Begin renewing `(holder, key)`'s lease deadline for the duration of the
-    /// POST. Returns an opaque guard; dropping it stops the heartbeat (mirrors
-    /// `DeliveryLeaseHeartbeat`'s `Drop`/`stop`). Called ONLY on the held-lease
-    /// path (a markerless `ProceedMarkerless` send holds no lease to renew).
-    fn start(&self, holder: LeaseHolder, key: DeliveryLeaseKey) -> Box<dyn PostHeartbeatGuard>;
+    fn start(&self, epoch: LeaseToken) -> Box<dyn PostHeartbeatGuard>;
 }
 
-/// RAII guard returned by [`PostHeartbeat::start`]. Dropping it stops the
-/// heartbeat task; the controller drops it explicitly BEFORE the inline commit
-/// so a last renew tick can never race the commit (#3151 ordering). `Send` so it
-/// can be held across the POST await inside a `Send` future (#3089 A2b).
 pub trait PostHeartbeatGuard: Send {}
+
+impl PostHeartbeat for Arc<DeliveryLeaseCell> {
+    fn start(&self, epoch: LeaseToken) -> Box<dyn PostHeartbeatGuard> {
+        Box::new(DeliveryLeaseHeartbeat::spawn(self.clone(), epoch))
+    }
+}
+
+impl PostHeartbeatGuard for DeliveryLeaseHeartbeat {}
 
 /// Borrowed delivery context for one `deliver_turn_output` call. The controller
 /// drives the borrowed [`DeliveryLeaseCell`] through acquire → send → commit →
@@ -584,8 +424,6 @@ pub struct TurnOutputCtx<'a, L: DeliveryLease + ?Sized = DeliveryLeaseCell> {
     /// default. The sink/standby advance on fallback POST; turn_bridge does not
     /// (see [`FallbackCommitPolicy`]). The controller must not hard-code one.
     pub fallback_commit_policy: FallbackCommitPolicy,
-    /// A2a capability 1: what to do when the lease acquire FAILS. NO default —
-    /// the sink (`ProceedMarkerless`) and watcher/bridge (`Transient`) diverge.
     pub acquire_failure_mode: AcquireFailureMode,
     /// A2a capability 2: owner-provided, identity-gated advance callback. `Some`
     /// → the controller delegates the advance decision (and commits
@@ -739,51 +577,23 @@ async fn deliver_turn_output_inner<L: DeliveryLease + ?Sized>(
         return RevalidatedDeliveryOutcome::Delivery(DeliveryOutcome::Skipped);
     }
 
-    // ---- acquire ---------------------------------------------------------
-    // A2a: acquire with the shared HOLDER-LIVENESS deadline (15s); the POST
-    // heartbeat (below) keeps it fresh — no fixed 60s TTL.
-    let deadline_ms = lease_now_ms().saturating_add(TURN_OUTPUT_LEASE_TTL_MS);
-    let held_lease_key = match ctx.lease_key.as_ref() {
-        Some(key) => ctx
-            .lease
-            .try_acquire(key.clone(), ctx.holder, start, end, deadline_ms)
-            .then_some(key),
-        _ => None,
-    };
-    if held_lease_key.is_none() {
-        // A2a capability 1: another holder owns this (channel, turn, range).
-        match ctx.acquire_failure_mode {
-            AcquireFailureMode::Transient => {
-                // Watcher/bridge: do not send; the owner retries.
-                return RevalidatedDeliveryOutcome::Delivery(DeliveryOutcome::Transient {
-                    retry_from_offset: start,
-                });
-            }
-            AcquireFailureMode::ProceedMarkerless => {
-                // Sink (`session_relay_sink.rs:777-795`): POST WITHOUT a marker
-                // and WITHOUT a heartbeat — fall through to the send below. We
-                // hold no lease, so the markerless path never commits/releases.
-            }
-        }
+    let deadline_ms = lease_now_ms().saturating_add(DELIVERY_LEASE_DEADLINE_MS);
+    let epoch = ctx.lease_key.as_ref().and_then(|key| {
+        ctx.lease
+            .acquire(key.clone(), ctx.holder, start, end, deadline_ms)
+    });
+    if epoch.is_none()
+        && (ctx.lease_key.is_some() || ctx.acquire_failure_mode == AcquireFailureMode::Transient)
+    {
+        return RevalidatedDeliveryOutcome::Delivery(DeliveryOutcome::Transient {
+            retry_from_offset: start,
+        });
     }
-
-    // RAII lease guard (review-fix H1 r2): arm it the instant the acquire wins,
-    // so a future drop / panic during the transport await below releases the
-    // lease just like the legacy `SinkDeliveryLeaseGuard` — no leak-until-deadline.
-    // `None` on the markerless path (it holds no lease). The normal arms call
-    // `release_and_disarm()` so the release ORDERING stays explicit (after the
-    // inline commit + post-send finalize, I1) while the Drop is the cancel/panic
-    // safety net only.
-    let mut lease_guard = held_lease_key
-        .map(|key| ControllerLeaseGuard::arm(ctx.lease, ctx.holder, key.clone(), start, end));
-
-    // A2a capability 3: while the POST is in flight, keep the (held) lease
-    // deadline fresh. Only the held-lease path has a lease to renew; a
-    // markerless send holds none. The guard's Drop stops the heartbeat, so an
-    // early return / panic in `drive_transport` can never leak the renew task;
-    // it is also dropped explicitly BEFORE the inline commit (#3151 ordering).
-    let heartbeat_guard =
-        held_lease_key.and_then(|key| ctx.heartbeat.map(|hb| hb.start(ctx.holder, key.clone())));
+    let mut lease_guard = epoch.map(|epoch| ControllerLeaseGuard {
+        lease: ctx.lease,
+        epoch: Some(epoch),
+    });
+    let heartbeat_guard = epoch.and_then(|epoch| ctx.heartbeat.map(|hb| hb.start(epoch)));
 
     // ---- send (transport) ------------------------------------------------
     // Any post-send work (placeholder terminal transition, fallback cleanup,
@@ -827,7 +637,7 @@ async fn deliver_turn_output_inner<L: DeliveryLease + ?Sized>(
             // this arm (no advance, anchor preserved) rather than leaving the
             // range ambiguous.
             drop(heartbeat_guard);
-            commit_not_delivered_and_release(&ctx, start, end, lease_guard.as_mut())
+            commit_not_delivered_and_release(start, lease_guard.as_mut())
         }
         TransportResult::Transient => {
             // I2: ambiguous-but-retriable. Do NOT commit/advance — release the
@@ -874,26 +684,6 @@ async fn deliver_turn_output_inner<L: DeliveryLease + ?Sized>(
     RevalidatedDeliveryOutcome::Delivery(outcome)
 }
 
-/// The SINGLE commit+advance authority (I1). Runs the owner's identity-gated
-/// advance (A2a capability 2), commits the lease with the matching outcome
-/// (`Delivered` when the advance succeeded, `NotDelivered` when the owner's gate
-/// refused), then runs the post-send finalize await and releases — in that fixed
-/// order. Returns the corresponding [`DeliveryOutcome`].
-///
-/// Keeping the advance + commit + trailing finalize/release in one fn means
-/// every successful `commit` is structurally paired with a post-send gateway
-/// await, so a mutation that commits on the ambiguous arm (Transient/Unknown) is
-/// always visible to a gateway-side commit recorder (review-fix M4: no silent
-/// commit-then-release).
-///
-/// `lease_guard` is `Some` on the held path (sink-acquire won, or
-/// watcher/bridge) and `None` on the markerless `ProceedMarkerless` path where
-/// the acquire LOST: with no lease there is nothing to commit/release, but the
-/// owner's identity-gated advance still runs (the marker only gated the watcher;
-/// the advance authority was always the identity gate, not the lease). The held
-/// path commits through the same `(holder, key, range)` the guard owns, then
-/// releases via the guard AFTER `post_send_finalize` (so its Drop stays the
-/// cancel/panic safety net without double-releasing).
 async fn commit_and_finalize<G, L>(
     gateway: &G,
     ctx: &TurnOutputCtx<'_, L>,
@@ -907,34 +697,24 @@ where
     G: TurnGateway + ?Sized,
     L: DeliveryLease + ?Sized,
 {
-    // A2a capability 2: delegate the advance decision. `None` → A1 semantics
-    // (unconditional advance: owners with no identity gate). `Some(cb)` → the
-    // owner's identity gate runs HERE, synchronously, BEFORE the post-send awaits
-    // below, so a post-send await can never land before the advance (#3143).
-    // This mirrors the sink running `advance_after_confirmed_post` inline before
-    // the marker clears (`session_relay_sink.rs:560-577`).
-    let advanced = match ctx.advance {
-        Some(advance) => advance((start, end)),
-        None => true,
-    };
-
-    // commit() verifies the full (holder, key, range) identity and records the
-    // outcome. On the advanced arm the committed frontier moves to `end`; on the
-    // refused arm we commit `NotDelivered` so the owner's committed-offset
-    // reconciliation re-sends (the sink's `advanced == false` arm). On the
-    // markerless path there is no lease to commit — the advance bool alone
-    // decides the outcome. Runs synchronously here, BEFORE the post-send awaits.
-    if let Some(guard) = lease_guard.as_ref() {
-        let outcome = if advanced {
+    let mut advance = || {
+        if ctx.advance.is_none_or(|advance| advance((start, end))) {
             LeaseOutcome::Delivered
         } else {
             LeaseOutcome::NotDelivered
+        }
+    };
+    let outcome = match lease_guard.as_ref() {
+        Some(guard) => guard.commit_after(&mut advance),
+        None => Some(advance()),
+    };
+    let Some(outcome) = outcome else {
+        return DeliveryOutcome::FreshDelivered {
+            committed_to: None,
+            persistence_recorded: false,
         };
-        let committed = ctx
-            .lease
-            .commit(ctx.holder, guard.lease_key(), start, end, outcome);
-        debug_assert!(committed, "confirmed commit must match the acquired lease");
-    }
+    };
+    let advanced = outcome == LeaseOutcome::Delivered;
 
     // ---- post-send work (AFTER the inline commit) -----------------------
     post_send_finalize(gateway, ctx).await;
@@ -965,29 +745,12 @@ where
 /// Commit a clean non-delivery result for rollback-aware long-chunk sends. This
 /// mirrors the legacy terminal long-chunk arms: failed send ⇒ commit
 /// `NotDelivered`, do not advance, do not delete the placeholder anchor.
-fn commit_not_delivered_and_release<L>(
-    ctx: &TurnOutputCtx<'_, L>,
+fn commit_not_delivered_and_release<L: DeliveryLease + ?Sized>(
     start: u64,
-    end: u64,
     lease_guard: Option<&mut ControllerLeaseGuard<'_, L>>,
-) -> DeliveryOutcome
-where
-    L: DeliveryLease + ?Sized,
-{
-    if let Some(guard) = lease_guard.as_ref() {
-        let committed = ctx.lease.commit(
-            ctx.holder,
-            guard.lease_key(),
-            start,
-            end,
-            LeaseOutcome::NotDelivered,
-        );
-        debug_assert!(
-            committed,
-            "confirmed NotDelivered commit must match the acquired lease"
-        );
-    }
+) -> DeliveryOutcome {
     if let Some(guard) = lease_guard {
+        guard.commit_after(&mut || LeaseOutcome::NotDelivered);
         guard.release_and_disarm();
     }
     DeliveryOutcome::NotDelivered {
@@ -1038,10 +801,7 @@ mod tests {
                     revoke(&pool, &origin).await;
                 }
                 let lease = Arc::new(RecordingLease::new(channel));
-                let mut gateway = ObservingGateway::new(
-                    lease.clone() as Arc<dyn DeliveryLease + Send + Sync>,
-                    true,
-                );
+                let mut gateway = ObservingGateway::new(lease.clone(), true);
                 gateway.source_pool = Some(single.clone());
                 let controller = PlaceholderController::default();
                 let msg = MessageId::new(700);
@@ -1049,24 +809,33 @@ mod tests {
                     prime_active(&controller, &gateway, placeholder_key(channel, msg)).await;
                     gateway.fail_edits_from_now();
                 }
-                let advance = |_: (u64, u64)| {
-                    let key=crate::services::cluster::intake_router_hook::owner_record::OwnerIdentity::new("claude",&channel.get().to_string()).advisory_key();
-                    let free = crate::utils::async_bridge::block_on_pg_result(
-                        &pool,
-                        move |pool| async move {
-                            let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
-                            let free: bool =
-                                sqlx::query_scalar("SELECT pg_try_advisory_xact_lock($1)")
-                                    .bind(key)
-                                    .fetch_one(&mut *tx)
-                                    .await
-                                    .map_err(|e| e.to_string())?;
-                            tx.rollback().await.map_err(|e| e.to_string())?;
-                            Ok(free)
-                        },
-                        |error| error,
+                let key =
+                    crate::services::cluster::intake_router_hook::owner_record::OwnerIdentity::new(
+                        "claude",
+                        &channel.get().to_string(),
                     )
-                    .unwrap();
+                    .advisory_key();
+                let (request, probe) = tokio::sync::oneshot::channel();
+                let (result, response) = std::sync::mpsc::sync_channel(1);
+                let request = std::sync::Mutex::new(Some(request));
+                let response = std::sync::Mutex::new(response);
+                let pool = pool.clone();
+                let probe = tokio::spawn(async move {
+                    if probe.await.is_ok() {
+                        let mut tx = pool.begin().await.unwrap();
+                        let free: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock($1)")
+                            .bind(key)
+                            .fetch_one(&mut *tx)
+                            .await
+                            .unwrap();
+                        tx.rollback().await.unwrap();
+                        result.send(free).unwrap();
+                    }
+                });
+                let advance = |_: (u64, u64)| {
+                    use crate::test_support::wait::{WAIT_CAP, recv_within};
+                    request.lock().unwrap().take().unwrap().send(()).unwrap();
+                    let free = recv_within(&response.lock().unwrap(), WAIT_CAP);
                     assert!(
                         free,
                         "state callback must run outside the raw request owner guard"
@@ -1108,6 +877,8 @@ mod tests {
                     },
                 )
                 .await;
+                drop(request.lock().unwrap().take());
+                probe.await.unwrap();
                 let deletes = gateway.delete_calls.load(Ordering::SeqCst);
                 let calls = gateway.send_step.load(Ordering::SeqCst)
                     + gateway.post_count.load(Ordering::SeqCst)
@@ -1192,27 +963,29 @@ mod tests {
         fn attach_clock(&self, clock: Arc<AtomicUsize>) {
             *self.clock.lock().unwrap() = Some(clock);
         }
+
+        fn read(&self) -> LeaseSnapshot {
+            self.inner.read()
+        }
     }
 
     impl DeliveryLease for RecordingLease {
-        fn try_acquire(
+        fn acquire(
             &self,
             key: DeliveryLeaseKey,
             holder: LeaseHolder,
             start: u64,
             end: u64,
             deadline_ms: u64,
-        ) -> bool {
-            self.inner.try_acquire(key, holder, start, end, deadline_ms)
+        ) -> Option<LeaseToken> {
+            self.inner.acquire(key, holder, start, end, deadline_ms)
         }
-        fn commit(
+
+        fn commit_after(
             &self,
-            holder: LeaseHolder,
-            key: DeliveryLeaseKey,
-            start: u64,
-            end: u64,
-            outcome: LeaseOutcome,
-        ) -> bool {
+            epoch: LeaseToken,
+            effect: &mut dyn FnMut() -> LeaseOutcome,
+        ) -> Option<LeaseOutcome> {
             // #3151: stamp the actual commit-call step on the shared clock the
             // FIRST time commit runs (only when a test attached the clock). This
             // measures when the commit truly happens — not when a later gateway
@@ -1225,6 +998,7 @@ mod tests {
                         .store(clock.fetch_add(1, Ordering::SeqCst), Ordering::SeqCst);
                 }
             }
+            let outcome = self.inner.commit_after(epoch, effect)?;
             match outcome {
                 LeaseOutcome::Delivered => {
                     self.delivered_commit_calls.fetch_add(1, Ordering::SeqCst);
@@ -1235,24 +1009,11 @@ mod tests {
                 }
                 LeaseOutcome::Unknown => {}
             }
-            self.inner.commit(holder, key, start, end, outcome)
+            Some(outcome)
         }
-        fn release(
-            &self,
-            holder: LeaseHolder,
-            key: DeliveryLeaseKey,
-            start: u64,
-            end: u64,
-        ) -> bool {
+        fn release(&self, epoch: LeaseToken) -> bool {
             self.release_calls.fetch_add(1, Ordering::SeqCst);
-            self.inner.release(holder, key, start, end)
-        }
-        fn renew(&self, holder: LeaseHolder, key: DeliveryLeaseKey, new_deadline_ms: u64) -> bool {
-            self.renew_calls.fetch_add(1, Ordering::SeqCst);
-            self.inner.renew(holder, key, new_deadline_ms)
-        }
-        fn read(&self) -> LeaseSnapshot {
-            self.inner.read()
+            self.inner.release(epoch)
         }
     }
 
@@ -1313,11 +1074,7 @@ mod tests {
     /// await observes it AFTER.
     struct ObservingGateway {
         source_pool: Option<sqlx::PgPool>,
-        /// Shared with the controller (same object) so a gateway await reads the
-        /// exact lease state the controller is driving. Held behind the
-        /// `DeliveryLease` trait so the recorder-wrapping `RecordingLease` and
-        /// the bare `DeliveryLeaseCell` are interchangeable here.
-        lease: Arc<dyn DeliveryLease + Send + Sync>,
+        lease: Arc<RecordingLease>,
         /// step counter — proves the temporal order of the observations. Held in
         /// an `Arc` so A2a owner-callback / heartbeat recorders can share the SAME
         /// step clock and order their events against the send / post-send-await
@@ -1363,7 +1120,7 @@ mod tests {
     }
 
     impl ObservingGateway {
-        fn new(lease: Arc<dyn DeliveryLease + Send + Sync>, transport_ok: bool) -> Self {
+        fn new(lease: Arc<RecordingLease>, transport_ok: bool) -> Self {
             Self {
                 source_pool: None,
                 lease,
@@ -1629,112 +1386,74 @@ mod tests {
 
     #[tokio::test]
     async fn edit_failure_fresh_committed_proof_suppresses_fallback_post() {
-        let channel = ChannelId::new(4508);
-        let lease = Arc::new(RecordingLease::new(channel));
-        let gateway =
-            ObservingGateway::new(lease.clone() as Arc<dyn DeliveryLease + Send + Sync>, true)
-                .with_deferred_edit_failure();
-        let controller = PlaceholderController::default();
-        let placeholder_msg = MessageId::new(4508);
-        let revalidation_calls = AtomicUsize::new(0);
-        let revalidate = || {
-            revalidation_calls.fetch_add(1, Ordering::SeqCst);
-            true
-        };
-        let outcome = deliver_turn_output_with_fallback_revalidation(
-            &gateway,
-            TurnOutputCtx {
-                turn: turn_key(channel),
-                lease_key: Some(lease_key(channel)),
-                owner: RelayOwnerKind::Watcher,
-                holder: LeaseHolder::Watcher { instance_id: 1 },
-                lease: lease.as_ref(),
-                channel_id: channel,
-                placeholder_controller: &controller,
-                placeholder: PlaceholderSlot::Active {
-                    message_id: placeholder_msg,
-                    key: placeholder_key(channel, placeholder_msg),
+        for (channel, proven_committed, instance_id, body) in [
+            (4508, true, 1, "already delivered"),
+            (4509, false, 2, "not yet delivered"),
+        ] {
+            let channel = ChannelId::new(channel);
+            let lease = Arc::new(RecordingLease::new(channel));
+            let gateway = ObservingGateway::new(lease.clone(), true).with_deferred_edit_failure();
+            let controller = PlaceholderController::default();
+            let placeholder_msg = MessageId::new(channel.get());
+            let revalidation_calls = AtomicUsize::new(0);
+            let revalidate = || {
+                revalidation_calls.fetch_add(1, Ordering::SeqCst);
+                proven_committed
+            };
+            let outcome = deliver_turn_output_with_fallback_revalidation(
+                &gateway,
+                TurnOutputCtx {
+                    turn: turn_key(channel),
+                    lease_key: Some(lease_key(channel)),
+                    owner: RelayOwnerKind::Watcher,
+                    holder: LeaseHolder::Watcher { instance_id },
+                    lease: lease.as_ref(),
+                    channel_id: channel,
+                    placeholder_controller: &controller,
+                    placeholder: PlaceholderSlot::Active {
+                        message_id: placeholder_msg,
+                        key: placeholder_key(channel, placeholder_msg),
+                    },
+                    body,
+                    send_range: (0, 17),
+                    plan: OutputPlan::Replace {
+                        lifecycle: PlaceholderLifecycle::Active,
+                    },
+                    edit_fail_policy: EditFailPlaceholderPolicy::PreserveAlways,
+                    fallback_commit_policy: FallbackCommitPolicy::CommitOnFallback,
+                    acquire_failure_mode: AcquireFailureMode::Transient,
+                    advance: None,
+                    heartbeat: None,
+                    body_claim: None,
                 },
-                body: "already delivered",
-                send_range: (0, 17),
-                plan: OutputPlan::Replace {
-                    lifecycle: PlaceholderLifecycle::Active,
-                },
-                edit_fail_policy: EditFailPlaceholderPolicy::PreserveAlways,
-                fallback_commit_policy: FallbackCommitPolicy::CommitOnFallback,
-                acquire_failure_mode: AcquireFailureMode::Transient,
-                advance: None,
-                heartbeat: None,
-                body_claim: None,
-            },
-            Some(&revalidate),
-        )
-        .await;
-
-        assert!(matches!(
-            outcome,
-            RevalidatedDeliveryOutcome::AlreadyCommittedAfterEditFailure { .. }
-        ));
-        assert_eq!(revalidation_calls.load(Ordering::SeqCst), 1);
-        assert_eq!(
-            gateway.post_count.load(Ordering::SeqCst),
-            0,
-            "mutation proof: removing the post-edit recheck must make this assertion fail"
-        );
-        assert_eq!(lease.commit_calls.load(Ordering::SeqCst), 0);
-        assert_eq!(lease.release_calls.load(Ordering::SeqCst), 1);
-    }
-
-    #[tokio::test]
-    async fn edit_failure_without_committed_proof_posts_once_and_commits() {
-        let channel = ChannelId::new(4509);
-        let lease = Arc::new(RecordingLease::new(channel));
-        let gateway =
-            ObservingGateway::new(lease.clone() as Arc<dyn DeliveryLease + Send + Sync>, true)
-                .with_deferred_edit_failure();
-        let controller = PlaceholderController::default();
-        let placeholder_msg = MessageId::new(4509);
-        let revalidate = || false;
-        let outcome = deliver_turn_output_with_fallback_revalidation(
-            &gateway,
-            TurnOutputCtx {
-                turn: turn_key(channel),
-                lease_key: Some(lease_key(channel)),
-                owner: RelayOwnerKind::Watcher,
-                holder: LeaseHolder::Watcher { instance_id: 2 },
-                lease: lease.as_ref(),
-                channel_id: channel,
-                placeholder_controller: &controller,
-                placeholder: PlaceholderSlot::Active {
-                    message_id: placeholder_msg,
-                    key: placeholder_key(channel, placeholder_msg),
-                },
-                body: "not yet delivered",
-                send_range: (0, 17),
-                plan: OutputPlan::Replace {
-                    lifecycle: PlaceholderLifecycle::Active,
-                },
-                edit_fail_policy: EditFailPlaceholderPolicy::PreserveAlways,
-                fallback_commit_policy: FallbackCommitPolicy::CommitOnFallback,
-                acquire_failure_mode: AcquireFailureMode::Transient,
-                advance: None,
-                heartbeat: None,
-                body_claim: None,
-            },
-            Some(&revalidate),
-        )
-        .await;
-
-        assert!(matches!(
-            outcome,
-            RevalidatedDeliveryOutcome::Delivery(DeliveryOutcome::Delivered {
-                replace_kind: Some(ReplaceDeliveryKind::FreshFallbackAfterEditFailure { .. }),
-                ..
-            })
-        ));
-        assert_eq!(gateway.post_count.load(Ordering::SeqCst), 1);
-        assert_eq!(lease.delivered_commit_calls.load(Ordering::SeqCst), 1);
-        assert_eq!(lease.release_calls.load(Ordering::SeqCst), 1);
+                Some(&revalidate),
+            )
+            .await;
+            if proven_committed {
+                assert!(matches!(
+                    outcome,
+                    RevalidatedDeliveryOutcome::AlreadyCommittedAfterEditFailure { .. }
+                ));
+                assert_eq!(lease.commit_calls.load(Ordering::SeqCst), 0);
+            } else {
+                assert!(matches!(
+                    outcome,
+                    RevalidatedDeliveryOutcome::Delivery(DeliveryOutcome::Delivered {
+                        replace_kind: Some(
+                            ReplaceDeliveryKind::FreshFallbackAfterEditFailure { .. }
+                        ),
+                        ..
+                    })
+                ));
+                assert_eq!(lease.delivered_commit_calls.load(Ordering::SeqCst), 1);
+            }
+            assert_eq!(revalidation_calls.load(Ordering::SeqCst), 1);
+            assert_eq!(
+                gateway.post_count.load(Ordering::SeqCst),
+                usize::from(!proven_committed)
+            );
+            assert_eq!(lease.release_calls.load(Ordering::SeqCst), 1);
+        }
     }
 
     /// I1 — commit+advance happens INSIDE the controller, after confirmed
@@ -1755,8 +1474,7 @@ mod tests {
     async fn i1_commit_advance_is_before_any_post_send_await() {
         let channel = ChannelId::new(100);
         let lease = Arc::new(RecordingLease::new(channel));
-        let gateway =
-            ObservingGateway::new(lease.clone() as Arc<dyn DeliveryLease + Send + Sync>, true);
+        let gateway = ObservingGateway::new(lease.clone(), true);
         let controller = PlaceholderController::default();
         let body = "hello turn output";
         let placeholder_msg = MessageId::new(7777);
@@ -1901,8 +1619,7 @@ mod tests {
         let channel = ChannelId::new(101);
         let lease = Arc::new(RecordingLease::new(channel));
         // transport fails → controller classifies conservatively as Unknown.
-        let gateway =
-            ObservingGateway::new(lease.clone() as Arc<dyn DeliveryLease + Send + Sync>, false);
+        let gateway = ObservingGateway::new(lease.clone(), false);
         let controller = PlaceholderController::default();
         let body = "ambiguous turn output";
         let placeholder_msg = MessageId::new(8888);
@@ -2090,30 +1807,44 @@ mod tests {
         let body = "this turn's future is cancelled mid-POST";
         let turn = turn_key(channel);
 
-        let mut fut = Box::pin(deliver_turn_output(
-            &gateway,
-            TurnOutputCtx {
-                turn,
-                lease_key: Some(DeliveryLeaseKey::from(turn)),
-                owner: RelayOwnerKind::SessionBoundRelay,
-                holder: LeaseHolder::Sink,
-                lease: lease.as_ref(),
-                channel_id: channel,
-                placeholder_controller: &controller,
-                placeholder: PlaceholderSlot::None,
-                body,
-                send_range: (0, body.len() as u64),
-                plan: OutputPlan::Replace {
-                    lifecycle: PlaceholderLifecycle::Completed,
-                },
-                edit_fail_policy: EditFailPlaceholderPolicy::PreserveAlways,
-                fallback_commit_policy: FallbackCommitPolicy::CommitOnFallback,
-                acquire_failure_mode: AcquireFailureMode::ProceedMarkerless,
-                advance: None,
-                heartbeat: None,
-                body_claim: None,
+        let context = || TurnOutputCtx {
+            turn,
+            lease_key: Some(DeliveryLeaseKey::from(turn)),
+            owner: RelayOwnerKind::SessionBoundRelay,
+            holder: LeaseHolder::Sink,
+            lease: lease.as_ref(),
+            channel_id: channel,
+            placeholder_controller: &controller,
+            placeholder: PlaceholderSlot::None,
+            body,
+            send_range: (0, body.len() as u64),
+            plan: OutputPlan::Replace {
+                lifecycle: PlaceholderLifecycle::Completed,
             },
+            edit_fail_policy: EditFailPlaceholderPolicy::PreserveAlways,
+            fallback_commit_policy: FallbackCommitPolicy::CommitOnFallback,
+            acquire_failure_mode: AcquireFailureMode::ProceedMarkerless,
+            advance: None,
+            heartbeat: None,
+            body_claim: None,
+        };
+        let incumbent = lease
+            .acquire(
+                DeliveryLeaseKey::from(turn),
+                LeaseHolder::Sink,
+                0,
+                body.len() as u64,
+                u64::MAX,
+            )
+            .unwrap();
+        assert!(matches!(
+            deliver_turn_output(&gateway, context()).await,
+            DeliveryOutcome::Transient { .. }
         ));
+        assert!(!entered_send.load(Ordering::SeqCst));
+        assert!(lease.inner.release(incumbent));
+
+        let mut fut = Box::pin(deliver_turn_output(&gateway, context()));
 
         // Poll once: the controller acquires the lease, then parks inside the
         // never-resolving transport send.
@@ -2160,314 +1891,172 @@ mod tests {
         );
         // Re-acquirable proof: the cell is genuinely free, not stranded leased.
         assert!(
-            lease.try_acquire(
-                DeliveryLeaseKey::from(turn),
-                LeaseHolder::Sink,
-                0,
-                body.len() as u64,
-                lease_now_ms().saturating_add(DELIVERY_LEASE_DEADLINE_MS),
-            ),
+            lease
+                .acquire(
+                    DeliveryLeaseKey::from(turn),
+                    LeaseHolder::Sink,
+                    0,
+                    body.len() as u64,
+                    lease_now_ms().saturating_add(DELIVERY_LEASE_DEADLINE_MS),
+                )
+                .is_some(),
             "H1 r2: the released cell must be immediately re-acquirable (not stranded)"
-        );
-    }
-
-    /// H1 — a Split send that lands FEWER message IDs than `chunk_count` is a
-    /// PARTIAL transport and must NEVER commit/advance.
-    ///
-    /// The fake's `send_long_message_with_rollback` falls back to the trait
-    /// default. This fixture body fits in one split chunk, so a
-    /// `SendNewChunks { chunk_count: 3 }` plan receives 1 id for a 3-chunk send —
-    /// the exact partial the old `chunk_count.min(1)` bug committed as
-    /// Delivered. With the fix (`ids.len() >= chunk_count`) it must classify
-    /// Unknown, leave the lease uncommitted, and release to Unleased.
-    #[tokio::test]
-    async fn split_partial_send_does_not_commit_or_advance() {
-        let channel = ChannelId::new(103);
-        let lease = Arc::new(RecordingLease::new(channel));
-        // transport_ok so the (default) send returns Ok(one id) — a SHORT write
-        // relative to chunk_count=3.
-        let gateway =
-            ObservingGateway::new(lease.clone() as Arc<dyn DeliveryLease + Send + Sync>, true);
-        let controller = PlaceholderController::default();
-        let body = "split body that should have spanned three chunks";
-
-        let ctx = TurnOutputCtx {
-            turn: turn_key(channel),
-            lease_key: Some(lease_key(channel)),
-            owner: RelayOwnerKind::Watcher,
-            holder: LeaseHolder::Sink,
-            lease: lease.as_ref(),
-            channel_id: channel,
-            placeholder_controller: &controller,
-            placeholder: PlaceholderSlot::None,
-            body,
-            send_range: (0, body.len() as u64),
-            plan: OutputPlan::SendNewChunks {
-                chunk_count: 3,
-                delete_anchor: false,
-            },
-            edit_fail_policy: EditFailPlaceholderPolicy::PreserveAlways,
-            fallback_commit_policy: FallbackCommitPolicy::CommitOnFallback,
-            acquire_failure_mode: AcquireFailureMode::Transient,
-            advance: None,
-            heartbeat: None,
-            body_claim: None,
-        };
-
-        let outcome = deliver_turn_output(&gateway, ctx).await;
-        assert!(
-            matches!(outcome, DeliveryOutcome::Unknown { .. }),
-            "a partial split send (1 id < 3 chunks) must be Unknown, got {}",
-            debug_outcome(&outcome)
-        );
-        // M4 direct recorder: the partial split never called commit.
-        assert_eq!(
-            lease.commit_calls.load(Ordering::SeqCst),
-            0,
-            "H1: a partial split send must NEVER commit/advance the lease"
-        );
-        assert!(
-            matches!(lease.read(), LeaseSnapshot::Unleased),
-            "H1: partial split must release the lease without committing"
         );
     }
 
     #[tokio::test]
     async fn split_anchor_delete_runs_after_full_chunk_send_before_commit() {
-        let channel = ChannelId::new(112);
-        let lease = Arc::new(RecordingLease::new(channel));
-        let gateway =
-            ObservingGateway::new(lease.clone() as Arc<dyn DeliveryLease + Send + Sync>, true);
-        let controller = PlaceholderController::default();
-        let placeholder_msg = MessageId::new(4242);
-
-        let outcome = deliver_turn_output(
-            &gateway,
-            TurnOutputCtx {
-                turn: turn_key(channel),
-                lease_key: Some(lease_key(channel)),
-                owner: RelayOwnerKind::Watcher,
-                holder: LeaseHolder::Sink,
-                lease: lease.as_ref(),
-                channel_id: channel,
-                placeholder_controller: &controller,
-                placeholder: PlaceholderSlot::Active {
-                    message_id: placeholder_msg,
-                    key: placeholder_key(channel, placeholder_msg),
-                },
-                body: "single chunk body",
-                send_range: (0, 17),
-                plan: OutputPlan::SendNewChunks {
-                    chunk_count: 1,
-                    delete_anchor: true,
-                },
-                edit_fail_policy: EditFailPlaceholderPolicy::PreserveAlways,
-                fallback_commit_policy: FallbackCommitPolicy::CommitOnFallback,
-                acquire_failure_mode: AcquireFailureMode::Transient,
-                advance: None,
-                heartbeat: None,
-                body_claim: None,
-            },
-        )
-        .await;
-
-        match outcome {
-            DeliveryOutcome::Delivered {
-                committed_to,
-                new_chunks: Some(chunks),
-                ..
-            } => {
-                assert_eq!(committed_to, 17);
-                assert_eq!(chunks.first_message_id, Some(MessageId::new(42)));
-                assert_eq!(chunks.tail_message_id, Some(MessageId::new(42)));
-                assert_eq!(chunks.anchor_delete_error, None);
-            }
-            other => panic!(
-                "expected Delivered with chunk metadata, got {}",
-                debug_outcome(&other)
+        for (channel, anchor, chunk_count, transport_ok, body) in [
+            (
+                103,
+                None,
+                3,
+                true,
+                "split body that should have spanned three chunks",
             ),
+            (112, Some(4242), 1, true, "single chunk body"),
+            (114, Some(4444), 1, false, "single chunk body"),
+        ] {
+            let channel = ChannelId::new(channel);
+            let lease = Arc::new(RecordingLease::new(channel));
+            let gateway = ObservingGateway::new(lease.clone(), transport_ok);
+            let controller = PlaceholderController::default();
+            let placeholder = anchor.map_or(PlaceholderSlot::None, |id| {
+                let message_id = MessageId::new(id);
+                PlaceholderSlot::Active {
+                    message_id,
+                    key: placeholder_key(channel, message_id),
+                }
+            });
+            let outcome = deliver_turn_output(
+                &gateway,
+                TurnOutputCtx {
+                    turn: turn_key(channel),
+                    lease_key: Some(lease_key(channel)),
+                    owner: RelayOwnerKind::Watcher,
+                    holder: LeaseHolder::Sink,
+                    lease: lease.as_ref(),
+                    channel_id: channel,
+                    placeholder_controller: &controller,
+                    placeholder,
+                    body,
+                    send_range: (0, body.len() as u64),
+                    plan: OutputPlan::SendNewChunks {
+                        chunk_count,
+                        delete_anchor: anchor.is_some(),
+                    },
+                    edit_fail_policy: EditFailPlaceholderPolicy::PreserveAlways,
+                    fallback_commit_policy: FallbackCommitPolicy::CommitOnFallback,
+                    acquire_failure_mode: AcquireFailureMode::Transient,
+                    advance: None,
+                    heartbeat: None,
+                    body_claim: None,
+                },
+            )
+            .await;
+            match (transport_ok, anchor, outcome) {
+                (
+                    true,
+                    Some(_),
+                    DeliveryOutcome::Delivered {
+                        committed_to,
+                        new_chunks: Some(chunks),
+                        ..
+                    },
+                ) => {
+                    assert_eq!(committed_to, 17);
+                    assert_eq!(chunks.first_message_id, Some(MessageId::new(42)));
+                    assert_eq!(chunks.tail_message_id, Some(MessageId::new(42)));
+                    assert_eq!(chunks.anchor_delete_error, None);
+                    assert_eq!(gateway.delete_calls.load(Ordering::SeqCst), 1);
+                    assert!(
+                        gateway.send_step.load(Ordering::SeqCst)
+                            < gateway.delete_step.load(Ordering::SeqCst)
+                    );
+                    assert!(!gateway.committed_at_delete.load(Ordering::SeqCst));
+                    assert_eq!(lease.delivered_commit_calls.load(Ordering::SeqCst), 1);
+                }
+                (true, None, DeliveryOutcome::Unknown { .. }) => {
+                    assert_eq!(lease.commit_calls.load(Ordering::SeqCst), 0);
+                    assert!(matches!(lease.read(), LeaseSnapshot::Unleased));
+                }
+                (false, Some(_), DeliveryOutcome::NotDelivered { committed_from: 0 }) => {
+                    assert_eq!(gateway.delete_calls.load(Ordering::SeqCst), 0);
+                    assert_eq!(lease.not_delivered_commit_calls.load(Ordering::SeqCst), 1);
+                    assert_eq!(lease.delivered_commit_calls.load(Ordering::SeqCst), 0);
+                    assert!(matches!(lease.read(), LeaseSnapshot::Unleased));
+                }
+                (_, _, other) => panic!("{channel}: unexpected outcome {}", debug_outcome(&other)),
+            }
         }
-        assert_eq!(gateway.delete_calls.load(Ordering::SeqCst), 1);
-        assert!(
-            gateway.send_step.load(Ordering::SeqCst) < gateway.delete_step.load(Ordering::SeqCst),
-            "anchor delete must run after the chunk send"
-        );
-        assert!(
-            !gateway.committed_at_delete.load(Ordering::SeqCst),
-            "legacy long-chunk ordering deletes the anchor before the Delivered commit"
-        );
-        assert_eq!(lease.delivered_commit_calls.load(Ordering::SeqCst), 1);
     }
 
-    #[tokio::test]
-    async fn split_anchor_send_failure_commits_not_delivered_without_delete() {
-        let channel = ChannelId::new(114);
-        let lease = Arc::new(RecordingLease::new(channel));
-        let gateway =
-            ObservingGateway::new(lease.clone() as Arc<dyn DeliveryLease + Send + Sync>, false);
-        let controller = PlaceholderController::default();
-        let placeholder_msg = MessageId::new(4444);
-
-        let outcome = deliver_turn_output(
-            &gateway,
-            TurnOutputCtx {
-                turn: turn_key(channel),
-                lease_key: Some(lease_key(channel)),
-                owner: RelayOwnerKind::Watcher,
-                holder: LeaseHolder::Sink,
-                lease: lease.as_ref(),
-                channel_id: channel,
-                placeholder_controller: &controller,
-                placeholder: PlaceholderSlot::Active {
-                    message_id: placeholder_msg,
-                    key: placeholder_key(channel, placeholder_msg),
-                },
-                body: "single chunk body",
-                send_range: (0, 17),
-                plan: OutputPlan::SendNewChunks {
-                    chunk_count: 1,
-                    delete_anchor: true,
-                },
-                edit_fail_policy: EditFailPlaceholderPolicy::PreserveAlways,
-                fallback_commit_policy: FallbackCommitPolicy::CommitOnFallback,
-                acquire_failure_mode: AcquireFailureMode::Transient,
-                advance: None,
-                heartbeat: None,
-                body_claim: None,
-            },
-        )
-        .await;
-
-        assert!(
-            matches!(outcome, DeliveryOutcome::NotDelivered { committed_from: 0 }),
-            "rollback-aware long-chunk send failure commits NotDelivered"
-        );
-        assert_eq!(
-            gateway.delete_calls.load(Ordering::SeqCst),
-            0,
-            "failed chunk sends must preserve the anchor"
-        );
-        assert_eq!(lease.not_delivered_commit_calls.load(Ordering::SeqCst), 1);
-        assert_eq!(lease.delivered_commit_calls.load(Ordering::SeqCst), 0);
-        assert!(matches!(lease.read(), LeaseSnapshot::Unleased));
-    }
-
-    /// M3 — the controller WIRES `PlaceholderController.transition` (design §5
-    /// A1), and on `EditFailed` applies the `DeleteIfProvenStale` policy: a
-    /// failed terminal placeholder edit deletes the now-stale original. Proves
-    /// the watcher conditional-delete arm flows through the controller.
     #[tokio::test]
     async fn edit_fail_delete_if_proven_stale_deletes_original() {
-        let channel = ChannelId::new(107);
-        let lease = Arc::new(RecordingLease::new(channel));
-        let gateway =
-            ObservingGateway::new(lease.clone() as Arc<dyn DeliveryLease + Send + Sync>, true);
-        let controller = PlaceholderController::default();
-        let placeholder_msg = MessageId::new(22222);
-        let key = placeholder_key(channel, placeholder_msg);
-        prime_active(&controller, &gateway, key.clone()).await;
-        // Now make the terminal transition's edit fail.
-        gateway.fail_edits_from_now();
-        let body = "delivered, but the terminal placeholder edit fails";
-
-        let ctx = TurnOutputCtx {
-            turn: turn_key(channel),
-            lease_key: Some(lease_key(channel)),
-            owner: RelayOwnerKind::Watcher,
-            holder: LeaseHolder::Watcher { instance_id: 1 },
-            lease: lease.as_ref(),
-            channel_id: channel,
-            placeholder_controller: &controller,
-            placeholder: PlaceholderSlot::Active {
-                message_id: placeholder_msg,
-                key,
-            },
-            body,
-            send_range: (0, body.len() as u64),
-            plan: OutputPlan::Replace {
-                lifecycle: PlaceholderLifecycle::Completed,
-            },
-            edit_fail_policy: EditFailPlaceholderPolicy::DeleteIfProvenStale,
-            fallback_commit_policy: FallbackCommitPolicy::CommitOnFallback,
-            acquire_failure_mode: AcquireFailureMode::Transient,
-            advance: None,
-            heartbeat: None,
-            body_claim: None,
-        };
-
-        let outcome = deliver_turn_output(&gateway, ctx).await;
-        // Delivered: the transport replace succeeded; the post-send placeholder
-        // edit failing never un-advances the committed offset.
-        assert!(
-            matches!(outcome, DeliveryOutcome::Delivered { .. }),
-            "M3: a successful replace stays Delivered even if the terminal edit fails, got {}",
-            debug_outcome(&outcome)
-        );
-        assert_eq!(
-            lease.delivered_commit_calls.load(Ordering::SeqCst),
-            1,
-            "M3: the commit/advance is independent of the post-send placeholder edit"
-        );
-        // The EditFailed → DeleteIfProvenStale policy deleted the stale original.
-        assert_eq!(
-            gateway.delete_calls.load(Ordering::SeqCst),
-            1,
-            "M3: DeleteIfProvenStale must delete the original when transition reports EditFailed"
-        );
-    }
-
-    /// M3 companion — `PreserveAlways` (#2757) must NEVER delete the original on
-    /// `EditFailed`. Same failed-edit scenario, opposite policy.
-    #[tokio::test]
-    async fn edit_fail_preserve_always_keeps_original() {
-        let channel = ChannelId::new(108);
-        let lease = Arc::new(RecordingLease::new(channel));
-        let gateway =
-            ObservingGateway::new(lease.clone() as Arc<dyn DeliveryLease + Send + Sync>, true);
-        let controller = PlaceholderController::default();
-        let placeholder_msg = MessageId::new(33333);
-        let key = placeholder_key(channel, placeholder_msg);
-        prime_active(&controller, &gateway, key.clone()).await;
-        gateway.fail_edits_from_now();
-        let body = "delivered via sink; preserve original on edit fail";
-
-        let ctx = TurnOutputCtx {
-            turn: turn_key(channel),
-            lease_key: Some(lease_key(channel)),
-            owner: RelayOwnerKind::SessionBoundRelay,
-            holder: LeaseHolder::Sink,
-            lease: lease.as_ref(),
-            channel_id: channel,
-            placeholder_controller: &controller,
-            placeholder: PlaceholderSlot::Active {
-                message_id: placeholder_msg,
-                key,
-            },
-            body,
-            send_range: (0, body.len() as u64),
-            plan: OutputPlan::Replace {
-                lifecycle: PlaceholderLifecycle::Completed,
-            },
-            edit_fail_policy: EditFailPlaceholderPolicy::PreserveAlways,
-            fallback_commit_policy: FallbackCommitPolicy::CommitOnFallback,
-            acquire_failure_mode: AcquireFailureMode::Transient,
-            advance: None,
-            heartbeat: None,
-            body_claim: None,
-        };
-
-        let outcome = deliver_turn_output(&gateway, ctx).await;
-        assert!(
-            matches!(outcome, DeliveryOutcome::Delivered { .. }),
-            "M3: a successful replace stays Delivered even if the terminal edit fails, got {}",
-            debug_outcome(&outcome)
-        );
-        // #2757: the original is preserved — no delete.
-        assert_eq!(
-            gateway.delete_calls.load(Ordering::SeqCst),
-            0,
-            "M3 (#2757): PreserveAlways must NEVER delete the original on EditFailed"
-        );
+        for (channel, placeholder, owner, holder, policy, deletes) in [
+            (
+                107,
+                22222,
+                RelayOwnerKind::Watcher,
+                LeaseHolder::Watcher { instance_id: 1 },
+                EditFailPlaceholderPolicy::DeleteIfProvenStale,
+                1,
+            ),
+            (
+                108,
+                33333,
+                RelayOwnerKind::SessionBoundRelay,
+                LeaseHolder::Sink,
+                EditFailPlaceholderPolicy::PreserveAlways,
+                0,
+            ),
+        ] {
+            let channel = ChannelId::new(channel);
+            let lease = Arc::new(RecordingLease::new(channel));
+            let gateway = ObservingGateway::new(lease.clone(), true);
+            let controller = PlaceholderController::default();
+            let placeholder_msg = MessageId::new(placeholder);
+            let key = placeholder_key(channel, placeholder_msg);
+            prime_active(&controller, &gateway, key.clone()).await;
+            gateway.fail_edits_from_now();
+            let body = "delivered, but the terminal placeholder edit fails";
+            let ctx = TurnOutputCtx {
+                turn: turn_key(channel),
+                lease_key: Some(lease_key(channel)),
+                owner,
+                holder,
+                lease: lease.as_ref(),
+                channel_id: channel,
+                placeholder_controller: &controller,
+                placeholder: PlaceholderSlot::Active {
+                    message_id: placeholder_msg,
+                    key,
+                },
+                body,
+                send_range: (0, body.len() as u64),
+                plan: OutputPlan::Replace {
+                    lifecycle: PlaceholderLifecycle::Completed,
+                },
+                edit_fail_policy: policy,
+                fallback_commit_policy: FallbackCommitPolicy::CommitOnFallback,
+                acquire_failure_mode: AcquireFailureMode::Transient,
+                advance: None,
+                heartbeat: None,
+                body_claim: None,
+            };
+            let outcome = deliver_turn_output(&gateway, ctx).await;
+            assert!(
+                matches!(outcome, DeliveryOutcome::Delivered { .. }),
+                "{channel}: successful transport must stay delivered after terminal edit failure, got {}",
+                debug_outcome(&outcome)
+            );
+            assert_eq!(lease.delivered_commit_calls.load(Ordering::SeqCst), 1);
+            assert_eq!(
+                gateway.delete_calls.load(Ordering::SeqCst),
+                deletes,
+                "{channel}"
+            );
+        }
     }
 
     // ====================================================================
@@ -2514,7 +2103,7 @@ mod tests {
     /// so a test can prove the controller STOPS the heartbeat before the inline
     /// commit (#3151).
     struct RecordingHeartbeat {
-        lease: Arc<dyn DeliveryLease + Send + Sync>,
+        lease: Arc<RecordingLease>,
         clock: Arc<AtomicUsize>,
         ticks: u64,
         started: AtomicUsize,
@@ -2524,7 +2113,7 @@ mod tests {
     }
 
     impl RecordingHeartbeat {
-        fn new(lease: Arc<dyn DeliveryLease + Send + Sync>, clock: Arc<AtomicUsize>) -> Self {
+        fn new(lease: Arc<RecordingLease>, clock: Arc<AtomicUsize>) -> Self {
             Self {
                 lease,
                 clock,
@@ -2550,15 +2139,19 @@ mod tests {
     }
 
     impl PostHeartbeat for RecordingHeartbeat {
-        fn start(&self, holder: LeaseHolder, key: DeliveryLeaseKey) -> Box<dyn PostHeartbeatGuard> {
+        fn start(&self, epoch: LeaseToken) -> Box<dyn PostHeartbeatGuard> {
             self.started.fetch_add(1, Ordering::SeqCst);
+            let LeaseSnapshot::Leased { holder, .. } = self.lease.read() else {
+                panic!("heartbeat must start with a live lease");
+            };
             *self.started_holder.lock().unwrap() = Some(holder);
             // Fire the renew loop's ticks now: each pushes the deadline forward,
             // modelling the in-flight heartbeat keeping the lease fresh.
             let mut last = 0u64;
             for i in 1..=self.ticks {
                 last = lease_now_ms().saturating_add(DELIVERY_LEASE_DEADLINE_MS) + i;
-                let renewed = self.lease.renew(holder, key.clone(), last);
+                self.lease.renew_calls.fetch_add(1, Ordering::SeqCst);
+                let renewed = self.lease.inner.renew(epoch, last);
                 assert!(
                     renewed,
                     "A2a heartbeat: renew must succeed against the live lease the \
@@ -2580,8 +2173,7 @@ mod tests {
     async fn advance_callback_false_returns_not_delivered_without_advancing() {
         let channel = ChannelId::new(123);
         let lease = Arc::new(RecordingLease::new(channel));
-        let gateway =
-            ObservingGateway::new(lease.clone() as Arc<dyn DeliveryLease + Send + Sync>, true);
+        let gateway = ObservingGateway::new(lease.clone(), true);
         let controller = PlaceholderController::default();
         let placeholder_msg = MessageId::new(66666);
         let key = placeholder_key(channel, placeholder_msg);
@@ -2654,8 +2246,7 @@ mod tests {
     async fn post_heartbeat_renews_held_lease_and_stops_before_commit() {
         let channel = ChannelId::new(125);
         let lease = Arc::new(RecordingLease::new(channel));
-        let gateway =
-            ObservingGateway::new(lease.clone() as Arc<dyn DeliveryLease + Send + Sync>, true);
+        let gateway = ObservingGateway::new(lease.clone(), true);
         let controller = PlaceholderController::default();
         let placeholder_msg = MessageId::new(77777);
         let key = placeholder_key(channel, placeholder_msg);
@@ -2666,8 +2257,7 @@ mod tests {
         // `Drop` — the basis for the mutation-sensitive `drop_step < commit_step`
         // assertion below.
         lease.attach_clock(clock.clone());
-        let heartbeat =
-            RecordingHeartbeat::new(lease.clone() as Arc<dyn DeliveryLease + Send + Sync>, clock);
+        let heartbeat = RecordingHeartbeat::new(lease.clone(), clock);
         let body = "long POST kept alive by the heartbeat";
 
         let ctx = TurnOutputCtx {

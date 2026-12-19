@@ -1,7 +1,5 @@
 import { expect, it } from "vitest";
 import { campaignNodeSchema, type Campaign } from "../../api/campaigns";
-import { serverCampaignFixtures } from "../../api/serverCampaignsFixtures";
-import type { ServerCampaignSummary } from "../../api/serverCampaigns";
 import {
   currentLedgerStageSegment,
   effectiveRelationCounts,
@@ -9,23 +7,10 @@ import {
   isLedgerHumanApprovalPending,
   legacyEntry,
   legacyTask,
-  serverEntry,
-  serverTasks,
 } from "./campaignOverviewModel";
 import { makeCampaignNode } from "./campaignTestFixtures";
 
 const tr = (ko: string) => ko;
-
-it("splits a server campaign's bar by stage, drawing a moving stage of a stopping, stopped or inspection-needed campaign as waiting", () => {
-  const doc = serverCampaignFixtures.stoppingUnknown;
-  const split = (display: string) => {
-    const view = { ...doc.view, display, failed_count: 0 } as ServerCampaignSummary["view"];
-    return serverEntry({ definition: doc.definition, view } as ServerCampaignSummary, { ...doc, view } as typeof doc, tr).split;
-  };
-  expect(split("running")?.map(({ key, count, tone }) => `${key} ${count} ${tone}`)).toEqual(["requirements 1 todo", "implementation 1 now", "complete 1 done"]);
-  expect(["stopping", "stopped", "needs_inspection", "waiting"].map((display) => split(display)?.[1].tone)).toEqual(["wait", "wait", "wait", "wait"]);
-  expect(serverEntry({ definition: doc.definition, view: doc.view } as ServerCampaignSummary, null, tr).split).toBeNull();
-});
 
 it("never throws in legacyTask or legacyEntry when partial summary nodes have undefined stage or evidence", () => {
   const partialNode = {
@@ -72,11 +57,6 @@ it("summarizes group progress sorted by attention and active work while omitting
     ["미분류", 0, 1, 0, 0],
     ["DoneTrack", 1, 1, 0, 0],
   ]);
-
-  const doc = structuredClone(serverCampaignFixtures.stoppingUnknown);
-  doc.definition.nodes[0].group = "Core";
-  const mapped = serverTasks(doc, [], tr);
-  expect(mapped[0].group).toBe("Core");
 });
 
 it("evaluates human approval pending only on the active final ledger segment and ignores bare LAND_READY", () => {

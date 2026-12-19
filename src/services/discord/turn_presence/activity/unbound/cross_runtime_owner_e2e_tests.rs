@@ -24,8 +24,6 @@ pub(super) fn isolated(test: &str) -> bool {
     let mut child = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", test, "--nocapture", "--test-threads=1"])
         .env(CHILD, test)
-        // current_thread polls the debug B dispatch chain (intake 716K + turn bridge ~650K) on libtest's 2 MiB thread.
-        .env("RUST_MIN_STACK", "8388608")
         .env(
             crate::services::tui_o::cutover::test_override::CHANNELS_ENV,
             "[]",
@@ -238,6 +236,10 @@ impl Fixture {
         let foreign_channel = ChannelId::new(id + 99);
         let foreign_basis = format!("a2-foreign-{id}");
         let foreign_name = ProviderKind::Codex.build_tmux_session_name(&foreign_basis);
+        let mock = discord_mock::DiscordMockState::new();
+        mock.park_first_placeholder.store(false, Ordering::SeqCst);
+        mock.allow_guild_channel(id, &primary_name);
+        mock.allow_guild_channel(foreign_channel.get(), &foreign_basis);
         let mut config = crate::config_live_reload::current()
             .unwrap()
             .as_ref()
@@ -290,10 +292,6 @@ impl Fixture {
             settings.allowed_user_ids = vec![200];
             settings.allowed_channel_ids = vec![id, foreign_channel.get()];
         }
-        let mock = discord_mock::DiscordMockState::new();
-        mock.park_first_placeholder.store(false, Ordering::SeqCst);
-        mock.allow_channel(id);
-        mock.allow_channel(foreign_channel.get());
         let (proxy, gateway, server) = discord_mock::start(mock.clone()).await;
         let ctx = discord_mock::serenity_context(proxy, gateway).await;
         rig.shared
@@ -308,11 +306,9 @@ impl Fixture {
             .unwrap();
         let pool = rig.shared.pg_pool.clone().unwrap();
         let api_config = crate::config::Config::default();
-        let engine = crate::ke_engine_test_host::policy_engine(&api_config).unwrap();
         let broadcast = crate::eventbus::new_broadcast();
         let buffer = crate::eventbus::spawn_batch_flusher(broadcast.clone());
         let app = crate::server::routes::api_router_with_pg(
-            engine,
             api_config,
             broadcast,
             buffer,

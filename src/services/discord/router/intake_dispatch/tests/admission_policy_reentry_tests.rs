@@ -2,7 +2,7 @@
 use super::*;
 use crate::db::pg_wire_proxy::PgWireProxy;
 use crate::services::discord::queue_io::input_admission::Admission;
-use crate::services::discord::queue_io::input_ingress;
+use crate::services::discord::queue_io::input_owner::ingress;
 use crate::services::discord::router::boot_probe::install_final_local_probe;
 use crate::services::discord::shared_state::test_rest;
 use serde_json::json;
@@ -12,7 +12,7 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::time::Duration;
 
 const CHANNEL: u64 = 82_073_101;
-const MESSAGE: u64 = 1_569_308_719_030_820_731;
+const MESSAGE: u64 = 900_000_000_084_769_005;
 
 #[tokio::test(flavor = "current_thread")]
 async fn owner_front_reentry_rechecks_changed_requirements_pg() {
@@ -100,7 +100,12 @@ async fn owner_front_reentry_rechecks_changed_requirements_pg() {
     mailbox.v2_ensure(path, namespace).await.unwrap();
     let mut item = queued_intervention(MESSAGE, Vec::new());
     item.text = submission.request.user_text.clone();
-    let original = input_ingress::original(&ProviderKind::Claude, channel, None, &item).unwrap();
+    assert_eq!(item.message_id, MessageId::new(MESSAGE));
+    assert_eq!(
+        item.source_message_ids,
+        submission.request.source_message_ids
+    );
+    let original = ingress::original(&ProviderKind::Claude, channel, None, &item).unwrap();
     assert!(matches!(
         original.admit(&mailbox).await,
         Admission::Accepted(_)
@@ -144,7 +149,7 @@ async fn owner_front_reentry_rechecks_changed_requirements_pg() {
         .count();
     assert_eq!(final_calls.get(), 0, "no native leaf for changed policy");
     assert!(
-        result.is_err_and(|error| error.contains("owner_front_not_admitted")),
+        result.is_err_and(|error| error.as_str().contains("owner_front_not_admitted")),
         "the second real admission blocks the changed policy before local effects"
     );
     assert!(

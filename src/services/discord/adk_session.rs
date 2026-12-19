@@ -32,28 +32,8 @@ pub fn parse_dispatch_id(text: &str) -> Option<String> {
     None
 }
 
-/// #222: Look up a pending implementation/rework dispatch for a thread channel
-/// via the ADK API. Used as fallback when parse_dispatch_id fails (unified threads
-/// where user_text doesn't contain DISPATCH: prefix).
-pub async fn lookup_pending_dispatch_for_thread(
-    _api_port: u16,
-    thread_channel_id: u64,
-) -> Option<String> {
-    let body = super::internal_api::lookup_pending_dispatch_for_thread(thread_channel_id)
-        .await
-        .ok()?;
-    body.get("dispatch_id")
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string())
-}
-
 pub fn parse_thread_channel_id_from_name(channel_name: &str) -> Option<u64> {
-    let pos = channel_name.rfind("-t")?;
-    let suffix = &channel_name[pos + 2..];
-    if suffix.len() < 15 || !suffix.chars().all(|c| c.is_ascii_digit()) {
-        return None;
-    }
-    suffix.parse::<u64>().ok()
+    super::session_canonical_identity::thread_channel_id(channel_name)
 }
 
 pub async fn build_adk_session_key(
@@ -132,20 +112,7 @@ pub fn registered_channel_fallback_name(
         .and_then(|binding| binding.fallback_name)
 }
 
-pub fn build_namespaced_session_key(
-    token_hash: &str,
-    provider: &ProviderKind,
-    tmux_name: &str,
-) -> String {
-    let hostname = crate::services::platform::session_host_label();
-    format!(
-        "{}/{}/{}:{}",
-        provider.as_str(),
-        token_hash,
-        hostname,
-        tmux_name
-    )
-}
+pub use crate::db::dispatched_sessions::hosted_execution::derive::build_namespaced_session_key;
 
 pub fn build_legacy_session_key(tmux_name: &str) -> String {
     let hostname = crate::services::platform::session_host_label();
@@ -279,9 +246,8 @@ pub async fn delete_adk_session(session_key: &str, _api_port: u16) {
 
 #[path = "adk_session_selector.rs"]
 mod selector;
-pub use selector::{
-    clear_provider_session_id, clear_provider_session_id_pg, save_provider_session_id,
-};
+pub(super) use selector::save_headless_selector;
+pub use selector::{clear_provider_session_id, finish_provider_reset, save_provider_session_id};
 
 pub fn context_usage_percent(tokens: u64, context_window: u64) -> u64 {
     if context_window == 0 {
@@ -315,7 +281,7 @@ pub(super) async fn emit_context_compacted_lifecycle_for_inflight(
     let Some(pool) = shared.pg_pool.as_ref() else {
         return false;
     };
-    let Some(inflight) = super::inflight::load_inflight_state(provider, channel_id.get()) else {
+    let Some(inflight) = super::inflight::legacy_channel_state(provider, channel_id.get()) else {
         return false;
     };
     if inflight.rebind_origin || inflight.user_msg_id == 0 {
@@ -1002,12 +968,6 @@ async fn load_context_threshold_rows(
 /// exact final context usage onto the status panel AND — for Claude only — inject
 /// `/compact` if live usage just crossed the configured
 /// `context_compact_percent_claude` threshold.
-///
-/// Extracted from the tmux_watcher completion path so the trigger rides the same
-/// turn-idle signal the panel backfill already uses (exact usage, resolvable
-/// window). Degrades safely: no exact usage, a `0` window, or a non-Claude
-/// provider simply skips. The compact injection itself is once-per-fill-cycle and
-/// pane-ready-gated inside `claude_compact_trigger` / `send_followup_prompt`.
 pub(super) async fn backfill_completed_panel_usage_and_maybe_inject_compact(
     shared: &Arc<SharedData>,
     channel_id: serenity::ChannelId,

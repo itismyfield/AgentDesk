@@ -1,8 +1,16 @@
+#[path = "recorded_output.rs"]
+mod recorded;
+pub(super) use recorded::{PromptReader, context_loss_intent, system_intent};
+pub use recorded::{
+    RecordedPrompt, RecordedTerminal, prompt_action, prompt_intent, recorded_prompt,
+};
+
+use std::borrow::Cow;
 use std::collections::{BTreeMap, btree_map};
 
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::{Entry, Record};
 use crate::services::agy_acp::{
@@ -12,7 +20,8 @@ use crate::services::agy_acp::{
     wire::{self, SessionUpdate},
 };
 pub use crate::services::agy_acp::{model::SelectedModel, wire::StopReason};
-use crate::services::turn_summary_line::{self, Footer, Model, Outcome};
+use crate::services::tui_o::writer::{render_activity_thought, render_activity_tool};
+use crate::services::turn_summary_line::{self, Footer, Model, Outcome, quota::Quota};
 
 #[derive(Debug, Deserialize)]
 pub struct Cost {
@@ -93,12 +102,55 @@ impl Tool {
             self.locations = locations;
         }
     }
+
+    fn card(&self) -> String {
+        let name = match self.name.as_deref().filter(|name| !name.trim().is_empty()) {
+            Some(name) => name,
+            None => match self.kind.as_deref() {
+                Some("execute") => "Bash",
+                Some("read") => "Read",
+                Some("edit") => "Edit",
+                Some("write") => "Write",
+                Some("search") => "Grep",
+                Some("fetch") => "WebFetch",
+                _ => "",
+            },
+        };
+        let location = match self.locations.as_slice() {
+            [location] => Some(location),
+            _ => None,
+        };
+        let input = json!({
+            "command": self.command,
+            "path": self.path.as_deref().or_else(|| location.map(|item| item.path.as_str())),
+            "offset": location
+                .filter(|item| self.path.as_deref().is_none_or(|path| path == item.path.as_str()))
+                .and_then(|item| item.line),
+            "query": self.query,
+            "url": self.url,
+        });
+        let status = match self.status.as_deref() {
+            Some("completed") => '✓',
+            Some("failed") => '✗',
+            Some("cancelled" | "canceled") => '·',
+            _ => '?',
+        };
+        render_activity_tool(name, &input.to_string(), self.cwd.as_deref(), status)
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Activity {
     Thought(String),
     Tool(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RenderedActivity {
+    pub ordinal: usize,
+    pub piece: usize,
+    pub body_offset: usize,
+    pub payload: String,
 }
 
 #[derive(Debug, Default)]
@@ -112,11 +164,61 @@ pub struct TurnOutput {
 }
 
 impl TurnOutput {
+    pub fn render_activity(&self, finished: bool) -> Vec<RenderedActivity> {
+        let end = if finished {
+            self.activity.len()
+        } else {
+            self.activity
+                .iter()
+                .rposition(|(offset, item)| {
+                    *offset < self.body.len() || matches!(item, Activity::Tool(_))
+                })
+                .map_or(0, |index| index + 1)
+        };
+        let mut rendered = Vec::new();
+        let mut activity = self.activity[..end].iter().enumerate().peekable();
+        while let Some((ordinal, (body_offset, item))) = activity.next() {
+            let payloads = match item {
+                Activity::Thought(text) => {
+                    let mut block = text.clone();
+                    while let Some((_, (next_offset, Activity::Thought(chunk)))) = activity.peek() {
+                        if next_offset != body_offset {
+                            break;
+                        }
+                        block.push_str(chunk);
+                        activity.next();
+                    }
+                    render_activity_thought(&block)
+                }
+                Activity::Tool(id) => self.tools.get(id).map(Tool::card).into_iter().collect(),
+            };
+            rendered.extend(payloads.into_iter().enumerate().map(|(piece, payload)| {
+                RenderedActivity {
+                    ordinal,
+                    piece,
+                    body_offset: *body_offset,
+                    payload,
+                }
+            }));
+        }
+        rendered
+    }
+
     pub fn completed_footer(
         &self,
         elapsed_ms: Option<u64>,
         started: Option<DateTime<Utc>>,
         ended: Option<DateTime<Utc>>,
+    ) -> String {
+        self.completed_footer_with_quota(elapsed_ms, started, ended, None)
+    }
+
+    pub fn completed_footer_with_quota(
+        &self,
+        elapsed_ms: Option<u64>,
+        started: Option<DateTime<Utc>>,
+        ended: Option<DateTime<Utc>>,
+        quota: Option<Quota>,
     ) -> String {
         let name = self.model.as_ref().map(|model| {
             model
@@ -141,7 +243,7 @@ impl TurnOutput {
                     ..Model::default()
                 },
                 context_pct,
-                ..Footer::default()
+                quota,
             },
         )
     }
@@ -181,20 +283,19 @@ impl TurnOutput {
     }
 }
 
+#[derive(Default)]
 pub struct SessionOutput<'a> {
-    session: &'a str,
+    session: Cow<'a, str>,
     pending: BTreeMap<u64, String>,
     options: ModelOptions,
     pub turn: TurnOutput,
 }
 
 impl<'a> SessionOutput<'a> {
-    pub fn new(session: &'a str) -> Self {
+    pub fn new(session: impl Into<Cow<'a, str>>) -> Self {
         Self {
-            session,
-            pending: BTreeMap::new(),
-            options: ModelOptions::default(),
-            turn: TurnOutput::default(),
+            session: session.into(),
+            ..Self::default()
         }
     }
 
@@ -211,6 +312,14 @@ impl<'a> SessionOutput<'a> {
     }
 
     pub fn observe(&mut self, entry: &Entry) {
+        self.observe_entry(entry, false);
+    }
+
+    fn observe_config(&mut self, entry: &Entry) {
+        self.observe_entry(entry, true);
+    }
+
+    fn observe_entry(&mut self, entry: &Entry, config_only: bool) {
         let (sent, raw) = match &entry.record {
             Record::Accepted { action, .. } => (true, &action.raw),
             Record::Inbound { raw } => (false, raw),
@@ -222,7 +331,13 @@ impl<'a> SessionOutput<'a> {
         match message {
             Inbound::Request { id, method, params } if sent => {
                 let Some(id) = id.as_u64() else { return };
-                if method != "session/new" && params["sessionId"] != self.session {
+                if (config_only
+                    && !matches!(
+                        method.as_str(),
+                        "session/new" | "session/resume" | "session/set_config_option"
+                    ))
+                    || (method != "session/new" && params["sessionId"] != self.session.as_ref())
+                {
                     return;
                 }
                 if method == "session/prompt" && !self.prompting() {
@@ -234,9 +349,9 @@ impl<'a> SessionOutput<'a> {
                 self.pending.insert(id, method);
             }
             Inbound::Notification { method, params } if !sent && method == "session/update" => {
-                match wire::session_update(&params, self.session) {
+                match wire::session_update(&params, &self.session) {
                     Some(SessionUpdate::Config(data)) => self.configure(data),
-                    Some(update) if self.prompting() => self.turn.update(update),
+                    Some(update) if !config_only && self.prompting() => self.turn.update(update),
                     _ => {}
                 }
             }
@@ -249,7 +364,7 @@ impl<'a> SessionOutput<'a> {
                         let stop = wire::parse_stop_reason(&result);
                         self.turn.responses.insert(id, (stop, tokens));
                     }
-                    Some("session/new") if result["sessionId"] == self.session => {
+                    Some("session/new") if result["sessionId"] == self.session.as_ref() => {
                         self.configure(&result)
                     }
                     Some("session/set_config_option" | "session/resume") => self.configure(&result),

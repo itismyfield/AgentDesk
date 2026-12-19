@@ -47,6 +47,7 @@ pub(in super::super) enum StreamContentArmOutcome {
 }
 
 pub(in super::super) struct StreamContentArmContext<'a> {
+    pub(in super::super) resumed: bool,
     pub(in super::super) shared_owned: &'a Arc<SharedData>,
     pub(in super::super) gateway: &'a Arc<dyn TurnGateway>,
     pub(in super::super) channel_id: ChannelId,

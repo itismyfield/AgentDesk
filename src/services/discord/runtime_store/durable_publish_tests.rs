@@ -223,6 +223,33 @@ fn publication_failures_at_each_stage() {
     assert_eq!(fs::read_to_string(&path).unwrap(), "newest");
 }
 
+#[test]
+fn nested_watch_owns_file_sync_until_dropped() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("runtime");
+    let path = root.join("store").join("1.json");
+    publish_durable_for_test(&root, &path, "old").unwrap();
+
+    let outer = Watch::new(temp.path(), Plan::default());
+    let plan = Plan {
+        fail: vec![Step::FileSync],
+        ..Plan::default()
+    };
+    let inner = Watch::new(temp.path(), plan);
+    let error = publish_durable_for_test(&root, &path, "new").unwrap_err();
+    assert_eq!(error.stage, PrePublishStage::FileSync);
+    assert_eq!(inner.count(Step::FileSync), 1);
+    assert!(inner.flushed(Step::FileSync).is_empty());
+    assert_eq!(outer.count(Step::FileSync), 0);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "old");
+
+    drop(inner);
+    publish_durable_for_test(&root, &path, "new").unwrap();
+    assert_eq!(outer.count(Step::FileSync), 1);
+    assert_eq!(outer.flushed(Step::FileSync).len(), 1);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "new");
+}
+
 /// The six recovery-critical writers flush the parent only after their rename made the new bytes
 /// visible; a real rename failure flushes nothing and stays the write failure it was.
 #[test]

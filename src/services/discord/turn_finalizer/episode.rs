@@ -152,12 +152,8 @@ pub(super) async fn claim_episode(
         && let Some(row) = row
         && receipt.record_before_clear(shared, row).await
     {
-        let outcome = super::super::inflight::clear_inflight_state_for_captured_episode(
-            provider,
-            key.channel_id.get(),
-            &super::super::inflight::InflightTurnIdentity::from_state(row),
-            row.turn_nonce.as_deref(),
-        );
+        let outcome =
+            shared.retire_captured_row(provider, key.channel_id, row, row.turn_nonce.as_deref());
         row_cleared = outcome == super::super::inflight::GuardedClearOutcome::Cleared;
         if !matches!(
             outcome,
@@ -389,7 +385,6 @@ mod tests {
         let finalizer = TurnFinalizer {
             tx,
             guarded_finish_residues: Default::default(),
-            native_boot_held: Default::default(),
         };
         let mut source_nonce = "episode-a".to_string();
         let request = finalizer.submit_terminal_with_episode_nonce(

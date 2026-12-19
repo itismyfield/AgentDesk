@@ -38,6 +38,14 @@ async fn shown() -> Result<ReplaceLongMessageOutcome, String> {
 
 struct NoLaunch;
 impl crate::services::claude::herdr_turn::HerdrTurnPorts for NoLaunch {
+    fn child(
+        &self,
+        turn: &crate::services::claude::herdr_turn::HerdrTurn<'_>,
+        nonce: &str,
+    ) -> Result<Option<Arc<dyn crate::services::claude::herdr_turn::ChildExecution>>, String> {
+        crate::services::claude::herdr_turn::child::of(turn, nonce)
+    }
+
     fn owner_port(&self) -> crate::services::herdr_launch::OwnerPort {
         crate::services::discord::HERDR_OWNER_PORT
     }
@@ -115,7 +123,7 @@ pub(super) async fn actual_fresh_exit(
                 .store(true, Ordering::Release);
         }
         let result = if provider == ProviderKind::Claude {
-            crate::services::claude::herdr_turn::execute(
+            crate::services::claude::herdr_turn::dispatch::execute(
                 crate::services::claude::herdr_turn::HerdrTurn {
                     pool: &pool,
                     channel_id: owner.channel_id.parse().unwrap(),
@@ -414,7 +422,7 @@ const CRASH_FILTER: &str = "coldstop_restart_finishes_a_close_that_crashed_midwa
 const CRASH_PHASE: &str = "ADK_COLDSTOP_B_PHASE";
 const CRASH_STEP: &str = "ADK_COLDSTOP_B_STEP";
 const CRASH_ROOT: &str = "ADK_COLDSTOP_B_ROOT";
-const CRASH_CHANNEL: u64 = 1_479_671_301_387_210_000;
+const CRASH_CHANNEL: u64 = 1_479_671_302_255_000_000;
 
 /// Runs this test as `phase` in a new process and returns the pid it printed beside `marker`.
 fn run_crash_phase(phase: &str, marker: &str, env: &[(&str, &std::ffi::OsStr)]) -> u32 {

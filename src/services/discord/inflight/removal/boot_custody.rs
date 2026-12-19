@@ -39,13 +39,21 @@ type Held = (BTreeSet<String>, BTreeMap<String, Value>);
 
 /// Fail-open: a custody error or panic is only logged, so the reaper still runs.
 pub fn preserve_before_boot_reap(inflight_root: &Path, provider: &ProviderKind) {
-    let pass = std::panic::AssertUnwindSafe(|| preserve(inflight_root, provider));
+    preserve_except(inflight_root, provider, &BTreeSet::new());
+}
+
+pub(super) fn preserve_except(
+    inflight_root: &Path,
+    provider: &ProviderKind,
+    protected: &BTreeSet<u64>,
+) {
+    let pass = std::panic::AssertUnwindSafe(|| preserve(inflight_root, provider, protected));
     if std::panic::catch_unwind(pass).is_err() {
         tracing::warn!(provider = provider.as_str(), "boot custody copy panicked");
     }
 }
 
-fn preserve(inflight_root: &Path, provider: &ProviderKind) {
+fn preserve(inflight_root: &Path, provider: &ProviderKind, protected: &BTreeSet<u64>) {
     let Some(root) = runtime_store::runtime_root() else {
         return;
     };
@@ -64,6 +72,9 @@ fn preserve(inflight_root: &Path, provider: &ProviderKind) {
         entry.or_insert_with(|| (key, Vec::new())).1.push(item);
     };
     for path in json_files(&inflight_provider_dir(inflight_root, provider), provider) {
+        if protected.contains(&channel_id_from_path(&path)) {
+            continue;
+        }
         let lock = lock_inflight_state_path(&path);
         if let Err(error) = &lock {
             let path = path.display();
@@ -78,7 +89,11 @@ fn preserve(inflight_root: &Path, provider: &ProviderKind) {
     let pending = runtime_store::tui_direct_pending_start_root();
     for path in pending.map_or_else(Vec::new, |dir| json_files(&dir, provider)) {
         let bytes = read_source(&path);
-        if let Some(item) = bytes.and_then(|bytes| pending_item(provider, path, bytes)) {
+        if let Some(item) = bytes.and_then(|bytes| pending_item(provider, path, bytes))
+            && !item.0["channel_id"]
+                .as_u64()
+                .is_some_and(|channel| protected.contains(&channel))
+        {
             add(item);
         }
     }
@@ -448,48 +463,6 @@ fn copy_segment(
     }
 }
 
-/// Native registrations are copied before the ordinary row custody pass can retire their rows.
-pub(super) fn preserve_native_before_boot_reap(
-    root: &Path,
-    provider: &ProviderKind,
-) -> Result<bool, String> {
-    let source = root.join("injected_frames.json");
-    let records =
-        crate::services::tui_input::human_frame::history::v2::native_delivery::boot_custody_records(
-            &source,
-            provider.as_str(),
-        )?;
-    if records.is_empty() {
-        return Ok(false);
-    }
-    let custody = root.join("discord_custody").join(provider.as_str());
-    let _lock = super::custody_notice::retention::lock(&custody, true)
-        .map_err(|error| error.to_string())?;
-    let boot = runtime_store::process_generation_binding().generation;
-    for record in records {
-        let ticket = &record["settlement"]["ticket"];
-        let channel = ticket["channel_id"]
-            .as_u64()
-            .ok_or("native channel missing")?;
-        let message = ticket["owning_episode"]["user_message_id"]
-            .as_u64()
-            .or_else(|| ticket["key"]["identity"]["primary"].as_u64())
-            .ok_or("native input identity missing")?;
-        let key = episode_key(provider, [channel, message], None);
-        let dir = custody.join(sha(key.to_string().as_bytes()));
-        let bytes = serde_json::to_vec(&record).map_err(|error| error.to_string())?;
-        preserve_episode(
-            root,
-            &dir,
-            key,
-            vec![Item("native_input", source.clone(), Ok(bytes), None, None)],
-            boot,
-            Preservation::Boot,
-        )?;
-    }
-    Ok(true)
-}
-
 pub(super) fn inflight_age_secs_for_path(path: &Path) -> Option<u64> {
     fs::metadata(path)
         .ok()?
@@ -517,12 +490,10 @@ fn before_segment_copy(source: &Path) {
     }
 }
 
+#[cfg(unix)]
+pub(in crate::services::discord) use native_input_custody::native_activation_custody;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub(in crate::services::discord) use native_input_custody::persist_native_boot_record;
-#[cfg(unix)]
-pub(in crate::services::discord) use native_input_custody::{
-    native_boot_records_held, persist_native_boot_record_off_worker, preserve_native_before_discard,
-};
 
 pub fn inflight_runtime_root() -> Option<PathBuf> {
     discord_inflight_root()

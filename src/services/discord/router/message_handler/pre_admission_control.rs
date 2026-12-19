@@ -2,21 +2,17 @@
 //!
 //! Runs before the mailbox turn claim and the inflight record in
 //! `intake_turn::handle_text_message`, so an input that completes locally never
-//! opens a turn lifecycle. The `/goal` lifecycle block moved here unchanged; the
-//! Codex control gate is the new part and calls the same classifier the terminal
-//! wrapper calls, so the two origins cannot drift on what counts as a command.
 
 use super::super::super::turn_view_reconciler::note_intake_turn_cleared_current as tv_clear_current;
 use super::*;
 use crate::services::tui_prompt_control::{
-    CODEX_LOCAL_CONTROLS, CodexInputClass, classify_codex_input, raw_slash_invocation_parts,
+    CODEX_LOCAL_CONTROLS, CodexInputClass, classify_codex_input,
 };
 
 /// Where one pre-admission input goes. Pure classification, no I/O.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum PreAdmissionRoute {
-    Continue(GoalCommandKind),
-    GoalLifecycle(GoalLifecycleCommand),
+    Continue,
     LocalControl { name: String, args: String },
     RejectControl { raw_name: String },
 }
@@ -24,7 +20,7 @@ pub(super) enum PreAdmissionRoute {
 /// What [`resolve`] did with the input, as seen by the caller.
 pub(super) enum PreAdmission {
     HandledLocally,
-    Continue(GoalCommandKind),
+    Continue,
 }
 
 /// The routing table; the first matching branch wins and the order is the
@@ -34,44 +30,20 @@ pub(super) enum PreAdmission {
 /// completable inputs leave session state untouched until classification passes.
 pub(super) fn route(
     provider: &ProviderKind,
-    channel_codex_goals_setting: Option<bool>,
     dispatch_reset: (bool, bool),
     has_preloaded_uploads: bool,
     user_text: &str,
 ) -> PreAdmissionRoute {
     // 1. A reset/recreate dispatch is never classified as a control.
     if dispatch_reset.0 || dispatch_reset.1 {
-        return PreAdmissionRoute::Continue(GoalCommandKind::NotGoal);
+        return PreAdmissionRoute::Continue;
     }
-    // 2/3. `/goal` lifecycle completes locally; `/goal <objective>` opens a turn.
-    match classify_codex_goal_command_for_provider(provider, user_text, channel_codex_goals_setting)
-    {
-        GoalCommandKind::Lifecycle(command) => return PreAdmissionRoute::GoalLifecycle(command),
-        kind @ (GoalCommandKind::ChainedStart | GoalCommandKind::FreshStart) => {
-            return PreAdmissionRoute::Continue(kind);
-        }
-        GoalCommandKind::NotGoal => {}
-    }
-    // 4. goals-disabled carve-out. `classify_codex_goal_command` matches `/goal`
-    //    case-sensitively and `raw_slash_invocation_parts` keeps raw case, so
-    //    this branch compares case-insensitively; otherwise `/GOAL clear` would fall
-    //    through and be refused as an unsupported command.
-    if raw_slash_invocation_parts(user_text)
-        .is_some_and(|(raw_name, _)| raw_name.eq_ignore_ascii_case("/goal"))
-    {
-        return PreAdmissionRoute::Continue(GoalCommandKind::NotGoal);
-    }
-    // 4.5 (#5660 P1-1). Input that already carries uploads must not take the
-    //     local-completion path this gate introduces: the caller returns before
-    //     the prompt is assembled, so the vector would be dropped instead of
-    //     reaching the upload chunk. Deliberately BELOW branch 2 — above it,
-    //     `/goal clear` plus an attachment would skip the lifecycle side effects.
     if has_preloaded_uploads {
-        return PreAdmissionRoute::Continue(GoalCommandKind::NotGoal);
+        return PreAdmissionRoute::Continue;
     }
     // 5/6. Codex control registry, shared verbatim with the wrapper; else continue.
     if !matches!(provider, ProviderKind::Codex) {
-        return PreAdmissionRoute::Continue(GoalCommandKind::NotGoal);
+        return PreAdmissionRoute::Continue;
     }
     match classify_codex_input(user_text) {
         CodexInputClass::LocalControl { name, args } => {
@@ -80,25 +52,16 @@ pub(super) fn route(
         CodexInputClass::UnsupportedControl { raw_name } => {
             PreAdmissionRoute::RejectControl { raw_name }
         }
-        CodexInputClass::ProviderPrompt => PreAdmissionRoute::Continue(GoalCommandKind::NotGoal),
+        CodexInputClass::ProviderPrompt => PreAdmissionRoute::Continue,
     }
 }
 
 /// Sound over-approximation of "this text can finish without a provider turn".
-/// Lemma L: for every `(provider, goals, dispatch_reset, has_preloaded)` whose
-/// [`route`] result is not `Continue(_)`, this predicate is true. It takes no
-/// provider on purpose — R1 calls it before the final provider
-/// is resolved — so it over-includes. Over-inclusion leaves uploads in the
-/// channel; under-inclusion would hand them to a record that drops them.
 pub(super) fn may_complete_locally(user_text: &str) -> bool {
-    match classify_codex_goal_command(user_text) {
-        GoalCommandKind::Lifecycle(_) => true,
-        GoalCommandKind::ChainedStart | GoalCommandKind::FreshStart => false,
-        GoalCommandKind::NotGoal => matches!(
-            classify_codex_input(user_text),
-            CodexInputClass::LocalControl { .. } | CodexInputClass::UnsupportedControl { .. }
-        ),
-    }
+    matches!(
+        classify_codex_input(user_text),
+        CodexInputClass::LocalControl { .. } | CodexInputClass::UnsupportedControl { .. }
+    )
 }
 
 /// `[R1]/[R2]`: takes ordinary input state early; locally completable input
@@ -168,13 +131,14 @@ async fn send_pre_admission_notice(
         let target = format!("channel:{}", channel_id.get());
         let session_key =
             build_adk_session_key(shared, channel_id, &ProviderKind::Codex, None).await;
-        crate::services::message_outbox::enqueue_lifecycle_notification_best_effort(
+        crate::services::message_outbox::enqueue_lifecycle_notification_best_effort_async(
             shared.pg_pool.as_ref(),
             &target,
             session_key.as_deref(),
             reason_code,
             &notice,
-        );
+        )
+        .await;
     }
 }
 
@@ -195,42 +159,15 @@ pub(super) async fn resolve(
         &ProviderKind,
         bool,
     ),
-    channels: (ChannelId, ChannelId, MessageId),
+    channels: (ChannelId, MessageId),
     input: (&str, Option<&str>),
     dispatch_reset: (bool, bool),
-    session_id: Option<String>,
 ) -> PreAdmission {
     let (http, shared, provider, has_preloaded_uploads) = runtime;
-    let (channel_id, fast_mode_channel_id, user_msg_id) = channels;
+    let (channel_id, user_msg_id) = channels;
     let (user_text, dispatch_id_for_thread) = input;
-    // Branch 1 ignores this setting, so a reset dispatch keeps skipping the
-    // lookup exactly as it did before the gate was extracted.
-    let channel_codex_goals_setting = if dispatch_reset.0 || dispatch_reset.1 {
-        None
-    } else {
-        super::super::super::commands::channel_codex_goals_setting(shared, fast_mode_channel_id)
-            .await
-    };
-    match route(
-        provider,
-        channel_codex_goals_setting,
-        dispatch_reset,
-        has_preloaded_uploads,
-        user_text,
-    ) {
-        PreAdmissionRoute::Continue(kind) => PreAdmission::Continue(kind),
-        PreAdmissionRoute::GoalLifecycle(command) => {
-            if should_add_turn_pending_reaction(dispatch_id_for_thread)
-                && !super::super::super::is_internal_message_id(user_msg_id)
-            {
-                tv_clear_current(shared, http, channel_id, user_msg_id, "intake_goal").await;
-            }
-            consume_codex_goal_lifecycle_command(
-                http, shared, provider, channel_id, command, session_id,
-            )
-            .await;
-            PreAdmission::HandledLocally
-        }
+    match route(provider, dispatch_reset, has_preloaded_uploads, user_text) {
+        PreAdmissionRoute::Continue => PreAdmission::Continue,
         control => {
             if should_add_turn_pending_reaction(dispatch_id_for_thread)
                 && !super::super::super::is_internal_message_id(user_msg_id)
@@ -259,22 +196,15 @@ pub(super) mod pre_admission_control_tests {
     const NO_RESET: (bool, bool) = (false, false);
 
     fn cont() -> PreAdmissionRoute {
-        PreAdmissionRoute::Continue(GoalCommandKind::NotGoal)
+        PreAdmissionRoute::Continue
     }
 
     fn codex(text: &str) -> PreAdmissionRoute {
-        route(&ProviderKind::Codex, Some(true), NO_RESET, false, text)
+        route(&ProviderKind::Codex, NO_RESET, false, text)
     }
 
-    /// (f1) S3-1..S3-3, S3-6..S3-10, S3-15, S3-30..S3-32: the #5660 P1-1 guard
-    /// sits below the lifecycle branch and above the control registry, so
-    /// `/goal clear` keeps its side effects while an attachment-carrying
-    /// `/model` or unsupported control falls back to a provider turn.
     #[test]
     fn route_branch_table_is_pinned() {
-        let chained = PreAdmissionRoute::Continue(GoalCommandKind::ChainedStart);
-        let fresh = PreAdmissionRoute::Continue(GoalCommandKind::FreshStart);
-        let clear = PreAdmissionRoute::GoalLifecycle(GoalLifecycleCommand::Clear);
         let model = |args: &str| PreAdmissionRoute::LocalControl {
             name: "/model".to_string(),
             args: args.to_string(),
@@ -282,44 +212,14 @@ pub(super) mod pre_admission_control_tests {
         let reject = |raw: &str| PreAdmissionRoute::RejectControl {
             raw_name: raw.to_string(),
         };
-        let carried = |text: &str| route(&ProviderKind::Codex, Some(true), NO_RESET, true, text);
-        assert_eq!(codex("/goal 작업"), chained);
-        assert_eq!(codex("/goal --fresh 작업"), fresh);
-        assert_eq!(codex("/goal clear"), clear);
+        let carried = |text: &str| route(&ProviderKind::Codex, NO_RESET, true, text);
         assert_eq!(codex("/model"), model(""));
         assert_eq!(codex("/model gpt-5.6-codex"), model("gpt-5.6-codex"));
         assert_eq!(codex("/tmp 용량을 설명해줘"), cont());
         assert_eq!(codex("/model\n실제 요청"), cont());
         assert_eq!(codex("/frobnicate"), reject("/frobnicate"));
+        assert_eq!(codex("/goal clear"), reject("/goal"));
         assert_eq!(carried("/model"), cont());
         assert_eq!(carried("/frobnicate"), cont());
-        assert_eq!(carried("/goal clear"), clear);
-    }
-
-    pub(crate) fn session_with(uploads: &[&str], cleared: bool) -> DiscordSession {
-        DiscordSession {
-            session_id: None,
-            memento_context_loaded: false,
-            memento_reflected: false,
-            current_path: None,
-            history: Vec::new(),
-            pending_uploads: uploads.iter().map(|u| (*u).into()).collect(),
-            cleared,
-            channel_id: None,
-            channel_name: None,
-            category_name: None,
-            last_active: tokio::time::Instant::now(),
-            worktree: None,
-            born_generation: 0,
-        }
-    }
-
-    pub(crate) async fn fixture(session: Option<DiscordSession>) -> (Arc<SharedData>, ChannelId) {
-        let shared = crate::services::discord::make_shared_data_for_tests();
-        let channel = ChannelId::new(5_660_003);
-        if let Some(session) = session {
-            shared.core.lock().await.sessions.insert(channel, session);
-        }
-        (shared, channel)
     }
 }

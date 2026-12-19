@@ -61,25 +61,16 @@ impl ManualRebindOverrides {
             .len();
         let runtime_binding =
             crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(tmux_session_name);
-        let runtime_kind =
-            crate::services::tmux_common::resolve_tmux_runtime_kind_marker(tmux_session_name)
-                .or_else(|| runtime_binding.as_ref().map(|binding| binding.runtime_kind))
-                .or_else(|| {
-                    (provider == &ProviderKind::Claude).then_some(RuntimeHandoffKind::ClaudeTui)
-                });
+        let runtime_kind = super::rebind_runtime::rebind_runtime_kind(
+            tmux_session_name,
+            runtime_binding.as_ref(),
+        )?
+        .or_else(|| (provider == &ProviderKind::Claude).then_some(RuntimeHandoffKind::ClaudeTui));
         let session_id = self
             .session_id
             .clone()
             .or_else(|| claude_session_id_from_path(provider, output_path))
             .or(fallback_session_id);
-        let input_fifo_path = if matches!(
-            runtime_kind,
-            Some(RuntimeHandoffKind::ClaudeTui | RuntimeHandoffKind::CodexTui)
-        ) {
-            None
-        } else {
-            Some(tmux_runtime_paths(tmux_session_name).1)
-        };
         let codex_rollout_path = (provider == &ProviderKind::Codex
             && runtime_kind == Some(RuntimeHandoffKind::CodexTui))
         .then(|| output_path.clone());
@@ -87,7 +78,6 @@ impl ManualRebindOverrides {
         Ok(Some(RebindRuntimeState {
             output_path: output_path.clone(),
             synthetic_initial_offset: output_len,
-            input_fifo_path,
             runtime_kind,
             session_id,
             codex_rollout_path,
@@ -230,6 +220,7 @@ pub(super) async fn upsert_rebind_session_id_override(
         tmux_session_name,
         None,
     )
+    .await
     .map_err(RebindError::Internal)?;
     let mut selected = candidates[0].as_str();
     for candidate in &candidates {

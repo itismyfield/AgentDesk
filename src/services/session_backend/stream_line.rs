@@ -7,6 +7,8 @@
 //! `terminal_usage` child and resolves through the parent glob below.
 
 use super::*;
+use crate::services::agent_protocol::claude_record::{ClaudeKind as Kind, ClaudeRecord};
+use crate::services::tui_turn_state::ClaudeClassifierTurn;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StreamLineState {
@@ -38,7 +40,7 @@ pub struct StreamLineState {
     /// whether it was the interrupt marker; only the Herdr terminal reader ends on them.
     pub turn_ended: bool,
     pub interrupted: bool,
-    classifier_turn: (Option<(String, Option<String>, bool)>, bool),
+    classifier_turn: ClaudeClassifierTurn,
     classifier_session: Option<String>,
     classifier_refused: bool,
 }
@@ -51,7 +53,7 @@ impl StreamLineState {
     pub(crate) fn for_claude_source(session: &str, idle_boundary: bool) -> Self {
         Self {
             classifier_session: Some(session.into()),
-            classifier_turn: (None, idle_boundary),
+            classifier_turn: ClaudeClassifierTurn::new(idle_boundary),
             ..Self::default()
         }
     }
@@ -64,10 +66,7 @@ impl StreamLineState {
     }
 
     pub(crate) fn classifier_task_open(&self) -> bool {
-        self.classifier_turn
-            .0
-            .as_ref()
-            .is_some_and(|(_, _, task)| *task)
+        self.classifier_turn.task().is_some()
     }
 
     pub(crate) fn owns_classifier_stop(&self) -> bool {
@@ -126,42 +125,36 @@ fn process_stream_line_with_body_policy(
         Err(_) => {
             if tui_transcript && state.classifier_session.is_some() {
                 if state.classifier_task_open() {
-                    state.classifier_turn.0 = None;
+                    state.classifier_turn = ClaudeClassifierTurn::default();
                 }
-                state.classifier_turn.1 = false;
+                state.classifier_turn.idle = false;
             }
             return true;
         }
     };
 
-    let msg_type = json
-        .get("type")
-        .and_then(|value| value.as_str())
-        .unwrap_or("unknown");
-    let claude = crate::services::provider::ProviderKind::Claude;
-    use crate::services::tui_turn_state::{TuiTurnState, envelope_is_turn_end_terminator};
+    let row = ClaudeRecord::new(&json);
     let was_task = state.classifier_task_open();
     let source = state.classifier_session.as_deref();
     if source.is_none() {
-        state.classifier_turn.1 = false;
+        state.classifier_turn.idle = false;
     }
-    let classifier_stopped = tui_transcript
-        && TuiTurnState::claude_classifier_step(&json, source, &mut state.classifier_turn)
-            .is_some();
+    let classifier_stopped =
+        tui_transcript && state.classifier_turn.observe(&json, source).is_some();
     if !was_task && state.classifier_task_open() {
         state.begin_claude_turn();
     }
-    if classifier_stopped || envelope_is_turn_end_terminator(&claude, &json) {
+    if classifier_stopped || row.turn_end() {
         state.turn_ended = true;
-        state.interrupted |= classifier_stopped || msg_type == "user";
+        state.interrupted |= classifier_stopped || row.kind == Kind::User;
         state.classifier_refused = classifier_stopped;
         if classifier_stopped && let Some(session) = json["sessionId"].as_str() {
             state.last_session_id = Some(session.into());
         }
     }
 
-    if msg_type == "assistant" {
-        if let Some(message) = json.get("message") {
+    if row.kind == Kind::Assistant {
+        if let Some(message) = row.message.as_object() {
             let current_model = message
                 .get("model")
                 .and_then(|value| value.as_str())
@@ -213,7 +206,7 @@ fn process_stream_line_with_body_policy(
         }
     }
 
-    if msg_type == "result" {
+    if row.kind == Kind::Result {
         // #1918/#3344: provenance + magnitude gated. Codex-legacy terminal usage
         // is known-cumulative and suppressed so analytics re-parse never carries
         // poisoned context numbers. See [`adopt_terminal_result_usage`].
@@ -248,35 +241,29 @@ fn process_stream_line_with_body_policy(
         return false;
     }
 
-    if tui_transcript && msg_type == "assistant" {
-        if let Some(blocks) = json.pointer("/message/content").and_then(Value::as_array) {
-            for block in blocks {
-                let message =
-                    crate::services::claude_tui::transcript_tail::visible_assistant_block_text(
-                        block,
-                    )
+    if tui_transcript && row.kind == Kind::Assistant {
+        for block in row.blocks() {
+            let message =
+                crate::services::claude_tui::transcript_tail::visible_assistant_block_text(block)
                     .filter(|text| !text.is_empty())
                     .map(|text| StreamMessage::Text {
                         content: text.to_owned(),
                     })
-                    .or_else(|| {
-                        match block.get("type").and_then(Value::as_str) {
-                            Some("tool_use") => parse_claude_tool_use(block),
-                            Some("thinking") => Some(StreamMessage::redacted_thinking()),
-                            _ => None,
-                        }
+                    .or_else(|| match block.get("type").and_then(Value::as_str) {
+                        Some("tool_use") => parse_claude_tool_use(block),
+                        Some("thinking") => Some(StreamMessage::redacted_thinking()),
+                        _ => None,
                     });
-                let Some(message) = message else { continue };
-                let bytes = match &message {
-                    StreamMessage::Text { content } => content.len() as u64,
-                    _ => 0,
-                };
-                if sender.send(message).is_err() {
-                    return false;
-                }
-                state.forwarded_message_count += 1;
-                state.forwarded_assistant_text_bytes += bytes;
+            let Some(message) = message else { continue };
+            let bytes = match &message {
+                StreamMessage::Text { content } => content.len() as u64,
+                _ => 0,
+            };
+            if sender.send(message).is_err() {
+                return false;
             }
+            state.forwarded_message_count += 1;
+            state.forwarded_assistant_text_bytes += bytes;
         }
         return true;
     }
@@ -600,7 +587,7 @@ pub fn classify_task_notification_kind(
     if let Some(kind) = json
         .get("task_notification_kind")
         .and_then(|value| value.as_str())
-        .and_then(TaskNotificationKind::from_str)
+        .and_then(TaskNotificationKind::from_label)
     {
         return kind;
     }

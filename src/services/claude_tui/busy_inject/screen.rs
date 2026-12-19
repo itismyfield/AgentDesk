@@ -3,7 +3,23 @@
 
 mod paste_footer;
 
+use crate::services::claude_tui::prompt_readiness::normalize_prompt_readiness_panel_in_capture;
+use crate::services::claude_tui::startup_dialog::detect_claude_startup_dialog;
 use crate::services::tmux_common::claude_footer::{self, BYPASS_FOOTER as FOOTER};
+use crate::services::tui_input::ansi::{sgr_faint, strip_ansi_escape_sequences};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Screen {
+    Ready,
+    Blocked,
+    Modal {
+        branch: &'static str,
+        matched_line: &'static str,
+    },
+    ActiveTurn,
+    Gone,
+    Unknown,
+}
 
 /// Draft chips whose payload is not measured to survive a stash round trip.
 const UNMEASURED_CHIPS: [&str; 3] = [
@@ -37,13 +53,13 @@ pub(super) enum Footer {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Screen {
+pub(super) struct PaneSnapshot {
     pub(super) composer: Composer,
     pub(super) stash: Stash,
     pub(super) footer: Footer,
 }
 
-const UNKNOWN: Screen = Screen {
+const UNKNOWN: PaneSnapshot = PaneSnapshot {
     composer: Composer::Unknown,
     stash: Stash::Unknown,
     footer: Footer::Unknown,
@@ -75,39 +91,63 @@ fn row(raw: &str) -> Row {
     Row { plain, solid, raw }
 }
 
-/// SGR 2 turns faint on; 0, 22 and an empty list turn it off. Colour arguments are skipped.
-fn sgr_faint(params: &str, mut faint: bool) -> bool {
-    let mut parts = params.split(';');
-    while let Some(part) = parts.next() {
-        match part {
-            "" | "0" | "22" => faint = false,
-            "2" => faint = true,
-            "38" | "48" | "58" => match parts.next() {
-                Some("5") => {
-                    parts.next();
-                }
-                Some("2") => {
-                    parts.nth(2);
-                }
-                _ => {}
-            },
-            _ => {}
-        }
-    }
-    faint
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Layout {
+    Submission,
+    Typed,
+    Measured,
 }
 
-/// Equal box edges and a single prompt delimit the input independently of footer chrome.
+impl AsRef<str> for Row {
+    fn as_ref(&self) -> &str {
+        &self.plain
+    }
+}
+
+impl Layout {
+    fn line(self, text: &str) -> &str {
+        if self == Self::Measured {
+            text
+        } else {
+            text.trim_start()
+        }
+    }
+
+    fn prompt(self, rows: &[impl AsRef<str>]) -> Option<usize> {
+        rows.iter()
+            .rposition(|row| self.line(row.as_ref()).starts_with('❯'))
+    }
+
+    fn bounds(self, rows: &[impl AsRef<str>]) -> Option<(usize, usize)> {
+        let prompt = self.prompt(rows)?;
+        let min = if self == Self::Submission {
+            1
+        } else {
+            MIN_BORDER
+        };
+        let bottom = (prompt + 1..rows.len()).find(|&i| {
+            let border = self.line(rows[i].as_ref()).trim_end();
+            border.chars().count() >= min && border.chars().all(|c| c == '─')
+        })?;
+        Some((prompt, bottom))
+    }
+
+    fn body(self, index: usize, text: &str) -> Option<&str> {
+        if index != 0 {
+            return text
+                .strip_prefix("  ")
+                .or_else(|| text.is_empty().then_some(""));
+        }
+        let rest = text.strip_prefix('❯')?;
+        rest.strip_prefix([' ', '\u{00a0}'])
+            .or_else(|| (rest.is_empty() || self == Self::Submission).then_some(rest))
+    }
+}
+
 fn box_bounds(rows: &[Row]) -> Option<(usize, usize)> {
-    let prompt = rows.iter().rposition(|row| row.plain.starts_with('❯'))?;
-    let border = |index: usize| -> Option<usize> {
-        let text = rows.get(index)?.plain.trim_end();
-        let width = text.chars().count();
-        (width >= MIN_BORDER && text.chars().all(|c| c == '─')).then_some(width)
-    };
-    let width = border(prompt.checked_sub(1)?)?;
-    let bottom = (prompt + 1..rows.len()).find(|&index| border(index).is_some())?;
-    (border(bottom) == Some(width)).then_some((prompt, bottom))
+    let (prompt, bottom) = Layout::Measured.bounds(rows)?;
+    let top = rows[prompt.checked_sub(1)?].plain.trim_end();
+    (top == rows[bottom].plain.trim_end()).then_some((prompt, bottom))
 }
 
 /// A typed draft C-s may park: not while `› stashed` above the box shows a stash C-s would replace.
@@ -138,25 +178,15 @@ pub(in crate::services::claude_tui) fn input_box(capture: &str) -> Composer {
 
 /// The bottom-most `❯` row between two equal full borders; below, only status-line rows, the
 /// first footer row, then blanks or two-column task rows such as a running agent list.
-pub(super) fn read(capture: &str) -> Screen {
+pub(super) fn read(capture: &str) -> PaneSnapshot {
     let rows: Vec<Row> = capture.lines().map(row).collect();
-    let border = |index: usize| -> Option<usize> {
-        let text = rows.get(index)?.plain.trim_end();
-        let width = text.chars().count();
-        (width >= MIN_BORDER && text.chars().all(|c| c == '─')).then_some(width)
-    };
-    let Some(prompt) = rows.iter().rposition(|row| row.plain.starts_with('❯')) else {
+    let Some((prompt, bottom)) = box_bounds(&rows) else {
         return UNKNOWN;
     };
-    let (Some(top), Some(status)) = (prompt.checked_sub(1), prompt.checked_sub(2)) else {
+    let Some(status) = prompt.checked_sub(2) else {
         return UNKNOWN;
     };
-    let Some(width) = border(top) else {
-        return UNKNOWN;
-    };
-    let Some(bottom) = (prompt + 1..rows.len()).find(|&index| border(index).is_some()) else {
-        return UNKNOWN;
-    };
+    let width = rows[prompt - 1].plain.trim_end().chars().count();
     // A box that closes at another width, no footer, or a row between that is no status line
     // (another box, a `!` bash-mode prompt, a blank) is stale or unread.
     let Some(foot) = (bottom + 1..rows.len()).find(|&index| {
@@ -171,17 +201,14 @@ pub(super) fn read(capture: &str) -> Screen {
         let text = row.plain.trim_end();
         text.is_empty() || (status_line(text) && !paste_footer::recognized(text))
     };
-    if border(bottom) != Some(width)
-        || !statusline.iter().all(|row| status_line(&row.plain))
-        || !below.iter().all(task_row)
-    {
+    if !statusline.iter().all(|row| status_line(&row.plain)) || !below.iter().all(task_row) {
         return UNKNOWN;
     }
     // A cut or unmeasured footer still proves the live box, but leaves stash and footer unread.
     let measured = footer(rows[foot].plain.trim_end());
     // A stash marker under the box is in no measured layout, so the row above cannot rule it out.
     let marked = |row: &Row| row.plain.contains('\u{203a}') || row.plain.contains("stash");
-    Screen {
+    PaneSnapshot {
         composer: composer(&rows[prompt..bottom]),
         stash: if !measured || statusline.iter().chain(below).any(marked) {
             Stash::Unknown
@@ -246,38 +273,214 @@ pub(crate) fn interrupt_footer(capture: &str) -> bool {
     })
 }
 
-pub(super) fn modal(capture: &str) -> bool {
-    use crate::services::tui_input::actor::gate::{PaneVerdict, judge_pane};
-    use crate::services::tui_o::shadow::ShadowProvider;
-    if judge_pane(ShadowProvider::Claude, capture) == PaneVerdict::Modal {
-        return true;
+pub const CLAUDE_TUI_READINESS_SCAN_LINES: usize = 36;
+
+fn bottom_rows(capture: &str) -> impl Iterator<Item = &str> {
+    capture
+        .lines()
+        .rev()
+        .filter(|line| !line.trim().is_empty())
+        .take(CLAUDE_TUI_READINESS_SCAN_LINES)
+}
+
+pub(crate) fn recent(capture: &str) -> Vec<&str> {
+    let mut lines: Vec<_> = bottom_rows(capture).collect();
+    lines.reverse();
+    lines
+}
+
+pub(crate) fn last_prompt<'a>(lines: &'a [&'a str]) -> Option<(&'a str, &'a [&'a str])> {
+    let at = Layout::Submission.prompt(lines)?;
+    Some((lines[at], &lines[at + 1..]))
+}
+
+pub(crate) struct Controls {
+    pub(crate) selector: bool,
+    pub(crate) modal: bool,
+    pub(crate) matched_line: Option<&'static str>,
+}
+
+pub(crate) fn controls(capture: &str) -> Controls {
+    let (mut effort, mut adjust, mut confirm, mut allow, mut deny) =
+        (false, false, None, false, false);
+    for line in bottom_rows(capture).map(str::trim) {
+        let lower = line.to_lowercase();
+        effort |= lower.contains("effort");
+        adjust |= lower.contains(['←', '→']) && lower.contains("adjust");
+        let ascii = line.to_ascii_lowercase();
+        if ascii.contains("enter to confirm") {
+            confirm = Some("Enter to confirm");
+        } else if ascii.contains("esc to cancel") {
+            confirm = Some("Esc to cancel");
+        } else if ascii.contains("enter") && ascii.contains("select") {
+            confirm = Some("Enter to select");
+        }
+        allow |= ascii.contains("allow");
+        deny |= ascii.contains("deny") || ascii.contains("reject");
     }
-    let plain = crate::services::codex_tui::input::strip_ansi_escape_sequences(capture);
-    let rows: Vec<&str> = plain.lines().collect();
-    let chrome = if input_box(capture) != Composer::Unknown {
-        rows.iter()
-            .rposition(|row| row.starts_with('❯'))
-            .and_then(|prompt| {
-                let bottom = (prompt + 1..rows.len()).find(|&index| {
-                    let row = rows[index].trim_end();
-                    row.chars().count() >= MIN_BORDER && row.chars().all(|c| c == '─')
-                })?;
-                Some(
-                    rows[..prompt]
-                        .iter()
-                        .chain(rows[bottom..].iter())
-                        .copied()
-                        .collect::<Vec<_>>()
-                        .join("\n"),
-                )
-            })
+    let selector = effort && adjust;
+    let matched_line = if selector {
+        Some("Effort")
     } else {
-        None
+        confirm.or((allow && deny).then_some("Allow"))
     };
-    // Retain the older permission-card veto outside a proven composer, including above blanks.
-    crate::services::tmux_common::tmux_capture_indicates_claude_tui_interactive_modal(
-        chrome.as_deref().unwrap_or(&plain),
-    )
+    Controls {
+        selector,
+        modal: matched_line.is_some(),
+        matched_line,
+    }
+}
+
+fn adjacent(lines: &[&str]) -> usize {
+    lines
+        .iter()
+        .rposition(|s| s.trim().is_empty())
+        .map_or(0, |i| i + 1)
+}
+
+pub(crate) struct Submission<'a> {
+    lines: Vec<&'a str>,
+    bounds: Option<(usize, usize)>,
+    pub(crate) modal: bool,
+}
+
+pub(crate) fn submission(plain: &str) -> Submission<'_> {
+    let lines: Vec<_> = plain.lines().collect();
+    let bounds = Layout::Submission.bounds(&lines);
+    let (above, below) = match bounds {
+        Some((start, end)) => {
+            let above = &lines[..start];
+            (&above[adjacent(above)..], &lines[end + 1..])
+        }
+        None => (&lines[..], &[][..]),
+    };
+    let modal = detect_claude_startup_dialog(plain).is_some()
+        || ModalScan::Submit
+            .panel_controls(above.iter().chain(below).copied())
+            .modal;
+    Submission {
+        lines,
+        bounds,
+        modal,
+    }
+}
+
+impl<'a> Submission<'a> {
+    pub(crate) fn rows(&self) -> Option<Vec<&'a str>> {
+        let (start, end) = self.bounds?;
+        if self.modal || self.lines[end].starts_with(char::is_whitespace) {
+            return None;
+        }
+        self.lines[start..end]
+            .iter()
+            .copied()
+            .enumerate()
+            .map(|(index, line)| Layout::Submission.body(index, line))
+            .collect()
+    }
+
+    pub(crate) fn empty_when_present(&self, measured: impl FnOnce() -> bool) -> bool {
+        Layout::Submission.prompt(&self.lines).is_none()
+            || self
+                .rows()
+                .is_some_and(|rows| rows.len() == 1 && (rows[0].is_empty() || measured()))
+    }
+
+    pub(crate) fn without_body(&self) -> Option<String> {
+        let (start, end) = self.bounds?;
+        self.rows()?;
+        Some(
+            [&self.lines[..start], &["❯"], &self.lines[end..]]
+                .concat()
+                .join("\n"),
+        )
+    }
+}
+
+pub(crate) enum ModalScan {
+    Focus,
+    Submit,
+    Clear,
+}
+
+pub fn modal(capture: &str) -> bool {
+    ModalScan::Submit.blocked(capture)
+}
+
+pub fn focus_modal(capture: &str) -> bool {
+    ModalScan::Focus.blocked(capture)
+}
+
+impl ModalScan {
+    pub(crate) fn blocked(&self, capture: &str) -> bool {
+        let plain = strip_ansi_escape_sequences(capture);
+        let normalized = normalize_prompt_readiness_panel_in_capture(&plain);
+        detect_claude_startup_dialog(&normalized).is_some() || self.measured_controls(capture).modal
+    }
+
+    pub(crate) fn measured_controls(&self, capture: &str) -> Controls {
+        let rows = capture.lines().map(row).collect::<Vec<_>>();
+        let (prompt, below) =
+            box_bounds(&rows).map_or((rows.len(), rows.len()), |(prompt, bottom)| {
+                let below = if composer(&rows[prompt..bottom]) == Composer::Unknown {
+                    prompt
+                } else {
+                    bottom
+                };
+                (prompt, below)
+            });
+        self.panel_controls(
+            rows[..prompt]
+                .iter()
+                .chain(&rows[below..])
+                .map(|r| r.plain.as_str()),
+        )
+    }
+
+    fn panel_controls<'a>(&self, lines: impl DoubleEndedIterator<Item = &'a str>) -> Controls {
+        static TURN_END: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+            regex::Regex::new(r"^✻ \S+ for [0-9]+[hms](?: [0-9]+[hms])*(?: · done [0-9]{1,2}:[0-9]{2}(?: [AP]M)?(?: · .+)?)?$").unwrap()
+        });
+        static PANEL: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+            regex::Regex::new(concat!(
+                r"(?i)(?:^|·)\s*(?:❯\s*)?(?:press )?(?:esc to cancel|enter to (?:confirm|select))\s*(?:·|$)",
+                r"|^(?:❯\s*(?:\d+[.)]\s*)?|\d+[.)]\s*)(?:allow|deny|reject)\b",
+                r"|(?:(?:^|\?\s+)allow\s*(?:or|[/·])\s*(?:deny|reject)|^(?:allow|deny|reject))(?: (?:once|always|this time))?[.?]?$",
+                r"|^effort(?:$|\s{2,}|:|\s+.*[─\[])|^[←→/ ]+\s*(?:to )?adjust(?:$|\s*·|\s+enter to confirm)",
+                r"|^❯\s*.*(?:esc to cancel|enter to (?:confirm|select))"
+            )).unwrap()
+        });
+        let mut visible = lines
+            .rev()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .take(CLAUDE_TUI_READINESS_SCAN_LINES)
+            .peekable();
+        let mut history = false;
+        let mut panel = Vec::new();
+        while let Some(line) = visible.next() {
+            if TURN_END.is_match(line) {
+                if !matches!(self, Self::Clear) {
+                    break;
+                }
+                history = true;
+            }
+            if history
+                && line.eq_ignore_ascii_case("Esc to cancel")
+                && !visible.peek().is_some_and(|above| {
+                    above.starts_with('❯')
+                        || above.starts_with(|ch: char| ch.is_ascii_digit())
+                        || above.ends_with('?')
+                })
+            {
+                continue;
+            }
+            if PANEL.is_match(line) {
+                panel.push(line);
+            }
+        }
+        controls(&panel.join("\n"))
+    }
 }
 
 /// A status-line or task-list row, drawn two columns in like the footer; never a box edge, a
@@ -297,22 +500,12 @@ fn footer(row: &str) -> bool {
 }
 
 fn composer(rows: &[Row]) -> Composer {
-    let line = |index: usize, text: &str| -> Option<String> {
-        if index == 0 {
-            let rest = text.strip_prefix('❯')?;
-            if rest.is_empty() {
-                return Some(String::new());
-            }
-            return rest.strip_prefix(['\u{00a0}', ' ']).map(str::to_string);
-        }
-        if text.is_empty() {
-            return Some(String::new());
-        }
-        text.strip_prefix("  ").map(str::to_string)
-    };
     let mut lines = Vec::with_capacity(rows.len());
     for (index, row) in rows.iter().enumerate() {
-        let (Some(plain), Some(solid)) = (line(index, &row.plain), line(index, &row.solid)) else {
+        let (Some(plain), Some(solid)) = (
+            Layout::Measured.body(index, &row.plain),
+            Layout::Measured.body(index, &row.solid),
+        ) else {
             return Composer::Unknown;
         };
         // Only the measured placeholder shape proves an empty composer; other faint rows stay unread.
@@ -328,7 +521,7 @@ fn composer(rows: &[Row]) -> Composer {
         if UNMEASURED_CHIPS.iter().any(|chip| plain.contains(chip)) {
             return Composer::Unknown;
         }
-        lines.push(plain);
+        lines.push(plain.to_owned());
     }
     match (lines.len(), lines.iter().all(|line| line.trim().is_empty())) {
         (1, true) => Composer::Empty,
@@ -374,18 +567,14 @@ fn stash(status: &str, width: usize) -> Stash {
     }
 }
 
-/// Whether the bottom-most `❯` row, and the rows under it down to a full border, hold text not
-/// drawn faint; `None` without a `❯` row or its closing border. It needs no measured layout.
 pub(super) fn typed(capture: &str) -> Option<bool> {
     let rows: Vec<Row> = capture.lines().map(row).collect();
-    let prompt_row = |row: &Row| row.plain.trim_start().starts_with('❯');
-    let prompt = rows.iter().rposition(prompt_row)?;
-    let border = |row: &Row| {
-        let text = row.plain.trim();
-        text.chars().count() >= MIN_BORDER && text.chars().all(|c| c == '─')
-    };
-    let end = prompt + 1 + rows[prompt + 1..].iter().position(border)?;
-    let solid = rows[prompt..end].iter().map(|row| row.solid.as_str());
+    let (prompt, end) = Layout::Typed.bounds(&rows)?;
+    Some(has_text(&rows[prompt..end]))
+}
+
+fn has_text(rows: &[Row]) -> bool {
+    let solid = rows.iter().map(|row| row.solid.as_str());
     let text = solid.collect::<String>().replacen('❯', "", 1);
-    Some(text.chars().any(|c| !c.is_whitespace()))
+    text.chars().any(|c| !c.is_whitespace())
 }

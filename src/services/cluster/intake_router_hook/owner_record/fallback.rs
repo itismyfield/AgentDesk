@@ -34,7 +34,14 @@ pub enum Target<'a> {
     Held(Held),
 }
 
+impl Availability {
+    pub(super) fn is_available(self) -> bool {
+        self == Self::Available
+    }
+}
+
 pub(crate) struct Snapshot<'a> {
+    pub fixed: bool,
     pub home: Home<'a>,
     pub pair: [&'a str; 2],
     pub availability: [Availability; 2],
@@ -44,6 +51,9 @@ pub(crate) struct Snapshot<'a> {
 pub(crate) fn choose_target<'a>(snapshot: &Snapshot<'a>) -> Target<'a> {
     if snapshot.gateway.is_none() {
         return Target::Held(Held::NoGateway);
+    }
+    if snapshot.fixed {
+        return Target::Selected(snapshot.pair[0]);
     }
     let home = match snapshot.home {
         Home::Known(home) => home,

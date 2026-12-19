@@ -303,6 +303,7 @@ def finish():
             "status": "unavailable" if not samples else ("partial" if errors or sampler_status != "stopped" else "complete"),
             "sampler_status": sampler_status, "samples": samples, "errors": errors,
             "interval_seconds": metadata.get("interval_seconds"), "cpu_count": metadata.get("cpu_count"),
+            "cargo_build_jobs": metadata.get("cargo_build_jobs"),
             "host_total_bytes": maximum("host_total_bytes"),
             "cgroup_limit_bytes": cgroup_limit,
             "cgroup_limit_state": "finite" if cgroup_limit is not None else ("unlimited" if unlimited else "unavailable"),
@@ -314,6 +315,7 @@ def finish():
              f"Runner environment: {scope['runner_environment'] or 'unavailable'}."
              + (" Counters can include activity from other workloads on this shared host." if scope["shared_host"] else ""),
              f"Interval: {summary['interval_seconds']} s; CPUs: {summary['cpu_count']}; host RAM: {mib(summary['host_total_bytes'])} MiB; cgroup limit: {limit}.",
+             f"Cargo build jobs: {summary['cargo_build_jobs'] or 'default'}.",
              f"Cgroup lifetime peak: {mib(summary['lifetime_cgroup_peak_bytes'])} MiB (not a per-step peak).", "",
              "| Phase | Samples | Host used MiB | Swap used MiB | RSS sum MiB | Largest RSS MiB | rustc count | Cgroup current MiB |",
              "|---|---:|---:|---:|---:|---:|---:|---:|"]

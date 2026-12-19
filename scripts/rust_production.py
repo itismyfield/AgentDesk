@@ -263,10 +263,6 @@ def _production_text(path: Path, *, handled_gates: set[int] | None = None, parse
         if not CFG_ATTR_START_RE.search(code):
             return code
 
-    try:
-        from generate_inventory_docs import ParseError, scan_balanced
-    except ModuleNotFoundError:
-        from scripts.generate_inventory_docs import ParseError, scan_balanced
     source, code_lines = _production_source(path, parsed)
     classified = list(_classify_lines(source, code_lines, handled_gates=handled_gates))
     lines = [
@@ -292,8 +288,8 @@ def _production_text(path: Path, *, handled_gates: set[int] | None = None, parse
         if not classified[end_line][2]:
             continue
         try:
-            item_end = cfg_item_end(full_code, match.start(), scan_balanced)
-        except (ParseError, ValueError):
+            item_end = cfg_item_end(source, match.start())
+        except ValueError:
             continue  # An uncertain item boundary keeps the line scanned.
         # Blank the gated item only; code after it on the same line stays production.
         line = lines[end_line]

@@ -15,8 +15,8 @@ mod multinode_regression_pg_tests {
     use crate::server::resource_locks::{
         ResourceLockRequest, acquire_resource_lock, release_resource_lock, unreal_project_lock_key,
     };
-    use crate::server::task_dispatch_claims::{TaskDispatchClaimRequest, claim_task_dispatches};
     use crate::services::cluster::node_registry::CLUSTER_LEADER_ADVISORY_LOCK_ID;
+    use crate::services::cluster::task_claims::{TaskDispatchClaimRequest, claim_task_dispatches};
     use serde_json::Value;
     use uuid::Uuid;
 
@@ -441,7 +441,7 @@ mod multinode_regression_pg_tests {
     /// or capability mismatch), and semaphore text points at cluster config.
     fn describe_claim_outcome(
         label: &str,
-        outcome: &crate::server::task_dispatch_claims::TaskDispatchClaimOutcome,
+        outcome: &crate::services::cluster::task_claims::TaskDispatchClaimOutcome,
     ) -> String {
         let claimed = outcome
             .claimed

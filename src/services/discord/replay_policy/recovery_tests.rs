@@ -121,7 +121,6 @@ fn native_probe(root: &std::path::Path) {
         None,
         None,
         None,
-        None,
         false,
     )
     .unwrap();
@@ -459,7 +458,7 @@ fn p5_live_no_effect_handoff_survives_local_and_foreign_recovery_pg() {
         let sink = o_cut_recorder::start(s.channel_id).await;
         crate::services::discord::recovery_engine::restore_inflight_turns(&sink.http, &shared, &ProviderKind::Codex).await;
         let name = concat!(module_path!(), "::p5_live_no_effect_handoff_survives_local_and_foreign_recovery_pg").strip_prefix(concat!(env!("CARGO_CRATE_NAME"), "::")).unwrap();
-        let peer = std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact", name, "--nocapture"]).env(PEER, &db.database_url).env("AGENTDESK_STALE_REPLAY_V1", "0").output().unwrap();
+        let peer = std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact", name, "--nocapture"]).env(PEER, &db.database_url).output().unwrap();
         assert!(peer.status.success(), "{} {}", String::from_utf8_lossy(&peer.stdout), String::from_utf8_lossy(&peer.stderr));
         assert!(String::from_utf8_lossy(&peer.stdout).contains("NO_EFFECT_PEER_PRESERVED"));
         let after: (String, String, String, serde_json::Value) = sqlx::query_as("SELECT replay_disposition,replay_episode_nonce,replay_owner_incarnation,replay_preserved FROM intake_outbox WHERE id=$1").bind(s.replay_receipt_id).fetch_one(&pool).await.unwrap();

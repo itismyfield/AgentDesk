@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, UNIX_EPOCH};
 
+use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 
 use super::herdr::contract::{HerdrOutcome, HerdrTransport, ServerHello, ServerWitness, Witnessed};
@@ -24,7 +25,17 @@ use super::herdr::provenance::{ProcessStart, StartIdentity};
 use super::herdr::transport::{HerdrSocketConfig, HerdrSocketTransport};
 use super::herdr::wire::{LineJsonFraming, MAX_FRAME_BYTES};
 use super::herdr_registry::{self, ForcedRegistry, HerdrRegistry};
-use crate::db::dispatched_sessions::hosted_execution::{ExpectedExecution, ProcessStamp};
+use crate::config::TestRuntimeRootGuard;
+use crate::db::dispatched_sessions::hosted_execution::test_support::{location, owner, record};
+use crate::db::dispatched_sessions::hosted_execution::{
+    ExpectedExecution, HostedExecution, HostedState, ProcessStamp,
+};
+use crate::services::agent_protocol::RuntimeHandoffKind;
+use crate::services::tui_prompt_dedupe::{
+    TuiRuntimeBinding,
+    binding_context::{BindingContext, PreparedIncarnation},
+    register_tmux_runtime_binding,
+};
 
 pub const PANE: &str = "w1-1";
 pub const NODE: &str = "mac-mini";
@@ -73,8 +84,17 @@ impl ProcessOs for LateOs {
     fn environ(&self, pid: u32) -> Result<Vec<String>, RestoreUnverified> {
         self.now()?.environ(pid)
     }
-    fn exec_path(&self, _pid: u32) -> Option<String> {
-        None
+    fn exec_path(&self, pid: u32) -> Option<String> {
+        self.now().ok()?.exec_path(pid)
+    }
+    fn argv(&self, pid: u32) -> Result<Vec<String>, RestoreUnverified> {
+        self.now()?.argv(pid)
+    }
+    fn descendants(
+        &self,
+        root: u32,
+    ) -> Result<std::collections::BTreeMap<u32, u32>, RestoreUnverified> {
+        self.now()?.descendants(root)
     }
 }
 
@@ -91,8 +111,9 @@ const AFTER_KEY: &str = "after-key:";
 
 type ReplyHook = Arc<dyn Fn(&HerdrCall) + Send + Sync>;
 type OnReply = Arc<Mutex<Option<ReplyHook>>>;
+type OnWitness = Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>;
 
-struct RecordingTransport(HerdrSocketTransport, OnReply);
+struct RecordingTransport(HerdrSocketTransport, OnReply, OnWitness);
 impl RecordingTransport {
     fn after_reply(&self, call: &HerdrCall) {
         let hook = self.1.lock().unwrap().clone();
@@ -113,7 +134,12 @@ impl HerdrTransport for RecordingTransport {
         reply
     }
     fn server_witness(&self) -> Witnessed {
-        self.0.server_witness()
+        let witness = self.0.server_witness();
+        let hook = self.2.lock().unwrap().clone();
+        if let Some(hook) = hook {
+            hook();
+        }
+        witness
     }
     fn hello(&self) -> Result<ServerHello, RestoreUnverified> {
         self.0.hello()
@@ -127,6 +153,12 @@ struct Seen(FakeOs, bool);
 impl ProcessOs for Seen {
     fn exists(&self, pid: u32) -> Result<bool, RestoreUnverified> {
         Ok(pid != PROVIDER || self.1)
+    }
+    fn descendants(
+        &self,
+        root: u32,
+    ) -> Result<std::collections::BTreeMap<u32, u32>, RestoreUnverified> {
+        self.0.descendants(root)
     }
     fn parent(&self, pid: u32) -> Result<u32, RestoreUnverified> {
         self.0.parent(pid)
@@ -153,6 +185,7 @@ pub struct HerdrRig {
     answered_sends: Arc<AtomicUsize>,
     on_send: OnSend,
     on_reply: OnReply,
+    on_witness: OnWitness,
     os: Arc<LateOs>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
@@ -280,6 +313,7 @@ impl HerdrRig {
             answered_sends,
             on_send,
             on_reply: OnReply::default(),
+            on_witness: OnWitness::default(),
             os: Arc::default(),
             stop,
             thread: Some(thread),
@@ -333,7 +367,7 @@ impl HerdrRig {
             session.to_owned(),
         );
         let (path, servers, os) = (self.path.clone(), self.servers.clone(), self.os.clone());
-        let on_reply = self.on_reply.clone();
+        let (on_reply, on_witness) = (self.on_reply.clone(), self.on_witness.clone());
         move || {
             let endpoint = |socket: &Path| {
                 HerdrEndpoint::new(&node, &key, socket, &session)
@@ -358,7 +392,11 @@ impl HerdrRig {
                 }));
             let registry = HerdrRegistry::with_transport(
                 endpoint(&at),
-                Arc::new(RecordingTransport(socket, on_reply.clone())),
+                Arc::new(RecordingTransport(
+                    socket,
+                    on_reply.clone(),
+                    on_witness.clone(),
+                )),
             );
             let os: Arc<dyn ProcessOs> = os.clone();
             registry.with_reads((off_where_dialled, os))
@@ -386,6 +424,18 @@ impl HerdrRig {
     pub fn provider_seen(&self, context: &Path, alive: bool) {
         let os = Seen(FakeOs::launched(env_naming(context)), alive);
         *self.os.os.lock().unwrap() = Some(Arc::new(os));
+    }
+
+    pub fn provider_seen_without_children(&self, context: &Path) {
+        let os = Seen(
+            FakeOs::launched(env_naming(context)).without_provider_child(),
+            true,
+        );
+        *self.os.os.lock().unwrap() = Some(Arc::new(os));
+    }
+
+    pub fn use_process_os_for_tests(&self, os: Arc<dyn ProcessOs>) {
+        *self.os.os.lock().unwrap() = Some(os);
     }
 
     /// The pane's root shell was restarted after the launch recorded it; the provider is the same.
@@ -421,7 +471,7 @@ impl HerdrRig {
     }
 
     /// Replies in order, then repeats the last response for every later request.
-    pub(crate) fn answer_sequence(&self, method: &str, results: impl IntoIterator<Item = Value>) {
+    pub fn answer_sequence(&self, method: &str, results: impl IntoIterator<Item = Value>) {
         let results: VecDeque<_> = results.into_iter().collect();
         assert!(!results.is_empty(), "a scripted response must not be empty");
         self.answers.lock().unwrap().insert(method.into(), results);
@@ -445,6 +495,19 @@ impl HerdrRig {
     /// Pauses a caller after a real socket reply, while the server can serve another writer.
     pub fn on_reply(&self, hook: impl Fn(&HerdrCall) + Send + Sync + 'static) {
         *self.on_reply.lock().unwrap() = Some(Arc::new(hook));
+    }
+
+    pub fn on_witness(&self, hook: impl Fn() + Send + Sync + 'static) {
+        *self.on_witness.lock().unwrap() = Some(Arc::new(hook));
+    }
+
+    pub fn show_text(&self, text: &str) {
+        self.answer(
+            "pane.read",
+            json!({"type":"pane_read","read":{
+                "pane_id":PANE,"source":"visible","text":text,"revision":7,"truncated":false
+            }}),
+        );
     }
 
     /// Every later snapshot is complete and lists exactly `panes`.
@@ -795,6 +858,97 @@ impl HerdrRig {
             std::mem::forget(herdr_registry::force_for_test(
                 build().with_launch_host(host),
             ));
+        }
+    }
+}
+
+pub const IDLE_CODEX: &str = "\n› \n\n  gpt-5.4 · Fast off · Context 100% left";
+
+pub struct IdleCodex {
+    pub row: HostedExecution,
+    pub rollout: PathBuf,
+    pub ended: DateTime<Utc>,
+    pub context: PathBuf,
+    pub root: TestRuntimeRootGuard,
+}
+
+pub fn codex_turn_event(kind: &str, at: DateTime<Utc>) -> String {
+    let event = json!({"timestamp":at,"type":"event_msg",
+        "payload":{"type":kind,"turn_id":"t1","root_turn_id":"t1"}});
+    format!("{event}\n")
+}
+
+impl HerdrRig {
+    pub fn idle_codex(&self) -> IdleCodex {
+        const CHANNEL: u64 = 812807;
+        const LOGICAL: &str = "AgentDesk-codex-idle8128";
+        const EXECUTION: &str = "81280700000000000000000000000001";
+        const SID: &str = "81280700-0000-0000-0000-000000000001";
+        let root = TestRuntimeRootGuard::new();
+
+        let mut owner = owner(&CHANNEL.to_string());
+        owner.provider = "codex".into();
+        owner.logical_key = LOGICAL.into();
+        owner.owner_node = NODE.into();
+        owner.runtime_root = root.path().display().to_string();
+        let mut row = record(&owner, EXECUTION, HostedState::Bound);
+        let mut place = location(PANE);
+        place.execution_node = NODE.into();
+        place.endpoint_config_key = KEY.into();
+        place.socket_addr = self.socket().display().to_string();
+        place.named_session = SESSION.into();
+        row.location = Some(place);
+        let mut expected = self.expected(EXECUTION);
+        expected.binding_provider = owner.provider.clone();
+        row.expected = Some(expected);
+
+        let ended = Utc::now() - chrono::Duration::hours(7);
+        let sessions = root.path().join("sessions");
+        std::fs::create_dir(&sessions).unwrap();
+        let prepared = PreparedIncarnation::create(BindingContext {
+            schema: 1,
+            provider: owner.provider.clone(),
+            created_at: ended - chrono::Duration::hours(1),
+            execution_nonce: EXECUTION.into(),
+            tmux_session: LOGICAL.into(),
+            channel_id: Some(CHANNEL),
+            owner_runtime_root: owner.runtime_root,
+            host: None,
+            expected_native_session_id: None,
+            launch_mode: "fresh".into(),
+            provider_root: Some(sessions.clone()),
+            first_prompt_digest: None,
+            source_policy: None,
+            resume_start: None,
+        })
+        .unwrap();
+        let rollout = sessions.join(format!("rollout-{SID}.jsonl"));
+        let started = codex_turn_event("task_started", ended - chrono::Duration::seconds(1));
+        let complete = codex_turn_event("task_complete", ended);
+        std::fs::write(&rollout, started + &complete).unwrap();
+        std::fs::write(super::session_temp_path(LOGICAL, "host_kind"), "herdr").unwrap();
+        std::fs::write(super::session_temp_path(LOGICAL, "spawn_nonce"), EXECUTION).unwrap();
+        register_tmux_runtime_binding(
+            LOGICAL,
+            TuiRuntimeBinding {
+                runtime_kind: RuntimeHandoffKind::CodexTui,
+                output_path: rollout.display().to_string(),
+                relay_output_path: None,
+                input_fifo_path: None,
+                session_id: Some(SID.into()),
+                last_offset: 0,
+                relay_last_offset: None,
+            },
+        );
+        self.show_panes(&[PANE]);
+        self.provider_seen_without_children(&prepared.path);
+        self.foreground(&[PROVIDER]);
+        IdleCodex {
+            row,
+            rollout,
+            ended,
+            context: prepared.path,
+            root,
         }
     }
 }

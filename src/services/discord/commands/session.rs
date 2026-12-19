@@ -9,6 +9,31 @@ use super::super::{Context, Error, auto_restore_session, check_auth};
 /// The key needs the channel's name: from its live session or its agentdesk.yaml binding.
 const RESUME_SESSION_KEY_UNRESOLVED: &str = "이 채널의 session_key를 만들 수 없어요. agentdesk.yaml 채널 바인딩에 이 채널의 이름이나 별칭이 있는지 확인하거나, 일반 메시지를 한 번 보내 세션을 연 뒤 다시 시도해 주세요.";
 
+#[cfg(unix)]
+async fn hosted_resume_key(
+    shared: &super::super::SharedData,
+    channel: poise::serenity_prelude::ChannelId,
+    provider: &crate::services::provider::ProviderKind,
+) -> Option<String> {
+    let pool = shared.pg_pool.as_ref()?;
+    let (_, key) = super::super::session_locator::current_row(
+        pool,
+        &shared.token_hash,
+        provider,
+        channel.get(),
+    )
+    .await
+    .ok()??;
+    let host = crate::services::session_host::host_decision::host_decision_for_key(
+        Some(pool),
+        &key,
+        Some(provider),
+        channel.get(),
+    )
+    .await;
+    host.is_herdr().then_some(key)
+}
+
 /// Rebind this channel to a previous provider session (empty = auto-select).
 #[poise::command(slash_command, rename = "resume")]
 pub(in crate::services::discord) async fn cmd_resume(
@@ -45,9 +70,14 @@ pub(in crate::services::discord) async fn cmd_resume(
     let provider = &ctx.data().provider;
     let channel_id = ctx.channel_id();
 
-    let Some(session_key) =
-        super::super::adk_session::build_adk_session_key(shared, channel_id, provider, None).await
-    else {
+    let session_key =
+        super::super::adk_session::build_adk_session_key(shared, channel_id, provider, None).await;
+    #[cfg(unix)]
+    let session_key = match session_key {
+        Some(key) => Some(key),
+        None => hosted_resume_key(shared, channel_id, provider).await,
+    };
+    let Some(session_key) = session_key else {
         ctx.say(RESUME_SESSION_KEY_UNRESOLVED).await?;
         return Ok(());
     };

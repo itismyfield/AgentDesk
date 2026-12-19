@@ -129,7 +129,12 @@ impl Tools {
                 let complete = returned || pair.is_some_and(|pair| pair.complete);
                 let hook = pair
                     .and_then(|pair| pair.pre)
-                    .filter(|at| !complete && now >= *at && now - *at < TOOL_LEASE)
+                    .filter(|at| {
+                        !complete
+                            && invocation.offset > continuation
+                            && now >= *at
+                            && now - *at < TOOL_LEASE
+                    })
                     .map(|at| at + TOOL_LEASE);
                 let progress = invocation
                     .progress
@@ -145,7 +150,7 @@ impl Tools {
             .max()
     }
 
-    pub(super) fn open_non_bash(
+    pub(super) fn open_for_stop(
         &self,
         frame: &Frame,
         now: DateTime<Utc>,
@@ -158,7 +163,6 @@ impl Tools {
             && frame.uses.iter().any(|(id, invocation)| {
                 !invocation.background
                     && !invocation.name.is_empty()
-                    && invocation.name != "Bash"
                     && invocation.offset > continuation
                     && !frame.results.contains(id)
                     && self
@@ -202,6 +206,24 @@ mod tests {
             children: Default::default(),
         }
     }
+    #[test]
+    fn long_bash_stop_requires_an_open_matched_pre() {
+        let frame = frame();
+        let turn = frame.turn.as_ref().unwrap();
+        let at = turn.at;
+        let later = at + chrono::Duration::seconds(31);
+        let mut pairs = Tools::default();
+        assert!(!pairs.open_for_stop(&frame, later, 0));
+        pairs.note(turn, "same-id", at, false);
+        assert!(!pairs.open_for_stop(&frame, at - chrono::Duration::seconds(1), 0));
+        assert!(pairs.open_for_stop(&frame, later, 0));
+        assert!(pairs.lease_end(&frame, later, 0).is_none());
+        assert!(!pairs.open_for_stop(&frame, later, 20));
+        assert!(pairs.lease_end(&frame, at, 20).is_none());
+        pairs.note(turn, "same-id", later, true);
+        assert!(!pairs.open_for_stop(&frame, later, 0));
+    }
+
     #[test]
     fn lost_hooks_exact_result_and_terminal_high_water_recover() {
         let mut frame = frame();

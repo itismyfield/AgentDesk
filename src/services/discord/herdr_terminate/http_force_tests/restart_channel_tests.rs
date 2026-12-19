@@ -4,6 +4,7 @@ use crate::services::discord::commands::{
     probe_restart_seed_admitted_for_tests, probe_restart_seed_for_tests, restart_channel_for_tests,
 };
 use crate::services::discord::queue_io::cancel_backstop_test_support as wake_probe;
+
 use crate::services::discord::queue_io::input_owner::restart_gate;
 use crate::services::discord::queue_io::input_owner::restart_seed::{
     Admitted, Seed, SeedStatus, Target,
@@ -278,9 +279,9 @@ fn restart_common_cancelled_request_still_caches_its_completed_operation_pg() {
             arrived.send(()).unwrap();
             tokio::time::timeout(WAIT, released).await.expect("the retired postlude is released").unwrap();
         })));
-        let (shared, http) = (node.shared.clone(), Arc::new(serenity::Http::new("")));
+        let data = data(&node);
+        let http = Arc::new(serenity::Http::new(""));
         let request = tokio::spawn(async move {
-            let data = crate::services::discord::Data { shared, token:"restart-common-fixture".into(), provider:ProviderKind::Claude };
             restart_channel_for_tests(&http, &data, channel(), ("restart-fixture", "!restart", 900_812_805)).await
         });
         tokio::time::timeout(WAIT, paused).await.expect("the actual close retired before its postlude").unwrap();
@@ -693,16 +694,7 @@ fn restart_seed_left_before_the_close_is_refused_at_boot_and_never_reaches_the_l
         install_owner(&node).await;
         crashed_after_commit(&node, 900_812_815).await;
         let _gateway = gateway(&node).await;
-        let launched = ran();
-        let reached = launched.clone();
-        let _launch = install_root_recovery_launch(
-            channel(),
-            Box::new(move |owner, _| {
-                reached.store(true, Ordering::SeqCst);
-                owner.defer_before_submit("fixture_stop");
-                Err("NotSent(\"fixture_stop\")".into())
-            }),
-        );
+        let (launched, _launch) = observe_restart_launch();
         wake_drive_for_test(&node.shared, channel());
         let prior = || prior_of(&node, 900_812_815);
         until("the boot drive settles the greeting", async || {
@@ -771,8 +763,10 @@ async fn text_clear(node: &Node) -> Vec<String> {
 async fn owner_pass(node: &Node) {
     use crate::services::discord::queue_io::input_owner::drive::{self, Handoff};
     let shared = node.shared.clone();
-    let idle: Handoff =
-        Arc::new(move |front| Box::pin(start_idle_for_test(shared.clone(), channel(), front)));
+    let idle: Handoff = Arc::new(move |front| {
+        let shared = shared.clone();
+        Box::pin(async move { start_idle_for_test(shared, channel(), front).await })
+    });
     let mut drive = owner_drive_for_test(
         (node.shared.mailbox(channel()), Some(node.pool.clone())),
         (ProviderKind::Claude, CHANNEL),
@@ -892,13 +886,8 @@ async fn clear_before_seed(
         (false, Some(_)) => 900_812_826,
         (false, None) => 900_812_823,
     };
-    let shared = node.shared.clone();
+    let data = data(&node);
     let request = tokio::spawn(async move {
-        let data = crate::services::discord::Data {
-            shared,
-            token: "restart-common-fixture".into(),
-            provider: ProviderKind::Claude,
-        };
         let http = Arc::new(serenity::Http::new(""));
         restart_channel_for_tests(
             &http,
@@ -1066,16 +1055,7 @@ fn restart_seed_left_after_the_retirement_detaches_its_captured_dispatch_at_boot
         crashed_after_commit_owning(&node, 900_812_821, Some(DISPATCH)).await;
         let before = dispatch_state(&node).await;
         let _gateway = gateway(&node).await;
-        let launched = ran();
-        let reached = launched.clone();
-        let _launch = install_root_recovery_launch(
-            channel(),
-            Box::new(move |owner, _| {
-                reached.store(true, Ordering::SeqCst);
-                owner.defer_before_submit("fixture_stop");
-                Err("NotSent(\"fixture_stop\")".into())
-            }),
-        );
+        let (launched, _launch) = observe_restart_launch();
         wake_drive_for_test(&node.shared, channel());
         until("the drive settles the greeting", async || {
             prior_of(&node, 900_812_821).await != Ok(SeedStatus::Queued)
@@ -1128,16 +1108,7 @@ fn restart_seed_never_joins_a_live_execution_it_was_not_queued_against_pg() {
         let admitted = seed.admit(&mailbox, ("!restart", "restart-fixture"), against);
         assert!(matches!(admitted.await, Admitted::Created));
         let _gateway = gateway(&node).await;
-        let launched = ran();
-        let reached = launched.clone();
-        let _launch = install_root_recovery_launch(
-            channel(),
-            Box::new(move |owner, _| {
-                reached.store(true, Ordering::SeqCst);
-                owner.defer_before_submit("fixture_stop");
-                Err("NotSent(\"fixture_stop\")".into())
-            }),
-        );
+        let (launched, _launch) = observe_restart_launch();
         wake_drive_for_test(&node.shared, channel());
         until("the drive settles the greeting", async || {
             prior_of(&node, 900_812_819).await != Ok(SeedStatus::Queued)
@@ -1224,4 +1195,220 @@ fn restart_seed_reaches_the_herdr_launch_through_the_headless_start_pg() {
         );
         node.finish().await;
     });
+}
+
+#[test]
+fn resume_closes_herdr_and_pins_the_exact_previous_or_named_source_pg() {
+    use crate::services::session_resume::{ResumePreviousOptions, perform_resume_rebind};
+    let Some((rig, runtime)) = rig_child(
+        "restart_channel_tests::resume_closes_herdr_and_pins_the_exact_previous_or_named_source_pg",
+    ) else {
+        return;
+    };
+    let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let simulated_home = root.path().join("operator-resume-home");
+    let profile = "fixture-resume-agent";
+    let home = simulated_home.join(".adk/profiles/claude").join(profile);
+    let default_home = simulated_home.join(".claude");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&default_home).unwrap();
+    let home = home.canonicalize().unwrap();
+    let set_env = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock;
+    let fake_home_env = set_env("HOME", &simulated_home.canonicalize().unwrap());
+    let home_env = set_env("CLAUDE_CONFIG_DIR", &default_home);
+    let parent = ChannelId::new(CHANNEL + 1);
+    let parent_name = "resume-fixture-parent";
+    let org = crate::services::discord::runtime_store::org_schema_path().unwrap();
+    std::fs::create_dir_all(org.parent().unwrap()).unwrap();
+    std::fs::write(
+        org,
+        serde_json::to_vec(&json!({
+            "version": 1,
+            "agents": {"resume-agent": {"display_name": "Resume Agent", "provider": "claude", "auth_profile": profile}},
+            "channels": {"by_name": {"enabled": true, "mappings": {(parent_name): {"agent": "resume-agent"}}}},
+            "provider_auth_profiles": {(profile): {"provider": "claude", "home": home}},
+            "provider_auth_fallbacks": {"claude": {"enabled": true, "include_remaining": false, "priority": ["default"]}},
+        })).unwrap(),
+    ).unwrap();
+    let tmux = crate::services::discord::host_defer_gate::tests::ScriptedTmux::install();
+    let cli = root.path().join("claude-fixture");
+    std::fs::write(&cli, "#!/bin/sh\nprintf '[]\\n'\n").unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let cli_env = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+        "AGENTDESK_CLAUDE_PATH",
+        &cli,
+    );
+    runtime.block_on(async {
+        use crate::db::dispatched_sessions::hosted_execution::{
+            self, HostedLookup, HostedLookupKey, HostedRecord, resume_plan,
+        };
+        use crate::services::tui_prompt_dedupe::{binding_context, binding_events as events};
+        use sha2::{Digest, Sha256};
+        use std::os::unix::fs::MetadataExt;
+        use crate::services::discord::session_runtime::known_thread_parent;
+        use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
+        let node = Node::bind(&rig, herdr::HostedState::Bound, None).await;
+        assert_eq!(known_thread_parent(channel()), None);
+        assert!(node.shared.core.lock().await.sessions.is_empty());
+        let mock = discord_mock::DiscordMockState::new();
+        mock.add_thread(CHANNEL, parent.get());
+        mock.name_channel(parent.get(), parent_name);
+        let (proxy, gateway, server) = discord_mock::start(mock.clone()).await;
+        let context = discord_mock::serenity_context(proxy, gateway).await;
+        crate::services::discord::ready_gateway_for_test(&node.shared, context);
+        let logical = node.key.rsplit_once(':').unwrap().1;
+        let held_opts = ResumePreviousOptions::default();
+        let blocked = perform_resume_rebind(
+            &node.pool, crate::services::discord::health::resume_ports(Some(&node.registry)),
+            &node.key, Some(ProviderKind::Claude), Some(channel()), logical, &held_opts,
+        ).await;
+        assert!(matches!(blocked, Err(crate::services::session_resume::ResumeRebindError::ActiveTurn)));
+        assert_eq!(node.effects(&rig).await.closes(), 0);
+        let held = crate::services::claude::herdr_turn::release_hold(herdr::EXECUTION);
+        assert!(matches!(held, crate::services::claude::herdr_turn::HoldRelease::Released));
+        install_owner(&node).await;
+        let current = root.path().join("lane-20261214-102001");
+        let prior = root.path().join("lane-20261214-101959");
+        for cwd in [&current, &prior] {
+            std::fs::create_dir_all(cwd).unwrap();
+        }
+        let current = current.canonicalize().unwrap();
+        let prior = prior.canonicalize().unwrap();
+        let previous_sid = "019ee441-173c-735c-9a24-812800000002";
+        let HostedLookup::Found(observed) = hosted_execution::load_hosted_execution_pg(
+            &node.pool, HostedLookupKey::SessionKey(&node.key),
+        ).await else {panic!("the fixture's hosted execution must exist")};
+        let row_id = observed.session_id();
+        let HostedRecord::Known(record) = observed.record else {panic!("known fixture row")};
+        let logical = &record.owner.logical_key;
+        let projects = home.join("projects");
+        let context = binding_context::context_path("claude", herdr::EXECUTION).unwrap();
+        std::fs::create_dir_all(context.parent().unwrap()).unwrap();
+        let now = chrono::Utc::now();
+        std::fs::write(&context, serde_json::to_vec(&binding_context::BindingContext {
+            schema: 1, provider: "claude".into(), created_at: now, execution_nonce: herdr::EXECUTION.into(),
+            tmux_session: logical.clone(), channel_id: Some(CHANNEL), owner_runtime_root: record.owner.runtime_root.clone(),
+            host: Some("herdr".into()), expected_native_session_id: Some(SELECTOR.into()), launch_mode: "fresh".into(),
+            provider_root: Some(projects.clone()), first_prompt_digest: None, source_policy: None, resume_start: None,
+        }).unwrap()).unwrap();
+        let spool = root.path().join("o_store").join(CHANNEL.to_string()).join("cursor");
+        std::fs::create_dir_all(&spool).unwrap();
+        let bindings = root.path().join(events::BINDING_EVENTS_DIR);
+        std::fs::create_dir_all(&bindings).unwrap();
+        let mut log = String::new();
+        for (seq, sid, cwd) in [(1, previous_sid, &prior), (2, SELECTOR, &current)] {
+            let path = crate::services::claude_tui::transcript_tail::claude_transcript_path(
+                cwd, sid, Some(&home),
+            ).unwrap();
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let bytes = format!("{}\n", json!({"type":"user","sessionId":sid,"cwd":cwd}));
+            std::fs::write(&path, &bytes).unwrap();
+            let meta = std::fs::metadata(&path).unwrap();
+            let source = events::SourceId {
+                session_id: sid.into(), path, dev: meta.dev(), ino: meta.ino(),
+            };
+            let cursor = crate::services::tui_o::store::spool::Cursor {
+                source: source.clone(), captured_through: bytes.len() as u64,
+                prefix_hash: hex::encode(Sha256::digest(bytes)), retired: seq == 1, transition_cleanup: None,
+            };
+            std::fs::write(spool.join(format!("{seq}.json")),serde_json::to_vec(&cursor).unwrap()).unwrap();
+            log.push_str(&format!("{}\n", serde_json::to_string(&events::BindingEvent {
+                seq, channel_id: CHANNEL, provider: "claude".into(), tmux_session: logical.clone(),
+                execution_nonce: Some(herdr::EXECUTION.into()), old: None,
+                new: events::BindingTarget::Source(source),
+                cause: events::BindingCause::Resume, parent_hint: None,
+                evidence: events::BindingEvidence {hook_event: Some("session-start".into()), received_at: now},
+                committed_at: now,
+            }).unwrap()));
+        }
+        std::fs::write(bindings.join(format!("{CHANNEL}.log")),log).unwrap();
+        sqlx::query("INSERT INTO hosted_resume_attempt_auth VALUES ($1, $2, $3, $4, $5)")
+            .bind(row_id).bind(herdr::EXECUTION).bind(SELECTOR).bind(profile)
+            .bind(projects.to_str().unwrap()).execute(&node.pool).await.unwrap();
+        sqlx::query("UPDATE sessions SET cwd=$2, claude_session_id=$3, raw_provider_session_id=$3 WHERE id=$1")
+            .bind(row_id).bind(current.to_str().unwrap()).bind(SELECTOR).execute(&node.pool).await.unwrap();
+
+        let invoke = |opts| perform_resume_rebind(
+            &node.pool, crate::services::discord::health::resume_ports(Some(&node.registry)),
+            &node.key, Some(ProviderKind::Claude), Some(channel()), logical, opts,
+        );
+        let opts = ResumePreviousOptions::default();
+        mock.fail_channel(CHANNEL);
+        assert!(matches!(
+            tokio::time::timeout(WAIT, invoke(&opts)).await.unwrap(),
+            Err(crate::services::session_resume::ResumeRebindError::HostUnsupported(detail))
+                if detail.contains("thread parent could not be verified")
+        ));
+        assert!(mock.failed_channel_reads() > 0);
+        assert_eq!(known_thread_parent(channel()), None);
+        assert_eq!(node.effects(&rig).await.closes(), 0);
+        mock.heal_channel(CHANNEL);
+
+        let alias = root.path().join("lane/20261214-102001");
+        std::fs::create_dir_all(&alias).unwrap();
+        let alias = alias.canonicalize().unwrap();
+        let transcript = |cwd: &std::path::Path| {
+            crate::services::claude_tui::transcript_tail::claude_transcript_path(
+                cwd, SELECTOR, Some(&home),
+            ).unwrap()
+        };
+        assert_eq!(transcript(&alias), transcript(&current));
+        let wrong = ResumePreviousOptions {
+            session_id: Some(SELECTOR.into()),
+            cwd: Some(alias.to_str().unwrap().into()),
+        };
+        assert!(matches!(
+            tokio::time::timeout(WAIT, invoke(&wrong)).await.unwrap(),
+            Err(crate::services::session_resume::ResumeRebindError::TargetTranscriptMissing(_))
+        ));
+        assert_eq!(node.effects(&rig).await.closes(), 0);
+        assert_eq!(known_thread_parent(channel()), Some(parent.get()));
+
+        let previous = tokio::time::timeout(WAIT, invoke(&opts))
+            .await.expect("resume must not wait on its own transition lock").unwrap();
+        assert!(previous.auto_selected);
+        assert_eq!(previous.target_session_id, previous_sid);
+        assert_eq!(previous.target_cwd, prior.to_str().unwrap());
+        assert_eq!(node.effects(&rig).await.closes(), 1);
+        let HostedLookup::Found(retired) = hosted_execution::load_hosted_execution_pg(
+            &node.pool, HostedLookupKey::SessionKey(&node.key),
+        ).await else {panic!("known retired row")};
+        let pin = resume_plan::load_operator_target_pg(&node.pool, &retired).await.unwrap().unwrap();
+        assert_eq!(pin.target.source.session_id, previous_sid);
+        assert_eq!(pin.target.cwd, prior.to_str().unwrap());
+        assert_eq!(pin.target.profile, profile);
+        assert_eq!(pin.target.provider_root, projects);
+        let launched_overlay = crate::services::platform::with_provider_execution_context(
+            crate::services::provider_cli::ProviderExecutionContext {
+                provider: "claude".into(),
+                agent_id: Some("resume-agent".into()),
+                channel_id: Some(CHANNEL.to_string()),
+                ..Default::default()
+            },
+            || crate::services::discord::org_schema::overlay_from_tmux_session(ProviderKind::Claude, logical),
+        ).unwrap();
+        assert_eq!(launched_overlay.profile_id, pin.target.profile);
+        assert_eq!(
+            crate::services::claude::herdr_turn::handoff::operator_claude_root(&launched_overlay),
+            Some(pin.target.provider_root.clone()),
+        );
+        assert_eq!(
+            crate::services::discord::resume_launch_state_for_tests(&node.shared, channel()).await,
+            Some((Some(previous_sid.into()), prior.to_str().unwrap().into())),
+        );
+        assert_eq!(items(&node).await, Vec::<String>::new());
+
+        let named_opts = ResumePreviousOptions {session_id: Some(SELECTOR.into()), cwd: Some(current.to_str().unwrap().into())};
+        let named = tokio::time::timeout(WAIT, invoke(&named_opts)).await.unwrap().unwrap();
+        assert!(!named.auto_selected);
+        assert_eq!(named.target_session_id, SELECTOR);
+        assert_eq!(named.target_cwd, current.to_str().unwrap());
+        assert_eq!(node.effects(&rig).await.closes(), 1);
+        assert!(!tmux.take_calls().iter().any(|call| call.starts_with("kill-session")));
+        assert!(mock.unhandled.lock().unwrap().is_empty());
+        server.abort();
+        node.finish().await;
+    });
+    drop((cli_env, home_env, fake_home_env));
 }

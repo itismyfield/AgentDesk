@@ -12,7 +12,9 @@ use crate::services::agent_protocol::{NativeTerminalKind, StreamMessage};
 use crate::services::claude_tui::source_verify::{
     FirstRecord, OpenedTranscript, observe_open_transcript,
 };
-use crate::services::tui_turn_state::{TuiTurnState, claude_sidechain_record};
+use crate::services::tui_turn_state::{
+    ClaudeClassifierTurn, TuiTurnState, claude_sidechain_record,
+};
 use serde_json::Value;
 
 /// A turn's provider terminal as `HerdrTurnLines` accepts it, and the record range it read.
@@ -326,7 +328,7 @@ struct ClassifierRecord<'a> {
 
 struct ClassifierTrail {
     session: String,
-    turn: (Option<(String, Option<String>, bool)>, bool),
+    turn: ClaudeClassifierTurn,
 }
 
 impl ClassifierTrail {
@@ -336,16 +338,16 @@ impl ClassifierTrail {
             .filter(|id| !id.is_nil())?;
         Some(Self {
             session: session.into(),
-            turn: (None, idle),
+            turn: ClaudeClassifierTurn::new(idle),
         })
     }
 
     fn observe(&mut self, row: Option<&Value>) -> ClassifierRecord<'_> {
-        let idle_before = self.turn.1;
+        let idle_before = self.turn.idle;
         if let Some(row) = row {
-            TuiTurnState::claude_classifier_step(row, Some(&self.session), &mut self.turn);
+            self.turn.observe(row, Some(&self.session));
         } else {
-            self.turn = (None, false);
+            self.turn = ClaudeClassifierTurn::default();
         }
         ClassifierRecord {
             session: &self.session,
@@ -381,7 +383,7 @@ pub(super) fn classifier_prefix_idle(file: &File, start: u64, session: &str) -> 
     for row in rows.filter(|row| !row.trim_ascii().is_empty()) {
         trail.observe(serde_json::from_slice::<Value>(row).ok().as_ref());
     }
-    Some(trail.turn.1)
+    Some(trail.turn.idle)
 }
 
 /// Visits records within the sampled length and reports whether its tail is empty or whitespace.

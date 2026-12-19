@@ -64,3 +64,13 @@ async fn stop_alias_matches_the_stop_owner_failure_reply() {
     assert!(replies[0][0].contains("owner"));
     gateway.abort();
 }
+
+#[test]
+fn discovered_agy_skill_remains_an_ordinary_slash_input() {
+    for (args, expected) in [("", "/demo"), ("user text", "/demo user text")] {
+        assert_eq!(
+            build_provider_skill_prompt(&ProviderKind::Antigravity, "demo", args).unwrap(),
+            expected
+        );
+    }
+}

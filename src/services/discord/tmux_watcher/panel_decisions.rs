@@ -336,10 +336,6 @@ pub(super) fn watcher_external_input_completion_footer_suppressed(
 }
 
 #[cfg(test)]
-#[path = "panel_decisions_tests.rs"]
-mod completion_footer_suppression_tests;
-
-#[cfg(test)]
 mod redrive_placeholder_shield_tests {
     use super::redrive_shielded_placeholder;
 

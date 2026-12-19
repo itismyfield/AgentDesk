@@ -428,32 +428,6 @@ pub(super) fn pinned_watcher_delivery_lease_identity(
     )
 }
 
-pub(super) fn try_acquire_watcher_delivery_lease(
-    cell: &crate::services::discord::DeliveryLeaseCell,
-    holder: crate::services::discord::LeaseHolder,
-    key: &crate::services::discord::DeliveryLeaseKey,
-    start: u64,
-    end: u64,
-) -> bool {
-    cell.reclaim_if_expired(crate::services::discord::lease_now_ms());
-    cell.try_acquire(
-        key.clone(),
-        holder,
-        start,
-        end,
-        crate::services::discord::lease_now_ms().saturating_add(WATCHER_DELIVERY_LEASE_DEADLINE_MS),
-    )
-}
-
-pub(super) fn watcher_delivery_lease_heartbeat(
-    acquired: bool,
-    cell: std::sync::Arc<crate::services::discord::DeliveryLeaseCell>,
-    holder: crate::services::discord::LeaseHolder,
-    key: &crate::services::discord::DeliveryLeaseKey,
-) -> Option<DeliveryLeaseHeartbeat> {
-    acquired.then(|| DeliveryLeaseHeartbeat::spawn(cell, holder, key.clone()))
-}
-
 pub(super) fn should_submit_restored_watcher_finalize(
     completion_is_stale_for_newer_turn: bool,
     restored_finalizer_turn_id: u64,
@@ -607,7 +581,3 @@ pub(super) fn other_turn_start(
         })
         .map(|state| state.turn_start_offset.unwrap_or(state.last_offset))
 }
-
-#[cfg(test)]
-#[path = "turn_identity_tests.rs"]
-mod pane_dead_identity_tests;

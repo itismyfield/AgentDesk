@@ -91,62 +91,23 @@ async fn commit_terminal(
 }
 
 #[cfg(unix)]
-pub(in crate::services::discord) struct NativeReceiptCommitted {
-    episode: inflight::InflightEpisodePin,
-    execution_nonce: String,
-    updated_at: String,
-    save_generation: u64,
-}
-
-#[cfg(unix)]
-impl NativeReceiptCommitted {
-    fn exact(row: &InflightTurnState) -> Option<Self> {
-        let execution_nonce = row
-            .hosted_execution_nonce
-            .as_ref()
-            .filter(|nonce| !nonce.is_empty())?;
-        Some(Self {
-            episode: inflight::InflightEpisodePin::from_state(row),
-            execution_nonce: execution_nonce.clone(),
-            updated_at: row.updated_at.clone(),
-            save_generation: row.save_generation,
-        })
-    }
-
-    pub(in crate::services::discord) fn from_ack(
-        claim: &crate::services::turn_orchestrator::native_settlement::EffectClaim,
-        row: &InflightTurnState,
-    ) -> Option<Self> {
-        use crate::services::turn_orchestrator::native_settlement::EffectStep;
-        if claim.step() != EffectStep::Projection
-            || claim.capture().row.as_ref() != serde_json::to_value(row).ok().as_ref()
-        {
-            return None;
-        }
-        Self::exact(row)
-    }
-
-    pub(in crate::services::discord) fn matches(&self, row: &InflightTurnState) -> bool {
-        self.episode.matches_state(row)
-            && row.hosted_execution_nonce.as_deref() == Some(self.execution_nonce.as_str())
-            && row.updated_at == self.updated_at
-            && row.save_generation == self.save_generation
-    }
-}
-
-#[cfg(unix)]
 pub(in crate::services::discord) async fn commit_native_receipt(
     pool: &PgPool,
     row: &InflightTurnState,
     origins: &[String],
     confirmed_at: DateTime<Utc>,
     outcome: TerminalOutcome,
-) -> Result<NativeReceiptCommitted, String> {
+) -> Result<(), String> {
     let provider = row
         .provider_kind()
         .ok_or("unknown native receipt provider")?;
-    let committed =
-        NativeReceiptCommitted::exact(row).ok_or("native receipt has no execution nonce")?;
+    if row
+        .hosted_execution_nonce
+        .as_deref()
+        .is_none_or(str::is_empty)
+    {
+        return Err("native receipt has no execution nonce".into());
+    }
     if row.user_msg_id == 0
         || row.channel_id == 0
         || row.turn_nonce.as_deref().is_none_or(str::is_empty)
@@ -156,6 +117,9 @@ pub(in crate::services::discord) async fn commit_native_receipt(
     {
         return Err("native receipt episode or outcome mismatch".into());
     }
+    let confirmed_at = row
+        .terminal_receipt
+        .map_or(confirmed_at, |stamp| stamp.confirmed_at);
     let (turn_id, channel) = execution_key(row);
     let receipt = TurnReceipt {
         turn_id: &turn_id,
@@ -168,10 +132,9 @@ pub(in crate::services::discord) async fn commit_native_receipt(
         outcome,
         confirmed_at,
     };
-    record_turn_receipt(pool, &receipt)
+    crate::db::turns::record_native_turn_receipt(pool, &receipt)
         .await
-        .map_err(|error| error.to_string())?;
-    Ok(committed)
+        .map_err(|error| error.to_string())
 }
 
 fn execution_key(state: &InflightTurnState) -> (String, String) {
@@ -384,7 +347,15 @@ pub(in crate::services::discord) fn keep_marked(
 async fn native_held(shared: &SharedData, state: &InflightTurnState) -> bool {
     #[cfg(unix)]
     {
-        super::turn_finalizer::native_prepare::holds_row(shared, state).await
+        shared
+            .holds_native_projection(
+                &state.provider,
+                state.channel_id,
+                state.effective_finalizer_turn_id(),
+                state.born_generation,
+                state.turn_nonce.as_deref(),
+            )
+            .await
     }
     #[cfg(not(unix))]
     {
@@ -398,14 +369,14 @@ async fn settle_marked(shared: &SharedData, state: &InflightTurnState) -> bool {
     let (Some(stamp), Some(provider)) = (state.terminal_receipt, state.provider_kind()) else {
         return false;
     };
-    if !record(
-        shared.pg_pool.as_ref(),
-        state,
-        stamp.outcome,
-        stamp.confirmed_at,
-    )
-    .await
-        || native_held(shared, state).await
+    if native_held(shared, state).await
+        || !record(
+            shared.pg_pool.as_ref(),
+            state,
+            stamp.outcome,
+            stamp.confirmed_at,
+        )
+        .await
     {
         return false;
     }
@@ -442,11 +413,13 @@ pub async fn settle_boot(
     shared: &SharedData,
     states: Vec<InflightTurnState>,
 ) -> (Vec<InflightTurnState>, BootReceipts) {
-    let states = inflight::removal::boot_reaper::recorded_recovery::without_recorded(states);
     let pool = shared.pg_pool.as_ref();
     let mut kept = Vec::with_capacity(states.len());
     let mut watched = Vec::new();
     for state in states {
+        if native_held(shared, &state).await {
+            continue;
+        }
         if state.terminal_receipt.is_some() {
             settle_marked(shared, &state).await;
             continue;
@@ -454,10 +427,6 @@ pub async fn settle_boot(
         if state.terminal_delivery_completed() {
             let outcome = body_outcome(&state.full_response);
             record(pool, &state, outcome, Utc::now()).await;
-        }
-        // Ordinary restore can infer work from prompt text and clear its rows.
-        if native_held(shared, &state).await {
-            continue;
         }
         if state.user_msg_id != 0 && !state.agy_drain() {
             watched.push(state.clone());

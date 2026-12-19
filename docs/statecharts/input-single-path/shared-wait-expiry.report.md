@@ -21,11 +21,11 @@
 
 | 전이 | 코드 | 관찰 결과 |
 |---|---|---|
-| 창 열기 및 최종 만료 | [readiness/wait.rs:80](../../../src/services/claude_tui/readiness/wait.rs#L80), [readiness/watched.rs:242](../../../src/services/claude_tui/readiness/watched.rs#L242), [readiness/watched.rs:258](../../../src/services/claude_tui/readiness/watched.rs#L258) | 첫 관찰 그대로인 idle은 `Retained`. 전사가 움직이면 `Requiet`. 이후 창이 조용하거나 상한에 닿으면 `Refused`. |
+| 창 열기 및 최종 만료 | [readiness/wait.rs:80](../../../src/services/claude_tui/readiness/wait.rs#L80), [readiness/watched.rs](../../../src/services/claude_tui/readiness/watched.rs#L194), [readiness/watched.rs](../../../src/services/claude_tui/readiness/watched.rs#L210) | 첫 관찰 그대로인 idle은 `Retained`. 전사가 움직이면 `Requiet`. 이후 창이 조용하거나 상한에 닿으면 `Refused`. |
 | 소스 교체 또는 스탬프 경합 | [readiness/watched.rs:171](../../../src/services/claude_tui/readiness/watched.rs#L171), [readiness/watched.rs:184](../../../src/services/claude_tui/readiness/watched.rs#L184), [readiness/watched.rs:199](../../../src/services/claude_tui/readiness/watched.rs#L199) | clear 증거, 실행, 시작 기록, 파일 정체성 및 길이를 검증한다. 교체는 `SourceMoved`, 읽기 중 변경은 `StampRace`. |
 | 전사가 확인한 활성 턴 | [readiness/watched.rs:202](../../../src/services/claude_tui/readiness/watched.rs#L202), [readiness/watched.rs:66](../../../src/services/claude_tui/readiness/watched.rs#L66), [input/preparation_hold.rs:106](../../../src/services/claude_tui/input/preparation_hold.rs#L106) | 실행과 native ID가 맞는 활성 턴은 `ConfirmedTurn`. 증거는 현재 실행과 스탬프를 다시 확인한다. |
-| continuation과 진행 중 작업 | [readiness/watched.rs:223](../../../src/services/claude_tui/readiness/watched.rs#L223), [readiness/watched.rs:263](../../../src/services/claude_tui/readiness/watched.rs#L263) | continuation, 예약 및 compact가 열려 있으면 `Waits`. |
-| 모달 또는 초안 | [readiness/dialog.rs:29](../../../src/services/claude_tui/readiness/dialog.rs#L29), [readiness/idle.rs:60](../../../src/services/claude_tui/readiness/idle.rs#L60), [herdr_turn/composer.rs:177](../../../src/services/claude/herdr_turn/composer.rs#L177) | 시작 대화상자는 준비 중에 관찰한다. 모달과 초안은 쓰기 전 관찰에서 보호한다. |
+| continuation과 진행 중 작업 | [readiness/watched.rs:223](../../../src/services/claude_tui/readiness/watched.rs#L223), [readiness/watched.rs](../../../src/services/claude_tui/readiness/watched.rs#L215) | continuation, 예약 및 compact가 열려 있으면 `Waits`. |
+| 모달 또는 초안 | [readiness/dialog.rs:29](../../../src/services/claude_tui/readiness/dialog.rs#L29), [readiness/idle.rs](../../../src/services/claude_tui/readiness/idle.rs) `before_paste`, [herdr_turn/composer.rs:177](../../../src/services/claude/herdr_turn/composer.rs#L177) | 시작 대화상자는 준비 중에 관찰한다. 모달과 초안은 쓰기 전 관찰에서 보호한다. |
 | 선두 정산 | [input/preparation_hold.rs:101](../../../src/services/claude_tui/input/preparation_hold.rs#L101), [input_owner/effect.rs:236](../../../src/services/discord/queue_io/input_owner/effect.rs#L236) | owner는 `Unproven(Refused)`를 `Completion::Refused`로 정산한다. |
 
 ## 진입점 전수표

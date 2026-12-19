@@ -7,7 +7,8 @@ use std::future::Future;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use sha2::{Digest, Sha256};
@@ -75,7 +76,8 @@ type PostHook = Arc<Mutex<Option<Box<dyn Fn() + Send>>>>;
 
 #[derive(Default)]
 pub struct FakePort {
-    usage_footer_pool: std::sync::OnceLock<sqlx::PgPool>,
+    usage_footer_pool: OnceLock<sqlx::PgPool>,
+    settlement_look_delays: OnceLock<(Duration, Duration)>,
     pub history: Arc<Mutex<Vec<SeenMessage>>>,
     pub(super) edits: Arc<Mutex<Vec<(u64, String)>>>,
     pub replies: Mutex<VecDeque<Reply>>,
@@ -101,6 +103,12 @@ pub struct FakePort {
 }
 
 impl FakePort {
+    pub fn use_fast_settlement(&self) {
+        self.settlement_look_delays
+            .set((Duration::from_millis(10), Duration::from_millis(30)))
+            .unwrap();
+    }
+
     pub fn say(&self, author_id: u64, content: &str) -> SeenMessage {
         let mut history = self.history.lock().unwrap();
         let id = 1000 + history.len() as u64;
@@ -139,6 +147,13 @@ impl DiscordPort for FakePort {
             edits.lock().unwrap().push((id, content));
             PostOutcome::Created(message.clone())
         }
+    }
+
+    fn settlement_look_delays(&self) -> (Duration, Duration) {
+        self.settlement_look_delays
+            .get()
+            .copied()
+            .unwrap_or((confirm::FIRST_LOOK, confirm::LAST_LOOK))
     }
 
     fn usage_footer_pool(&self) -> Option<&sqlx::PgPool> {
@@ -457,15 +472,12 @@ impl Harness {
             .unwrap()
     }
 
+    pub fn recovered_spool_records(&self) -> u64 {
+        self.channel().recovery_costs().spool_records
+    }
+
     pub fn writer(&self) -> Writer {
-        let (gate, port) = (Arc::clone(&self.gate), Arc::clone(&self.port));
-        ChannelWriter::new(
-            self.channel(),
-            gate,
-            port,
-            Arc::clone(&self.lease),
-            self.alarms.clone(),
-        )
+        writer_over(self, self.channel())
     }
 }
 
@@ -492,6 +504,17 @@ pub fn unit(native_key: &str) -> UnitKey {
         native_key: native_key.into(),
         kind,
     }
+}
+
+pub fn codex_summary_deriver(
+    channel: u64,
+    inputs: pieces::SummaryInputs,
+    profile: fn(&Path) -> Option<String>,
+    is_subscription: fn(&str) -> bool,
+) -> UnitDeriver {
+    UnitDeriver::new(channel, ShadowProvider::Codex)
+        .with_turn_summary(inputs)
+        .with_codex_quota_profile(profile, is_subscription)
 }
 
 pub async fn post_codex_records_for_test(channel: u64, raw: &str) -> (Vec<String>, String) {

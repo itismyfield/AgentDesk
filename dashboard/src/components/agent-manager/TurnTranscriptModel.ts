@@ -1,9 +1,7 @@
 import * as api from "../../api";
 import { parseTranscriptDate } from "./turn-transcript-utils";
 
-export type TranscriptSource =
-  | { type: "agent"; id: string; refreshSeed?: string | number | null; limit?: number }
-  | { type: "card"; id: string; refreshSeed?: string | number | null; limit?: number };
+export type TranscriptSource = { type: "agent"; id: string; refreshSeed?: string | number | null; limit?: number };
 
 export type TranscriptTranslator = (ko: string, en: string) => string;
 
@@ -58,6 +56,7 @@ const EVENT_STATUS_LABELS: Record<string, [string, string]> = {
   waiting: ["대기 중", "Waiting"],
   queued: ["대기 중", "Queued"],
   requested: ["대기 중", "Requested"],
+  selected: ["선택됨", "Selected"],
   review: ["리뷰", "Review"],
   blocked: ["막힘", "Blocked"],
   error: ["실패", "Failed"],
@@ -123,6 +122,11 @@ export function eventBody(event: api.SessionTranscriptEvent): string {
   return event.content.trim() || event.summary?.trim() || "";
 }
 
+function hasSpanData(event: api.SessionTranscriptEvent) {
+  return event.span_id != null || event.parent_span_id != null || event.offset_ms != null ||
+    event.exec_ms != null || event.tokens != null || event.queued_ms != null || event.waiting_ms != null;
+}
+
 export function mergeTranscriptEvents(
   events: api.SessionTranscriptEvent[],
 ): api.SessionTranscriptEvent[] {
@@ -145,6 +149,7 @@ export function mergeTranscriptEvents(
     if (
       prev &&
       mergeable &&
+      !hasSpanData(event) && !hasSpanData(prev) &&
       prev.kind === event.kind &&
       prev.tool_name === event.tool_name &&
       prev.status === event.status &&
@@ -161,7 +166,7 @@ export function mergeTranscriptEvents(
       continue;
     }
 
-    if (eventBody(event) || event.kind === "result" || event.kind === "error") {
+    if (eventBody(event) || hasSpanData(event) || event.kind === "result" || event.kind === "error") {
       merged.push(event);
     }
   }
@@ -266,35 +271,6 @@ export function shouldRefreshAgent(event: Event, agentId: string): boolean {
     type === "dispatched_session_update"
   ) {
     return payload.linked_agent_id === agentId;
-  }
-
-  return false;
-}
-
-export function shouldRefreshCard(event: Event, cardId: string): boolean {
-  const detail = (event as CustomEvent).detail as
-    | { type?: string; payload?: Record<string, unknown> }
-    | undefined;
-  const type = detail?.type;
-  const payload = detail?.payload;
-  if (!type || !payload) return false;
-
-  if (
-    type === "kanban_card_new" ||
-    type === "kanban_card_update" ||
-    type === "kanban_card_created" ||
-    type === "kanban_card_updated"
-  ) {
-    return payload.id === cardId;
-  }
-
-  if (
-    type === "dispatch_new" ||
-    type === "dispatch_update" ||
-    type === "task_dispatch_created" ||
-    type === "task_dispatch_updated"
-  ) {
-    return payload.kanban_card_id === cardId;
   }
 
   return false;

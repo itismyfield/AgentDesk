@@ -1,8 +1,5 @@
 pub mod agent_read;
 pub mod agents;
-pub mod auto_queue;
-pub(crate) mod automation_candidate_card_program;
-pub mod automation_candidates;
 pub mod campaigns;
 pub use adk_store::cancel_tombstones;
 pub(crate) mod channel_custody_lock;
@@ -21,7 +18,6 @@ pub mod dispatched_session_canonical_identity;
 #[path = "dispatched_sessions/rebind_override.rs"]
 pub mod dispatched_session_rebind_override;
 pub mod dispatched_sessions;
-pub mod dispatches;
 #[cfg(any(test, feature = "test-support"))]
 mod fixture_target;
 pub mod idempotency;
@@ -33,8 +29,6 @@ pub mod intake_outbox_dispatched_audit;
 pub mod intake_outbox_force_fail;
 pub mod intake_outbox_open_status;
 pub mod intake_outbox_status;
-pub mod kanban;
-pub mod kanban_cards;
 pub(crate) mod message_outbox;
 pub mod o_channel_activation;
 // Stays at its allowlisted path: its forwarding loop waits on a channel without a cap.
@@ -47,7 +41,6 @@ pub use adk_store::provider_session_prompts;
 pub mod relay_dead_letter;
 pub mod replay_disposition;
 pub mod search;
-pub mod server_campaigns;
 pub mod session_agent_resolution;
 pub mod session_evidence;
 pub mod session_observability;

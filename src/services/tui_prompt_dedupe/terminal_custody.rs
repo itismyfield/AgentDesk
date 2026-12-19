@@ -16,21 +16,27 @@ pub fn install(readers: TerminalCustody) {
     let _ = READERS.set(readers);
 }
 
-fn readers() -> Option<&'static TerminalCustody> {
-    let readers = READERS.get();
-    // Test builds panic instead: a test reaching this port installs it at its own entry point.
-    #[cfg(any(test, feature = "test-support"))]
-    let readers = Some(readers.expect("terminal delivery custody readers not installed"));
-    readers
-}
-
 /// Whether a retained episode may belong to `channel`; an uninstalled reader reads as an error.
 pub(crate) fn retains_channel(channel: u64) -> Result<bool, String> {
-    let readers = readers().ok_or("terminal delivery custody reader not installed")?;
+    retains_channel_with(channel, READERS.get())
+}
+
+pub(crate) fn retains_channel_with(
+    channel: u64,
+    readers: Option<&TerminalCustody>,
+) -> Result<bool, String> {
+    let readers = readers.ok_or("terminal delivery custody reader not installed")?;
     (readers.retains_channel)(channel)
 }
 
 /// Whether no pending custody holds this capture; an uninstalled reader never reads clear.
 pub(crate) fn codex_absent_launch_clear(captured: &Captured) -> bool {
-    readers().is_some_and(|readers| (readers.codex_absent_launch_clear)(captured))
+    codex_absent_launch_clear_with(captured, READERS.get())
+}
+
+pub(crate) fn codex_absent_launch_clear_with(
+    captured: &Captured,
+    readers: Option<&TerminalCustody>,
+) -> bool {
+    readers.is_some_and(|readers| (readers.codex_absent_launch_clear)(captured))
 }

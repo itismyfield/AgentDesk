@@ -8,7 +8,7 @@ use sqlx::PgPool;
 
 use super::{
     ChannelRuntimeLookup, ExplicitProof, HostedObservation, Logged, OperatorTerminate,
-    RetiredExclusion, TerminationResult, runtime_of, terminate_scoped,
+    RetiredExclusion, TerminateScope, TerminationResult, runtime_of, terminate_with_scope,
 };
 use crate::db::dispatched_sessions::hosted_execution::http_force::active_dispatch_pg;
 use crate::services::session_host::operation_policy::terminate_enabled;
@@ -21,6 +21,25 @@ pub async fn terminate_for_http<T, P>(
     pool: PgPool,
     (request, expected): (OperatorTerminate, Expected),
     reason: &str,
+    postlude: P,
+) -> (TerminationResult, Option<T>)
+where
+    T: Released,
+    P: for<'a> FnOnce(&'a RetiredExclusion) -> BoxFuture<'a, T> + Send + 'static,
+{
+    terminate_for_http_with_transition(registry, pool, (request, expected), reason, None, postlude)
+        .await
+}
+
+pub async fn terminate_for_http_with_transition<T, P>(
+    registry: &(impl ChannelRuntimeLookup + ?Sized),
+    pool: PgPool,
+    (request, expected): (OperatorTerminate, Expected),
+    reason: &str,
+    transition: Option<(
+        std::sync::Arc<super::SharedData>,
+        tokio::sync::OwnedMutexGuard<()>,
+    )>,
     postlude: P,
 ) -> (TerminationResult, Option<T>)
 where
@@ -44,16 +63,28 @@ where
             return (result, None);
         }
     };
+    let transition = match transition {
+        Some((held, guard)) if std::sync::Arc::ptr_eq(&held, &shared) => Some(guard),
+        Some(_) => {
+            let result = TerminationResult::Refused("resume runtime changed".into());
+            logged.write(&result);
+            return (result, None);
+        }
+        None => None,
+    };
     let run = tokio::spawn(async move {
         let service = async {
-            let scoped = terminate_scoped(
+            let scoped = terminate_with_scope(
                 request,
                 shared,
                 &pool,
-                Some(expected),
-                false,
-                ExplicitProof::Recorded,
-                None,
+                TerminateScope {
+                    expected: Some(expected),
+                    resume_retired: false,
+                    proof: ExplicitProof::Recorded,
+                    never_started: None,
+                    transition,
+                },
             );
             match scoped.await {
                 Ok((exclusion, wake)) => {

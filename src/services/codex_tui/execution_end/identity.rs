@@ -139,7 +139,7 @@ fn fresh_source_evidence(
         return Err("source is not a fresh execution".into());
     }
     let actual_policy = context.source_policy.as_deref();
-    if actual_policy != policy {
+    if actual_policy != policy && !(policy.is_none() && context.codex_herdr_source()) {
         let actual = actual_policy.unwrap_or("absent");
         let contract = policy.unwrap_or("Herdr");
         return Err(format!("fresh policy {actual} outside {contract} contract"));

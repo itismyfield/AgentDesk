@@ -1,13 +1,11 @@
 import { useCallback, useMemo, useState, type CSSProperties } from "react";
 import { Link, useNavigate } from "react-router";
 import type { RuntimeConfigResponse } from "../../api/settingsRuntime";
-import { useKanban } from "../../contexts/KanbanContext";
 import { useWorkspaceAgents } from "../../contexts/WorkspaceContext";
 import { Button } from "../../kit/free/button-clean";
 import {
   AgentIssueStack,
   type AgentIssue,
-  type AgentIssuePriority,
   type AgentIssueStackLabels,
 } from "../../kit/pro/agent-issue-stack";
 import {
@@ -19,17 +17,14 @@ import {
 } from "../../kit/pro/run-transit";
 import { UsageMeter, type UsageMeterLabels } from "../../kit/pro/usage-meter";
 import { useNow } from "../../lib/useNow";
-import type { Agent, KanbanCard } from "../../types";
-import { cardTitle, labelForStatus } from "../agent-manager/kanban-utils";
+import type { Agent } from "../../types";
 import {
-  CAMPAIGN_STAGES,
-  campaignStageStep,
   campaignTaskNumber,
   campaignTaskTitle,
+  ledgerPhase,
 } from "../campaigns/campaignModel";
-import { STAGE_LABELS } from "../campaigns/serverCampaignModel";
 import {
-  Cap, CardNote, CardSkeleton, Chip, HeaderLink, InspSection, MeterBar, Row, RowLink, SectionCard, StageTrack, toneText,
+  Cap, CardNote, CardSkeleton, Chip, HeaderLink, InspSection, MeterBar, Row, RowLink, SectionCard, toneText,
 } from "../common/KitPrimitives";
 import { describeRoutinePurpose, formatClock } from "../dashboard/routineModel";
 import {
@@ -47,14 +42,6 @@ import { loadHomeRoutines, loadHomeUsage, loadRuntimeConfig, usePolled, type Hom
 
 const CAMPAIGN_ROWS = 4;
 const MAX_ACTIVE_ISSUES = 12;
-const ACTIVE_KANBAN_STATUSES = new Set(["in_progress", "review", "qa_in_progress", "requested"]);
-const PRIORITY_RANK: Record<AgentIssuePriority, number> = {
-  urgent: 4,
-  high: 3,
-  medium: 2,
-  low: 1,
-};
-
 const FULL_TOUCH_BUTTON_STYLE = {
   "--aui-button-clean-h": "44px",
   "--aui-button-clean-muted": "var(--fg-dim)",
@@ -76,32 +63,12 @@ export interface HomeActiveWorkModel {
   transit: HomeActiveTransit | null;
 }
 
-function normalizePriority(raw: string | null | undefined): AgentIssuePriority | undefined {
-  const key = raw?.trim().toLowerCase();
-  if (key === "urgent" || key === "critical" || key === "p0") return "urgent";
-  if (key === "high" || key === "p1") return "high";
-  if (key === "medium" || key === "normal" || key === "p2") return "medium";
-  if (key === "low" || key === "p3") return "low";
-  return undefined;
-}
-
-function kanbanTransitProgress(card: KanbanCard): number {
-  if (card.status === "review") return 0.85;
-  if (card.status === "qa_in_progress") return 0.74;
-  if (card.status === "in_progress") return 0.58;
-  if (card.latest_dispatch_status === "in_progress") return 0.55;
-  if (card.latest_dispatch_status === "dispatched" || card.status === "requested") return 0.28;
-  return 0.4;
-}
-
 export function buildHomeActiveWorkModel({
-  cards,
   campaigns,
   agents,
   tr,
   isKo,
 }: {
-  cards: readonly KanbanCard[];
   campaigns?: HomeCampaigns | null;
   agents?: readonly Agent[] | null;
   tr: Tr;
@@ -115,82 +82,19 @@ export function buildHomeActiveWorkModel({
     return found ? agentName(found, isKo) : clean;
   };
 
-  const activeCards = cards
-    .filter((card) => ACTIVE_KANBAN_STATUSES.has(card.status))
-    .sort((a, b) => {
-      const workingDiff =
-        Number(b.status === "in_progress" || b.latest_dispatch_status === "in_progress") -
-        Number(a.status === "in_progress" || a.latest_dispatch_status === "in_progress");
-      if (workingDiff !== 0) return workingDiff;
-      const prioA = normalizePriority(a.priority);
-      const prioB = normalizePriority(b.priority);
-      return (prioB ? PRIORITY_RANK[prioB] : 0) - (prioA ? PRIORITY_RANK[prioA] : 0);
-    });
-
-  const issues: AgentIssue[] = activeCards.slice(0, MAX_ACTIVE_ISSUES).map((card) => {
-    const cleanTitle = cardTitle(card.title);
-    const statusText = labelForStatus(card.status, tr);
-    const dispatchNote =
-      card.latest_dispatch_title && card.latest_dispatch_title.trim() !== cleanTitle
-        ? card.latest_dispatch_title.trim()
-        : null;
-    const ownerId = card.assignee_agent_id ?? card.owner_agent_id;
-    const ownerLabel = resolveAgentLabel(ownerId);
-
-    return {
-      id: card.id,
-      title: cleanTitle,
-      text: [statusText, dispatchNote, card.github_repo].filter(Boolean).join(" · "),
-      ref:
-        card.github_issue_number != null
-          ? {
-              kind: card.status === "review" ? "pr" : "branch",
-              label: `#${card.github_issue_number}`,
-            }
-          : undefined,
-      priority: normalizePriority(card.priority),
-      owner:
-        ownerId && ownerLabel
-          ? {
-              id: ownerId,
-              name: ownerLabel,
-              working:
-                card.status === "in_progress" ||
-                card.status === "qa_in_progress" ||
-                card.latest_dispatch_status === "in_progress",
-            }
-          : undefined,
-    };
-  });
-
-  // Supplement with running campaign nodes when no active kanban cards exist.
-  if (issues.length === 0 && campaigns) {
-    for (const doc of campaigns.documents) {
-      const defById = new Map(doc.definition.nodes.map((n) => [n.id, n]));
-      for (const nodeView of doc.view.nodes) {
-        const disp = nodeView.runtime.disposition;
-        if (disp !== "running" && disp !== "verifying" && disp !== "assigned") continue;
-        if (issues.length >= MAX_ACTIVE_ISSUES) break;
-        const def = defById.get(nodeView.id);
-        const stageText = tr(...(STAGE_LABELS[nodeView.runtime.stage] ?? [nodeView.runtime.stage, nodeView.runtime.stage]));
-        issues.push({
-          id: `srv:${doc.view.campaign_id}:${nodeView.id}`,
-          title: def?.title ?? nodeView.id,
-          text: [doc.definition.title, stageText].filter(Boolean).join(" · "),
-        });
-      }
-    }
+  const issues: AgentIssue[] = [];
+  if (campaigns) {
     for (const legacy of campaigns.legacy ?? []) {
       if (legacy.status !== "active") continue;
-      for (const node of legacy.nodes) {
-        if (node.status !== "running") continue;
+      for (const node of legacy.running_nodes) {
         if (issues.length >= MAX_ACTIVE_ISSUES) break;
-        const ownerId = node.assignee ?? null;
+        const ledger = ledgerPhase(legacy.running_ledger?.[node.id] ?? {});
+        const ownerId = node.assignee;
         const ownerLabel = resolveAgentLabel(ownerId);
         issues.push({
-          id: `leg:${legacy.id}:${node.id ?? issues.length}`,
+          id: `leg:${legacy.id}:${node.id}`,
           title: node.title?.trim() || node.id || legacy.title,
-          text: [legacy.title, node.stage?.trim()].filter(Boolean).join(" · "),
+          text: [legacy.title, tr(...ledger.caption), node.stage?.trim()].filter(Boolean).join(" · "),
           owner:
             ownerId && ownerLabel
               ? { id: ownerId, name: ownerLabel, working: true }
@@ -201,122 +105,33 @@ export function buildHomeActiveWorkModel({
   }
 
   let transit: HomeActiveTransit | null = null;
-
-  const dispatchCard =
-    cards.find(
-      (c) =>
-        c.status !== "done" &&
-        (c.latest_dispatch_status === "in_progress" || c.latest_dispatch_status === "dispatched"),
-    ) ??
-    activeCards.find(
-      (c) =>
-        (c.status === "in_progress" || c.status === "qa_in_progress" || c.status === "review") &&
-        Boolean(c.assignee_agent_id || c.owner_agent_id || c.latest_dispatch_id),
-    );
-
-  if (dispatchCard) {
-    const targetId = dispatchCard.assignee_agent_id ?? dispatchCard.owner_agent_id;
-    const targetName = resolveAgentLabel(targetId);
-    const requesterName = resolveAgentLabel(dispatchCard.requester_agent_id);
-    const stageText = labelForStatus(dispatchCard.status, tr);
-
-    const fromCode =
-      dispatchCard.github_issue_number != null
-        ? `#${dispatchCard.github_issue_number}`
-        : requesterName ?? tr("대기열", "Queue");
-    const fromLabel = dispatchCard.github_repo ?? tr("칸반 대기열", "Kanban queue");
-
-    const toCode = targetName ?? stageText;
-    const toLabel = [
-      targetName ? stageText : null,
-      dispatchCard.latest_dispatch_type ?? null,
-    ]
-      .filter(Boolean)
-      .join(" · ") || tr("실행 단계", "Active stage");
-
-    transit = {
-      title: dispatchCard.latest_dispatch_title?.trim() || cardTitle(dispatchCard.title),
-      from: { code: fromCode, label: fromLabel },
-      to: { code: toCode, label: toLabel },
-      progress: kanbanTransitProgress(dispatchCard),
-      status: dispatchCard.latest_dispatch_status === "failed" ? "failed" : "running",
-      agent: targetId && targetName ? { id: targetId, name: targetName } : undefined,
-      href: "/kanban",
-    };
-  } else if (campaigns) {
-    for (const doc of campaigns.documents) {
-      const activeNode = doc.view.nodes.find(
-        (n) => n.runtime.disposition === "running" || n.runtime.disposition === "verifying",
-      );
-      if (!activeNode) continue;
-      const def = doc.definition.nodes.find((n) => n.id === activeNode.id);
-      const stageLabel = tr(
-        ...(STAGE_LABELS[activeNode.runtime.stage] ?? [activeNode.runtime.stage, activeNode.runtime.stage]),
-      );
-      const session = activeNode.runtime.current_attempt
-        ? doc.view.sessions.find((s) => s.attempt_id === activeNode.runtime.current_attempt)
-        : undefined;
+  if (campaigns) {
+    for (const legacy of campaigns.legacy ?? []) {
+      if (legacy.status !== "active") continue;
+      const runningNode = legacy.running_nodes[0];
+      if (!runningNode) continue;
+      const assigneeLabel = resolveAgentLabel(runningNode.assignee);
+      const ledger = ledgerPhase(legacy.running_ledger?.[runningNode.id] ?? {});
+      const label = tr(...(assigneeLabel ? ledger.caption : ledger.repairs));
       transit = {
-        title: def?.title ?? activeNode.id,
+        title: campaignTaskTitle(runningNode).trim() || runningNode.id || legacy.title,
         from: {
-          code: campaignTaskNumber({ id: activeNode.id }) ?? activeNode.id,
-          label: doc.definition.title,
+          code: campaignTaskNumber(runningNode) ?? tr("원장", "Ledger"),
+          label: legacy.title,
         },
         to: {
-          code: session?.identity.session ?? stageLabel,
-          label: session ? `${stageLabel} · ${session.identity.gate.host}` : stageLabel,
+          code: assigneeLabel ?? tr(...ledger.label),
+          label: [label, runningNode.stage?.trim()].filter(Boolean).join(" · "),
         },
-        progress: activeNode.runtime.disposition === "verifying" ? 0.8 : 0.5,
+        progress: ledger.ratio,
         status: "running",
-        agent: session
-          ? { id: session.identity.session, name: session.identity.session }
-          : undefined,
+        agent:
+          runningNode.assignee && assigneeLabel
+            ? { id: runningNode.assignee, name: assigneeLabel }
+            : undefined,
         href: "/campaigns",
       };
       break;
-    }
-
-    if (!transit) {
-      for (const legacy of campaigns.legacy ?? []) {
-        if (legacy.status !== "active") continue;
-        const runningNode = legacy.nodes.find((n) => n.status === "running");
-        if (!runningNode) continue;
-        const assigneeLabel = resolveAgentLabel(runningNode.assignee);
-        const step = campaignStageStep(runningNode.stage);
-        const stageName =
-          step.index >= 0
-            ? tr(...CAMPAIGN_STAGES[step.index].label)
-            : tr("진행 중", "Running");
-        const toCode = assigneeLabel ?? stageName;
-        const toLabel = assigneeLabel
-          ? step.raw || stageName
-          : step.raw && step.raw !== stageName
-            ? step.raw
-            : tr("캠페인 단계 실행", "Campaign stage run");
-        const stageProgress =
-          step.index >= 0
-            ? Math.round(((step.index + 1) / (CAMPAIGN_STAGES.length + 1)) * 100) / 100
-            : 0.35;
-        transit = {
-          title: campaignTaskTitle(runningNode).trim() || runningNode.id || legacy.title,
-          from: {
-            code: campaignTaskNumber(runningNode) ?? tr("원장", "Ledger"),
-            label: legacy.title,
-          },
-          to: {
-            code: toCode,
-            label: toLabel,
-          },
-          progress: stageProgress,
-          status: "running",
-          agent:
-            runningNode.assignee && assigneeLabel
-              ? { id: runningNode.assignee, name: assigneeLabel }
-              : undefined,
-          href: "/campaigns",
-        };
-        break;
-      }
     }
   }
 
@@ -341,9 +156,9 @@ function buildIssueStackLabels(tr: Tr): Partial<AgentIssueStackLabels> {
   };
 }
 
-function buildRunTransitLabels(tr: Tr, isCampaign = false): Partial<RunTransitLabels> {
+function buildRunTransitLabels(tr: Tr): Partial<RunTransitLabels> {
   return {
-    title: tr("활성 디스패치 진행", "Active dispatch transit"),
+    title: tr("캠페인 작업 진행", "Campaign task progress"),
     actionLabel: tr("열기", "Open"),
     etaSuffix: tr("남음", "left"),
     tookPrefix: tr("소요", "Took"),
@@ -351,8 +166,8 @@ function buildRunTransitLabels(tr: Tr, isCampaign = false): Partial<RunTransitLa
     done: tr("도착 완료", "Completed"),
     failed: tr("실패", "Failed"),
     running: tr("이동 중", "In transit"),
-    empty: tr("실행 중인 디스패치가 없어요.", "No active dispatch in transit."),
-    defaultAgent: isCampaign ? tr("캠페인 작업", "Campaign task") : tr("에이전트", "Agent"),
+    empty: tr("실행 중인 캠페인 작업이 없어요.", "No active campaign tasks."),
+    defaultAgent: tr("캠페인 작업", "Campaign task"),
     progressAria: (agent, from, to, pct, statusText) =>
       tr(
         `${agent}: ${from}에서 ${to}로 진행 ${pct}% (${statusText})`,
@@ -362,13 +177,11 @@ function buildRunTransitLabels(tr: Tr, isCampaign = false): Partial<RunTransitLa
 }
 
 export function HomeActiveWorkCard({
-  cards,
   campaigns,
   agents,
   tr,
   className = "basis-full",
 }: {
-  cards: readonly KanbanCard[];
   campaigns?: HomeCampaigns | null;
   agents?: readonly Agent[] | null;
   tr: Tr;
@@ -377,12 +190,11 @@ export function HomeActiveWorkCard({
   const navigate = useNavigate();
   const isKo = tr("ko", "en") === "ko";
   const activeWork = useMemo(
-    () => buildHomeActiveWorkModel({ cards, campaigns, agents, tr, isKo }),
-    [agents, campaigns, cards, isKo, tr],
+    () => buildHomeActiveWorkModel({ campaigns, agents, tr, isKo }),
+    [agents, campaigns, isKo, tr],
   );
   const issueLabels = useMemo(() => buildIssueStackLabels(tr), [tr]);
-  const isCampaignTransit = activeWork.transit?.href === "/campaigns";
-  const transitLabels = useMemo(() => buildRunTransitLabels(tr, isCampaignTransit), [isCampaignTransit, tr]);
+  const transitLabels = useMemo(() => buildRunTransitLabels(tr), [tr]);
 
   const hasIssues = activeWork.issues.length > 0;
   const hasTransit = activeWork.transit !== null;
@@ -397,7 +209,7 @@ export function HomeActiveWorkCard({
     <SectionCard
       title={tr("진행 중 작업 흐름", "Active work flow")}
       count={hasIssues ? activeWork.issues.length : null}
-      aside={<HeaderLink to="/kanban">{tr("칸반 보기", "See kanban")}</HeaderLink>}
+      aside={<HeaderLink to="/campaigns">{tr("캠페인 보기", "See campaigns")}</HeaderLink>}
       testId="home-active-work"
       className={className}
     >
@@ -433,30 +245,15 @@ export function HomeActiveWorkCard({
   );
 }
 
-function HomeActiveWorkFromContext({
-  campaigns,
-  agents,
-  tr,
-}: {
-  campaigns?: HomeCampaigns | null;
-  agents?: readonly Agent[] | null;
-  tr: Tr;
-}) {
-  const { kanbanCards } = useKanban();
-  return <HomeActiveWorkCard cards={kanbanCards} campaigns={campaigns} agents={agents} tr={tr} />;
-}
-
 export function HomeCampaignsCard({
   campaigns,
   tr,
   className,
-  cards,
   agents,
 }: {
   campaigns: Loaded<HomeCampaigns>;
   tr: Tr;
   className?: string;
-  cards?: readonly KanbanCard[];
   agents?: readonly Agent[] | null;
 }) {
   const [expanded, setExpanded] = useState(false);
@@ -464,20 +261,14 @@ export function HomeCampaignsCard({
   const resolvedAgents = agents !== undefined ? agents : workspaceAgents;
   const { rows, shown } = buildCampaignRows({
     legacy: campaigns.data?.legacy ?? null,
-    summaries: campaigns.data?.summaries ?? null,
-    documents: campaigns.data?.documents ?? [],
     tr,
     limit: CAMPAIGN_ROWS,
   });
-  const unreadable = campaigns.failed || Boolean(campaigns.data && (!campaigns.data.legacy || !campaigns.data.summaries));
+  const unreadable = campaigns.failed;
   const rest = rows.length - shown;
   return (
     <>
-      {cards !== undefined ? (
-        <HomeActiveWorkCard cards={cards} campaigns={campaigns.data} agents={resolvedAgents} tr={tr} />
-      ) : (
-        <HomeActiveWorkFromContext campaigns={campaigns.data} agents={resolvedAgents} tr={tr} />
-      )}
+      <HomeActiveWorkCard campaigns={campaigns.data} agents={resolvedAgents} tr={tr} />
       <SectionCard
         title={tr("캠페인", "Campaigns")}
         count={campaigns.data && !(unreadable && rows.length === 0) ? rows.length : null}
@@ -501,8 +292,8 @@ export function HomeCampaignsCard({
                     </span>
                   </span>
                   <span className="min-w-0 flex-1">
-                    {row.segments ? <StageTrack segments={row.segments} /> : row.ratio !== null ? <MeterBar ratio={row.ratio} tone="ok" /> : null}
-                    <Cap className={`block truncate ${row.segments || row.ratio !== null ? "mt-1.5" : ""}`}>{row.line}</Cap>
+                    {row.ratio !== null ? <MeterBar ratio={row.ratio} tone="ok" /> : null}
+                    <Cap className={`block truncate ${row.ratio !== null ? "mt-1.5" : ""}`}>{row.line}</Cap>
                   </span>
                 </RowLink>
               </li>
@@ -521,7 +312,6 @@ export function HomeCampaignsCard({
             ) : null}
           </ul>
         )}
-        {unreadable && rows.length > 0 ? <CardNote>{tr("캠페인 목록을 다 읽지 못해 일부는 확인 불가예요.", "Not every campaign list loaded, so some campaigns are unknown.")}</CardNote> : null}
       </SectionCard>
     </>
   );

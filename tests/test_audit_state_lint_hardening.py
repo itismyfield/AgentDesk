@@ -206,7 +206,10 @@ class SqlVersionDependentEscapeAuditTests(unittest.TestCase):
         rust, migrations = AUDIT.sql_escape_targets(REPO_ROOT)
 
         self.assertEqual(findings, [])
-        self.assertIn(REPO_ROOT / "src" / "dispatch" / "dispatch_status.rs", rust)
+        self.assertIn(
+            REPO_ROOT / "src/services/discord/turn_presence/activity/unbound/live_publication.rs",
+            rust,
+        )
         self.assertIn(
             REPO_ROOT / "migrations" / "postgres" / "0100_block_untrusted_deploy_gate.sql",
             migrations,

@@ -184,7 +184,7 @@ async fn safety_classifier_replay_closes_only_its_turn_and_posts_once() {
     for record in old {
         append(&path, format!("{record}\n").as_bytes());
     }
-    let mut capture = SourceCapture::open(source.clone(), 0).unwrap();
+    let mut capture = SourceCapture::open(source, 0).unwrap();
     let CaptureOutcome::Batch(batch) = capture.poll(MAX_READ_BYTES) else {
         panic!("old spool capture failed");
     };
@@ -278,43 +278,6 @@ async fn safety_classifier_replay_closes_only_its_turn_and_posts_once() {
         observe_claude_jsonl_running_turn_state(&path),
         crate::services::tui_turn_state::TuiTurnState::Idle
     );
-    let mut scope = super::pieces::UnitDeriver::new(harness.channel_id, ShadowProvider::Claude);
-    let mut edge = 0;
-    let mut derive = |value: serde_json::Value, nonce: &str| {
-        let line = serde_json::to_vec(&value).unwrap();
-        let start = edge;
-        edge += line.len() as u64 + 1;
-        scope.derive_owed(
-            (&source, "classifier-source"),
-            &crate::services::tui_o::shadow::CapturedRecord {
-                start,
-                end: edge,
-                line,
-            },
-            crate::services::tui_o::shadow::IDENTITY_VERSION,
-            || {
-                Ok(super::input_notices::NoticeOrigin {
-                    record: crate::services::tui_o::shadow::SourceRange {
-                        source: source.clone(),
-                        start,
-                        end: edge,
-                    },
-                    logical_session: "fixture-pane".into(),
-                    binding_seq: 1,
-                    execution_nonce: nonce.into(),
-                })
-            },
-            || Some(("fixture-pane".into(), nonce.into())),
-        )
-    };
-    let mut child = refusal("sidechain-stop", TASK);
-    child["isSidechain"] = true.into();
-    assert!(derive(notification(TASK, TEXT), "original-execution").is_empty());
-    assert!(derive(child, "original-execution").is_empty());
-    assert!(derive(refusal("moved-stop", TASK), "another-execution").is_empty());
-    assert!(derive(refusal("task-stop", TASK), "original-execution").into_iter().any(|work| {
-        matches!(work, super::pieces::Derived::Piece(piece) if piece.unit_key.native_key == format!("{TASK}#safety_classifier"))
-    }));
     let mut owned = HerdrTurnLines::in_classifier_source("s1", false);
     replay(
         &json!({"type":"system","subtype":"turn_duration","durationMs":1,"sessionId":"s1"}),
@@ -341,6 +304,12 @@ async fn safety_classifier_replay_closes_only_its_turn_and_posts_once() {
     polls(3).await;
     assert_eq!(harness.port.posts(), [NOTICE]);
 
+    let mut child = refusal("sidechain-stop", TASK);
+    child["isSidechain"] = true.into();
+    append(&path, format!("{child}\n").as_bytes());
+    polls(3).await;
+    assert_eq!(owned.terminal(), None);
+    assert_eq!(harness.port.posts(), [NOTICE]);
     replay(&refusal("task-stop", TASK), &mut owned);
     polls(3).await;
     assert_eq!(owned.terminal(), Some(NativeTerminalKind::Aborted));
@@ -732,6 +701,46 @@ async fn a_resumed_sessions_synthetic_chrome_is_excluded_and_the_next_answer_pos
             ("msg_e1:0#turn".into(), "turn_summary_open".into())
         ]
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn unplaced_resume_chrome_alarms_without_stopping_but_a_body_still_halts() {
+    for with_body in [false, true] {
+        let (harness, path, _) = switched_over(&row("m0", "before the switch"));
+        harness.gate.acquired();
+        let (stop, task) = spawn(harness.writer());
+        let last = if with_body {
+            "Unplaced assistant output."
+        } else {
+            "No response requested."
+        };
+        let synthetic = serde_json::json!({
+            "type": "assistant",
+            "uuid": "u-resume",
+            "message": {"model":"<synthetic>", "role":"assistant", "content":[
+                {"type":"text", "text":"No response requested."},
+                {"type":"text", "text":last}
+            ]}
+        });
+        append(&path, format!("{synthetic}\n").as_bytes());
+        append(&path, &row("m1", "later authoritative body"));
+        polls(3).await;
+        if with_body {
+            assert!(matches!(
+                harness.alarms.taken().as_slice(),
+                [WriterAlarm::SchemaBlocked { .. }]
+            ));
+            assert!(harness.port.posts().is_empty());
+            assert!(task.await.unwrap().is_some());
+        } else {
+            assert!(matches!(
+                harness.alarms.taken().as_slice(),
+                [WriterAlarm::ResumeChromeSkipped { .. }]
+            ));
+            assert_eq!(harness.port.posts(), ["later authoritative body"]);
+            halt(stop, task).await;
+        }
+    }
 }
 
 #[derive(Clone, Default)]

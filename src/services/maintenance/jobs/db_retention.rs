@@ -105,7 +105,7 @@ const INTAKE_OUTBOX_COUNT_STATEMENT_TIMEOUT: std::time::Duration =
 /// `SELECT COUNT(*)` probes.
 pub async fn db_retention_job(pool: &PgPool, dry_run: bool) -> Result<RetentionReport> {
     db_retention_pass(pool, dry_run, || {
-        crate::db::postgres::pressure_snapshot(pool).should_yield()
+        crate::db::postgres::background_should_yield(pool)
     })
     .await
 }
@@ -673,8 +673,8 @@ mod tests {
                 target: "channel:1",
                 content: "persistent",
                 bot: "notify",
-                source: "scheduled_message",
-                reason_code: Some("scheduled_message:v1:retention-test:slot"),
+                source: "system",
+                reason_code: Some("system:v1:retention-test:slot"),
                 session_key: None,
             },
         )

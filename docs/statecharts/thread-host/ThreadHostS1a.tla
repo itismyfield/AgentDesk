@@ -21,16 +21,16 @@ VARIABLES entry, row, turn, judged, journal, start, seen, at, restarts
 vars == <<entry, row, turn, judged, journal, start, seen, at, restarts>>
 
 Rows(e) == CASE e = "OwnBootAbsent" -> {"Missing", "Retired"}
-             [] e = "HerdrThread"   -> {"Bound"}
+             [] e \in {"HerdrThread", "HerdrNonceMismatch"} -> {"Bound"}
              [] OTHER               -> {"Missing", "Legacy"}
 
 \* thread_host.rs parent_policy: boot exact, else the resolved parent's boot entry.
 Policy == CASE entry = "OwnBootAbsent" -> "HerdrOwn"
-            [] entry \in {"HerdrThread", "TmuxThread"} -> "HerdrViaParent"
+            [] entry \in {"HerdrThread", "TmuxThread", "HerdrNonceMismatch"} -> "HerdrViaParent"
             [] entry = "Unresolved" -> "Unknown"
             [] OTHER -> "Tmux"
 
-Thread == entry \in {"HerdrThread", "TmuxThread"}
+Thread == entry \in {"HerdrThread", "TmuxThread", "HerdrNonceMismatch"}
 
 Init == /\ entry \in Entries
         /\ row \in Rows(entry)
@@ -41,13 +41,14 @@ Init == /\ entry \in Entries
 
 \* turn_host.rs for_turn -> resolve (:196-215 is_live_thread_endpoint): a thread is Herdr
 \* only on a Bound row at its parent's endpoint. After records the answer (record_judged).
-Judge == /\ Thread
+Judge == /\ Thread /\ Mode # "Reattach"
          /\ turn' = IF row = "Bound" THEN "Herdr" ELSE "Tmux"
          /\ judged' = IF Mode = "Before" THEN judged ELSE turn'
          /\ UNCHANGED <<entry, row, journal, start, seen, at, restarts>>
 
 \* Process restart: the judged map is process memory (thread_host.rs JUDGED).
-Restart == /\ Thread /\ restarts = 0 /\ turn # "None"
+Restart == /\ (Thread \/ Mode = "Reattach") /\ restarts = 0
+           /\ (turn # "None" \/ Mode = "Reattach")
            /\ turn' = "None" /\ judged' = "None" /\ restarts' = 1
            /\ UNCHANGED <<entry, row, journal, start, seen, at>>
 
@@ -64,8 +65,9 @@ Reads == CASE Mode = "Before" -> IF entry = "OwnBootAbsent" THEN "Herdr" ELSE "T
 
 \* Owner busy input and delivery readers: busy_inject.rs:105 (#45), inject.rs:312 (#15),
 \* inject/herdr.rs:48 (#13), herdr_bound.rs:18 (#11).
-BusyInput == /\ Thread /\ seen = "None"
-             /\ seen' = Reads /\ at' = turn
+BusyInput == /\ (Thread \/ Mode = "Reattach") /\ seen = "None"
+             /\ seen' = Reads
+             /\ at' = IF Mode = "Reattach" /\ restarts = 3 THEN "attached" ELSE turn
              /\ UNCHANGED <<entry, row, turn, judged, journal, start, restarts>>
 
 \* claude_handoff.rs:63-73 and recover :527: a journal on a channel that left Herdr is dropped.
@@ -85,7 +87,18 @@ StartAbsent == /\ start = "Waiting" /\ Mode # "Rev3"
 StartWatchAgain == /\ start = "Waiting" /\ Mode = "Rev3"
                    /\ UNCHANGED vars
 
+VerifyBootParent ==
+    /\ Mode = "Reattach" /\ restarts = 1 /\ Policy = "HerdrViaParent"
+    /\ restarts' = 2
+    /\ UNCHANGED <<entry, row, turn, judged, journal, start, seen, at>>
+
+PublishExactThread ==
+    /\ Mode = "Reattach" /\ restarts = 2 /\ entry = "HerdrThread" /\ row = "Bound"
+    /\ restarts' = 3 /\ judged' = "Herdr" /\ seen' = "None" /\ at' = "None"
+    /\ UNCHANGED <<entry, row, turn, journal, start>>
+
 Next == Judge \/ Restart \/ BusyInput \/ JournalCheck \/ StartAbsent \/ StartWatchAgain
+        \/ VerifyBootParent \/ PublishExactThread
 
 Spec == Init /\ [][Next]_vars /\ WF_vars(Next)
 
@@ -100,4 +113,12 @@ NoUnknownAsTmux == (seen # "None" /\ at = "None" /\ row = "Bound") => seen # "Tm
 BoundThreadSeenAfterRestart == (seen # "None" /\ row = "Bound") => seen = "Herdr"
 \* An own boot Herdr channel with no execution starts its next input.
 BootStartResolves == (start = "Waiting") ~> (start = "Started")
+
+ReattachSpec == Spec /\ WF_vars(Restart) /\ WF_vars(VerifyBootParent)
+                /\ WF_vars(PublishExactThread) /\ WF_vars(BusyInput)
+NoForeignThreadPublication ==
+    judged = "Herdr" => entry = "HerdrThread" /\ restarts = 3
+AttachedThreadReadable == at = "attached" => seen = "Herdr" /\ turn = "None"
+ExactThreadEventuallyPublished ==
+    (entry = "HerdrThread" /\ restarts = 1) ~> (at = "attached" /\ seen = "Herdr")
 =============================================================================

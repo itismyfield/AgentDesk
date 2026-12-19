@@ -8,11 +8,11 @@ directory. Reclassifying live scenarios as fixtures is separate work.
 
 ## Classification and CI evidence
 
-The current inventory is **44 active YAML files: 39 live, 2 fixture, 3 unsupported**.
+The current inventory is **45 active YAML files: 40 live, 2 fixture, 3 unsupported**.
 The [original audit in #6026](https://github.com/itismyfield/AgentDesk/issues/6026)
 counted 35 files, including 30 live specifications; those counts are historical.
 The six live specifications added since (`E-37`, `E-50`–`E-54`), retirement of
-`E-32`–`E-34`, and additions of `E-60`–`E-62`, `E-63`–`E-64` and `E-68` account for the difference. Retired
+`E-32`–`E-34`, and additions of `E-60`–`E-62`, `E-63`–`E-64`, `E-68` and `E-8322` account for the difference. Retired
 manual specifications are archived in `retired/` and excluded from the active
 top-level scan; fixture and known-gap counts are unchanged.
 
@@ -30,8 +30,8 @@ the selected run's evidence; it does not arrange a run.
 The `rust_tests` workers run
 `services::discord::tui_prompt_relay::tests::scenario_census_e2e` in the single nextest run, and
 `rust_build` requires it on that run's list
-([`.github/workflows/ci-pr.yml:718`](../../../../.github/workflows/ci-pr.yml#L718)).
-Its independent pins remain `CENSUS_FIXTURE=2`, `CENSUS_LIVE=39`, and
+([`.github/workflows/ci-pr.yml:898`](../../../../.github/workflows/ci-pr.yml#L898)).
+Its independent pins remain `CENSUS_FIXTURE=2`, `CENSUS_LIVE=40`, and
 `CENSUS_UNSUPPORTED=3`
 ([`scenario_census_e2e.rs:30`](../../../../src/services/discord/tui_prompt_relay/tests/scenario_census_e2e.rs#L30)).
 Only `fixture` rows are runnable there: `is_runnable` (`:106`) selects inputs for
@@ -67,7 +67,7 @@ The handwritten feature rows also carry `needs_live` and `test_names`.
 `needs_live: true` means the complete user-visible contract still needs live
 execution evidence, including when supporting unit tests already exist.
 `test_names` references existing definitions as
-`<path.py>::Class.test_method` or `<path.rs>::test_fn`. A declaration
+a relative Python file with `::Class.test_method` or a relative Rust file with `::test_fn`. A declaration
 establishes a source link only: it neither runs that test nor records PASS,
 execution count, current-head freshness, or provider/Discord contact. Empty
 lists remain valid when no matching implementation test has been identified;
@@ -147,7 +147,7 @@ provision:
 6. A separate wall-clock budget. The original audit counted about 3.3 hours of
    declared waits, not measured elapsed time. The census runs inside the
    `rust_tests` workers' 75-minute timeout
-   (`ci-pr.yml:741`); it is not a live-matrix time budget.
+   (`ci-pr.yml:1113`); it is not a live-matrix time budget.
 7. A disposable environment for destructive cases, including pane termination
    and dcserver restart. These require explicit destructive opt-in.
 
@@ -220,6 +220,38 @@ delivered with no not-delivered or not-kept notice, and remains a known gap
 `--herdr-endpoint` and the destructive opt-in. Without that opt-in the scenario is
 skipped and the coverage gate reports `coverage_class_actual=unsupported-known-gap`.
 
+[`E-8322`](8322-interrupted-tool-result.yaml) is manual-only and excluded from
+default sweeps, the continuous bundle, and deployment smoke. Select only
+`--filter E-8322 --cell claude-herdr` on a prepared isolated, non-canary cell
+after the writer fix is deployed. Prepare a `tui-live` dev instance with
+`features.herdr_claude: true`, `features.tui_writer: true`, and
+`features.tui_turn: true`, a private Claude login (`prepare --claude-login`),
+and a verified live startup receipt. The native Claude executable must match
+the instance declaration and its transcript must live under the private
+instance root. A shell launcher or shared Claude profile is not sufficient.
+The Herdr opt-in binds only the declaration's Claude channel. A stock `tui-live` instance has no Herdr channel.
+Use the instance's loopback URL, declared Claude channel, and private root:
+
+```bash
+AGENTDESK_E2E_ALLOW_DESTRUCTIVE=1 python3 scripts/e2e/run_tui_relay.py \
+  --base-url "$E2E_BASE_URL" --channel-id "$E2E_CHANNEL_ID" \
+  --queue-runtime-root "$E2E_RUNTIME_ROOT" \
+  --dev-instance-base "$E2E_INSTANCE_BASE" --dev-instance-id "$E2E_INSTANCE_ID" \
+  --handoff-to-agent claude --handoff-from-agent codex \
+  --herdr-endpoint "test-$E2E_INSTANCE_ID" --herdr-isolated-server \
+  --filter E-8322 --cell claude-herdr --allow-destructive --no-reset-before-each \
+  --required-agent-mode real_live --required-coverage-class live
+```
+
+The runner must prove the current lease and exact provider execution belong to this run
+before sending a signal. It does not restart dcserver or terminate the host.
+
+The run distinguishes a relayed residual assistant body with no recovery
+notice from a provider-exit notice when there was no residual body. An
+unobserved branch remains unmeasured. Unknown exit cause, missing matching
+Herdr event, or missing same-session tool-result evidence does not count as
+live GREEN. YAML registration is not evidence that the live run happened.
+
 Inspect each selected YAML's prerequisites and acceptance criteria before live
 execution. In particular, `E-36` needs exclusive `--filter E-36`,
 `--phase-deadline-s 3540`, and `--e36-intake-log`; unfiltered sweeps omit it.
@@ -233,9 +265,9 @@ does not establish live coverage.
 
 ## Automatic post-deploy smoke is a subset
 
-After `DEPLOY_OK`, the `smoke-disposition region` in
-[`scripts/deploy-release.sh`](../../../../scripts/deploy-release.sh)
-automatically calls `_run_post_deploy_functional_smoke`. Its default `full` scope
+After `DEPLOY_OK`, [`scripts/deploy-release.sh`](../../../../scripts/deploy-release.sh)
+runs the `smoke-disposition region` in [`post_deploy_smoke.sh`](../../../../scripts/e2e/post_deploy_smoke.sh).
+It calls `_run_post_deploy_functional_smoke`. Its default `full` scope
 conditionally selects these live specifications:
 
 | Scenario | Operational check and selection | Source function |
@@ -247,6 +279,18 @@ conditionally selects these live specifications:
 
 Defaults are declared by `POST_DEPLOY_SMOKE_SCOPE`, `POST_DEPLOY_SMOKE_RELAY_CELL`
 and `POST_DEPLOY_SMOKE_CODEX_TURNS_CELL` in the deploy script's initialization.
+To override the defaults, set these variables before deployment:
+
+| Variable | Default | Effect |
+| --- | --- | --- |
+| `AGENTDESK_POST_DEPLOY_SMOKE_RELAY_CELL` | `claude-tui` | Selects the E-1 relay cell and, for a Claude cell, E-50 (60 seconds per prompt turn). |
+| `AGENTDESK_POST_DEPLOY_SMOKE_CODEX_CELL` | `codex-tui` | Selects the E-51 cell. An unconfigured cell is skipped. |
+| `AGENTDESK_POST_DEPLOY_SMOKE_CODEX_TURNS_DEADLINE_S` | 150 | Caps the entire E-51 run, including `!clear`, in seconds. |
+| `AGENTDESK_POST_DEPLOY_SMOKE_RECOVERY_GATE_S` | 600 | Bounds the wait for startup recovery in seconds. A timeout records a coverage gap, not a failure. |
+| `AGENTDESK_POST_DEPLOY_SMOKE_LOG_LINES` | 500 | Limits the [post-restart log sample](../../../../scripts/e2e/post_deploy_smoke_log.sh) to this many recent lines. |
+| `AGENTDESK_POST_DEPLOY_SMOKE_WARN_LIMIT` | 5 | Triggers a finding at this many fail-closed WARN lines in the sample. |
+| `AGENTDESK_POST_DEPLOY_SMOKE_CREATE_ISSUE` | `off` | Failures write a local draft. Only `confirmed` also requests live issue creation for a confirmed regression. |
+
 In `_run_post_deploy_functional_smoke`, `AGENTDESK_POST_DEPLOY_SMOKE_SCOPE=api` or
 unconfirmed startup recovery leaves all four **not evaluated**.
 `_post_deploy_smoke_check_relay_round_trip` records `relay E-1=skipped` for standby,
@@ -271,7 +315,7 @@ A foreign driver lease skips that cell; reset failure blocks only that cell's sc
 The `smoke-disposition region` is fail-open after a healthy deploy;
 `_run_post_deploy_functional_smoke` results need their own evidence.
 [`post_deploy_turn_smoke.py`](../../../../scripts/e2e/post_deploy_turn_smoke.py)'s
-`main` registers `cell-guard`, `cell-reset`, `cell-path`, `gateway-ready`, `reset-status`, `preflight` and `judge`,
+`main` registers `cell-guard`, `cell-reset`, `reset-status`, `cell-path`, `quota`, `gateway-ready`, `preflight` and `judge`,
 while the deploy script invokes the scenario runner. The judge evaluates its report
 and run-scoped dcserver log excerpt; it is not an additional live execution lane.
 

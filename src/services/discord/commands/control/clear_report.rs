@@ -7,7 +7,7 @@ use std::future::Future;
 use poise::serenity_prelude::MessageId;
 
 use super::super::SESSION_CLEARED_RESPONSE;
-use crate::services::turn_orchestrator::{ClearChannelResult, native_settlement::ClearProgress};
+use crate::services::turn_orchestrator::ClearChannelResult;
 
 const RETRY_FAILED: &str = "일부 저장을 한 번 재시도했지만 완료하지 못했어요. 재시작 후 버린 메시지나 이전 세션이 복원될 수 있어요.";
 const RETRY_LANDED: &str = "일부 저장이 처음에 실패했지만 재시도로 완료했어요.";
@@ -48,9 +48,22 @@ pub(in crate::services::discord) struct ClearReport {
 }
 
 impl ClearReport {
-    pub fn from_native(progress: &ClearProgress) -> Self {
+    #[cfg(any(unix, test))]
+    pub fn from_native(
+        progress: &crate::services::turn_orchestrator::native_settlement::ClearProgress,
+    ) -> Self {
+        use crate::services::turn_orchestrator::native_settlement::SelectorResult;
+
+        let confirmed = progress.confirmed();
+        let superseded = progress.selector_result() == Some(SelectorResult::Superseded);
+        let reset = confirmed && !superseded;
         Self {
-            native_completion: Some(progress.confirmed()),
+            execution: superseded.then(|| {
+                ExecutionCleanup::Held("현재 세션은 이미 바뀌어 초기화하지 않았어요.".into())
+            }),
+            conversation_reset: reset,
+            turn_removed: reset && progress.fence().episode.is_some(),
+            native_completion: Some(confirmed),
             discarded: progress
                 .discarded()
                 .map(|ids| ids.iter().copied().map(MessageId::new).collect()),
@@ -68,6 +81,7 @@ impl ClearReport {
 
     pub(in crate::services::discord) fn confirmed(&self) -> bool {
         self.native_completion != Some(false)
+            && !self.previous_session_unconfirmed
             && self.failed.is_empty()
             && self.discarded.is_some()
             && !self.transition_busy
@@ -293,52 +307,6 @@ impl ClearReport {
             }
         }
     }
-}
-
-#[cfg(unix)]
-pub(in crate::services::discord) async fn acknowledge_native_selector(
-    pool: &sqlx::PgPool,
-    store: &mut crate::services::turn_orchestrator::native_settlement::ChannelStore,
-) -> Result<bool, String> {
-    use crate::db::dispatched_sessions::rotation_selector::{
-        SelectorClear, SelectorSnapshot, clear_selector_pg,
-    };
-    use crate::services::turn_orchestrator::native_settlement::{
-        ClearAck, ClearEvent, SelectorExpectation, SelectorResult,
-    };
-    let owner = store.settlement();
-    let (Some(progress), Some(permit)) = (owner.clear_fence(), owner.clear_permit()) else {
-        return Ok(false);
-    };
-    if progress.selector_result().is_some() {
-        return Ok(true);
-    }
-    if !owner.clear_removal_ready() {
-        return Ok(false);
-    }
-    let result = match &progress.fence().selector {
-        SelectorExpectation::VerifiedAbsent => SelectorResult::VerifiedAbsent,
-        SelectorExpectation::Captured(snapshot) => {
-            let snapshot: SelectorSnapshot = serde_json::from_value(snapshot.clone())
-                .map_err(|error| format!("invalid native clear selector: {error}"))?;
-            let Some((provider, token)) = store.namespace().split_once('/') else {
-                return Ok(false);
-            };
-            if !snapshot.matches_scope(provider, token, owner.channel()) {
-                return Ok(false);
-            }
-            match clear_selector_pg(pool, &snapshot, progress.fence().request).await? {
-                SelectorClear::Cleared => SelectorResult::Reset,
-                SelectorClear::Superseded => SelectorResult::Superseded,
-                SelectorClear::Changed | SelectorClear::Unconfirmed => return Ok(false),
-            }
-        }
-    };
-    store
-        .commit_clear(ClearEvent::Ack(permit, ClearAck::Selector(result)))
-        .await
-        .map_err(|error| format!("{error:?}"))?;
-    Ok(true)
 }
 
 #[cfg(test)]

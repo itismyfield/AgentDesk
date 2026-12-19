@@ -3,6 +3,7 @@
 # Every install-action step in a self-hosted job must sit behind a preinstalled-tool check for the same pinned spec.
 # A version bump on the install step alone would otherwise let the check skip it and run the old host tool.
 require "yaml"
+require_relative "actions_supply_chain"
 
 CHECK_IF = "runner.environment == 'self-hosted'"
 
@@ -13,7 +14,7 @@ def check_errors(path)
 
     steps = Array(job["steps"]).select { |step| step.is_a?(Hash) }
     steps.each_with_index do |step, index|
-      next unless step["uses"].to_s.start_with?("taiki-e/install-action")
+      next unless ActionsSupplyChain.action_id(step["uses"]).to_s.casecmp?("taiki-e/install-action")
 
       spec = step.dig("with", "tool").to_s
       check = index.positive? ? steps[index - 1] : {}
