@@ -63,8 +63,8 @@ async fn check_slash_sweep(phase2: bool) {
             .collect();
         assert_eq!(
             queued,
-            vec![unknown, longer_name, spaced, announce],
-            "sweep {sweep}: unknown names, leading spaces and announce traffic still recover"
+            vec![unknown, longer_name, spaced],
+            "sweep {sweep}: registered slash skips every sender; unknown names recover"
         );
         assert_eq!(
             shared.last_message_ids.get(&channel).map(|id| *id),

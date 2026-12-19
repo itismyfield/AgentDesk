@@ -44,7 +44,7 @@ pub(in crate::services::discord::turn_presence::activity) async fn admitted(
     provider: &ProviderKind,
     channel: ChannelId,
 ) -> Option<Admission> {
-    match inflight::load_inflight_state_read_only_result(provider, channel.get()) {
+    match inflight::legacy_channel_state_result(provider, channel.get()) {
         Ok(Some(row)) if row.tmux_session_name.is_some() => {}
         Ok(_) => return None,
         Err(_) => {

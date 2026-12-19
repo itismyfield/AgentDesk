@@ -14,7 +14,6 @@ use crate::services::discord::health::{
     HumanInputRequest, InjectAttempt, InjectOrigin, SOURCE_OWNED, inject_human_input,
 };
 use crate::services::discord::inject_disposition;
-use crate::services::discord::queue_io::input_owner::ingress;
 use crate::services::discord::turn_view_reconciler::{TurnViewIdentity, TurnViewTarget};
 use crate::services::discord::{Data, SharedData};
 use crate::services::provider::ProviderKind;
@@ -28,8 +27,6 @@ const INJECTED_REACTION: char = '➕';
 const UNCONFIRMED_REACTION: char = '❓';
 const UNCONFIRMED_NOTICE: &str = "❓ 터미널 입력을 확인하지 못했습니다. 중복이면 무시하세요.";
 const QUEUE_UNKNOWN_NOTICE: &str = "⚠️ 메시지 큐 저장 중 오류가 감지되어 접수 표시를 생략했어.";
-/// Prefixes intake handles as dispatches, never as typed input.
-const NOT_TYPED: [&str; 1] = ["DISPATCH:"];
 
 #[derive(Debug, PartialEq, Eq)]
 enum Gate {
@@ -87,7 +84,6 @@ fn listed_target(channel: ChannelId, parent: Option<ChannelId>) -> bool {
 }
 
 /// Whether the legacy live offer may take a message on `channel`: a listed target that no Herdr
-/// host runs. A channel an input owner holds never reaches this check; see [`owner_takes`].
 pub(in crate::services::discord) fn covers(channel: ChannelId, parent: Option<ChannelId>) -> bool {
     if !listed_target(channel, parent) {
         return false;
@@ -124,42 +120,6 @@ fn owned_busy_result(
     parent: Option<ChannelId>,
 ) -> bool {
     owned && *provider == ProviderKind::Claude && queued_head_covers(channel, parent)
-}
-
-fn confirmed_owner_adoption(result: Result<bool, String>) -> bool {
-    result == Ok(true)
-}
-
-async fn next_owned_input(shared: &SharedData, channel: ChannelId) -> bool {
-    if !confirmed_owner_adoption(ingress::adopt(shared, &shared.provider, channel).await) {
-        return false;
-    }
-    shared
-        .mailbox(channel)
-        .v2_request(|slot| {
-            Ok(slot.as_ref().is_some_and(|owner| {
-                owner.snapshot.items.is_empty() && owner.snapshot.head_injection.is_none()
-            }))
-        })
-        .await
-        .unwrap_or(false)
-}
-
-pub(super) async fn queue_commit_options(
-    data: &Data,
-    live: &LiveText<'_>,
-) -> super::super::intake_queue_transaction::IntakeQueueCommitOptions {
-    super::super::intake_queue_transaction::IntakeQueueCommitOptions {
-        defer_pending_reaction: !live.message.author.bot
-            && !live.author_is_allowed_automation
-            && owned_busy_result(
-                next_owned_input(&data.shared, live.channel_id).await,
-                &data.provider,
-                live.channel_id,
-                live.parent,
-            ),
-        ..Default::default()
-    }
 }
 
 /// Re-read the exact waiting front and its merged originals before publishing a handback.
@@ -227,7 +187,6 @@ pub(super) struct LiveText<'a> {
     /// The message; a handback's queue entry carries its id and author, and the paste names the
     /// author as Discord shows them.
     pub(super) message: &'a serenity::Message,
-    pub(super) author_is_allowed_automation: bool,
     pub(super) text: &'a str,
     pub(super) reply_context: Option<&'a str>,
     pub(super) has_reply_boundary: bool,
@@ -240,7 +199,6 @@ fn offerable(live: &LiveText<'_>, shared: &SharedData) -> bool {
     let restart = &shared.restart;
     (!live.text.trim().is_empty() || !live.uploads.is_empty())
         && !crate::services::discord::catch_up::handled_command::is_text_command(live.text)
-        && !NOT_TYPED.iter().any(|prefix| live.text.starts_with(prefix))
         && !shared.channel_restart_recovery_pending(live.channel_id)
         && !restart.restart_pending.load(Relaxed)
         && !restart.shutting_down.load(Relaxed)
@@ -284,12 +242,17 @@ fn declined(live: &LiveText<'_>, veto: &'static str) {
 }
 
 /// True when the message reached the pane, its handback, or another owner.
-pub(super) async fn offered(ctx: &serenity::Context, data: &Data, live: &LiveText<'_>) -> bool {
+pub(super) async fn offered(
+    ctx: &serenity::Context,
+    data: &Data,
+    live: &LiveText<'_>,
+    owner_custody: bool,
+) -> bool {
     #[cfg(unix)]
     if let Some(attempt) = acp_steer::offer(data, live).await {
         return settle(ctx, data, live, attempt).await;
     }
-    if owner_takes(&data.shared, live.channel_id).await {
+    if owner_custody {
         return false;
     }
     if !covers(live.channel_id, live.parent) {
@@ -303,15 +266,6 @@ pub(super) async fn offered(ctx: &serenity::Context, data: &Data, live: &LiveTex
     #[cfg(any(test, feature = "test-support"))]
     test_support::note_outcome(live.message.id.get(), &attempt);
     settle(ctx, data, live, attempt).await
-}
-
-/// An input owner takes every arrival on its channel, Herdr-hosted ones included, through intake,
-/// so the legacy offer never registers the same original beside it.
-pub(in crate::services::discord) async fn owner_takes(
-    shared: &SharedData,
-    channel: ChannelId,
-) -> bool {
-    ingress::adopt(shared, &shared.provider, channel).await != Ok(false)
 }
 
 async fn attempt(
@@ -405,10 +359,6 @@ async fn settle(
             mark(ctx, data, channel, message, queued).await;
             let advance = crate::services::discord::advance_last_message_checkpoint;
             advance(shared, &data.provider, channel, message);
-            if super::super::queue_status_presentation::queue_status_card_enabled() {
-                let ack = super::queue_effects::render_visible_queued_ack;
-                ack(ctx, data, channel, message, live.text, false).await;
-            }
             return true;
         }
         // The owner already answered a failed write; an unknown one may have landed.

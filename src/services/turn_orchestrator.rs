@@ -19,6 +19,7 @@ mod clear_fence;
 mod closed_verdict;
 mod dispatch_cleanup;
 mod dispatch_reservation;
+pub mod effort_intent;
 mod episode_identity;
 mod front_requeue;
 mod headless_start;
@@ -42,7 +43,7 @@ pub use http_terminate::{Expected, HttpTerminate, Released};
 pub use mailbox_observation::MailboxObservationFailure;
 pub mod checked_purge;
 mod overflow;
-pub mod pending_queue_persistence;
+mod pending_queue_persistence;
 pub mod policy_close;
 mod queue_cancellation;
 mod queue_enqueue;
@@ -101,7 +102,6 @@ pub use intervention::{Intervention, InterventionMode, SourceMessageTextSegment}
 use lease_release::release_active_turn_anchor;
 pub(crate) use overflow::SoftInterventionProbe;
 use overflow::drain_head_overflow;
-use pending_queue_persistence::channel_queue_files_present;
 #[cfg(any(test, feature = "test-support"))]
 use pending_queue_persistence::load_channel_pending_queue;
 pub use pending_queue_persistence::queued_recovery::{queue_holds_source, v2_held_sources};
@@ -110,11 +110,13 @@ pub use pending_queue_persistence::save_channel_queue;
 #[cfg(unix)]
 pub use pending_queue_persistence::v2_channels;
 pub use pending_queue_persistence::{
-    PendingQueueItem, cleanup_stale_pending_queue_tmp_files_all_tokens,
+    PendingQueueItem, boot_queue_channels, channel_queue_files_present,
+    cleanup_stale_pending_queue_tmp_files_all_tokens, joined_intervention,
     load_channel_pending_dispatch_marker, load_channel_pending_dispatch_marker_checked,
     load_channel_pending_queue_checked, load_pending_dispatch_markers, load_pending_queues,
-    pending_queue_item_to_intervention, remove_channel_pending_queue_files_all_tokens,
-    save_channel_pending_dispatch_marker, warn_legacy_pending_queue_files,
+    pending_queue_file_path, pending_queue_item_to_intervention, persisted_holds_input,
+    remove_channel_pending_queue_files_all_tokens, save_channel_pending_dispatch_marker,
+    warn_legacy_pending_queue_files,
 };
 #[cfg(test)]
 use pending_queue_persistence::{
@@ -141,7 +143,6 @@ pub use queued_head::PreKeyPin;
 pub use queued_head::RetryWaitCause;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub use queued_head::assert_original_and_ticket_kept;
-pub use queued_head::effort_intent;
 #[cfg(unix)]
 pub use queued_head::proves_not_sent;
 pub use queued_head::{
@@ -1178,7 +1179,6 @@ enum ChannelMailboxMsg {
         reply: oneshot::Sender<policy_close::PolicyMailboxOutcome>,
     },
     ClaimPolicyTail(policy_close::tail::TailClaim),
-    ControlCustody(Box<policy_close::InstallCustody>),
     #[cfg(any(test, feature = "test-support"))]
     HardStop {
         reply: oneshot::Sender<FinishTurnResult>,
@@ -1189,8 +1189,7 @@ enum ChannelMailboxMsg {
     Clear {
         persistence: QueuePersistenceContext,
         active: clear_channel::ActivePolicy,
-        retry_actor: Option<Arc<CancelToken>>,
-        reply: closed_verdict::VerdictReply<clear_channel::ClearAttempt>,
+        reply: closed_verdict::VerdictReply<ClearChannelResult>,
     },
     /// #2706: drain the intervention queue without touching the active
     /// `cancel_token`. Used by `cancel_turn(force=true)` so the in-memory
@@ -1315,7 +1314,6 @@ const PENDING_USER_DISPATCH_MAX_YIELDS: u32 = 5;
 
 #[derive(Default)]
 struct ChannelMailboxState {
-    control_custody: Option<Arc<dyn policy_close::ControlCustody>>,
     cancel_token: Option<Arc<CancelToken>>,
     active_request_owner: Option<UserId>,
     active_user_message_id: Option<MessageId>,
@@ -2105,7 +2103,7 @@ fn input_mailbox_step(
             let _ = reply.send(cancel_result);
         }
         ChannelMailboxMsg::FinishTurn { persistence, reply } => {
-            if let Err(error) = policy_close::admit_control(&state, channel_id, false) {
+            if let Err(error) = policy_close::permit_ordinary_release(&state) {
                 let _ = reply.send(FinishTurnResult {
                     removed_token: None,
                     has_pending: false,
@@ -2150,9 +2148,7 @@ fn input_mailbox_step(
         ChannelMailboxMsg::ReleaseWitnessedEpisode(request) => {
             witnessed_release::answer(&mut state, channel_id, *request);
         }
-        msg @ (ChannelMailboxMsg::PolicyClose { .. }
-        | ChannelMailboxMsg::ClaimPolicyTail(_)
-        | ChannelMailboxMsg::ControlCustody(_)) => {
+        msg @ (ChannelMailboxMsg::PolicyClose { .. } | ChannelMailboxMsg::ClaimPolicyTail(_)) => {
             policy_close::answer(&mut state, channel_id, msg, own_recovery_done);
         }
         #[cfg(any(test, feature = "test-support"))]
@@ -2172,17 +2168,9 @@ fn input_mailbox_step(
         ChannelMailboxMsg::Clear {
             persistence,
             active,
-            retry_actor,
             reply,
         } => {
-            clear_channel::dispatch(
-                &mut state,
-                channel_id,
-                persistence,
-                active,
-                retry_actor,
-                reply,
-            );
+            clear_channel::dispatch(&mut state, channel_id, persistence, active, reply);
         }
         ChannelMailboxMsg::PurgeQueue {
             persistence,
@@ -6556,8 +6544,6 @@ mod finish_cancelled_turn_tests {
         CancelToken, ChannelMailboxRegistry, Intervention, InterventionMode,
         QueuePersistenceContext, save_channel_queue,
     };
-
-    const AGENTDESK_ROOT_DIR_ENV: &str = "AGENTDESK_ROOT_DIR";
 
     fn make_intervention(message_id: u64, text: &str) -> Intervention {
         Intervention {

@@ -7,12 +7,14 @@ VARIABLES up, mailbox, sealed, stage, attempt, posted, row, session, crashed
 
 vars == <<up, mailbox, sealed, stage, attempt, posted, row, session, crashed>>
 
-Init ==
-    /\ up = TRUE /\ mailbox = TRUE /\ sealed = FALSE /\ stage = "Open"
-    /\ attempt = "none" /\ posted = 0 /\ row = RowWritten
-    /\ session = "active" /\ crashed = FALSE
+Unsealed == {0}
 
-Restarted == ~mailbox /\ ~sealed
+Init ==
+    /\ up = TRUE /\ mailbox = TRUE /\ sealed = Unsealed /\ stage = "Open"
+    /\ attempt = "none" /\ posted = 0 /\ row = RowWritten
+    /\ session = <<"active", {}>> /\ crashed = FALSE
+
+Restarted == ~mailbox /\ sealed = Unsealed
 
 Found == IF Key = "row" THEN row ELSE TRUE
 
@@ -27,13 +29,13 @@ Boot ==
     /\ UNCHANGED <<mailbox, sealed, stage, attempt, posted, row, session, crashed>>
 
 LiveSeal ==
-    /\ up /\ mailbox /\ ~sealed
-    /\ sealed' = TRUE /\ stage' = "Footer"
+    /\ up /\ mailbox /\ sealed = Unsealed
+    /\ sealed' \in {{1}, {1, 2}} /\ stage' = "Footer"
     /\ UNCHANGED <<up, mailbox, attempt, posted, row, session, crashed>>
 
 RecoverUnsealed ==
     /\ up /\ Restarted /\ Found
-    /\ sealed' = TRUE /\ stage' = "Footer"
+    /\ sealed' = {} /\ stage' = "Footer"
     /\ UNCHANGED <<up, mailbox, attempt, posted, row, session, crashed>>
 
 Prepare ==
@@ -57,8 +59,8 @@ ConfirmFromHistory ==
     /\ UNCHANGED <<up, mailbox, sealed, posted, row, session, crashed>>
 
 SettleSession ==
-    /\ up /\ stage = "Settle"
-    /\ session' = "idle" /\ row' = FALSE /\ stage' = "Release"
+    /\ up /\ stage = "Settle" /\ sealed # Unsealed
+    /\ session' = <<"idle", sealed>> /\ row' = FALSE /\ stage' = "Release"
     /\ UNCHANGED <<up, mailbox, sealed, attempt, posted, crashed>>
 
 ReleaseLease ==
@@ -89,7 +91,7 @@ TypeOK ==
 
 NoDuplicatePost == posted <= 1
 
-CompleteIsSettled == stage = "Complete" => session = "idle" /\ ~mailbox /\ posted >= 1
+CompleteIsSettled == stage = "Complete" => session = <<"idle", sealed>> /\ ~mailbox /\ posted >= 1
 
 EventuallySettled == <>(stage = "Complete")
 

@@ -220,6 +220,7 @@ impl TurnStopPort for HealthRegistry {
     }
 
     fn clear_inflight_by_channel(provider: &ProviderKind, channel_id: ChannelId) -> bool {
-        clear_inflight_state(provider, channel_id.get())
+        !crate::services::tui_o::cutover::owns_output(channel_id.get())
+            && clear_inflight_state(provider, channel_id.get())
     }
 }

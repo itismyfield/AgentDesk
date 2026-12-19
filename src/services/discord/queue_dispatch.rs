@@ -30,15 +30,7 @@ pub fn persistence_context(
     provider: &ProviderKind,
     channel_id: ChannelId,
 ) -> crate::services::turn_orchestrator::QueuePersistenceContext {
-    crate::services::turn_orchestrator::QueuePersistenceContext::new(
-        provider,
-        &shared.token_hash,
-        shared
-            .dispatch
-            .role_overrides
-            .get(&channel_id)
-            .map(|override_id| override_id.value().get()),
-    )
+    shared.queue_persistence_context(provider, channel_id)
 }
 
 pub(super) fn log_kickoff_rejected_restore(provider: &ProviderKind, channel_id: ChannelId) {
