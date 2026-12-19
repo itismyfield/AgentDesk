@@ -188,8 +188,14 @@ pub(super) mod fixtures {
             for id in ids {
                 let account = &parsed.accounts[id];
                 let original = &raw["providers"][id];
-                assert_eq!(Some(account.provider_id.as_str()), original["providerId"].as_str());
-                assert_eq!(Some(account.captured_at_millis), original["capturedAtMillis"].as_i64());
+                assert_eq!(
+                    Some(account.provider_id.as_str()),
+                    original["providerId"].as_str()
+                );
+                assert_eq!(
+                    Some(account.captured_at_millis),
+                    original["capturedAtMillis"].as_i64()
+                );
                 let windows = original["windows"].as_array().unwrap();
                 assert_eq!(account.windows.len(), windows.len());
                 for (w, row) in account.windows.iter().zip(windows) {
