@@ -159,6 +159,7 @@ fn bind_tmux_row(
     next.tmux_session_name = Some(event.tmux_session.clone());
     next.session_id = Some(session.into());
     next.output_path = Some(path.into());
+    next.input_fifo_path = None;
     next.runtime_kind = Some(RuntimeHandoffKind::ClaudeTui);
     let outcome = inflight::stamp_runtime_handoff_if_matches_identity(
         (&row, &mut next),

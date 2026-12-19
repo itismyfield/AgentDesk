@@ -85,10 +85,7 @@ impl InflightTurnState {
         self.restart_mode.is_none()
             || (self.prior_drain_restart()
                 && self.user_msg_id != 0
-                && self
-                    .hosted_execution_nonce
-                    .as_ref()
-                    .is_some_and(|nonce| !nonce.is_empty()))
+                && self.native_execution().is_some())
     }
 }
 

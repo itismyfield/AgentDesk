@@ -570,7 +570,7 @@ pub(in crate::services::discord::inflight) fn stamp_runtime_handoff_if_matches_i
     expected: &InflightTurnIdentity,
     caller: &'static str,
 ) -> GuardedSaveOutcome {
-    let mut requested = InflightTurnState::clone(state.local_state());
+    let requested = state.local_state();
     let baseline = state.baseline_state();
     let Some(provider) = requested.provider_kind() else {
         return GuardedSaveOutcome::IoError;
@@ -595,23 +595,36 @@ pub(in crate::services::discord::inflight) fn stamp_runtime_handoff_if_matches_i
         Err(outcome) => return outcome,
     };
     if let Some(refusal) =
-        stamp_guard::stamp_identity_refusal(&provider, &requested, expected, &on_disk, caller)
+        stamp_guard::stamp_identity_refusal(&provider, requested, expected, &on_disk, caller)
     {
         return refusal;
     }
 
-    if requested.tmux_execution_nonce.is_none()
-        && baseline.is_some_and(|row| row.tmux_execution_nonce.is_none())
-        && on_disk.tmux_session_name == requested.tmux_session_name
+    let mut candidate = std::borrow::Cow::Borrowed(requested);
+    if let Some(base) = baseline
+        && on_disk.tmux_execution_nonce.is_some()
+        && host_locator::runtime_binding_admitted(base, &on_disk)
+        && [base, requested].into_iter().all(|row| {
+            host_locator::hosted_binding(row) == (None, None, None, None)
+                && row.tmux_session_name == on_disk.tmux_session_name
+                && InflightEpisodePin::from_state(row)
+                    .is_same_episode_as(&InflightEpisodePin::from_state(&on_disk))
+        })
     {
-        requested
-            .tmux_execution_nonce
-            .clone_from(&on_disk.tmux_execution_nonce);
+        let row = candidate.to_mut();
+        row.tmux_execution_nonce = on_disk.tmux_execution_nonce.clone();
+        if row.session_id.is_none() {
+            row.session_id.clone_from(&on_disk.session_id);
+        }
+        if row.output_path.is_none() {
+            row.output_path.clone_from(&on_disk.output_path);
+        }
+        row.runtime_kind = row.runtime_kind.or(on_disk.runtime_kind);
     }
-    if !host_locator::runtime_binding_admitted(&on_disk, &requested) {
+    if !host_locator::runtime_binding_admitted(&on_disk, &candidate) {
         return GuardedSaveOutcome::AuthorityPinned;
     }
-    if !merge_runtime_stamp_progress(&mut on_disk, &requested) {
+    if !merge_runtime_stamp_progress(&mut on_disk, &candidate) {
         tracing::warn!(
             provider = %provider.as_str(),
             channel_id = requested.channel_id,
@@ -627,11 +640,11 @@ pub(in crate::services::discord::inflight) fn stamp_runtime_handoff_if_matches_i
             let same = |a: &InflightTurnState, b: &InflightTurnState| {
                 $(a.$field == b.$field)&&+
             };
-            if baseline.is_none_or(|base| !same(base, &requested)) {
-                if baseline.is_some_and(|base| !same(base, &on_disk)) && !same(&requested, &on_disk) {
+            if baseline.is_none_or(|base| !same(base, requested)) {
+                if baseline.is_some_and(|base| !same(base, &on_disk)) && !same(&candidate, &on_disk) {
                     return GuardedSaveOutcome::AuthorityPinned;
                 }
-                $(on_disk.$field.clone_from(&requested.$field);)+
+                $(on_disk.$field.clone_from(&candidate.$field);)+
             }
         }};
     }
