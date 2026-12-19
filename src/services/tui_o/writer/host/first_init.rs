@@ -8,7 +8,8 @@ use std::sync::Arc;
 use tokio::sync::watch;
 
 use super::{
-    Custody, HostIo, ReadinessClaim, hold, owned_now, release, stop, unless_stopped, until_owned,
+    Custody, HostIo, ReadinessClaim, hold, owned_now, release, stop, stopped, unless_stopped,
+    until_owned,
 };
 use crate::services::tui_o::channel_policy::{Adoption, Candidate};
 use crate::services::tui_o::ownership::OwnershipGate;
@@ -23,10 +24,40 @@ use crate::services::tui_o::writer::binding::{
 use crate::services::tui_o::writer::codex_adoption::scan::{Scanned, scan};
 use crate::services::tui_o::writer::codex_adoption::{Parse, Suffix};
 use crate::services::tui_o::writer::rotation::bound_source;
-use crate::services::tui_o::writer::{ProducerPresence, deferred, late_adopt, renumbered};
+use crate::services::tui_o::writer::{
+    AlarmSink, ProducerPresence, deferred, late_adopt, renumbered,
+};
 use crate::services::tui_prompt_dedupe::binding_events::claude_fold;
 
-use super::recover::{Recovered, recover_boot};
+use super::super::actor::native_input::hold_after_policy;
+use super::recover::{self, Recovered, Unrecovered};
+
+impl ReadinessClaim {
+    pub(super) async fn recover_boot(
+        &self,
+        root: &Path,
+        stopping: &watch::Receiver<bool>,
+        alarms: &impl AlarmSink,
+    ) -> Option<Result<Recovered, Unrecovered>> {
+        recover::recover_boot(root, self.channel, stopping, |detail, alarm| {
+            hold_after_policy(alarms, self.channel, detail, alarm)
+        })
+        .await
+    }
+
+    pub(super) async fn quarantine_boot(
+        &self,
+        io: &impl HostIo,
+        stopping: &watch::Receiver<bool>,
+        detail: &str,
+    ) {
+        self.record_startup_failure(detail);
+        if !*stopping.borrow() {
+            io.writer_unavailable(self.channel);
+        }
+        stopped(stopping.clone()).await;
+    }
+}
 
 /// Bytes a channel's metadata prefixes may hold; the read runs under the adoption lock.
 const METADATA_BUDGET: u64 = 1 << 20;
@@ -136,11 +167,14 @@ pub(super) async fn start<I: HostIo>(
             return None;
         }
     }
-    match recover_boot(runtime_root, channel, stopping).await? {
+    match claim.recover_boot(runtime_root, stopping, &alarms).await? {
         Ok(Recovered::Store(store)) => {
             io.adopted(channel, provider);
             let bindings = log;
-            Some(Started { store, bindings })
+            Some(Started {
+                store: *store,
+                bindings,
+            })
         }
         Ok(Recovered::Fresh(_)) => {
             claim.record_startup_failure("init missing after activation");
@@ -148,8 +182,7 @@ pub(super) async fn start<I: HostIo>(
             None
         }
         Err(error) => {
-            claim.record_startup_failure(&error.detail);
-            hold(&alarms, channel, &error.detail);
+            claim.quarantine_boot(&**io, stopping, &error.detail).await;
             None
         }
     }
@@ -329,8 +362,9 @@ pub(in crate::services::tui_o::writer) async fn prelaunch_once<I: HostIo>(
     candidate: &Candidate,
     (gate, prelaunch): (&OwnershipGate, bool),
 ) -> Result<bool, String> {
-    let fresh_thread =
-        !prelaunch && provider == ShadowProvider::Claude && candidate.child_surface().is_some();
+    let fresh_thread = !prelaunch
+        && matches!(provider, ShadowProvider::Claude | ShadowProvider::Codex)
+        && candidate.child_surface().is_some();
     let history = || {
         if prelaunch {
             return log.binding_events_since(channel, 0);
@@ -339,7 +373,9 @@ pub(in crate::services::tui_o::writer) async fn prelaunch_once<I: HostIo>(
         if fresh_thread {
             return if io.execution_permit(channel).is_none()
                 && events.is_empty()
-                && claude_fold::read_thread_resumes(channel).is_ok_and(|resumes| resumes.is_empty())
+                && (provider == ShadowProvider::Codex
+                    || claude_fold::read_thread_resumes(channel)
+                        .is_ok_and(|resumes| resumes.is_empty()))
             {
                 Ok(events)
             } else {
@@ -355,20 +391,22 @@ pub(in crate::services::tui_o::writer) async fn prelaunch_once<I: HostIo>(
     };
     let events = history()?;
     let judged = settled_prefix(&events, channel)?;
-    let producer_end = if prelaunch
+    let expected = gate.current();
+    let absent = if prelaunch
         && provider == ShadowProvider::Claude
         && adoption::prelaunch_needs_absence(&events)
     {
-        let epoch = gate.current();
         Box::pin(io.producer_observation(channel, provider))
             .await
             .filter(|noted| noted.presence == ProducerPresence::Absent)
-            .and_then(|noted| noted.incarnation)
-            .map(|nonce| (epoch, nonce))
+            .and_then(|noted| {
+                noted
+                    .incarnation
+                    .or_else(|| adoption::sessionless_startup_nonce(&events).map(str::to_owned))
+            })
     } else {
         None
     };
-    let absent = producer_end.as_ref().map(|(_, nonce)| nonce.clone());
     let (pinned, dead_pending) = match logged(&events) {
         Ok(_) => (
             Some(pin_prelaunch(events, channel, absent.clone()).await?),
@@ -382,7 +420,6 @@ pub(in crate::services::tui_o::writer) async fn prelaunch_once<I: HostIo>(
         }
         Err(_) => (None, false),
     };
-    let expected = producer_end.map_or_else(|| gate.current(), |(epoch, _)| epoch);
     let mut fenced = if prelaunch || fresh_thread {
         io.prelaunch_fence(channel, provider).await?
     } else {
@@ -391,7 +428,14 @@ pub(in crate::services::tui_o::writer) async fn prelaunch_once<I: HostIo>(
     let saved_session = if fresh_thread {
         fenced
             .hold
-            .has_saved_claude_session(&channel.to_string())
+            .has_saved_provider_session(
+                if provider == ShadowProvider::Codex {
+                    "codex"
+                } else {
+                    "claude"
+                },
+                &channel.to_string(),
+            )
             .await
     } else {
         Ok(false)
@@ -402,8 +446,8 @@ pub(in crate::services::tui_o::writer) async fn prelaunch_once<I: HostIo>(
     let blocker = fenced.facts.final_blocker().filter(|_| current);
     let facts = (fenced.facts, fenced.queued_bodies);
     let local = || {
-        if saved_session.map_err(|error| format!("saved Claude session: {error}"))? {
-            return Err("the thread already has a saved Claude session".into());
+        if saved_session.map_err(|error| format!("saved provider session: {error}"))? {
+            return Err("the thread already has a saved provider session".into());
         }
         let current = history()?;
         if settled_prefix(&current, channel)? != judged {
@@ -459,7 +503,6 @@ pub(in crate::services::tui_o::writer) fn only_dead_pending(
     absent_nonce: Option<&str>,
 ) -> bool {
     use crate::services::tui_o::cutover::claude_thread::owns_binding_context;
-    let frontier = events.last();
     let retired = events
         .iter()
         .rfind(|event| !matches!(event.record, BindingRecord::Rejected { .. }))
@@ -474,11 +517,11 @@ pub(in crate::services::tui_o::writer) fn only_dead_pending(
                     }
                 )
                 && adoption::dead_pending(event, |native| {
-                    adoption::prelaunch_ended(event, native, absent_nonce, frontier)
+                    adoption::prelaunch_ended(event, native, absent_nonce, events)
                 })
         });
     let ended = |event: &BindingEvent, native: &str| {
-        adoption::prelaunch_ended(event, native, absent_nonce, frontier)
+        adoption::prelaunch_ended(event, native, absent_nonce, events)
             || retired.is_some_and(|retired| {
                 !native.is_empty()
                     && event.seq < retired.seq

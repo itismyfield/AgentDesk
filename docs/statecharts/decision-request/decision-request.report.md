@@ -106,8 +106,8 @@ owner의 쓰기·drain 안내·재시작 requeue·부팅이 모두 그 함수를
 
 | 모델 전이·변수 | 코드 | 메모 |
 |---|---|---|
-| Journal(신규, `journal`) | `src/db/decisions.rs:199` begin_write, 호출 `decision_drain.rs:236` hand_idle | owner의 idle 쓰기 직전 resolving·normal_wait→may_have_sent. 닫혔거나 이미 journal이 있으면 쓰기 0 |
-| DrainCurrent → BeginSend | `owner_input.rs:244`, `:291` → `decision_drain.rs:212` hand_idle | 대기 뒤 owner drive가 그 시점 현재 세션으로 idle 시작. Decision은 busy 합류 0(아래 P2-1) |
+| Journal(신규, `journal`) | `src/db/decisions.rs:199` begin_write, 호출 `decision_drain.rs` `hand_front` | owner의 idle·busy 쓰기 직전 resolving·normal_wait→may_have_sent. 닫혔거나 이미 journal이 있으면 쓰기 0 |
+| DrainCurrent → BeginSend | `owner_input.rs:244`, `:291` → `decision_drain.rs:212` hand_front | owner drive가 그 시점 현재 세션에 쓴다. 같은 실행의 턴이 돌고 있으면 그 턴에 합류하고(`hand_front`, #8818), busy 프레임이 줄바꿈 바이트를 바꿀 의견만 합류하지 않고 턴 경계의 idle 시작을 기다린다(`owner_input.rs` `can_join`) |
 | ReleaseHeld(신규, `holds`) | `decision_drain.rs:187` | 입력창 사용 중(NotSent 증명) → may_have_sent→normal_wait, 같은 원본·ticket이 queue에 남음 |
 | Observe | `decision_drain.rs:178`(쓰기 Ok, owner settled, completed receipt) | 같은 origin의 receipt만 전달 증거. 시작 응답은 아님 |
 | CloseUnknown | `decision_drain.rs:197` | 미확인 쓰기·이전 process의 journal·미완료 receipt → unknown_closed, 원본 안내 0 |
@@ -146,12 +146,12 @@ message id와 source origin_id로 하며, 그 밖의 id로 들어간 원본은 �
 | 모델 전이·변수 | 코드 | 메모 |
 |---|---|---|
 | PeerRecover(신규, `tookLive`) · CloseUnknown · CloseAbandoned의 종결 조건 | `src/db/decisions.rs` `end_abandoned`(:265), 판정 `unsettled`(:319), holder 기록 `holder`(:158)·`Run`(:164). 호출 `src/services/discord/queue_io/decision_drain.rs` `settle_as`(:239)의 `row.stale` 분기 | 행을 옮길 때마다 holder(worker_nodes instance id)를 적는다. 종결 UPDATE가 "같은 노드가 이번 실행 시작 전에 옮긴 행" 또는 "holder 노드가 online이 아님"을 다시 확인한다. 시각만으로는 닫지 않는다 |
-| Crash/Boot의 실행 경계 | `decision_drain.rs` `run`(:54). 묻는 곳: `recover_boot`(:450), `hand_idle`(:307), `decision_target.rs:208`(예약 전), `decision_drain/queued.rs` `begin`(:35) | 실행 시작 시각은 먼저 묻는 쪽이 한 번 고정한다. 이 process가 옮긴 행은 그 뒤 시각이라 자기 부팅 복구가 닫지 않는다 |
+| Crash/Boot의 실행 경계 | `decision_drain.rs` `run`(:54). 묻는 곳: `recover_boot`(:450), `hand_front`(:307), `decision_target.rs:208`(예약 전), `decision_drain/queued.rs` `begin`(:35) | 실행 시작 시각은 먼저 묻는 쪽이 한 번 고정한다. 이 process가 옮긴 행은 그 뒤 시각이라 자기 부팅 복구가 닫지 않는다 |
 | `kept`(신규) · CloseUnknown·Finalize의 `done` 선택 | `decision_drain.rs` `discard`(:136) — owner가 없거나 snapshot commit이 실패하면 원본이 남는다 | PG 종결(실행권)과 owner 원본 제거(정리)는 두 단계다 |
 | Sweep(신규) | `decision_drain.rs` `settle_channel`(:386) → `queued_head/v2/decision.rs` `decision_tickets`(:56) → `src/db/decisions.rs` `closed_under`(:358) → `discard_decision`(:70) | owner가 아직 든 Decision ticket을 종결 event와 대조해 requeue·안내 전에 그 원본만 지운다. ticket이 없고 승인 event도 만난 적 없으면 PG를 읽지 않는다 |
 | Notice(대조) · OtherNotice | `input_owner/notice.rs` `owed`의 `withheld`(:44), 호출 `:16`·`:128` | 정리가 실패한 Decision 원본의 안내만 보류한다. 다른 입력의 안내는 그대로 나간다 |
 | Finalize의 원본 제거(P2-3) | `queued_head/v2/decision.rs` `discard_decision`(:70)의 `gone`(:85) | Unconfirmed·시작 거부·영구 거부로 보관된 Decision 원본을 본문째 지우고 그 시도의 bind를 닫는다. 다른 입력이 섞인 unit과 물리 작업 중인 head는 그대로 둔다 |
-| Journal의 승인 대조(P2-4) · SelfDeclared 대조 | `decision_drain.rs` `claim_of`(:89), `hand_idle`의 `load_event` 대조(:329), `refuse_unapproved`(:108) | origin·channel·actor·본문이 승인 event와 같을 때만 journal. 근거 없는 Decision 주장은 쓰기 0, event 상태 불변 |
+| Journal의 승인 대조(P2-4) · SelfDeclared 대조 | `decision_drain.rs` `claim_of`(:89), `hand_front`의 `load_event` 대조(:329), `refuse_unapproved`(:108) | origin·channel·actor·본문이 승인 event와 같을 때만 journal. 근거 없는 Decision 주장은 쓰기 0, event 상태 불변 |
 | DrainCurrent(non-owner) → Journal | `router/intake_dispatch/queued.rs:109` → `decision_drain/queued.rs` `begin`(:35) | 수용 경계에서 대조하고 journal을 잡는다. 닫힌·미승인 원본은 실행하지 않고 큐에 돌려놓지 않는다(`ClosedDecision`). 재시작 drain도 같은 경계를 지난다 |
 | ReleaseHeld(non-owner) | `queued.rs:138`·`:201`·`:252`(수용 단계 복귀), `:428`(시작 뒤 큐 복귀) → `decision_drain/queued.rs` `end`(:85) | 아무것도 쓰지 않고 큐로 돌아간 원본만 may_have_sent→normal_wait |
 | CancelClear · CloseUnknown(non-owner) | `queued.rs:429`·`:430` → `end`(:85). kickoff의 재투입 생략 `queue_dispatch/kickoff.rs:288` | clear는 failed(`cleared`), journal 뒤 오류는 unknown_closed(`queue_start_failed`). 실패한 Decision 시작은 큐에 다시 넣지 않는다 |
@@ -235,3 +235,37 @@ online이 아닐 때를 "죽음"으로 읽는다(leader의 heartbeat 정리가 o
 `NoPostJournal.cfg`의 `ContrastBound`는 두 번째 starter까지 허용한다. CI가 `OnePost` 위반을 확인한 뒤 해당 불변식을 빼고 다시 탐색해도 상태 공간은 유한하다.
 
 원장을 커밋하고 POST 전에 재시작하면 `posting`이 남을 수 있다. 후속 게시 조각에서 확정 미게시 증거가 있을 때만 POST 권한을 다시 부여하는 전이와, 확정 증거를 얻는 경우의 정산 진행성을 모델링한다. 조회 결과가 비어 있거나 권한이 부족하면 결과는 계속 불명이다.
+
+## 조각 3b~6 — 게시·선택·의견·종료 배선 (코드 좌표)
+
+producer가 이 조각부터 있다. 위 절들의 "producer 없음", "비활성 버튼", "게시 조각에 들어간다"는 그 시점의 기록이다. 최초 글은 비활성 버튼("게시 준비 중")으로 올리고, 게시 영수증이 저장된 뒤 같은 글을 고쳐 활성화한다(Activate, `publication.rs` `project`). Open이 아니면 다시 비활성으로 바꾼다.
+
+| 모델 전이·상태 | 코드 | 메모 |
+|---|---|---|
+| PostBegin → PostFinish / PostRejected | `src/services/discord/decisions/publication.rs` `publish` | INSERT에 이긴 호출만 POST한다. 응답 유실은 `posting`으로 남는다 |
+| Reconcile | `publication.rs` `reconcile` | 포럼의 활성·보관 글에서 request marker와 작성 봇이 같은 starter만 편입한다. 새 POST는 없다 |
+| ChoiceCommit · ChoiceOne | `decisions/discussion.rs` `select`, `src/db/decisions/discussion.rs` `admit` | 요청 행을 잠그고 event를 INSERT한다. 첫 선택만 남는다 |
+| Opinion · NoDuplicateOpinion · NoClosedAdmission | `decisions/discussion.rs` `record`·`classify`·`admit` | source message ID의 UNIQUE가 재관측을 한 입력으로 묶는다 |
+| Scan · CursorCoversAll | `decisions/discussion.rs` `catch_up`, `src/db/decisions/discussion.rs` `scanned` | 읽은 글을 모두 기록한 뒤에만 cursor를 올린다 |
+| Claim → Observe | `decisions/worker.rs` `deliver` → `health/turn_deliver/decision_target.rs` `deliver_once` | 시작할 수 없는 대상은 예약 전에 돌아가 `not_started`로 남는다 |
+| Reply · ReplyNoLifecycleChange | `decisions/followup.rs` `reply`·`send` | 공용 outbox 행 하나로 게시한다 |
+| Close · NoClosedWrites · NoRunnableAfterClose | `decisions/followup.rs` `close`, `src/db/decisions.rs` `advance` | 닫힌 뒤의 늦은 NotSent는 되돌리지 않고 `closing`으로 끝낸다 |
+| OpinionNotice · OpinionNoticeAtMostOnce | `decisions/followup.rs` `notify_settled`·`unconfirmed`·`confirm` | 응답이 유실된 안내는 footer로 찾고 다시 올리지 않는다 |
+| Archive · ClosedEventuallyArchived | `decisions/worker.rs` `process_locked`, `src/db/decisions/discussion.rs` `moderated` | 닫힌 글을 archive+lock한다 |
+| moderationFailed · NoStarterRepatchAfterMod403 | `decisions/publication.rs` `project`, `src/db/decisions/discussion.rs` `rendered`·`moderated` | 표시와 조정을 따로 기록해 403 뒤 starter를 다시 고치지 않는다 |
+
+수정 전 RED / 후 GREEN(TLC 1.7.4):
+
+| cfg | Mode(수정 전 동작) | 수정 전 | 수정 후 |
+|---|---|---|---|
+| DiscussionNotSentOwner | 닫힌 뒤 owner의 늦은 NotSent가 `normal_wait`로 복귀 | `NoRunnableAfterClose` 반례 | DiscussionFixed PASS |
+| DiscussionNotSentNonOwnerStart | 같은 일을 non-owner 시작이 함 | `NoRunnableAfterClose` 반례 | DiscussionFixed PASS |
+| DiscussionNotSentNonOwnerQueued | 같은 일을 non-owner 큐 복귀가 함 | `NoRunnableAfterClose` 반례 | DiscussionFixed PASS |
+| DiscussionNoticeDoublePost | 안내 응답 유실 뒤 다시 게시 | `OpinionNoticeAtMostOnce` 반례 | DiscussionFixed PASS |
+| Moderation403Repatch | 조정 403 뒤 starter를 다시 수정 | `NoStarterRepatchAfterMod403` 반례 | Fixed PASS |
+| DiscussionRestartClickReach | (도달성 대조) | `RestartClickNeverDelivered` 반례: 재시작 뒤 누른 버튼이 전달까지 간다 | — |
+
+늦은 NotSent와 안내의 두 단계는 DiscussionFixed·DiscussionForeign과 위 대조에서만 켠다. 정상 모델의 고유 상태: Fixed 98,656 / DiscussionFixed 111,095 / DiscussionMixed 187384 / DiscussionForeign 206,141.
+`ChoiceEventuallySettled`는 선택이 생긴 뒤에만 그 진행을 묻는다(`choice # 0`).
+
+모델과 코드가 다른 곳: non-owner 큐의 원본은 늦은 NotSent가 닫힌 요청을 만나면 event가 먼저 `closing`이 되고, 원본은 다음 dequeue에서 실행 없이 버려진다.

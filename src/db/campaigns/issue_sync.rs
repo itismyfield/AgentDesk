@@ -8,7 +8,7 @@ use sqlx::{PgPool, types::Json};
 
 use super::{
     AutoClosedFrom, Campaign, CampaignError, CampaignStatus, DriftReason, EvidenceRecord,
-    IssueDrift, Node, NodePhase, NodeStatus, issue_identity, store_revision,
+    IssueDrift, Node, NodePhase, NodeStatus, issue_identity, load_locked, store_revision,
 };
 use crate::utils::github_links::normalize_github_issue_url;
 
@@ -69,6 +69,7 @@ impl IssueSyncReport {
 }
 
 /// One completed or skipped node whose linked issue is open, for the campaign API.
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 pub struct DriftEntry {
     pub node_id: String,
@@ -202,21 +203,18 @@ async fn apply_to_campaign(
     facts: &HashMap<i64, IssueFact>,
 ) -> Result<PlanOutcome, CampaignError> {
     let mut tx = pool.begin().await?;
-    let Some(Json(mut campaign)) = sqlx::query_scalar::<_, Json<Campaign>>(
-        "SELECT document FROM campaigns WHERE id = $1 FOR UPDATE",
-    )
-    .bind(id)
-    .fetch_optional(&mut *tx)
-    .await?
-    else {
-        return Ok(PlanOutcome::default());
+    let mut stored = match load_locked(&mut tx, id).await {
+        Ok(stored) => stored,
+        Err(CampaignError::NotFound) => return Ok(PlanOutcome::default()),
+        Err(error) => return Err(error),
     };
+    let campaign = &mut stored.campaign;
     if campaign.status != CampaignStatus::Active {
         return Ok(PlanOutcome::default());
     }
     let locked_revision = campaign.revision;
     let now = Utc::now();
-    let outcome = plan(&mut campaign, repo, facts, now);
+    let outcome = plan(campaign, repo, facts, now);
     if outcome.changed == 0 {
         return Ok(outcome);
     }
@@ -224,7 +222,7 @@ async fn apply_to_campaign(
         .checked_add(1)
         .ok_or(CampaignError::Conflict)?;
     campaign.updated_at = now;
-    store_revision(&mut tx, locked_revision, &campaign).await?;
+    store_revision(&mut tx, locked_revision, &stored).await?;
     tx.commit().await?;
     Ok(outcome)
 }

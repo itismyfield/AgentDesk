@@ -1,4 +1,5 @@
 <!-- doc-path-refs: removed src/dispatch/dispatch_channel.rs src/dispatch/dispatch_status/review_skip.rs src/engine/ops/exec_ops.rs src/engine/transition.rs src/pipeline.rs src/services/auto_queue/phase_gate.rs -->
+<!-- doc-path-refs: removed src/services/discord/relay_recovery/apply.rs src/services/discord/relay_recovery/idle_tmux.rs -->
 <!-- doc-path-refs: removed src/services/discord/router/message_handler/intake_turn/stale_dispatch_guard.rs -->
 # Native input attribution — 진입점 전수표
 
@@ -114,7 +115,6 @@ main `984d802d9f`에서 아래 4개 시험 파일이 삭제됐다. 이 파일의
 | `src/services/discord/tmux.rs:651` | `start_monitor_auto_turn_when_available` | Inject(배타 lease claim) |
 | `src/services/discord/tmux_restart_handoff.rs:463` | `release_relinquished_turn_mailbox` | Settle / AdjacentEnd(nonce/actor 조건은 본문 표) |
 | `src/services/discord/tmux_watcher/turn_stream_collector.rs:239` | `collect_turn_stream_body` | Settle / AdjacentEnd(nonce/actor 조건은 본문 표) |
-| `src/services/discord/tui_prompt_relay/bridge_gateway.rs:191` | `dispatch_queued_turn` | BootRestore / Reconstruct |
 | `src/services/discord/tui_prompt_relay/relay_e2e/mod.rs:787` | `headless_turn_setup_failure_releases_only_its_slot_and_active_count` | Inject(배타 lease claim) |
 | `src/services/discord/tui_prompt_relay/relay_e2e/mod.rs:872` | `headless_turn_provider_mismatch_refuses_before_mailbox_or_session_mutation` | Inject(배타 lease claim) |
 | `src/services/discord/tui_prompt_relay/synthetic_start/bridge_handoff.rs:196` | `admit_kinded` | Inject(배타 lease claim) |
@@ -350,7 +350,7 @@ main `984d802d9f`에서 아래 4개 시험 파일이 삭제됐다. 이 파일의
 | `src/services/discord/recovery_engine/restore_inflight.rs:1551` | `restore_inflight_states` | BootRestore / ProjectionSave / ProjectionClear |
 | `src/services/discord/recovery_engine/restore_inflight.rs:1733` | `restore_inflight_states` | BootRestore / ProjectionSave / ProjectionClear |
 | `src/services/discord/recovery_engine/restore_inflight.rs:1804` | `restore_inflight_states` | BootRestore / ProjectionSave / ProjectionClear |
-| `src/services/discord/recovery_engine/restore_inflight.rs:1906` | `restore_inflight_states` | BootRestore / ProjectionSave / ProjectionClear |
+| `src/services/discord/recovery_engine/restore_inflight.rs` | `restore_inflight_states` (worktree 오류 전달 뒤 행 정리) | BootRestore / ProjectionSave / ProjectionClear |
 | `src/services/discord/recovery_engine/restore_inflight.rs` | `restore_inflight_states` (복구 상태의 세션 키 보강) | BootRestore / ProjectionSave / ProjectionClear |
 | `src/services/discord/recovery_engine/restore_inflight/replay_hold.rs:122` | `deliver_held_debt_checked` | BootRestore / ProjectionSave / ProjectionClear |
 | `src/services/discord/recovery_engine/runtime.rs:251` | `reregister_active_turn_from_inflight_inner` | BootRestore / ProjectionSave / ProjectionClear |
@@ -388,7 +388,6 @@ main `984d802d9f`에서 아래 4개 시험 파일이 삭제됐다. 이 파일의
 | `src/services/discord/tui_direct_pending_start/foreign_recovery.rs:198` | `submit_stale_foreign_inflight_cancel` | BootRestore / ProjectionSave / ProjectionClear |
 | `src/services/discord/tui_direct_pending_start/foreign_recovery.rs:289` | `submit_committed_foreign_inflight_complete` | BootRestore / ProjectionSave / ProjectionClear |
 | `src/services/discord/tui_direct_pending_start/state.rs:403` | `save_row_unless_retired` | ProjectionSave(Inject / native observation, 기존 identity fence) |
-| `src/services/discord/tui_prompt_relay/codex_idle_rollout.rs:223` | `replay_and_relay_codex_sources` | ProjectionSave(Inject / native observation, 기존 identity fence) |
 | `src/services/discord/tui_prompt_relay/relay_e2e/registered_bootstrap_e2e.rs:144` | `seed` | ProjectionSave(Inject / native observation, 기존 identity fence) |
 | `src/services/discord/tui_prompt_relay/relay_e2e/thread_guard_host_e2e.rs:456` | `thread_guard_keeps_a_successor_admitted_after_the_witness_pg` | ProjectionClear(Settle / OperatorRelease / AdjacentEnd) |
 | `src/services/discord/tui_prompt_relay/relay_e2e/thread_guard_host_e2e.rs:477` | `thread_guard_keeps_a_successor_admitted_after_the_witness_pg` | ProjectionSave(Inject / native observation, 기존 identity fence) |
@@ -456,7 +455,6 @@ main `984d802d9f`에서 아래 4개 시험 파일이 삭제됐다. 이 파일의
 | `src/services/discord/inflight/clear_store/snapshot.rs:21` | `for_snapshot_with_detail` | ProjectionSave / ProjectionClear (공통 lock·identity 구현과 alias) |
 | `src/services/discord/inflight/clear_store/snapshot.rs:83` | `clear_if_matches_generation_and_episode_in_root` | ProjectionSave / ProjectionClear (공통 lock·identity 구현과 alias) |
 | `src/services/discord/inflight/clear_store/snapshot.rs:148` | `clear_if_matches_generation_and_episode_in_root` | ProjectionSave / ProjectionClear (공통 lock·identity 구현과 alias) |
-| `src/services/discord/inflight/episode_guard.rs:126` | `bind_synthetic_anchor_under_guard` | ProjectionSave / ProjectionClear (공통 lock·identity 구현과 alias) |
 | `src/services/discord/inflight/episode_guard.rs:148` | `persist_verified_under_guard` | ProjectionSave / ProjectionClear (공통 lock·identity 구현과 alias) |
 | `src/services/discord/inflight/finalizer_identity.rs:52` | `backfill_finalizer_turn_id_under_lock` | ProjectionSave / ProjectionClear (공통 lock·identity 구현과 alias) |
 | `src/services/discord/inflight/orphan_relay_reclaim.rs:251` | `downgrade_orphan_owner_in_root` | ProjectionSave / ProjectionClear (공통 lock·identity 구현과 alias) |
@@ -497,7 +495,7 @@ main `984d802d9f`에서 아래 4개 시험 파일이 삭제됐다. 이 파일의
 | `src/services/discord/inflight/watcher_state.rs:323` | `commit_watcher_terminal_delivery_locked_in_root` | ProjectionSave / ProjectionClear (공통 lock·identity 구현과 alias) |
 | `src/services/discord/inflight/watcher_state.rs:426` | `persist_watcher_relay_watermark_locked_in_root` | ProjectionSave / ProjectionClear (공통 lock·identity 구현과 alias) |
 | `src/services/discord/recovery_engine/herdr_admitted_restart.rs:178` | `settle_checked` | ProjectionSave / ProjectionClear (공통 lock·identity 구현과 alias) |
-| `src/services/discord/tui_direct_pending_start/turn_retirement.rs:115` | `retire_channel` | ProjectionSave / ProjectionClear (공통 lock·identity 구현과 alias) |
+| [기존 턴 정리](https://github.com/itismyfield/AgentDesk/blob/33d1f4b5a9dce7023e2d0014e45a05ed6c530bba/src/services/discord/tui_direct_pending_start/turn_retirement.rs#L115) | `retire_channel` | ProjectionSave / ProjectionClear (공통 lock·identity 구현과 alias) |
 | `src/services/discord/turn_finalizer/episode/row_retirement.rs:105` | `retire_drifted_row` | ProjectionSave / ProjectionClear (공통 lock·identity 구현과 alias) |
 
 ## kick: 173행 (시험·주석 제외 293행)
@@ -580,7 +578,7 @@ main `984d802d9f`에서 아래 4개 시험 파일이 삭제됐다. 이 파일의
 | `src/services/discord/router/intake_dispatch.rs` | `defer_live_submission` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/router/intake_dispatch/queued.rs:73` | `restore` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/router/intake_dispatch/queued.rs:196` | `admit_queued_intake` | Kick(wake/event/queue admission, 같은 head 재검증) |
-| `src/services/discord/router/intake_gate.rs:1066` | `handle_event` | Kick(wake/event/queue admission, 같은 head 재검증) |
+| [intake의 지연 kickoff](https://github.com/itismyfield/AgentDesk/blob/33d1f4b5a9dce7023e2d0014e45a05ed6c530bba/src/services/discord/router/intake_gate.rs#L1066) | `handle_event` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/router/intake_gate/queue_effects.rs:183` | `schedule_idle_kickoff` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/router/intake_gate/queue_effects.rs:184` | `schedule_idle_kickoff` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | [stale_turn.rs · L271](https://github.com/itismyfield/AgentDesk/blob/33d1f4b5a9dce7023e2d0014e45a05ed6c530bba/src/services/discord/router/intake_gate/stale_turn.rs#L271) | `release_queue_blocked_stale_active_turn` | Kick(wake/event/queue admission, 같은 head 재검증) |
@@ -605,7 +603,6 @@ main `984d802d9f`에서 아래 4개 시험 파일이 삭제됐다. 이 파일의
 | `src/services/discord/tui_direct_pending_start.rs:592` | `promote_queued_follow_up_after_abort` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/tui_direct_pending_start/state.rs:258` | `pending_synthetic_start_blocks_idle_kickoff` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/tui_prompt_relay.rs:330` | `relay_observed_prompt` | Kick(wake/event/queue admission, 같은 head 재검증) |
-| `src/services/discord/tui_prompt_relay/bridge_gateway.rs:209` | `dispatch_queued_turn` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/tui_prompt_relay/local_model_queue_wake_e2e.rs:20` | `module` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/tui_prompt_relay/local_model_queue_wake_e2e.rs:41` | `validate_promoted_b_completion_lifecycle` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/tui_prompt_relay/local_model_queue_wake_e2e.rs:54` | `validate_promoted_b_completion_lifecycle` | Kick(wake/event/queue admission, 같은 head 재검증) |
@@ -794,7 +791,7 @@ Start의 기존 production wake 호출은 `turn_finalizer.rs::actor_loop`에서 
 |---|---|
 | `src/services/discord/turn_presence/activity/native_input.rs:13,31` `Reader::new/poll` | Reconstruct/ObserveProof. Watch를 받지 않는 ticket 전용 full-prefix reader. byte budget은 IO 진행만 제한하며 native 결과를 시간으로 만들지 않는다. `activity.rs`의 prepare/observe/snapshot 호출은 제거했다. |
 | `src/services/tui_o/writer/input_facts/native.rs:89,122` `registrations_fingerprint` / `Observation` | namespace·전체 ticket·frame_hash·receipts에서 fingerprint를 만든다. Preparation의 version/readVersion {0,1}은 변경 전/후 fingerprint의 유한 추상화이며 운영 카운터 신설이 아니다. |
-| `src/services/discord/turn_finalizer/terminal_handler.rs:338,521` `NativeAdmission::capture/NativePrepared::admit` | 관측/현재 및 registry의 fingerprint가 다르면 typed 거절. source transcript의 revision이 같아도 늦은 receipt가 기존 후보를 취소한다. |
+| `[terminal_handler (묶음 A 기록 L338)](https://github.com/itismyfield/AgentDesk/blob/b6f5f0a28ba37156e77c5035eb7f0cba80b88ceb/src/services/discord/turn_finalizer/terminal_handler.rs#L338),521` `NativeAdmission::capture/NativePrepared::admit` | 관측/현재 및 registry의 fingerprint가 다르면 typed 거절. source transcript의 revision이 같아도 늦은 receipt가 기존 후보를 취소한다. |
 | `src/services/tui_input/human_frame/history/v2/native.rs:291,502` `record_native_outcome_at_stamp/native_transaction_checked` | Settle 결과 publish 전에 동일 history transaction 안에서 fingerprint를 비교하고 Executed membership row의 receipt를 확인한다. 기존 같은 ticket/outcome의 cleanup 재시도는 멱등이다. |
 
 추가 reader·증거·actor-result 포트는 `cfg(all(test,unix))`다. 기존 schema reader/prepare/bind/project는 production에 남고 새 production native producer/actor/lease/row/kick 진입점은 없다. AnyKey 실제 source의 읽기 포트(`claude_tui/owner_input.rs`)가 설계 목록 밖이므로 FILES 경계에서 producer/custody/witness/bridge 연결을 시작하지 않았다.
@@ -838,12 +835,12 @@ PortTransferred는 durable 결과+내 lease 없음+foreign row의 조합에서 d
 |---|---|---|
 | `src/services/tui_input/human_frame/history/v2/native.rs:248,274` | namespace/full registration/ticket, outcome None/Some, cleanup/notice false/true. 같은 원본 결과의 단조 병합; custody-only는 passive retained/settled, live slot 생성 0 | ConsumerAdopt |
 | `src/services/discord/inflight/removal/native_input_custody.rs:5,37` | canonical + 기존 custody complete manifest/copy digest; unreadable/partial/contradictory는 Err, terminal record 보존 | ConsumerAdopt / ConsumerRepair |
-| `src/services/discord/turn_finalizer/native_restore.rs:29,62` | 원본 generation>0 및 current 미만, saved proof/source/UUID/AnyKey true. 현재 fixture는 old=1,current=2, parentLease=0; 결과 미존재를 유지 | ConsumerAdopt / NativeBootNoFabrication / NativeBootNoLeaseRemint |
+| `[native_restore (묶음 A 기록 L29)](https://github.com/itismyfield/AgentDesk/blob/b6f5f0a28ba37156e77c5035eb7f0cba80b88ceb/src/services/discord/turn_finalizer/native_restore.rs#L29),62` | 원본 generation>0 및 current 미만, saved proof/source/UUID/AnyKey true. 현재 fixture는 old=1,current=2, parentLease=0; 결과 미존재를 유지 | ConsumerAdopt / NativeBootNoFabrication / NativeBootNoLeaseRemint |
 | `src/services/discord/runtime_bootstrap/native_input.rs:4`, `runtime_bootstrap.rs:299` | enabled 조건 아래 준비→기존 reaper→restore; 오류면 intake 전 복귀 | ConsumerAdopt→ConsumerReap→ConsumerSettle |
 | `src/services/discord/inflight/removal/boot_reaper.rs:24,75,108` | 기존 prepare_before_reap 보존 오류/incomplete면 restore admission 보류. 기존 reaper의 exact loader row 삭제 소유 유지 | ConsumerReap / NativeBootFailureKeepsRow |
-| `src/services/discord/turn_finalizer/native_restore.rs:131,154` | read-only current row/lease 재확인, original exact started/offset snapshot CAS만; successor row이면 cleanup debt만 닫음, row 삭제/wake/global_active 변경 0 | ConsumerSettle / PortTransferred |
-| `src/services/discord/turn_finalizer/native_restore.rs:146,258,299` | Register barrier→actor 밖 PG 안내→Settle→cleanup ack→terminal custody 성공 확인. PG/보존 실패는 admission Pending | ConsumerSettle / NativeBootAdmission |
-| `src/services/discord/turn_finalizer/native_prepare.rs:123`, `native_restore.rs:346,357` | channel의 모든 restored input settled 여부를 actor-local 조회. fixed switch false면 기존 경로 유지 | ConsumerOwnerDrive admission |
+| `[native_restore (묶음 A 기록 L131)](https://github.com/itismyfield/AgentDesk/blob/b6f5f0a28ba37156e77c5035eb7f0cba80b88ceb/src/services/discord/turn_finalizer/native_restore.rs#L131),154` | read-only current row/lease 재확인, original exact started/offset snapshot CAS만; successor row이면 cleanup debt만 닫음, row 삭제/wake/global_active 변경 0 | ConsumerSettle / PortTransferred |
+| `[native_restore (묶음 A 기록 L146)](https://github.com/itismyfield/AgentDesk/blob/b6f5f0a28ba37156e77c5035eb7f0cba80b88ceb/src/services/discord/turn_finalizer/native_restore.rs#L146),258,299` | Register barrier→actor 밖 PG 안내→Settle→cleanup ack→terminal custody 성공 확인. PG/보존 실패는 admission Pending | ConsumerSettle / NativeBootAdmission |
+| `src/services/discord/turn_finalizer/native_prepare.rs:123`, `[native_restore (묶음 A 기록 L346)](https://github.com/itismyfield/AgentDesk/blob/b6f5f0a28ba37156e77c5035eb7f0cba80b88ceb/src/services/discord/turn_finalizer/native_restore.rs#L346),357` | channel의 모든 restored input settled 여부를 actor-local 조회. fixed switch false면 기존 경로 유지 | ConsumerOwnerDrive admission |
 | `src/services/discord/router/message_handler/provider_dispatch/owner_input/native_input.rs:121,139`, `owner_input.rs:664,677` | 기존 owner recover/drive 연결; boot admission 뒤 wake. own lease 추가 claim/전역 gate 없음 | ConsumerOwnerDrive |
 
 기존 inflight age/root helper·active reconcile·owner recover·ledger key resolver의 의미 동일 leaf 이동은 소유 이전이 아니다. 결과 1회·옛 row만 삭제·후속 head 1회 fixture는 기존 reaper와 V2 owner Drive의 실제 진입점을 쓴다. unreadable은 실제 자료가 복구되어야 진행하며 시간으로 자료를 고치거나 결과를 합성하지 않는다. native idle WARN·ticket replay·lost-wake 감시는 사용자 범위 축소로 추가하지 않는다.
@@ -876,14 +873,14 @@ PortTransferred는 durable 결과+내 lease 없음+foreign row의 조합에서 d
 
 | 실제 입구 | 행동/값 범위 |
 |---|---|
-| `native_prepare.rs::handle(NativeRegister/NativeKeyed)` → `native_policy.rs::NativePrepared::{install_control,remove_control}` | 첫 key 전 actor 설치 ack. 확인된 NotSent는 result 없이 nonterminal 사실 저장/handle 해제. 전체 ticket·namespace·Registry path·captured actor 일치 |
+| `native_prepare.rs::handle(NativeRegister/NativeKeyed)` → `[native_policy (묶음 A 기록)](https://github.com/itismyfield/AgentDesk/blob/b6f5f0a28ba37156e77c5035eb7f0cba80b88ceb/src/services/discord/turn_finalizer/native_policy.rs)::NativePrepared::{install_control,remove_control}` | 첫 key 전 actor 설치 ack. 확인된 NotSent는 result 없이 nonterminal 사실 저장/handle 해제. 전체 ticket·namespace·Registry path·captured actor 일치 |
 | `turn_orchestrator.rs::ControlCustody` → `policy_close.rs::answer/admit_control` | actor-local `None/own/stale` handle, captured Arc/id/nonce. 닫힌 actor의 설치 거절 |
 | `episode_identity.rs::finish_turn_if_matches/finish_turn_if_token/finish_cancelled`, root `FinishTurn` | 기존 identity/취소 조건 뒤·token/route/queue 변경 전 control CAS. 실패는 기존 typed refusal/error |
 | `clear_channel.rs::clear_channel_state`, `checked_purge.rs::purge_queue` | active anchor를 실제로 release하는 기존 분기만 admission. persistence 실패·native refusal은 row/queue/lease 보존 |
 | `policy_close.rs::close` → `clear_store/identity.rs::AckedPolicyReceipt::try_clear_admitted` | actor claims 뒤 기존 row lock/receipt predicate까지 통과한 지점에서 intent/result CAS. 원래 receipt 불일치/lock busy면 결과 기록0 |
 | `lease_release.rs::detach_active_turn_anchor` | scoped handle의 lifetime도 기존 lease detach와 함께 끝남. 새 actor에 오래된 권한 승계0 |
 | `history/v2/native_control.rs::try_native_control/try_native_not_sent` | full registration/ticket·AnyKey·nonterminal NotSent·Cancelled/OperatorReleased; try mutex/flock·durable CAS·candidate retry/third-state 보존 |
-| `native_policy.rs::reconcile` / `native_restore.rs::RestoredInput::proof/drive` | saved control proof, exact actor release→runtime row CAS→cleanup ack→terminal custody→기존 ledger admission/wake. successor/runtime 불일치는 삭제/wake 없는 debt-only 종결 |
+| `[native_policy (묶음 A 기록)](https://github.com/itismyfield/AgentDesk/blob/b6f5f0a28ba37156e77c5035eb7f0cba80b88ceb/src/services/discord/turn_finalizer/native_policy.rs)::reconcile` / `[native_restore (묶음 A 기록)](https://github.com/itismyfield/AgentDesk/blob/b6f5f0a28ba37156e77c5035eb7f0cba80b88ceb/src/services/discord/turn_finalizer/native_restore.rs)::RestoredInput::proof/drive` | saved control proof, exact actor release→runtime row CAS→cleanup ack→terminal custody→기존 ledger admission/wake. successor/runtime 불일치는 삭제/wake 없는 debt-only 종결 |
 | `circuit_removal.rs::handoff_before_discard_locked`, `rebind_reap.rs` 두 unlink | 기존 sidecar lock 아래 `preserve_native_before_discard`를 먼저 완료. custody try-lock/보존 실패면 삭제 거절. 새 삭제 권한0 |
 
 Control marker의 값은 위 코드에서만 가져온다: `any_key/not_sent` 미기록 또는 true, 기존 outcome None/native 결과/명시 control 결과, cleanup false/true, control_intent의 namespace/full ticket/선택 row snapshot. 새 관측 loop·source replay·timer result는 없다. NativeInputAttribution의 prepared는 AnyKey+설치 ack를 추상화하며 scope/receipt/직렬화 정밀 비교는 실제 Rust 입구가 검증한다.

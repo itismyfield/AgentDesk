@@ -25,7 +25,9 @@ const DIGEST_SQL: &str = concat!(
             'nodes_partial', true,
             'node_total', digest.node_total,
             'node_counts', digest.node_counts,
-            'pending_approvals', digest.pending_approvals
+            'pending_approvals', digest.pending_approvals,
+            'running_nodes', digest.running_nodes,
+            'running_ledger', digest.running_ledger
         )
         FROM page
         CROSS JOIN LATERAL (
@@ -66,7 +68,29 @@ const DIGEST_SQL: &str = concat!(
                              )
                        ),
                        '[]'::jsonb
-                   ) AS pending_approvals
+                   ) AS pending_approvals,
+                   COALESCE(
+                       jsonb_agg(jsonb_build_object(
+                           'id', node->'id',
+                           'title', node->'title',
+                           'stage', node->'stage',
+                           'assignee', node->'assignee',
+                           'issue_url', node->'issue_url'
+                       ) ORDER BY ordinal) FILTER (
+                           WHERE document->>'status' = 'active' AND node->>'status' = 'running'
+                       ),
+                       '[]'::jsonb
+                   ) AS running_nodes,
+                   COALESCE(
+                       jsonb_object_agg(node->>'id', jsonb_build_object(
+                           'phase', node->'phase', 'attempts', node->'attempts'
+                       )) FILTER (
+                           WHERE document->>'status' = 'active' AND node->>'status' = 'running'
+                             AND node->>'id' IS NOT NULL
+                             AND (node->>'phase' IS NOT NULL OR node->>'attempts' IS NOT NULL)
+                       ),
+                       '{}'::jsonb
+                   ) AS running_ledger
             FROM jsonb_array_elements(document->'nodes') WITH ORDINALITY AS nodes(node, ordinal)
         ) AS digest
         "#,

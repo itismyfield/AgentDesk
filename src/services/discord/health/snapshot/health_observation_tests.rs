@@ -158,7 +158,7 @@ fn health_mailbox_omits_retired_stall_shadow_verdict() {
 
 #[test]
 fn health_detail_reports_persisted_queue_holds_input() {
-    use crate::services::turn_orchestrator::pending_queue_persistence::pending_queue_file_path;
+    use crate::services::turn_orchestrator::pending_queue_file_path;
     use serde_json::json;
 
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -518,4 +518,38 @@ fn health_snapshot_reconfirm_does_not_confirm_a_replaced_episode() {
         unpaired,
         "a replaced episode must not be confirmed"
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn health_snapshot_recorded_acp_turn_is_not_an_orphan_token() {
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let main = main_runtime();
+    let registry = HealthRegistry::new();
+    let agy = main.block_on(provider(&registry, "antigravity"));
+    let (recorded, control) = (channel(8_339_000_000, 3), channel(8_339_000_000, 4));
+    let dir = root
+        .path()
+        .join("o_store")
+        .join(recorded.to_string())
+        .join("agy-delivery");
+    std::fs::create_dir_all(&dir).unwrap();
+    let nonce = "10000000-0000-4000-8000-000000000001";
+    let record = serde_json::json!({
+        "version": 5, "key": {"destination": recorded.get(), "id": 11, "nonce": nonce},
+        "revision": 1, "fingerprint": vec![0_u8; 32], "last_seq": 0, "receipts": [],
+        "footer": null, "attempt": null, "ended": null,
+        "live": {"execution_nonce": nonce, "origin": null, "cards": []},
+    });
+    std::fs::write(dir.join("11.json"), record.to_string()).unwrap();
+    let json = main.block_on(async {
+        for channel in [recorded, control] {
+            nameless_turn(&agy, channel).await;
+        }
+        detail(&registry).await.0
+    });
+    let state =
+        |channel| mailbox(&json, "antigravity", channel).unwrap()["relay_stall_state"].clone();
+    assert_eq!(state(control), "orphan_pending_token");
+    assert_eq!(state(recorded), "active_foreground_stream");
 }

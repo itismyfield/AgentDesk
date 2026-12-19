@@ -7,7 +7,7 @@ use crate::services::tui_o::cutover::intake_route::{self, IntakeRoute};
 use crate::services::tui_o::shadow::{UnitKey, UnitKind};
 use crate::services::tui_o::store::ledger::{LedgerEntry, PieceOutcome};
 use crate::services::tui_prompt_dedupe::binding_events as p5;
-use crate::test_support::wait::{WAIT_CAP, join_within, recv_within};
+use crate::test_support::wait::{WAIT_CAP, await_within, join_within, recv_within};
 use std::io::Write;
 use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 
@@ -23,7 +23,7 @@ pub(super) struct Log(
 impl Write for Log {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
         // Runs before the line is counted, so a waiter that sees the halt also sees the hook's work.
-        if String::from_utf8_lossy(bytes).contains("writer stopped and stays stopped")
+        if String::from_utf8_lossy(bytes).contains("writer actor stopped")
             && let Some(hook) = self.1.lock().unwrap().take()
         {
             hook();
@@ -216,6 +216,9 @@ enum Wake {
     ClaudeFollowedBeforeMissing,
     ClaudeTmuxMissing,
     ClaudeUnknownPost,
+    ClaudeDormant,
+    ClaudeDormantAtBoot,
+    ClaudeDormantUnknownPost,
     Stop,
     Retire,
     Replaced,
@@ -434,6 +437,8 @@ async fn scenario(role: &str, wake: Wake) {
             .install_execution(channel, Some(Ok(permit)));
     }
     let (_registry, shared) = runtime(&pool, ProviderKind::Claude, channel, role).await;
+    #[cfg(unix)]
+    native_boot(&shared);
     crate::services::discord::host_defer_gate::tests::map_channel(
         &shared,
         serenity::ChannelId::new(channel),
@@ -451,8 +456,20 @@ async fn scenario(role: &str, wake: Wake) {
         owner_node: "mac-a".into(),
         runtime_root: root.path().display().to_string(),
     };
-    let mut row = record(&owner, "orphan-execution", HostedState::Pending);
-    let absent = matches!(wake, Wake::AbsentBoundRuntime);
+    let dormant = matches!(
+        wake,
+        Wake::ClaudeDormant | Wake::ClaudeDormantAtBoot | Wake::ClaudeDormantUnknownPost
+    );
+    let mut row = record(
+        &owner,
+        if dormant {
+            "bound-incarnation"
+        } else {
+            "orphan-execution"
+        },
+        HostedState::Pending,
+    );
+    let absent = dormant || wake == Wake::AbsentBoundRuntime;
     if absent {
         row.state = HostedState::Retired;
         let endpoint = crate::config::session_hosts::herdr_endpoint(channel).unwrap();
@@ -504,18 +521,23 @@ async fn scenario(role: &str, wake: Wake) {
     let followed_first = wake == Wake::ClaudeFollowedBeforeMissing;
     let before_attach = wake == Wake::ClaudeFailedBeforeAttach;
     let renumbered = wake == Wake::ClaudeRenumbered;
-    let fresh = matches!(
-        wake,
-        Wake::ClaudeFresh
-            | Wake::ClaudeFreshAfterClear
-            | Wake::ClaudeFailedPending
-            | Wake::ClaudeFailedBeforeAttach
-            | Wake::ClaudeRenumbered
-            | Wake::ClaudeFollowedBeforeMissing
-            | Wake::ClaudeTmuxMissing
-            | Wake::ClaudeUnknownPost
-    );
-    let fresh_allowed = fresh && wake != Wake::ClaudeUnknownPost;
+    let fresh = dormant
+        || matches!(
+            wake,
+            Wake::ClaudeFresh
+                | Wake::ClaudeFreshAfterClear
+                | Wake::ClaudeFailedPending
+                | Wake::ClaudeFailedBeforeAttach
+                | Wake::ClaudeRenumbered
+                | Wake::ClaudeFollowedBeforeMissing
+                | Wake::ClaudeTmuxMissing
+                | Wake::ClaudeUnknownPost
+        );
+    let fresh_allowed = fresh
+        && !matches!(
+            wake,
+            Wake::ClaudeUnknownPost | Wake::ClaudeDormantUnknownPost
+        );
     let reply = "fresh Claude reply after pinned transcript deletion";
     let mut pinned = source.clone();
     let mut bound_nonce = "bound-incarnation".to_owned();
@@ -551,7 +573,7 @@ async fn scenario(role: &str, wake: Wake) {
             );
         }
         let mut initial = store.open_channel(&era, channel).unwrap().unwrap();
-        if followed_first || renumbered {
+        if followed_first || renumbered || dormant {
             initial
                 .set_binding_checkpoint(if renumbered { 2 } else { 1 })
                 .unwrap();
@@ -583,6 +605,7 @@ async fn scenario(role: &str, wake: Wake) {
                     msg_id: 9000,
                     tool_card_members: Vec::new(),
                     confirmation: None,
+                    settled_coord: None,
                 })
                 .unwrap();
         }
@@ -642,7 +665,11 @@ async fn scenario(role: &str, wake: Wake) {
             std::fs::rename(kept, &source.path).unwrap();
         }));
     }
-    if matches!(wake, Wake::RuntimeSource) || absent || followed_first {
+    let lose_source = matches!(
+        wake,
+        Wake::RuntimeSource | Wake::AbsentBoundRuntime | Wake::ClaudeDormant
+    );
+    if lose_source || followed_first {
         std::fs::rename(&saved, &source.path).unwrap();
     }
     // A source bound after the store's last checkpoint is attached by the actor, not the store.
@@ -737,7 +764,7 @@ async fn scenario(role: &str, wake: Wake) {
                 .retired
         );
         std::fs::remove_file(&source.path).unwrap();
-        until(|| log.count("writer stopped and stays stopped") == 1).await;
+        until(|| log.count("writer actor stopped") == 1).await;
         accepts(channel).await;
         write_claude_reply(&path, &native, reply);
         until(|| {
@@ -760,12 +787,76 @@ async fn scenario(role: &str, wake: Wake) {
         pool.close().await;
         return;
     }
-    if matches!(wake, Wake::RuntimeSource) || absent {
+    let enable_launch = || {
+        crate::services::herdr_admission::force_for_test(
+            crate::services::herdr_admission::Admission::new(
+                true,
+                Some(root.path().join("never-stop")),
+            ),
+        )
+    };
+    if lose_source {
         accepts(channel).await;
         assert!(!retained_bytes(root.path(), channel, &watched).is_empty());
+        let pause = (wake == Wake::ClaudeDormant).then(|| {
+            use crate::services::discord::queue_dispatch::kickoff::install_owner_race_pause;
+            let (arm, armed) = tokio::sync::oneshot::channel();
+            *log.1.lock().unwrap() = Some(Box::new(move || {
+                let barrier = install_owner_race_pause(
+                    serenity::ChannelId::new(channel),
+                    "activity_before_final_publication",
+                );
+                assert!(arm.send(barrier).is_ok());
+            }));
+            armed
+        });
         std::fs::rename(&watched.path, &watched_kept).unwrap();
+        if let Some(armed) = pause {
+            let admission = enable_launch();
+            let (entered, resume) = await_within(armed, WAIT_CAP).await.unwrap();
+            await_within(entered.notified(), WAIT_CAP).await;
+            expect_missing_route(channel, false).await;
+            resume.notify_one();
+            drop(admission);
+        }
     }
-    until(|| log.count("writer stopped and stays stopped") == 1).await;
+    if dormant {
+        if fresh_allowed {
+            until(|| {
+                store
+                    .peek_cursors(channel)
+                    .unwrap()
+                    .iter()
+                    .any(|cursor| cursor.source == source && cursor.retired)
+            })
+            .await;
+            accepts(channel).await;
+            expect_missing_route(channel, true).await;
+        } else {
+            until(|| log.count("POST result unknown after replay") > 0).await;
+            assert!(!host::channel_accepts(channel));
+        }
+        assert_eq!(
+            crate::services::tui_o::alarm::health_reasons()
+                .contains(&format!("tui_o:halted:{channel}")),
+            !fresh_allowed
+        );
+        assert_eq!(log.count("RetryCapReached"), 0);
+        assert_eq!(
+            host::process_readiness().hosted_by(channel),
+            Some(generation)
+        );
+        handles.remove(0).stop_and_join().await.unwrap();
+        let replay = store.open_channel(&era, channel).unwrap().unwrap();
+        assert_eq!(replay.cursor(&source).unwrap().retired, fresh_allowed);
+        assert_eq!(replay.ledger().unresolved().is_some(), !fresh_allowed);
+        assert!(discord.posts.lock().unwrap().is_empty());
+        gate.lost();
+        server.abort();
+        pool.close().await;
+        return;
+    }
+    until(|| log.count("writer actor stopped") == 1).await;
     if tmux_only {
         until(|| log.count("missing-source retry remains parked") != 0).await;
         expect_missing_route(channel, false).await;
@@ -779,12 +870,7 @@ async fn scenario(role: &str, wake: Wake) {
     if fresh {
         let allowed = fresh_allowed;
         use crate::services::turn_host::{HerdrRefusal, TurnHost, for_turn};
-        let admission = crate::services::herdr_admission::force_for_test(
-            crate::services::herdr_admission::Admission::new(
-                true,
-                Some(root.path().join("never-stop")),
-            ),
-        );
+        let admission = enable_launch();
         if allowed {
             until(|| log.count("missing-source retry remains parked") != 0).await;
             assert!(!host::channel_accepts(channel));
@@ -951,6 +1037,13 @@ async fn scenario(role: &str, wake: Wake) {
                 assert_eq!(handles.len(), 1);
                 until(|| log.count("missing-source retry remains parked") > parked).await;
                 assert!(!host::channel_accepts(channel));
+                assert!(
+                    store
+                        .peek_cursors(channel)
+                        .unwrap()
+                        .iter()
+                        .any(|cursor| cursor.source == source && !cursor.retired)
+                );
                 expect_missing_route(channel, true).await;
                 let TurnHost::Herdr(plan) =
                     for_turn(Some(&pool), &ProviderKind::Claude, channel, Some(&key)).await
@@ -1026,7 +1119,9 @@ async fn scenario(role: &str, wake: Wake) {
         }
         assert!(!host::channel_accepts(channel));
         assert_eq!(p5::pinned_source(channel, &pane).unwrap(), None);
+        let restart_checkpoint = Arc::new(std::sync::Mutex::new(None));
         if wake == Wake::ClaudeFresh {
+            use crate::services::tui_o::store::{STORE_DIR_NAME, rotation::CHECKPOINT_FILE};
             assert_eq!(store.peek_binding_checkpoint(channel).unwrap(), Some(0));
             assert!(
                 store
@@ -1035,6 +1130,19 @@ async fn scenario(role: &str, wake: Wake) {
                     .iter()
                     .any(|cursor| cursor.source == source && !cursor.retired)
             );
+            let path = root
+                .path()
+                .join(STORE_DIR_NAME)
+                .join(channel.to_string())
+                .join(CHECKPOINT_FILE);
+            let checkpoint = Arc::clone(&restart_checkpoint);
+            log.on_step(move |text| {
+                if text.contains("stage=\"hosted\" status=\"start\"") {
+                    let bytes = std::fs::read(&path).unwrap();
+                    *checkpoint.lock().unwrap() =
+                        Some(serde_json::from_slice::<serde_json::Value>(&bytes).unwrap());
+                }
+            });
         }
         let mut binding_changes = p5::subscribe_binding_events(channel).unwrap();
         assert_eq!(*binding_changes.borrow_and_update(), stat.seq);
@@ -1073,6 +1181,16 @@ async fn scenario(role: &str, wake: Wake) {
         );
         if allowed {
             accepts(channel).await;
+            if wake == Wake::ClaudeFresh {
+                assert_eq!(
+                    restart_checkpoint.lock().unwrap().as_ref(),
+                    Some(&json!({
+                        "channel": channel,
+                        "seq": pending_seq.unwrap() - 1,
+                        "atomic": true,
+                    })),
+                );
+            }
             assert!(
                 !crate::services::tui_o::alarm::health_reasons()
                     .contains(&format!("tui_o:halted:{channel}"))
@@ -1094,7 +1212,7 @@ async fn scenario(role: &str, wake: Wake) {
             assert!(recovered.cursor(&pinned).is_none());
         }
         assert_eq!(
-            log.count("writer stopped and stays stopped"),
+            log.count("writer actor stopped"),
             1 + usize::from(wake == Wake::ClaudeFailedPending)
         );
         assert!(!source.path.exists());
@@ -1126,7 +1244,7 @@ async fn scenario(role: &str, wake: Wake) {
             accepts(channel).await;
             restarted.remove(0).stop_and_join().await.unwrap();
             assert_eq!(
-                log.count("writer stopped and stays stopped"),
+                log.count("writer actor stopped"),
                 1 + usize::from(wake == Wake::ClaudeFailedPending)
             );
             let posts = discord.posts.lock().unwrap();
@@ -1220,12 +1338,12 @@ async fn scenario(role: &str, wake: Wake) {
     eprintln!(
         "MISSING_HALT_STABLE role={role} wake={wake:?} boots={} halts={} generation={:?} presence={:?}",
         log.count("stage=\"hosted\" status=\"start\""),
-        log.count("writer stopped and stays stopped"),
+        log.count("writer actor stopped"),
         host::process_readiness().hosted_by(channel),
         stable.observed
     );
     assert_eq!(
-        log.count("writer stopped and stays stopped"),
+        log.count("writer actor stopped"),
         1,
         "unchanged Missing/Unknown must halt once"
     );
@@ -1269,7 +1387,7 @@ async fn scenario(role: &str, wake: Wake) {
             until(|| !host::process_readiness().is_hosted(channel)).await;
         } else if wake == Wake::Replaced {
             std::fs::write(&source.path, b"{}\n{}\n").unwrap();
-            until(|| log.count("writer stopped and stays stopped") == 2).await;
+            until(|| log.count("writer actor stopped") == 2).await;
             assert!(
                 handles[0].live(),
                 "unsafe replacement keeps the original claim quarantined"
@@ -1318,7 +1436,7 @@ async fn scenario(role: &str, wake: Wake) {
             format!("{}\n", serde_json::to_string(&event).unwrap()),
         )
         .unwrap();
-        until(|| log.count("writer stopped and stays stopped") >= 2).await;
+        until(|| log.count("writer actor stopped") >= 2).await;
         event.seq = 2;
         let mut file = std::fs::OpenOptions::new()
             .append(true)
@@ -1394,7 +1512,7 @@ async fn scenario(role: &str, wake: Wake) {
             1,
             "the retry must wait for actual PG metadata recovery before booting"
         );
-        assert_eq!(log.count("writer stopped and stays stopped"), 1);
+        assert_eq!(log.count("writer actor stopped"), 1);
         assert_eq!(retained_bytes(root.path(), channel, &source), original);
     } else if wake == Wake::HeldNewSource {
         let next = transcript(root.path(), "next.jsonl");
@@ -1415,7 +1533,7 @@ async fn scenario(role: &str, wake: Wake) {
             .execute(&pool)
             .await
             .unwrap();
-        until(|| log.count("writer stopped and stays stopped") >= 2).await;
+        until(|| log.count("writer actor stopped") >= 2).await;
         tokio::time::sleep(Duration::from_millis(2200)).await;
         assert_eq!(
             log.count("stage=\"hosted\" status=\"start\""),
@@ -1479,6 +1597,36 @@ async fn scenario(role: &str, wake: Wake) {
         guard.finish();
     }
     pool.close().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn dormant_claude_retires_the_disappeared_source_and_resumes_pg() {
+    if isolated(concat!(
+        module_path!(),
+        "::dormant_claude_retires_the_disappeared_source_and_resumes_pg"
+    )) {
+        scenario("gateway", Wake::ClaudeDormant).await;
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn dormant_claude_retires_the_missing_source_at_boot_pg() {
+    if isolated(concat!(
+        module_path!(),
+        "::dormant_claude_retires_the_missing_source_at_boot_pg"
+    )) {
+        scenario("gateway", Wake::ClaudeDormantAtBoot).await;
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn dormant_claude_preserves_unresolved_post_and_holds_pg() {
+    if isolated(concat!(
+        module_path!(),
+        "::dormant_claude_preserves_unresolved_post_and_holds_pg"
+    )) {
+        scenario("gateway", Wake::ClaudeDormantUnknownPost).await;
+    }
 }
 
 #[tokio::test(flavor = "current_thread")]

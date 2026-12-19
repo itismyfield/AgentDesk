@@ -45,6 +45,7 @@ struct Input {
     fifo: bool,
     command: bool,
     absorbed: bool,
+    absorbed_range: Option<(u64, u64)>,
     pending: Option<PendingMembership>,
 }
 
@@ -56,6 +57,7 @@ struct PendingMembership {
 
 #[derive(Clone)]
 struct Member {
+    absorbed_range: Option<(u64, u64)>,
     run: Run,
     range: (u64, u64),
     row: Option<String>,
@@ -73,6 +75,7 @@ impl Member {
             ticket: registration.ticket.clone(),
             run: Some(self.run.clone()),
             range: (self.range.1, range.1),
+            absorbed_range: self.absorbed_range,
             membership_range: Some(self.range),
             membership_row: self.row.clone(),
             closer_range: Some(range),
@@ -230,6 +233,7 @@ pub(super) fn reduce(
                         let prompt_matches = record.event.as_ref()
                         .is_some_and(|event| matches!(event, Event::Prompt { hashes: body, .. } if same_body(body, &input.body)));
                         member[owner] = Some(Member {
+                            absorbed_range: input.absorbed_range,
                             run: opened.clone(),
                             range: if prompt_matches {
                                 record.range
@@ -310,6 +314,7 @@ pub(super) fn reduce(
                     fifo: true,
                     command: false,
                     absorbed: false,
+                    absorbed_range: None,
                     pending: None,
                 });
             }
@@ -448,6 +453,29 @@ pub(super) fn reduce(
                     {
                         notices.unowned.insert(record.range, inputs[at].start);
                     }
+                    if absorption
+                        && let Some(bound) = inputs[at].owner
+                        && windows[bound].contains(record.range.0)
+                        && windows[bound].unique_enqueue(records, &enqueues, body)
+                        && record.notice_absorption.as_ref().is_some_and(|remove| {
+                            remove.matches_exact_frame(&registered[bound].exact_frame_hash)
+                        })
+                        && enqueues.candidates(body).into_iter().any(|index| {
+                            let enqueue = &records[index];
+                            enqueue.range.0 == inputs[at].start
+                                && enqueue.receipt.as_ref().is_some_and(|fact| {
+                                    fact.hashes.contains(&registered[bound].exact_frame_hash)
+                                })
+                        })
+                    {
+                        inputs[at].absorbed = true;
+                        inputs[at].absorbed_range = Some(record.range);
+                        if let Some(member) = member[bound].as_mut()
+                            && run.as_ref() == Some(&member.run)
+                        {
+                            member.absorbed_range = Some(record.range);
+                        }
+                    }
                     if inputs[at]
                         .owner
                         .is_some_and(|i| !windows[i].accepts_row(registered[i], record))
@@ -482,6 +510,7 @@ pub(super) fn reduce(
                         fifo: false,
                         command: true,
                         absorbed: false,
+                        absorbed_range: None,
                         pending: Some(PendingMembership {
                             range: record.range,
                             row: record.row.clone(),
@@ -522,6 +551,11 @@ pub(super) fn reduce(
                         }
                     } else {
                         member[owner] = Some(Member {
+                            absorbed_range: at.and_then(|at| {
+                                (inputs[at].owner == Some(owner))
+                                    .then_some(inputs[at].absorbed_range)
+                                    .flatten()
+                            }),
                             run: current.clone(),
                             range: record.range,
                             row: record.row.as_deref().map(str::to_string),
@@ -581,6 +615,7 @@ fn settle_removed(
             ticket: registered[owner].ticket.clone(),
             run: None,
             range: (input.start, end),
+            absorbed_range: None,
             membership_range: None,
             membership_row: None,
             closer_range: None,

@@ -129,7 +129,6 @@ impl DiscordOutboundClient for SerenityReferenceOutboundClient {
         rate_limit_wait(&self.shared, channel_id).await;
         super::raw_output::request(
             channel_id,
-            super::raw_output::Operation::Post,
             channel_id.send_message(
                 &self.http,
                 serenity::CreateMessage::new()
@@ -140,9 +139,6 @@ impl DiscordOutboundClient for SerenityReferenceOutboundClient {
             ),
         )
         .await
-        .inspect(|message| {
-            super::body_census::note_legacy_created(channel_id.get(), message.id.get())
-        })
         .map(|message| message.id.get().to_string())
         .map_err(dispatch_post_error)
     }
@@ -160,7 +156,6 @@ impl DiscordOutboundClient for SerenityReferenceOutboundClient {
         rate_limit_wait(&self.shared, channel_id).await;
         super::raw_output::request(
             channel_id,
-            super::raw_output::Operation::Post,
             channel_id.send_message(
                 &self.http,
                 serenity::CreateMessage::new()
@@ -178,9 +173,6 @@ impl DiscordOutboundClient for SerenityReferenceOutboundClient {
             ),
         )
         .await
-        .inspect(|message| {
-            super::body_census::note_legacy_created(channel_id.get(), message.id.get())
-        })
         .map(|message| message.id.get().to_string())
         .map_err(dispatch_post_error)
     }
@@ -330,7 +322,6 @@ mod tests {
         ) {
             return;
         }
-        let log = fixture::journal().await;
         let mock = fixture::Mock::start(vec![
             fixture::message(9001),
             fixture::message(9002),
@@ -341,25 +332,34 @@ mod tests {
             http: Arc::new(fixture::client(&mock)),
             shared: crate::services::discord::make_shared_data_for_tests_with_storage(None),
         };
-        crate::services::legacy_body_census::request_context::census_scope(Some(serde_json::json!({"case":"reference","output_class":"LegacyBody","binding_mode":"TUI"})), async {
-            client.post_message(&fixture::CHANNEL.to_string(), "body").await.unwrap();
-            client.post_message_with_reference(&fixture::CHANNEL.to_string(), "body", &fixture::CHANNEL.to_string(), "8001").await.unwrap();
-            client.post_message_with_reference_and_nonce(&fixture::CHANNEL.to_string(), "body", &fixture::CHANNEL.to_string(), "8001", "nonce", true).await.unwrap();
-        }).await;
-        fixture::flushed().await;
-        let rows: Vec<serde_json::Value> = std::fs::read_to_string(log)
-            .unwrap()
-            .lines()
-            .map(|v| serde_json::from_str(v).unwrap())
-            .filter(|v: &serde_json::Value| v["kind"] == "target")
-            .collect();
+        async {
+            client
+                .post_message(&fixture::CHANNEL.to_string(), "body")
+                .await
+                .unwrap();
+            client
+                .post_message_with_reference(
+                    &fixture::CHANNEL.to_string(),
+                    "body",
+                    &fixture::CHANNEL.to_string(),
+                    "8001",
+                )
+                .await
+                .unwrap();
+            client
+                .post_message_with_reference_and_nonce(
+                    &fixture::CHANNEL.to_string(),
+                    "body",
+                    &fixture::CHANNEL.to_string(),
+                    "8001",
+                    "nonce",
+                    true,
+                )
+                .await
+                .unwrap();
+        }
+        .await;
         assert_eq!(mock.requests().len(), 3);
-        assert_eq!(rows.len(), 6);
-        assert!(
-            rows.iter()
-                .filter(|r| r["phase"] == "result")
-                .all(|r| r["outcome"] == "confirmed")
-        );
     }
 
     #[test]

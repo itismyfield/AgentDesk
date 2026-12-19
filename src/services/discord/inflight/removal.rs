@@ -5,8 +5,6 @@ use super::store::InflightStateFileLock;
 use super::*;
 use std::collections::HashMap;
 use std::path::Path;
-#[cfg(test)]
-mod restart_marker_lifetime_tests;
 mod restore_failure;
 use restore_failure::RestoreFailure;
 
@@ -348,7 +346,6 @@ pub(super) fn invalidate_stale_generation_in_root(
         }
         // An execution that consumed an origin ends here as failed; boot records that receipt.
         if state.terminal_receipt.is_some()
-            || boot_reaper::recorded_recovery::keeps(root, provider, &state)
             || super::terminal_receipt_stamp::keep_owed_row_marked(&path, &state).is_some()
         {
             continue;
@@ -629,7 +626,7 @@ fn classify_inflight_row_for_restore(
                     RowVerdict::KeepGateRefused(locked, lock)
                 }
                 Some(reason) => {
-                    match boot_reaper::recorded_recovery::mark_owed(path, provider, &locked) {
+                    match super::terminal_receipt_stamp::keep_owed_row_marked(path, &locked) {
                         Some(marked) => RowVerdict::Keep(marked, false),
                         None => RowVerdict::HideStale(reason, state, locked, lock),
                     }
@@ -749,7 +746,7 @@ fn load_inflight_probe_with_scope(
             .file_stem()
             .and_then(|stem| stem.to_str())
             .and_then(|stem| stem.parse::<u64>().ok())
-            && exclude_channel(channel)
+            && (exclude_channel(channel) || crate::services::tui_o::cutover::owns_output(channel))
         {
             continue;
         }
@@ -817,12 +814,10 @@ fn load_inflight_probe_with_scope(
 pub mod boot_custody;
 use boot_custody::inflight_age_secs_for_path;
 pub use boot_custody::inflight_runtime_root;
+#[cfg(unix)]
+pub(in crate::services::discord) use boot_custody::native_activation_custody;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub(in crate::services::discord) use boot_custody::persist_native_boot_record;
-#[cfg(unix)]
-pub(in crate::services::discord) use boot_custody::{
-    native_boot_records_held, persist_native_boot_record_off_worker, preserve_native_before_discard,
-};
 pub(in crate::services::discord) mod boot_reaper;
 pub mod custody_notice;
 pub use boot_reaper::reap_inflight_rows_at_boot_blocking;
@@ -991,6 +986,3 @@ pub(super) mod nondestructive_loader_tests {
         assert_eq!((second.already_ran, second.kept), (true, 7));
     }
 }
-
-#[cfg(all(test, unix))]
-mod native_input_tests;

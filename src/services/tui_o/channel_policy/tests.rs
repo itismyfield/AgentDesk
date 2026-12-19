@@ -89,7 +89,7 @@ fn a_deferred_adoption_survives_legacy_bodies_and_placements_until_its_host_rele
         "Legacy sends its body"
     );
     assert_eq!(
-        intake_route::route_for_placement("claude", 41),
+        intake_route::test_probe::route_for_placement("claude", 41),
         IntakeRoute::Unselected
     );
     assert_eq!(candidate.peek(), Adoption::Deferred);
@@ -120,7 +120,7 @@ fn a_placement_ends_or_leaves_an_adoption_without_counting_a_legacy_send() {
     assert!(deferred.defer(42));
     for _ in 0..3 {
         for channel in [41, 42] {
-            let placed = intake_route::route_for_placement("claude", channel);
+            let placed = intake_route::test_probe::route_for_placement("claude", channel);
             assert_eq!(placed, IntakeRoute::Unselected);
         }
     }
@@ -199,7 +199,10 @@ fn an_unbound_member_holds_claimed_placed_and_discovered_intake() {
     for provider in ["claude", "codex", "other"] {
         let expected = IntakeRoute::Hold("O channel 43 has no binding".into());
         assert_eq!(intake_route::route(provider, 43), expected);
-        assert_eq!(intake_route::route_for_placement(provider, 43), expected);
+        assert_eq!(
+            intake_route::test_probe::route_for_placement(provider, 43),
+            expected
+        );
         assert_eq!(intake_route::route_text(provider, "43"), expected);
         assert_eq!(
             intake_route::route_text_for_placement(provider, "43"),
@@ -302,4 +305,164 @@ fn implicit_default_off_boots_and_holds_tui_bindings() {
         ["tui_o:halted:41", "tui_o:halted:42"],
         "{reasons:?}"
     );
+}
+
+#[test]
+fn o_home_routes_channel_before_agent_then_gateway() {
+    use crate::services::tui_o::cutover::{intake_route, test_override};
+
+    for local in ["worker", "agent-node", "gateway"] {
+        let config: Config = serde_json::from_value(serde_json::json!({
+            "server": {},
+            "cluster": {
+                "enabled": true, "instance_id": local, "gateway_preferred_instance_id": "gateway"
+            },
+            "agents": [
+                {"id": "one", "name": "One", "o_home": "agent-node", "channels": {
+                    "claude": {"id": "41", "runtime": "tui", "o_home": "worker"},
+                    "codex": {"id": "42", "runtime": "tui"}
+                }},
+                {"id": "two", "name": "Two", "channels": {
+                    "claude": {"id": "43", "runtime": "tui"}
+                }}
+            ],
+            "tui_o": {"writer": {"all_tui": true}}
+        }))
+        .unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let snapshot = BootChannels::validate(&config)
+            .unwrap()
+            .seeded(&config, |channels, _| {
+                Ok(stored(Some(root.path()), channels))
+            })
+            .unwrap();
+        let _boot = test_override::force_boot(snapshot.clone());
+        assert_eq!(
+            intake_route::worker_required("claude"),
+            local == "worker" || local == "gateway"
+        );
+        assert_eq!(
+            intake_route::worker_required("codex"),
+            local == "agent-node"
+        );
+        assert!(intake_route::routed_home("codex", 41).is_none());
+        let thread = serde_json::from_value(serde_json::json!({
+            "id": "44", "parent_id": "41", "type": 11, "name": "thread"
+        }))
+        .unwrap();
+        assert!(crate::services::tui_o::cutover::record_thread_child(
+            &thread, true
+        ));
+        for (provider, channel, home) in [
+            ("claude", 41, "worker"),
+            ("codex", 42, "agent-node"),
+            ("claude", 43, "gateway"),
+            ("claude", 44, "worker"),
+        ] {
+            let remote = intake_route::remote_writer(provider, channel);
+            assert_eq!(
+                remote.as_ref().map(|writer| writer.owner.as_str()),
+                (local != home).then_some(home),
+                "local={local} channel={channel}"
+            );
+            assert_eq!(snapshot.site(channel) == &Site::Home, local == home);
+            assert_eq!(snapshot.output_candidate(channel).is_some(), local == home);
+            assert_eq!(
+                crate::services::tui_o::cutover::boot_ownership()
+                    .iter()
+                    .any(|(id, _, candidate)| *id == channel && candidate.is_some()),
+                local == home
+            );
+            assert_eq!(
+                intake_route::unread_writer(provider, channel).is_some(),
+                channel == 43 && local != home
+            );
+            assert_eq!(
+                intake_route::routed_home(provider, channel),
+                (channel != 43)
+                    .then(|| (if channel == 44 { 41 } else { channel }, home.to_owned()))
+            );
+        }
+    }
+}
+
+#[test]
+fn explicit_home_without_a_gateway_does_not_admit_an_unknown_destination() {
+    use crate::services::tui_o::cutover::{intake_route, test_override};
+    let config: Config = serde_json::from_value(serde_json::json!({
+        "server": {},
+        "cluster": {"enabled": true, "instance_id": "worker"},
+        "agents": [{"id":"one", "name":"One", "o_home":"worker",
+            "channels":{"claude":{"id":"41","runtime":"tui"}}}],
+        "tui_o":{"writer":{"all_tui":true}}
+    }))
+    .unwrap();
+    let boot = BootChannels::validate(&config).unwrap();
+    assert_eq!(boot.site(41), &Site::Home);
+    assert_eq!(boot.site(0), &Site::Unassigned);
+    let forced = test_override::force_boot(boot);
+    assert!(matches!(
+        intake_route::route_text_for_placement("claude", "unknown"),
+        intake_route::IntakeRoute::Hold(_)
+    ));
+    drop(forced);
+}
+
+#[test]
+fn o_home_change_rejects_nonpreferred_agy_at_boot() {
+    let config = serde_json::from_value(serde_json::json!({
+        "server": {},
+        "cluster":{"enabled":true,"instance_id":"gateway","gateway_preferred_instance_id":"gateway"},
+        "agents":[{"id":"moved","name":"Moved","o_home":"worker",
+            "channels":{"antigravity":{"id":"50","runtime":"tui"}}}],
+        "tui_o":{"writer":{"channels":[50],"all_tui":false}}
+    })).unwrap();
+    let error = BootChannels::validate(&config)
+        .err()
+        .expect("nonpreferred agy home must fail boot")
+        .to_string();
+    assert!(
+        error.contains("o_home") && (error.contains("agy") || error.contains("antigravity")),
+        "{error}"
+    );
+}
+
+#[test]
+fn agy_aliases_stay_out_of_pane_kinds_when_seeded() {
+    let config = serde_json::from_value(serde_json::json!({
+        "server": {},
+        "cluster":{"enabled":true,"instance_id":"gateway","gateway_preferred_instance_id":"gateway"},
+        "agents":[
+            {"id":"one","name":"One","channels":{"agy":"50","antigravity":"51"}},
+            {"id":"two","name":"Two","channels":{"agy":"52","codex":{"id":"53","runtime":"tui"}}}
+        ],
+        "tui_o":{"writer":{"channels":[50,51],"all_tui":false}}
+    })).unwrap();
+    let boot = BootChannels::validate(&config).unwrap();
+    for id in [50, 51] {
+        assert!(boot.agy_selected(id));
+        assert_eq!(boot.agy_target(id).unwrap().logical_channel, id);
+        assert!(!boot.provider_conflict(id));
+        assert_eq!(boot.kind(id), None);
+    }
+    let seeded = boot
+        .seeded(&config, |_, _| {
+            Ok([51, 52, 53].map(|id| (id, Adoption::Committed)).into())
+        })
+        .unwrap();
+    assert!(seeded.agy_selected(50));
+    assert_eq!(seeded.agy_target(50).unwrap().destination, 50);
+    assert!(!seeded.provider_conflict(50));
+    assert!(seeded.provider_conflict(51));
+    assert!(!seeded.provider_conflict(52));
+    for id in [51, 52] {
+        assert!(!seeded.agy_selected(id));
+        assert!(seeded.agy_target(id).is_none());
+        assert_eq!(seeded.kind(id), None);
+    }
+    assert_eq!(seeded.kind(53), Some(RuntimeHandoffKind::CodexTui));
+    let kinds = registered_kinds(&config, "o_store", &BTreeSet::from([50, 51, 52])).unwrap();
+    for id in [50, 51, 52] {
+        assert_eq!(kinds[&id], SelectedChannelKind::Agy);
+    }
 }

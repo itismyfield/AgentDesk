@@ -318,6 +318,113 @@ fn request(method: &str, path: &str, peer: &str, body: &str) -> Request<Body> {
     req
 }
 
+#[tokio::test]
+async fn runtime_config_patch_merges_and_clears_overrides_without_leaking_pg() {
+    use serde_json::Value;
+
+    const PATH: &str = "/api/settings/runtime-config";
+    const WARNING: &str = "rateLimitWarningPct";
+    const GATE: &str = "dispatchRateLimitGateEnabled";
+    const EXPLICIT: &str = "__runtimeConfigExplicitKeys";
+    const MARKER: &str = "private-value-marker";
+    const UNSUPPORTED: &str = "private-key-marker";
+
+    async fn call(app: &Router, method: &str, body: Value) -> (StatusCode, String) {
+        let response = app
+            .clone()
+            .oneshot(request(method, PATH, "127.0.0.1:12345", &body.to_string()))
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
+        (status, String::from_utf8(bytes.to_vec()).unwrap())
+    }
+
+    async fn stored_blob(pool: &sqlx::PgPool) -> Option<Value> {
+        sqlx::query_scalar::<_, String>("SELECT value FROM kv_meta WHERE key = 'runtime-config'")
+            .fetch_optional(pool)
+            .await
+            .unwrap()
+            .map(|value| serde_json::from_str(&value).unwrap())
+    }
+
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let app = app(root.path(), pool.clone(), None, "127.0.0.1");
+    assert!(stored_blob(&pool).await.is_none());
+
+    let (warning, gate) = tokio::join!(
+        call(&app, "PATCH", json!({(WARNING): 71})),
+        call(&app, "PATCH", json!({(GATE): false})),
+    );
+    let mut snapshots = Vec::new();
+    for ((status, raw), (key, value)) in [
+        (warning, (WARNING, json!(71))),
+        (gate, (GATE, json!(false))),
+    ] {
+        assert_eq!(status, StatusCode::OK, "{raw}");
+        let snapshot: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(snapshot["current"][key], value);
+        assert!(snapshot["defaults"][key].is_boolean() || snapshot["defaults"][key].is_number());
+        assert!(snapshot["key_metadata"][key]["label_ko"].is_string());
+        snapshots.push(snapshot);
+    }
+    assert!(snapshots.iter().any(|snapshot| {
+        snapshot["current"][WARNING] == 71
+            && snapshot["current"][GATE] == false
+            && snapshot["explicit_keys"] == json!([GATE, WARNING])
+    }));
+
+    let merged = json!({(WARNING): 71, (GATE): false, (EXPLICIT): [GATE, WARNING]});
+    assert_eq!(stored_blob(&pool).await, Some(merged.clone()));
+    for invalid in [
+        json!({(WARNING): 12, (UNSUPPORTED): MARKER}),
+        json!({(WARNING): 12, (GATE): MARKER}),
+        json!({(WARNING): 12, (EXPLICIT): [MARKER]}),
+        json!([MARKER]),
+    ] {
+        let (status, raw) = call(&app, "PATCH", invalid).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(!raw.contains(MARKER) && !raw.contains(UNSUPPORTED));
+        assert_eq!(stored_blob(&pool).await, Some(merged.clone()));
+    }
+
+    for invalid in [
+        json!({(WARNING): 12, (UNSUPPORTED): MARKER}),
+        json!({(GATE): MARKER}),
+    ] {
+        let (status, raw) = call(&app, "PUT", invalid).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(!raw.contains(MARKER) && !raw.contains(UNSUPPORTED));
+        assert_eq!(stored_blob(&pool).await, Some(merged.clone()));
+    }
+
+    let (status, raw) = call(&app, "PATCH", json!({(WARNING): null})).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        stored_blob(&pool).await,
+        Some(json!({(GATE): false, (EXPLICIT): [GATE]}))
+    );
+    let patched: Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(patched["current"][WARNING], patched["defaults"][WARNING]);
+    assert_eq!(patched["current"][GATE], false);
+    assert_eq!(patched["explicit_keys"], json!([GATE]));
+    let (status, raw) = call(&app, "GET", Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(serde_json::from_str::<Value>(&raw).unwrap(), patched);
+
+    let (status, _) = call(&app, "PUT", json!({(WARNING): 73, (EXPLICIT): []})).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        stored_blob(&pool).await,
+        Some(json!({(WARNING): 73, (EXPLICIT): []}))
+    );
+
+    pool.close().await;
+    db.drop().await;
+}
+
 #[test]
 fn claude_accounts_public_response_omits_raw_identity() {
     use super::claude_accounts_api::{list_response, switch_response};
@@ -475,25 +582,13 @@ async fn search_requires_auth_and_redacts_results_pg() {
         INSERT INTO campaigns (id, revision, document) VALUES
             ('search-campaign', 1, '{"id":"search-campaign","revision":1,
                 "title":"search-contract legacy","status":"active"}');
-        INSERT INTO server_campaign_keys (campaign_id) VALUES ('search-campaign');
-        INSERT INTO server_campaign_definitions
-            (campaign_id, revision, definition, control, nodes, event_sequence, last_event_at) VALUES
-            ('search-campaign', 1,
-                '{"input":{"title":"search-contract server","repository":"adk"}}',
-                '"prepared"', '{}', 1, now());
         INSERT INTO routines (id, script_ref, name) VALUES
             ('routine-owner@example.test', 'fixture.js', 'search-contract routine');
         INSERT INTO agents (id, name)
             SELECT 'cap-agent-' || n, 'cap-check agent' FROM generate_series(1, 12) n;
         INSERT INTO campaigns (id, revision, document)
             SELECT id, 1, jsonb_build_object('id', id, 'revision', 1, 'title', 'cap-check legacy')
-            FROM (SELECT 'cap-legacy-' || n AS id FROM generate_series(1, 6) n) fixture;
-        INSERT INTO server_campaign_keys (campaign_id)
-            SELECT 'cap-server-' || n FROM generate_series(1, 6) n;
-        INSERT INTO server_campaign_definitions
-            (campaign_id, revision, definition, control, nodes, event_sequence, last_event_at)
-            SELECT campaign_id, 1, '{"input":{"title":"cap-check server"}}', '"prepared"', '{}', 1, now()
-            FROM server_campaign_keys WHERE campaign_id LIKE 'cap-server-%';
+            FROM (SELECT 'cap-legacy-' || n AS id FROM generate_series(1, 12) n) fixture;
         INSERT INTO routines (id, script_ref, name)
             SELECT 'cap-routine-' || n, 'fixture.js', 'cap-check routine' FROM generate_series(1, 12) n;
         "#,
@@ -526,7 +621,7 @@ async fn search_requires_auth_and_redacts_results_pg() {
     }
     let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
     let results = body["results"].as_array().unwrap();
-    assert_eq!(results.len(), 6);
+    assert_eq!(results.len(), 5);
     let ids: Vec<_> = results
         .iter()
         .filter(|hit| hit["kind"] == "agent")
@@ -543,12 +638,6 @@ async fn search_requires_auth_and_redacts_results_pg() {
             Some("legacy"),
             "search-campaign",
             "search-contract legacy",
-        ),
-        (
-            "campaign",
-            Some("server"),
-            "search-campaign",
-            "search-contract server",
         ),
         ("routine", None, "***@***", "search-contract routine"),
     ] {
@@ -637,7 +726,7 @@ async fn session_audit_logs_filters_and_counts_pg() {
     .await
     .unwrap();
 
-    let app = app(root.path(), pool, Some("fixture-token"), "0.0.0.0");
+    let app = app(root.path(), pool.clone(), Some("fixture-token"), "0.0.0.0");
     let get = async |path: &str, authenticated: bool| {
         let mut req = request("GET", path, "192.168.1.7:1", "");
         if authenticated {
@@ -648,12 +737,15 @@ async fn session_audit_logs_filters_and_counts_pg() {
         }
         app.clone().oneshot(req).await.unwrap()
     };
+    let read = async |path: &str| {
+        let response = get(path, true).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = to_bytes(response.into_body(), 1_000_000).await.unwrap();
+        serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()
+    };
     let path = "/api/audit-logs?entity=session&entityId=session-a&actor=api%3Aoperator&since=2026-12-04T23:59:59%2B09:00&limit=1";
     assert_eq!(get(path, false).await.status(), StatusCode::UNAUTHORIZED);
-    let response = get(path, true).await;
-    assert_eq!(response.status(), StatusCode::OK);
-    let body = to_bytes(response.into_body(), 1_000_000).await.unwrap();
-    let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let body = read(path).await;
     assert_eq!(
         body["daily_counts"],
         json!([
@@ -674,18 +766,15 @@ async fn session_audit_logs_filters_and_counts_pg() {
     .await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
 
-    let response = get(
-        "/api/audit-logs?entityType=kanban_card&entityId=session-a&agentId=audit-agent",
-        true,
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::OK);
-    let body = to_bytes(response.into_body(), 1_000_000).await.unwrap();
-    let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let body =
+        read("/api/audit-logs?entityType=kanban_card&entityId=session-a&agentId=audit-agent").await;
     assert_eq!(body["logs"].as_array().unwrap().len(), 1);
     assert_eq!(body["logs"][0]["entity_type"], "kanban_card");
     assert_eq!(body["logs"][0]["card_title"], "Audit card");
     assert_eq!(body["logs"][0]["card_assigned_agent_id"], "audit-agent");
+    assert!(body["logs"][0].get("decision_trace").is_none());
+    super::agents_input_result::tests::assert_intake_routing_audit(&pool, &app).await;
+    pool.close().await;
     fixture.drop().await;
 }
 
@@ -707,11 +796,6 @@ async fn tailnet_read_and_control_route_matrix_pg() {
             StatusCode::BAD_REQUEST,
         ),
         ("/api/discord/send", "{}", StatusCode::SERVICE_UNAVAILABLE),
-        (
-            "/api/discord/send-dm",
-            "{}",
-            StatusCode::SERVICE_UNAVAILABLE,
-        ),
         (
             "/api/discord/send-to-agent",
             "{}",
@@ -1392,25 +1476,34 @@ mod pg_less_contracts {
         let detail = "/api/health/detail";
         let route = "/api/campaigns/{id}/nodes/{node_id}";
         let (_, before) = call(&app.router, "GET", detail, "").await;
-        for (method, path) in [
+        let requests = [
             (
                 "GET",
                 "/api/campaigns/private-a/nodes/private-b?q=private-c",
             ),
-            ("PATCH", "/api/campaigns/private-d/nodes/private-e"),
-            ("GET", "/api/private-unknown"),
-        ] {
-            call(&app.router, method, path, "{}").await;
+            ("GET", "/api/campaigns/private-d/nodes/private-e"),
+            ("PATCH", "/api/campaigns/private-f/nodes/private-g"),
+        ];
+        for (method, path) in requests {
+            let (status, _) = call(&app.router, method, path, r#"{"expected_revision":1}"#).await;
+            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{method} {path}");
         }
+        let (status, _) = call(&app.router, "GET", "/api/private-unknown", "").await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
         let (_, after) = call(&app.router, "GET", detail, "").await;
-        let counts = &after["route_calls"];
+        let counts = after["route_calls"].as_object().unwrap();
+        let previous = before["route_calls"][route].as_u64().unwrap_or(0);
+        let current = counts.get(route).and_then(Value::as_u64).unwrap_or(0);
         assert!(
-            counts[route].as_u64().unwrap()
-                >= before["route_calls"][route].as_u64().unwrap_or(0) + 2
+            current >= previous + requests.len() as u64,
+            "{route}: {previous} -> {current}"
         );
-        assert!(!counts.to_string().contains("private-a"));
-        assert!(!counts.to_string().contains("private-c"));
-        assert!(!counts.to_string().contains("private-unknown"));
+        assert!(
+            counts
+                .keys()
+                .all(|path| !path.contains("private-") && !path.contains('?'))
+        );
         let (_, public) = call(&app.router, "GET", "/api/health", "").await;
         assert!(public.get("route_calls").is_none());
     }
@@ -1495,6 +1588,7 @@ mod pg_less_contracts {
                 json!({"error": "decision_no_answer", "reason": "invalid_request"}),
             ),
             ("GET", "/api/discord/bindings", "", S::OK, json!({"bindings": []})),
+            ("POST", "/api/discord/send-dm", "{}", S::NOT_FOUND, Value::Null),
         ])
         .await;
     }

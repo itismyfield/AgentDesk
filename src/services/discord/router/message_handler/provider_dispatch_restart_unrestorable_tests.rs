@@ -80,7 +80,7 @@ fn front_delivers_once(restore: impl FnOnce(&Fixture, &Started)) {
 }
 
 #[test]
-fn an_idle_pane_whose_identity_never_resolves_is_settled_unsent_at_its_due_pg() {
+fn an_idle_pane_whose_identity_never_resolves_fails_without_sending_pg() {
     let fx = Fixture::with_root(
         "restart-identity-idle-unresolved",
         None,
@@ -102,7 +102,7 @@ fn an_idle_pane_whose_identity_never_resolves_is_settled_unsent_at_its_due_pg() 
     std::fs::copy(previous, &started.path).unwrap();
     let heads = late_tests::write_on_enter(&fx, &intake, &started.session, &started.path, false);
     intake.runtime.block_on(async {
-        let original = front_is_held(&fx, &intake, before, &heads).await;
+        front_is_refused(&fx, &intake, before, &heads).await;
         assert!(
             !crate::services::tui_prompt_dedupe::admitted_herdr_source_at(
                 CHANNEL,
@@ -110,111 +110,21 @@ fn an_idle_pane_whose_identity_never_resolves_is_settled_unsent_at_its_due_pg() 
                 &nonce,
             )
         );
-        settles_at_due(&fx, &intake, &original, before, &heads).await;
     });
     assert_eq!(fx.row(), Some(HostedState::Bound));
 }
 
-/// Starts the restored front: it is held with no key, no notice and a watch.
-async fn front_is_held(
+async fn front_is_refused(
     fx: &Fixture,
     intake: &Intake,
-    before: usize,
-    heads: &Arc<Mutex<Vec<Value>>>,
-) -> PendingQueueItem {
-    let front = intake.front().await;
-    let original = front.1.clone();
-    let start =
-        dispatch::start_idle_for_test(intake.shared.clone(), ChannelId::new(CHANNEL), front);
-    let result = tokio::time::timeout(LIMIT, start).await.unwrap();
-    assert_eq!(result, Err("NotSent(\"synthetic_waits_idle\")".to_string()));
-    let state = intake.mailbox.v2_request(|slot| {
-        let owner = slot.as_ref().ok_or("no owner")?;
-        assert!(!owner.front_outstanding());
-        owner.json()
-    });
-    let state = state.await.unwrap();
-    assert_eq!(state["items"], json!([original]), "{state}");
-    assert_eq!(state["retained_inputs"], json!([]), "{state}");
-    assert!(held_watch::has_watch(CHANNEL));
-    assert_eq!(discard_notices(intake), 0);
-    assert_eq!(fx.rig.sends().len(), before, "no key reached the pane");
-    assert!(heads.lock().unwrap().is_empty());
-    original
-}
-
-/// Pulls the held original's due forward: it settles unsent with one reason notice,
-/// no direct discard notice, no key and no body left in the queue.
-async fn settles_at_due(
-    fx: &Fixture,
-    intake: &Intake,
-    original: &PendingQueueItem,
     before: usize,
     heads: &Arc<Mutex<Vec<Value>>>,
 ) {
-    let (held, due, wait_ms) = intake
-        .mailbox
-        .v2_request(move |slot| {
-            let hold = slot.as_ref().ok_or("no owner")?.front_hold();
-            let hold = hold.ok_or("the hold has no due")?;
-            Ok((
-                hold.identity_held_at_ms.is_some(),
-                hold.due_at_ms,
-                hold.due_at_ms - hold.started_at_ms,
-            ))
-        })
-        .await
-        .unwrap();
-    assert!(held);
-    assert_eq!(wait_ms, 10_000);
-    let ticked = intake
-        .mailbox
-        .v2_request(move |slot| slot.as_mut().ok_or("no owner")?.tick(due));
-    ticked.await.unwrap();
-    discord::queue_io::input_owner::drive::wake(source_retry_drive(intake));
-    let settled = crate::test_support::wait::poll_within(
-        async || {
-            let snapshot = intake
-                .mailbox
-                .v2_request(|slot| slot.as_ref().ok_or("no owner")?.json());
-            let snapshot = snapshot.await?;
-            let told = snapshot["refused_fronts"][0]["notice"]["enqueued"] == true;
-            told.then_some(snapshot)
-                .ok_or_else(|| "the held front is not settled yet".into())
-        },
-        LIMIT,
-        "identity hold due settlement",
-    );
-    let snapshot = settled.await.unwrap();
-    let entry = &snapshot["refused_fronts"][0];
-    assert_eq!(entry["input"]["identity"]["primary"], original.message_id);
-    assert_eq!(
-        entry["reason"], "readiness_deadline: busy_identity_unproven",
-        "{snapshot}"
-    );
-    assert_eq!(snapshot["items"], json!([]), "{snapshot}");
-    assert_eq!(snapshot["retained_inputs"], json!([]), "{snapshot}");
-    assert!(snapshot["head_injection"].is_null() && !snapshot.to_string().contains(INPUT));
-    let pool = intake.shared.pg_pool.clone().expect("PG test pool");
-    let notices: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM message_outbox WHERE reason_code = 'refused.readiness_unproven'",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(notices, 1);
-    assert_eq!(
-        discard_notices(intake),
-        0,
-        "no second, direct discard notice"
-    );
-    assert_eq!(fx.rig.sends().len(), before, "no key reached the pane");
+    let front = intake.front().await;
+    let start =
+        dispatch::start_idle_for_test(intake.shared.clone(), ChannelId::new(CHANNEL), front);
+    assert!(tokio::time::timeout(LIMIT, start).await.unwrap().is_err());
+    assert!(!held_watch::has_watch(CHANNEL));
+    assert_eq!(fx.rig.sends().len(), before);
     assert!(heads.lock().unwrap().is_empty());
-}
-
-fn discard_notices(intake: &Intake) -> usize {
-    let notices = intake._api.take();
-    (notices.iter())
-        .filter(|call| call.contains("이 입력을 폐기했습니다"))
-        .count()
 }

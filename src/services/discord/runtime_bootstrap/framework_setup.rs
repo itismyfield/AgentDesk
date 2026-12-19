@@ -46,6 +46,7 @@ pub(super) async fn run_bot_framework_setup(
         .http
         .cached_bot_token
         .set(token_for_ready.clone());
+    super::super::decisions::worker::spawn(&shared_for_migrate, health_registry_for_setup.clone());
     super::spawn_turn_completion_idle_queue_listener(
         shared_for_migrate.clone(),
         provider_for_setup.clone(),
@@ -179,7 +180,13 @@ pub(in crate::services::discord) fn run_bot_build_slash_commands()
         commands::cmd_sidecar(),
         commands::cmd_fast(),
         commands::cmd_tool_call(),
-        commands::cmd_goals(),
+        poise::Command {
+            description: Some(
+                "/thinking on|off|status — 이 ACP 채널의 생각 줄을 켜거나 끄거나 상태를 봅니다"
+                    .into(),
+            ),
+            ..commands::cmd_thinking()
+        },
         commands::cmd_effort(),
         commands::cmd_compact(),
         commands::cmd_adk(),

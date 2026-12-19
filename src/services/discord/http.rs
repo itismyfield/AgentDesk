@@ -145,11 +145,7 @@ pub async fn send_channel_message(
     content: &str,
 ) -> serenity::Result<Message> {
     let message = channel_message_builder(content, None, None).map_err(serenity::Error::Other)?;
-    dispatch_channel_message(http, channel_id, message)
-        .await
-        .inspect(|message| {
-            super::outbound::body_census::note_legacy_created(channel_id.get(), message.id.get())
-        })
+    dispatch_channel_message(http, channel_id, message).await
 }
 
 /// Preserve the SDK reply's author-ping behavior while applying the relay policy.
@@ -170,17 +166,41 @@ pub async fn send_channel_message_reply(
         .await
 }
 
+pub async fn send_channel_message_pinging_only(
+    http: &serenity::Http,
+    channel_id: ChannelId,
+    content: &str,
+    reply_to: Option<MessageId>,
+    pinged: Option<serenity::UserId>,
+) -> serenity::Result<Message> {
+    let message = channel_message_builder(content, reply_to.map(|id| (channel_id, id)), None)
+        .map_err(serenity::Error::Other)?
+        .allowed_mentions(serenity::CreateAllowedMentions::new().users(pinged));
+    super::outbound::raw_output::request(channel_id, channel_id.send_message(http, message)).await
+}
+
 pub async fn dispatch_channel_message(
     http: &serenity::Http,
     channel_id: ChannelId,
     message: CreateMessage,
 ) -> serenity::Result<Message> {
-    super::outbound::raw_output::request(
-        channel_id,
-        super::outbound::raw_output::Operation::Post,
-        channel_id.send_message(http, message.allowed_mentions(relay_allowed_mentions())),
-    )
-    .await
+    dispatch_channel_message_with_policy(http, channel_id, message, false).await
+}
+
+pub(super) async fn dispatch_channel_message_with_policy(
+    http: &serenity::Http,
+    channel_id: ChannelId,
+    message: CreateMessage,
+    untrusted_text: bool,
+) -> serenity::Result<Message> {
+    let message = if untrusted_text {
+        message
+            .allowed_mentions(serenity::CreateAllowedMentions::new().replied_user(false))
+            .flags(serenity::MessageFlags::SUPPRESS_EMBEDS)
+    } else {
+        message.allowed_mentions(relay_allowed_mentions())
+    };
+    super::outbound::raw_output::request(channel_id, channel_id.send_message(http, message)).await
 }
 
 /// Send an idempotent create. With `enforce_nonce`, Discord returns the
@@ -194,12 +214,7 @@ pub(in crate::services::discord) async fn send_channel_message_with_nonce(
 ) -> serenity::Result<Message> {
     let message =
         channel_message_builder(content, None, Some(nonce)).map_err(serenity::Error::Other)?;
-    super::outbound::raw_output::request(
-        channel_id,
-        super::outbound::raw_output::Operation::Post,
-        channel_id.send_message(http, message),
-    )
-    .await
+    super::outbound::raw_output::request(channel_id, channel_id.send_message(http, message)).await
 }
 
 pub(in crate::services::discord) async fn send_channel_message_with_reference(
@@ -215,15 +230,7 @@ pub(in crate::services::discord) async fn send_channel_message_with_reference(
         None,
     )
     .map_err(serenity::Error::Other)?;
-    super::outbound::raw_output::request(
-        channel_id,
-        super::outbound::raw_output::Operation::Post,
-        channel_id.send_message(http, message),
-    )
-    .await
-    .inspect(|message| {
-        super::outbound::body_census::note_legacy_created(channel_id.get(), message.id.get())
-    })
+    super::outbound::raw_output::request(channel_id, channel_id.send_message(http, message)).await
 }
 
 pub(in crate::services::discord) async fn send_channel_message_with_reference_and_nonce(
@@ -240,12 +247,7 @@ pub(in crate::services::discord) async fn send_channel_message_with_reference_an
         Some(nonce),
     )
     .map_err(serenity::Error::Other)?;
-    super::outbound::raw_output::request(
-        channel_id,
-        super::outbound::raw_output::Operation::Post,
-        channel_id.send_message(http, message),
-    )
-    .await
+    super::outbound::raw_output::request(channel_id, channel_id.send_message(http, message)).await
 }
 
 pub(in crate::services::discord) async fn send_channel_message_with_required_reference(
@@ -296,11 +298,7 @@ pub async fn send_channel_message_with_components(
     let message = channel_message_builder(content, None, None)
         .map_err(serenity::Error::Other)?
         .components(components);
-    dispatch_channel_message(http, channel_id, message)
-        .await
-        .inspect(|message| {
-            super::outbound::body_census::note_legacy_created(channel_id.get(), message.id.get())
-        })
+    dispatch_channel_message(http, channel_id, message).await
 }
 
 fn channel_edit_builder(
@@ -340,7 +338,7 @@ pub async fn edit_channel_message(
     dispatch_channel_edit(http, channel_id, message_id, edit).await
 }
 
-pub(in crate::services::discord) async fn dispatch_channel_edit(
+pub async fn dispatch_channel_edit(
     http: &serenity::Http,
     channel_id: ChannelId,
     message_id: MessageId,
@@ -348,7 +346,6 @@ pub(in crate::services::discord) async fn dispatch_channel_edit(
 ) -> serenity::Result<Message> {
     super::outbound::raw_output::request(
         channel_id,
-        super::outbound::raw_output::Operation::Edit,
         channel_id.edit_message(http, message_id, edit),
     )
     .await
@@ -362,12 +359,8 @@ pub async fn delete_channel_message(
     channel_id: ChannelId,
     message_id: MessageId,
 ) -> serenity::Result<()> {
-    super::outbound::raw_output::request(
-        channel_id,
-        super::outbound::raw_output::Operation::Delete,
-        channel_id.delete_message(http, message_id),
-    )
-    .await
+    super::outbound::raw_output::request(channel_id, channel_id.delete_message(http, message_id))
+        .await
 }
 
 #[cfg(test)]
@@ -581,14 +574,14 @@ mod tests {
             channel_message_builder(
                 "reply",
                 Some((channel, reference)),
-                Some("adktr01234567890123456789"),
+                Some("adktr01255500000250000000"),
             )
             .expect("reply builder"),
         )
         .expect("serialize create-message payload");
         assert_eq!(
             value.get("nonce").and_then(serde_json::Value::as_str),
-            Some("adktr01234567890123456789")
+            Some("adktr01255500000250000000")
         );
         assert_eq!(
             value

@@ -5,8 +5,6 @@ mod agents_crud;
 mod agents_input_result;
 mod agents_setup;
 mod agents_turn_deliver;
-#[cfg(all(test, unix))]
-pub(crate) use agents_turn_deliver::{DELIVERY_PROBE_FOR_TEST, DeliveryProbe};
 mod agents_turn_target;
 pub mod analytics;
 #[cfg(test)]
@@ -24,7 +22,6 @@ mod decisions_tests;
 mod desktop_handoff;
 pub mod discord;
 pub mod dispatched_sessions;
-pub mod dm_reply;
 pub mod docs;
 mod domains;
 pub(crate) mod e2e_control;
@@ -60,7 +57,6 @@ pub mod routines;
 #[cfg(test)]
 mod runtime_profile_tests;
 mod search;
-mod server_campaigns;
 pub(crate) mod session_activity;
 mod session_evidence;
 pub mod settings;
@@ -70,7 +66,6 @@ pub mod stats;
 mod telemetry_latency;
 pub mod termination_events;
 mod transcript_rotation;
-mod turn_lease;
 // Herdr hosting exists only on unix; elsewhere the route is absent.
 #[cfg(unix)]
 mod herdr_terminate;
@@ -362,5 +357,12 @@ pub(crate) use queue_api::forwarding_tests::{
     app_with as cancel_route_test_app, post as cancel_route_test_post,
 };
 
-#[cfg(test)]
-pub(crate) use agents_turn_target::codex_replacement_start_conflict_for_test;
+fn pg_pool(state: &AppState) -> crate::error::AppResult<&sqlx::PgPool> {
+    state.pg_pool_ref().ok_or_else(|| {
+        AppError::new(
+            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+            ErrorCode::Config,
+            "postgres unavailable",
+        )
+    })
+}

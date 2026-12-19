@@ -17,7 +17,7 @@ use crate::services::claude::herdr_turn::{
 use crate::services::claude::session_handoff::{EarlierExecution, ExitSend, Liveness};
 use crate::services::claude_tui::hook_server::{HookEvent, HookEventKind};
 use crate::services::claude_tui::readiness;
-use crate::services::provider::ProviderKind;
+use crate::services::provider::{CancelToken, ProviderKind, session_prompt};
 use crate::services::session_host::HerdrTarget;
 use crate::services::session_host::herdr_socket_rig_tests::{HerdrRig, PANE};
 use crate::services::tui_prompt_dedupe::{self as dedupe, binding_events as events};
@@ -269,6 +269,7 @@ async fn codex_resume_boundary_pg(operator_mode: bool) {
         .bind(key).bind(&owner.discord_token_hash).bind(CHANNEL).bind(serde_json::to_value(&old).unwrap()).execute(&pool).await.unwrap();
     let host = Arc::new(CodexHost(FakeHost::created("resume-pane")));
     let request = |start| HerdrLaunch {
+        child: None,
         endpoint: Some(endpoint()),
         owner: owner.clone(),
         channel_id: Some(CHANNEL.parse().unwrap()),
@@ -276,7 +277,6 @@ async fn codex_resume_boundary_pg(operator_mode: bool) {
         resume: true,
         resume_start: start,
         provider_root: Some(root.clone()),
-        takeover_ended: crate::services::discord::HERDR_OWNER_PORT.takeover_ended,
     };
     let missing = launch_herdr_session(&pool, request(None), command, host.clone()).await;
     assert!(matches!(missing, Err(HerdrLaunchError::Prepare(_))));
@@ -437,6 +437,17 @@ impl EarlierExecution for Ended {
 }
 
 impl HerdrTurnPorts for ResumePorts {
+    fn child(
+        &self,
+        turn: &crate::services::claude::herdr_turn::HerdrTurn<'_>,
+        nonce: &str,
+    ) -> Result<
+        Option<std::sync::Arc<dyn crate::services::claude::herdr_turn::ChildExecution>>,
+        String,
+    > {
+        crate::services::claude::herdr_turn::child::of(turn, nonce)
+    }
+
     fn launch_host(&self) -> Option<Arc<dyn HerdrLaunchHost>> {
         if let Some(delivery) = &self.delivery {
             return Some(delivery.clone());
@@ -512,9 +523,12 @@ enum ResumeDrift {
 
 async fn resume_plan_handoff(pool: &PgPool, drift: ResumeDrift) -> SourceId {
     use crate::config::TestEnvVarGuard;
+    use crate::db::dispatched_sessions::hosted_execution::retire_pg;
     use crate::services::claude_tui::{owner_input, transcript_tail::claude_transcript_path};
     use crate::services::session_host::session_temp_path;
-    use crate::services::tmux_common::write_claude_session_auth;
+    use crate::services::tmux_common::{
+        CLAUDE_TUI_LAUNCH_SCRIPT_TEMP_EXT, write_claude_session_auth,
+    };
 
     let root = crate::config::runtime_root().unwrap();
     let old_log_root = events::test_root();
@@ -764,18 +778,16 @@ async fn resume_plan_handoff(pool: &PgPool, drift: ResumeDrift) -> SourceId {
     let raw = stored(pool).await;
     let error = result.err().expect("no launch was attached");
     let marker_nonce = std::fs::read_to_string(&marker).unwrap();
-    if matches!(
-        drift,
-        ResumeDrift::None
-            | ResumeDrift::Retry
-            | ResumeDrift::ResetJournal
-            | ResumeDrift::FreshRetry
-            | ResumeDrift::LegacyStatus
-            | ResumeDrift::DeadTwice
-            | ResumeDrift::DeadThenLate
-            | ResumeDrift::FreshUnsent
-            | ResumeDrift::FreshUnconfirmed
-    ) {
+    if dead
+        || matches!(
+            drift,
+            ResumeDrift::None
+                | ResumeDrift::Retry
+                | ResumeDrift::ResetJournal
+                | ResumeDrift::FreshRetry
+                | ResumeDrift::LegacyStatus
+        )
+    {
         assert_eq!(host.creates.load(Ordering::SeqCst), 1, "{drift:?}: {error}");
         let exited = ports.exited.load(Ordering::SeqCst);
         let ended = if exited {
@@ -820,12 +832,12 @@ async fn resume_plan_handoff(pool: &PgPool, drift: ResumeDrift) -> SourceId {
         assert_eq!(raw["state"], "retired", "{drift:?}: {error}");
         assert_eq!(marker_nonce.trim(), N0);
     }
+    let lookup = || load_hosted_execution_pg(pool, HostedLookupKey::SessionKey(SESSION_KEY));
     if matches!(
         drift,
         ResumeDrift::Retry | ResumeDrift::ResetJournal | ResumeDrift::FreshRetry
     ) {
         use crate::db::dispatched_sessions::hosted_execution::resume_plan::load_plan_pg;
-        let lookup = || load_hosted_execution_pg(pool, HostedLookupKey::SessionKey(SESSION_KEY));
         let HostedLookup::Found(pending) = lookup().await else {
             panic!("missing N1")
         };
@@ -857,13 +869,7 @@ async fn resume_plan_handoff(pool: &PgPool, drift: ResumeDrift) -> SourceId {
             std::fs::write(&log, journal).unwrap();
         }
         assert_eq!(
-            crate::db::dispatched_sessions::hosted_execution::retire_pg(
-                pool,
-                &pending,
-                &turn.owner,
-                marker_nonce.trim()
-            )
-            .await,
+            retire_pg(pool, &pending, &turn.owner, marker_nonce.trim()).await,
             Ok(HostedCasOutcome::Written)
         );
         events::forget_channel_for_tests(channel);
@@ -902,26 +908,28 @@ async fn resume_plan_handoff(pool: &PgPool, drift: ResumeDrift) -> SourceId {
         }
     }
     if dead {
+        let script = session_temp_path(&retry_owner.logical_key, CLAUDE_TUI_LAUNCH_SCRIPT_TEMP_EXT);
+        let path = format!("path={}", source.path.canonicalize().unwrap().display());
+        let token = Arc::new(CancelToken::new());
+        let claude = ProviderKind::Claude;
+        session_prompt::arm(&token, None, &claude, channel, "retry", vec![]);
+        session_prompt::arm_fallback(&token, |old| {
+            let old = old.unwrap();
+            let path = old.path.as_deref().and_then(Path::to_str).unwrap_or("none");
+            format!("prior={} path={path}", old.session_id)
+        });
         let late = matches!(drift, ResumeDrift::DeadThenLate);
         let unconfirmed = matches!(drift, ResumeDrift::FreshUnconfirmed);
         let mut previous = marker_nonce.trim().to_owned();
         let mut launched = vec![];
         for attempt in 0..if unconfirmed { 2 } else { 3 } {
-            let lookup =
-                || load_hosted_execution_pg(pool, HostedLookupKey::SessionKey(SESSION_KEY));
             let HostedLookup::Found(pending) = lookup().await else {
                 panic!("missing pending")
             };
             if matches!(&pending.record, HostedRecord::Known(row) if row.state == HostedState::Pending)
             {
                 assert_eq!(
-                    crate::db::dispatched_sessions::hosted_execution::retire_pg(
-                        pool,
-                        &pending,
-                        &retry_owner,
-                        &previous
-                    )
-                    .await,
+                    retire_pg(pool, &pending, &retry_owner, &previous).await,
                     Ok(HostedCasOutcome::Written)
                 );
             }
@@ -929,21 +937,17 @@ async fn resume_plan_handoff(pool: &PgPool, drift: ResumeDrift) -> SourceId {
             let HostedLookup::Found(retired) = lookup().await else {
                 panic!("missing retired")
             };
+            let foreign = unconfirmed && attempt == 1;
+            if foreign {
+                write_claude_session_auth(&retry_owner.logical_key, &session_id, "other").unwrap();
+            }
             let next = HerdrTurn {
-                pool,
                 owner: retry_owner.clone(),
-                channel_id: channel,
                 endpoint: endpoint(),
                 row: Some(&retired.record),
-                prompt: "original",
-                working_dir: turn.working_dir,
-                session_id: turn.session_id,
-                force_fresh: false,
-                system_prompt: None,
-                model: None,
-                effort: None,
                 hook_endpoint: retry_hooks.clone(),
-                cancel: None,
+                cancel: Some(token.clone()),
+                ..turn
             };
             ports
                 .exited
@@ -971,6 +975,11 @@ async fn resume_plan_handoff(pool: &PgPool, drift: ResumeDrift) -> SourceId {
             let resumed =
                 context.expected_native_session_id.as_deref() == Some(session_id.as_str());
             assert_eq!(context.launch_mode == "resume", resumed, "{error}");
+            let args = std::fs::read_to_string(&script).unwrap();
+            assert_eq!(args.contains("--append-system-prompt"), !resumed);
+            assert_eq!(args.contains(&format!("prior={session_id} ")), !resumed);
+            assert_eq!(args.contains(&path), !resumed && !foreign);
+            assert_eq!(args.contains(" path=none"), foreign);
             launched.push(resumed);
             if late && attempt == 0 {
                 let mut started = binding.clone();
@@ -1108,7 +1117,7 @@ impl RebootDelivery {
 
 async fn deliver_after_reboot(turn: HerdrTurn<'_>, ports: &mut ResumePorts) {
     use crate::services::claude::fresh_notice::posted_for_tests;
-    use crate::services::claude::herdr_turn::execute;
+    use crate::services::claude::herdr_turn::dispatch::execute;
     use crate::services::claude_tui::owner_input;
 
     readiness::initialize();

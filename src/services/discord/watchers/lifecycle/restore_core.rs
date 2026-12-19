@@ -3,11 +3,11 @@ use super::*;
 pub(super) async fn register_restored_core(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
-    owned_sessions: std::collections::HashMap<ChannelId, String>,
+    owned_sessions: std::collections::HashMap<ChannelId, (String, String)>,
 ) {
     if !owned_sessions.is_empty() {
         let mut data = shared.core.lock().await;
-        for (channel_id, channel_name) in &owned_sessions {
+        for (channel_id, (channel_name, tmux_name)) in &owned_sessions {
             let persisted_path = load_last_session_path_async(
                 shared.pg_pool.as_ref(),
                 &shared.token_hash,
@@ -19,12 +19,11 @@ pub(super) async fn register_restored_core(
                 *channel_id,
                 Some(channel_name.as_str()),
             );
-            let tmux_name = provider.build_tmux_session_name(channel_name);
             let Ok(session_keys) = crate::services::discord::session_locator::candidates(
                 shared.pg_pool.as_ref(),
                 &shared.token_hash,
                 provider,
-                &tmux_name,
+                tmux_name,
                 Some(channel_id.get()),
             )
             .await
@@ -47,6 +46,7 @@ pub(super) async fn register_restored_core(
                             None,
                             persisted_session_id.as_deref(),
                         ),
+                    selector_generation: 0,
                     memento_reflected: false,
                     current_path: None,
                     history: Vec::new(),

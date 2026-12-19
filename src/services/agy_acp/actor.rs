@@ -1,5 +1,4 @@
 use std::collections::{HashMap, HashSet};
-use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -11,16 +10,30 @@ use super::Launch;
 use super::child::{self, Owned};
 use super::model::ModelOptions;
 use super::rpc::{self, Inbound, RpcError};
-use super::turn_outcome::{self, Outcome, PromptBaseline};
+use super::turn_outcome::{self, PromptBaseline};
 use super::wire::{self, StopReason, Update};
 
 pub(super) enum Event {
     Turn(Box<TurnRequest>),
-    Cancel { turn: u64 },
-    Terminate { turn: u64 },
-    Line { incarnation: u64, inbound: Inbound },
-    Eof { incarnation: u64 },
-    Exited { incarnation: u64 },
+    Cancel {
+        turn: u64,
+    },
+    Terminate {
+        turn: u64,
+    },
+    Line {
+        incarnation: u64,
+        inbound: Inbound,
+    },
+    Eof {
+        incarnation: u64,
+    },
+    Exited {
+        incarnation: u64,
+    },
+    Invalidate {
+        reply: tokio::sync::oneshot::Sender<Result<(), String>>,
+    },
     Shutdown,
 }
 
@@ -48,6 +61,7 @@ pub(super) enum Failure {
     Start(String),
     Rpc(RpcError),
     Native(String),
+    Budget(bool),
     Exited,
     Cancelled,
 }
@@ -75,7 +89,7 @@ impl Drop for Handle {
 pub(super) fn spawn(record_dir: Option<PathBuf>, cancel_grace: Duration) -> Handle {
     let (tx, rx) = channel();
     let mut actor = Actor {
-        record: record_dir.map(|dir| dir.join(child::RECORD)),
+        record: record_dir.map(|dir| dir.join(super::child_record::RECORD)),
         cancel_grace,
         tx: tx.clone(),
         incarnation: 0,
@@ -91,7 +105,7 @@ pub(super) fn spawn(record_dir: Option<PathBuf>, cancel_grace: Duration) -> Hand
 
 enum Step {
     Initialize,
-    NewSession,
+    NewSession(Option<String>),
     /// A model write for this turn; its reply is acted on only while the turn still owns it.
     SetModel {
         turn: u64,
@@ -103,7 +117,8 @@ struct Resident {
     child: Owned,
     next_id: u64,
     session: Option<String>,
-    system_hash: Option<u64>,
+    system_hash: Option<blake3::Hash>,
+    append_system: bool,
     executing: HashSet<String>,
     model_options: ModelOptions,
 }
@@ -111,6 +126,7 @@ struct Resident {
 struct Open {
     request: TurnRequest,
     prompts: usize,
+    may_recover: bool,
     cancel_deadline: Option<Instant>,
 }
 
@@ -171,6 +187,18 @@ impl Actor {
             }
         }
         match event {
+            Event::Invalidate { reply } => {
+                let result = if self.turn.is_some() {
+                    Err("agy resident has an active turn".into())
+                } else {
+                    if let Some(resident) = &mut self.resident {
+                        resident.session = None;
+                        resident.system_hash = None;
+                    }
+                    Ok(())
+                };
+                let _ = reply.send(result);
+            }
             Event::Turn(request) => self.start(*request),
             Event::Cancel { turn } if self.owns(turn) => self.cancel(),
             Event::Terminate { turn } if self.owns(turn) => {
@@ -214,6 +242,10 @@ impl Actor {
         self.turn = Some(Open {
             request,
             prompts: 0,
+            may_recover: self
+                .resident
+                .as_ref()
+                .is_some_and(|r| r.session.is_some() && r.executing.is_empty()),
             cancel_deadline: None,
         });
         if self
@@ -238,12 +270,12 @@ impl Actor {
         ) {
             Ok(child) => {
                 self.recorded = self.incarnation;
-                let (next_id, session, system_hash) = (0, None, None);
                 self.resident = Some(Resident {
                     child,
-                    next_id,
-                    session,
-                    system_hash,
+                    next_id: 0,
+                    session: None,
+                    system_hash: None,
+                    append_system: false,
                     executing: HashSet::new(),
                     model_options: ModelOptions::default(),
                 });
@@ -284,19 +316,20 @@ impl Actor {
                 }
             }
             Inbound::Notification { method, params } if method == "session/update" => {
-                if let Some(resident) = &mut self.resident
-                    && resident
-                        .session
-                        .as_deref()
-                        .is_some_and(|id| params["sessionId"] == id)
-                    && params["update"]["sessionUpdate"] == "config_option_update"
-                {
-                    resident.model_options.update(&params["update"]);
-                }
                 let update = self.resident.as_mut().and_then(|r| {
-                    wire::parse_update(&params, r.session.as_deref()?, &mut r.executing)
+                    let update = wire::session_update(&params, r.session.as_deref()?)?;
+                    if let wire::SessionUpdate::Config(data) = &update {
+                        r.model_options.update(data);
+                    }
+                    if update.is_progress()
+                        && let Some(open) = &mut self.turn
+                        && open.prompts > 0
+                    {
+                        open.may_recover = false;
+                    }
+                    wire::stream_update(update, &mut r.executing)
                 });
-                match (&self.turn, update) {
+                match (&mut self.turn, update) {
                     (_, None | Some(Update::Other)) => {}
                     (Some(open), Some(update)) if open.prompts > 0 => {
                         let _ = open.request.events.send(TurnEvent::Update(update));
@@ -307,6 +340,9 @@ impl Actor {
             }
             Inbound::Notification { .. } => {}
             Inbound::Request { id, method, params } => {
+                if let Some(open) = &mut self.turn {
+                    open.may_recover = false;
+                }
                 let reply = if method == "session/request_permission" {
                     let cancelling = self
                         .turn
@@ -321,6 +357,20 @@ impl Actor {
         }
     }
 
+    fn new_session(&mut self, rejected: Option<String>) {
+        let (Some(open), Some(resident)) = (&self.turn, &mut self.resident) else {
+            return;
+        };
+        let append = open
+            .request
+            .system
+            .as_deref()
+            .filter(|_| resident.append_system);
+        resident.system_hash = append.map(wire::system_hash);
+        let params = wire::new_session_params(&open.request.launch.cwd.to_string_lossy(), append);
+        self.request(Step::NewSession(rejected), "session/new", params);
+    }
+
     fn answered(&mut self, step: Step, outcome: Result<Value, RpcError>) {
         match (step, outcome) {
             // The turn was cancelled during the handshake; the next turn starts a fresh child.
@@ -329,28 +379,27 @@ impl Actor {
                 Ok(agent) => {
                     let capabilities = result.get("agentCapabilities").cloned().unwrap_or_default();
                     tracing::info!(version = ?agent.version, %capabilities, "agy acp initialized");
-                    let system = self
-                        .turn
-                        .as_ref()
-                        .and_then(|open| open.request.system.clone());
-                    let append = system.filter(|_| agent.system_prompt_append);
-                    let Some(resident) = &mut self.resident else {
-                        return;
-                    };
-                    resident.system_hash = append.as_deref().map(hash);
-                    let cwd = self.turn.as_ref().map_or_else(String::new, |open| {
-                        open.request.launch.cwd.to_string_lossy().into_owned()
-                    });
-                    let params = wire::new_session_params(&cwd, append.as_deref());
-                    self.request(Step::NewSession, "session/new", params);
+                    if let Some(resident) = &mut self.resident {
+                        resident.append_system = agent.system_prompt_append;
+                    }
+                    self.new_session(None);
                 }
                 Err(error) => {
                     tracing::error!(%error, "agy acp protocol version is not supported");
                     self.fail_start(error);
                 }
             },
-            (Step::NewSession, Ok(result)) => match wire::parse_session_id(&result) {
+            (Step::NewSession(rejected), Ok(result)) => match wire::parse_session_id(&result) {
+                Ok(session) if Some(&session) == rejected.as_ref() => {
+                    self.finish(Err(Failure::Budget(false)));
+                }
                 Ok(session) => {
+                    if let Some(path) = &self.record
+                        && let Ok(conversation) = uuid::Uuid::parse_str(&session)
+                        && let Err(error) = child::record_session(path, conversation)
+                    {
+                        tracing::warn!(%error, "agy retention conversation not recorded");
+                    }
                     if let Some(resident) = &mut self.resident {
                         resident.session = Some(session);
                         resident.model_options.update(&result);
@@ -359,7 +408,7 @@ impl Actor {
                 }
                 Err(error) => self.fail_start(error),
             },
-            (step @ (Step::Initialize | Step::NewSession), Err(error)) => {
+            (step @ (Step::Initialize | Step::NewSession(_)), Err(error)) => {
                 let method = match step {
                     Step::Initialize => "initialize",
                     _ => "session/new",
@@ -396,10 +445,31 @@ impl Actor {
                 open.prompts = open.prompts.saturating_sub(1);
                 if open.prompts == 0 {
                     let baseline = baseline.filter(|_| open.cancel_deadline.is_none());
-                    self.finish(match outcome {
-                        Ok(result) => prompt_result(result, baseline.as_ref()),
-                        Err(error) => Err(Failure::Rpc(error)),
-                    });
+                    let stop = outcome.map(|result| wire::parse_stop_reason(&result));
+                    let result = match turn_outcome::prompt_failure(
+                        baseline.as_ref(),
+                        stop.as_ref().map_err(|e| e.message.as_str()),
+                    ) {
+                        Some(failure)
+                            if failure.code.as_deref() == Some(turn_outcome::INLINE_MEDIA) =>
+                        {
+                            Err(Failure::Budget(failure.retryable))
+                        }
+                        Some(failure) => Err(Failure::Native(failure.message)),
+                        None => stop.map_err(Failure::Rpc),
+                    };
+                    if let Err(Failure::Budget(retryable)) = &result {
+                        if let Some(resident) = &mut self.resident {
+                            let rejected = resident.session.take();
+                            resident.system_hash = None;
+                            resident.model_options = ModelOptions::default();
+                            if *retryable && open.may_recover && open.cancel_deadline.is_none() {
+                                open.may_recover = false;
+                                return self.new_session(rejected);
+                            }
+                        }
+                    }
+                    self.finish(result);
                 }
             }
         }
@@ -450,24 +520,21 @@ impl Actor {
         let _ = open.request.events.send(TurnEvent::Attached {
             session: session.clone(),
         });
-        let mut text = open.request.text.clone();
-        if let Some(system) = &open.request.system
-            && resident.system_hash != Some(hash(system))
-        {
-            text = crate::services::stream_json_cli::dialects::agy::compose_envelope(system, &text);
-            resident.system_hash = Some(hash(system));
-        }
+        let (params, changed) = wire::foreground_prompt(
+            &session,
+            &open.request.text,
+            open.request.system.as_deref(),
+            resident.system_hash,
+            crate::services::stream_json_cli::dialects::agy::compose_envelope,
+        );
+        resident.system_hash = changed.or(resident.system_hash);
         open.prompts += 1;
         let baseline = resident
             .child
             .transcript_profile
             .as_deref()
             .and_then(|profile| turn_outcome::prompt_baseline(profile, &session));
-        self.request(
-            Step::Prompt(baseline),
-            "session/prompt",
-            wire::prompt_params(&session, &text),
-        );
+        self.request(Step::Prompt(baseline), "session/prompt", params);
     }
 
     fn cancel(&mut self) {
@@ -509,31 +576,6 @@ impl Actor {
             let _ = open.request.events.send(TurnEvent::Finished(result));
         }
     }
-}
-
-fn prompt_result(result: Value, baseline: Option<&PromptBaseline>) -> Result<StopReason, Failure> {
-    let stop = wire::parse_stop_reason(&result);
-    if matches!(
-        stop,
-        StopReason::EndTurn | StopReason::MaxTokens | StopReason::MaxTurnRequests
-    ) && let Some(step) =
-        baseline.and_then(|baseline| turn_outcome::read_prompt_step(baseline, None))
-        && let Some(Outcome::Failed(failure)) = turn_outcome::prompt_outcome(
-            result["stopReason"].as_str().unwrap_or_default(),
-            Some(&step),
-            None,
-            false,
-        )
-    {
-        return Err(Failure::Native(failure.message));
-    }
-    Ok(stop)
-}
-
-fn hash(text: &str) -> u64 {
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    text.hash(&mut hasher);
-    hasher.finish()
 }
 
 #[cfg(unix)]

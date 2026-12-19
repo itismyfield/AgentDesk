@@ -49,6 +49,9 @@ fn idle_workspace_sweep_closes_only_inactive_owned_workspaces() {
         ("agent-status", 361, 361, "working", false),
         ("agent-process", 361, 361, "idle", true),
         ("foreign", 361, 361, "idle", false),
+        ("child-only", 361, 361, "idle", false),
+        ("shared", 361, 361, "idle", false),
+        ("shared-child", 361, 361, "idle", false),
     ]
     .into_iter()
     .enumerate()
@@ -93,9 +96,17 @@ fn idle_workspace_sweep_closes_only_inactive_owned_workspaces() {
             "expired-token" => json!({"adk_launch": format!("{:032x}", index + 100)}),
             _ => Value::Null,
         };
-        workspaces.push(json!({"workspace_id": id, "label": label, "pane_count": 1,
-            "tab_count": 1, "tokens": tokens}));
-        panes.push(json!({"pane_id": id, "workspace_id": id, "tab_id": id, "revision": 1, "agent_status": status}));
+        let workspace = if id == "shared-child" {
+            "shared"
+        } else {
+            let count = if id == "shared" { 2 } else { 1 };
+            workspaces.push(
+                json!({"workspace_id": id, "label": label, "pane_count": count,
+                "tab_count": count, "tokens": tokens}),
+            );
+            id
+        };
+        panes.push(json!({"pane_id": id, "workspace_id": workspace, "tab_id": id, "revision": 1, "agent_status": status}));
         let foreground = if foreground {
             json!([{"pid": 11, "name": "codex"}])
         } else {
@@ -108,6 +119,8 @@ fn idle_workspace_sweep_closes_only_inactive_owned_workspaces() {
 
     let workspaces = Arc::new(Mutex::new(workspaces));
     let server_workspaces = workspaces.clone();
+    let with_tabs = Arc::new(AtomicBool::new(false));
+    let complete = with_tabs.clone();
     let server = serve(Box::new(move |request, _| {
         let mut workspaces = server_workspaces.lock().unwrap();
         match request["method"].as_str().unwrap() {
@@ -120,7 +133,18 @@ fn idle_workspace_sweep_closes_only_inactive_owned_workspaces() {
                             .any(|workspace| workspace["workspace_id"] == pane["workspace_id"])
                     })
                     .collect();
-                json!({"type": "session_snapshot", "snapshot": {"version": "0.9.5", "protocol": 22, "workspaces": *workspaces, "panes": present}})
+                let mut snapshot = json!({"version": "0.9.5", "protocol": 22, "workspaces": *workspaces, "panes": present});
+                if complete.load(Ordering::SeqCst) {
+                    snapshot["tabs"] = Value::Array(present.iter().map(|pane| {
+                        let label = match pane["tab_id"].as_str().unwrap() {
+                            "child-only" => format!("AgentDesk-codex-child#{:032x}", 201),
+                            "shared-child" => format!("AgentDesk-codex-child#{:032x}", 202),
+                            _ => "1".into(),
+                        };
+                        json!({"workspace_id": pane["workspace_id"], "tab_id": pane["tab_id"], "label": label, "pane_count": 1})
+                    }).collect());
+                }
+                json!({"type": "session_snapshot", "snapshot": snapshot})
             }
             "pane.process_info" => {
                 processes[request["params"]["pane_id"].as_str().unwrap()].clone()
@@ -154,14 +178,19 @@ fn idle_workspace_sweep_closes_only_inactive_owned_workspaces() {
         idle_for: Duration::from_secs(360 * 60),
         witness: &witness,
     };
+    with_tabs.store(true, Ordering::SeqCst);
     host.sweep_idle_workspaces(&sweep);
     assert_eq!(
         workspaces.lock().unwrap().len(),
-        10,
+        12,
         "dispatch protects the channel"
     );
 
     sweep.dispatch_in_flight = false;
+    with_tabs.store(false, Ordering::SeqCst);
+    host.sweep_idle_workspaces(&sweep);
+    let incomplete = workspaces.lock().unwrap().len();
+    with_tabs.store(true, Ordering::SeqCst);
     host.sweep_idle_workspaces(&sweep);
     let workspaces = workspaces.lock().unwrap();
     let remaining: Vec<_> = workspaces
@@ -178,9 +207,12 @@ fn idle_workspace_sweep_closes_only_inactive_owned_workspaces() {
             "current-token",
             "agent-status",
             "agent-process",
-            "foreign"
+            "foreign",
+            "child-only",
+            "shared"
         ]
     );
+    assert_eq!(incomplete, 12, "missing tabs must prevent closure");
 }
 
 /// Each serving pid has its own start, so a replaced server never reads as the old one.
@@ -337,7 +369,10 @@ fn answer(
     if result.is_null() {
         return;
     }
-    let body = json!({"id": request["id"], "result": result});
+    let body = match result.get("error") {
+        Some(error) => json!({"id": request["id"], "error": error}),
+        None => json!({"id": request["id"], "result": result}),
+    };
     let _ = writer.write_all(format!("{body}\n").as_bytes());
     let _ = writer.shutdown(Shutdown::Write);
     let mut rest = Vec::new();
@@ -449,6 +484,7 @@ fn verified_request(
     let endpoint = launch_endpoint(server);
     let reading = host.restore_resume(&endpoint);
     HerdrCreateRequest {
+        placement: crate::services::herdr_launch::HerdrPlacement::Workspace,
         endpoint,
         label: "AgentDesk-claude-x".into(),
         nonce: "0123456789abcdef0123456789abcdef".into(),
@@ -919,6 +955,8 @@ fn test_instance_socket_launch_records_owned_pair_before_input_and_fences_foreig
     write_instance_owner(&baseline);
     let pair_before_input = Arc::new(AtomicBool::new(false));
     {
+        let protocol = Arc::new(AtomicU32::new(22));
+        let snapshot_protocol = protocol.clone();
         let observed = pair_before_input.clone();
         let owner_path = owner_path.clone();
         let server_cwd = cwd.clone();
@@ -926,6 +964,12 @@ fn test_instance_socket_launch_records_owned_pair_before_input_and_fences_foreig
             instance.herdr.socket.clone(),
             std::process::id(),
             Box::new(move |request, _| match request["method"].as_str() {
+                Some("session.snapshot") => json!({"type":"session_snapshot","snapshot":{
+                    "version":"0.9.5","protocol":snapshot_protocol.load(Ordering::SeqCst),"panes":[{
+                        "pane_id":"w1:p1","workspace_id":"w1","tab_id":"w1:t1","revision":0
+                    }]
+                }}),
+                Some("pane.process_info") => process_info(json!(10), Some(&[20])),
                 Some("workspace.create") => json!({"type":"workspace_created", "root_pane":{
                     "pane_id":"w1:p1","workspace_id":"w1","tab_id":"w1:t1","revision":0,"cwd":server_cwd
                 }}),
@@ -973,6 +1017,7 @@ fn test_instance_socket_launch_records_owned_pair_before_input_and_fences_foreig
         ));
         assert_eq!(server.methods(), before, "unjournaled workspace issued RPC");
         let request = HerdrCreateRequest {
+            placement: crate::services::herdr_launch::HerdrPlacement::Workspace,
             endpoint: endpoint.clone(),
             label: label.clone(),
             nonce: "0123456789abcdef0123456789abcdef".into(),
@@ -997,6 +1042,49 @@ fn test_instance_socket_launch_records_owned_pair_before_input_and_fences_foreig
         );
         assert!(pair_before_input.load(Ordering::SeqCst));
         assert!(process_reads.load(Ordering::SeqCst) > 0);
+        {
+            use crate::db::dispatched_sessions::hosted_execution::{
+                HostedState,
+                test_support::{owner, record},
+            };
+            use crate::services::session_host::herdr::pane_probe::test_support::{
+                FakeOs, context, env_naming,
+            };
+            use crate::services::session_host::{HerdrRegistry, PaneProvider, PaneReading};
+
+            let mut stored = record(&owner("1"), &request.nonce, HostedState::Bound);
+            stored.location = Some(HostedLocation {
+                host: "herdr".into(),
+                execution_node: endpoint.execution_node.clone(),
+                endpoint_config_key: endpoint.config_key.clone(),
+                socket_addr: endpoint.socket_addr.clone(),
+                named_session: endpoint.herdr_session.clone(),
+                pane_id: "w1:p1".into(),
+            });
+            let registry = HerdrRegistry::with_transport(
+                host.endpoint(&endpoint).unwrap().0.clone(),
+                transport.clone(),
+            );
+            let os = FakeOs::launched(env_naming(&context(&request.nonce)));
+            let view = registry.view(&stored).unwrap().with_os(Arc::new(os));
+            let before = server.methods().len();
+            let reading = view.read_execution();
+            assert!(
+                matches!(&reading, PaneReading::Present {
+                provider: PaneProvider::Execution(process), root,
+            } if process.pid == 20 && root.pid == 10),
+                "{reading:?}"
+            );
+            let calls = server.methods();
+            assert_eq!(calls[before], "session.snapshot");
+            assert!(
+                calls[before + 1..]
+                    .iter()
+                    .all(|method| method == "pane.process_info")
+            );
+            protocol.store(21, Ordering::SeqCst);
+            assert!(matches!(view.read_execution(), PaneReading::Unreadable(_)));
+        }
         for target in [Some("unowned:pane"), None] {
             let configured = HerdrEndpoint::new(
                 &instance.instance_id,
@@ -1068,6 +1156,12 @@ fn test_instance_socket_launch_records_owned_pair_before_input_and_fences_foreig
                 .admitted_witness()
                 .is_none()
         );
+        let snapshot = host.call(HerdrRequest::SessionSnapshot {});
+        let transport = &host.endpoint(&instance_launch(&server)).unwrap().1;
+        assert!(matches!(
+            transport.call(&snapshot).0,
+            Err(contract::HerdrTransportError::NotSent(_))
+        ));
         assert!(server.methods().is_empty(), "mismatched identity sent RPC");
         if wrong_pid {
             assert_eq!(
@@ -1134,6 +1228,7 @@ fn test_instance_socket_launch_records_owned_pair_before_input_and_fences_foreig
         let endpoint = instance_launch(&server);
         let witness = host.restore_resume(&endpoint).admitted_witness().unwrap();
         let request = HerdrCreateRequest {
+            placement: crate::services::herdr_launch::HerdrPlacement::Workspace,
             endpoint,
             label,
             nonce: "0123456789abcdef0123456789abcdef".into(),

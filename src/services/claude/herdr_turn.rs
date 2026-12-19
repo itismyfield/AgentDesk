@@ -14,7 +14,6 @@ pub use first_input::{
     Notice, held_record_for_test, record_outcome_for_test, submit_for_test, submit_owned_for_test,
     write_for_test,
 };
-use handoff::launched_source;
 #[cfg(any(test, feature = "test-support"))]
 pub use handoff::launched_source_for_test;
 
@@ -36,6 +35,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
     load_hosted_execution_pg,
 };
 use crate::domain::provider_auth_profile::ProviderAuthOverlay;
+use crate::services::agent_protocol::claude_record::ClaudeRecord;
 use crate::services::agent_protocol::{
     NativeTerminalKind, RuntimeHandoff, RuntimeHandoffKind, StreamMessage,
 };
@@ -124,6 +124,22 @@ impl HerdrLaunchHost for Boot<'_> {
     ) -> Result<crate::services::session_host::ServerWitness, String> {
         self.0.unplaced_witness(endpoint, nonce)
     }
+    fn parent_workspace(
+        &self,
+        endpoint: &HerdrLaunchEndpoint,
+        parent_pane_id: &crate::services::herdr_launch::policy::ParentExecutionIdentity,
+        witness: &crate::services::session_host::ServerWitness,
+    ) -> Result<String, String> {
+        self.0.parent_workspace(endpoint, parent_pane_id, witness)
+    }
+    fn child_panes(
+        &self,
+        endpoint: &HerdrLaunchEndpoint,
+        marker: &str,
+        witness: &crate::services::session_host::ServerWitness,
+    ) -> Result<Vec<unplaced::ChannelPane>, String> {
+        self.0.child_panes(endpoint, marker, witness)
+    }
     fn channel_panes(
         &self,
         endpoint: &HerdrLaunchEndpoint,
@@ -137,8 +153,9 @@ impl HerdrLaunchHost for Boot<'_> {
         endpoint: &HerdrLaunchEndpoint,
         nonce: &str,
         residue: &unplaced::Residue,
+        admission: Option<&crate::services::session_host::herdr::contract::WriteAdmission>,
     ) -> Result<(), String> {
-        self.0.dispose_residue(endpoint, nonce, residue)
+        self.0.dispose_residue(endpoint, nonce, residue, admission)
     }
 }
 
@@ -208,6 +225,11 @@ pub trait HerdrTurnPorts {
     }
     /// The owner runtime's side of this turn's launch and unplaced resolution.
     fn owner_port(&self) -> OwnerPort;
+    fn child(
+        &self,
+        turn: &HerdrTurn<'_>,
+        nonce: &str,
+    ) -> Result<Option<Arc<dyn ChildExecution>>, String>;
     /// Posts an input hold's one notice row; without it a hold that needs one is never released.
     fn hold_notice(&self) -> Option<Arc<HoldNotice>> {
         None
@@ -225,10 +247,19 @@ pub type HoldNotice = dyn Fn(&str, &str) -> Result<i64, String> + Send + Sync;
 use attached::Attached;
 #[cfg(any(test, feature = "test-support"))]
 pub use attached::Attached;
+pub use attached::ChildExecution;
 
 /// Defined once here; the uses above name it only inside `herdr_turn` outside test builds.
 mod attached {
-    use super::{HerdrTarget, PathBuf};
+    use super::{Arc, HerdrTarget, PathBuf};
+
+    pub trait ChildExecution: Send + Sync {
+        fn admit(&self) -> Result<(), String>;
+        fn reserve(&self, attached: &Attached) -> Result<(), String>;
+        fn is_child(&self) -> bool;
+        fn can_bind(&self, source: &crate::services::tui_o::shadow::SourceId) -> bool;
+        fn seed(&self);
+    }
 
     /// The source a prompt goes to.
     pub struct Attached {
@@ -242,6 +273,7 @@ mod attached {
         pub(super) awaiting_clear: bool,
         /// The record's socket and pane, which the gate fences as `socket#pane`.
         pub(super) physical: Option<(String, String)>,
+        pub(super) child: Option<Arc<dyn ChildExecution>>,
     }
 }
 
@@ -263,6 +295,7 @@ pub fn owned_prompt_for_tests(
         resumed: false,
         awaiting_clear: false,
         physical: physical(record),
+        child: None,
     };
     let (sender, _receiver) = std::sync::mpsc::channel();
     first_input::submit_owned(turn, hook, (lineage, None), attached, &sender).map(drop)
@@ -286,6 +319,7 @@ pub fn observe_cold_prompt_for_tests(
             resumed: false,
             awaiting_clear: false,
             physical: physical(record),
+            child: None,
         },
         sender,
     )
@@ -295,65 +329,6 @@ pub fn observe_cold_prompt_for_tests(
 fn physical(record: &HostedExecution) -> Option<(String, String)> {
     let location = record.location.as_ref()?;
     Some((location.socket_addr.clone(), location.pane_id.clone()))
-}
-
-/// Runs one turn on a blocking thread inside the runtime; every error leaves the pane as it is.
-pub fn execute(
-    turn: HerdrTurn<'_>,
-    ports: &dyn HerdrTurnPorts,
-    sender: Sender<StreamMessage>,
-) -> Result<(), String> {
-    crate::config::test_instance::environment::claude_launch_admission()?;
-    let runtime = Handle::try_current().map_err(|error| format!("herdr turn: {error}"))?;
-    let _launching = clear_epoch::Launching::enter(&turn.owner)?;
-    // The turn takes its stop state before launch, so a stop is recorded whatever the switch says;
-    // a stop that cancelled it first, or another turn's state, leaves it to write nothing.
-    if (herdr_stop_settlement_available()
-        || crate::services::tui_o::exact_submission::logical_key().is_some())
-        && let Some(token) = turn.cancel.as_deref()
-        && token
-            .try_prepare_herdr_interrupt(ProviderKind::Claude, &turn.owner)
-            .is_none()
-    {
-        return Err(
-            match token.cancelled.load(std::sync::atomic::Ordering::Acquire) {
-                true => {
-                    crate::services::claude_tui::input::PROMPT_READY_CANCELLED_ERROR.to_string()
-                }
-                false => "herdr turn: the token holds another turn's stop state".to_string(),
-            },
-        );
-    }
-    before_start::observed_execution(turn.cancel.as_deref(), || {
-        use crate::services::claude_tui::owner_input::Lineage;
-        let (attached, lineage) = match turn.row {
-            // An owner's write judges a hold right before its first key; a legacy writer refuses.
-            Some(HostedRecord::Known(record)) if record.state == HostedState::Bound => {
-                legacy_not_held(&record.execution_nonce)?;
-                (bound_source(&turn, ports, record)?, Lineage::Existing)
-            }
-            Some(HostedRecord::Known(record)) if record.state == HostedState::Pending => {
-                legacy_not_held(&record.execution_nonce)?;
-                first_input::pending_handover(record, |record| {
-                    pending_source(&turn, &runtime, ports, record)
-                })?
-            }
-            Some(HostedRecord::Unknown(_)) => {
-                return Err("herdr turn: unreadable hosted record".into());
-            }
-            _ => (launched_source(&turn, &runtime, ports)?, Lineage::Created),
-        };
-        if attached.bound {
-            runtime.block_on(bind_once_logged(&turn, &attached.nonce));
-        }
-        if attached.resumed {
-            let _ = sender.send(StreamMessage::ProviderProcessResumed {
-                session_id: attached.session_id.clone(),
-            });
-        }
-        let notice = ports.hold_notice();
-        prompt_and_read(&turn, &runtime, attached, (lineage, notice), sender)
-    })
 }
 
 /// A Bound execution keeps the source attached when it launched, or takes the session its own
@@ -367,9 +342,10 @@ fn bound_source(
     ports
         .confirm_bound(&turn.owner, record, &target)
         .inspect_err(|_| OWNER_BOUND_FAILURE.with(|flag| flag.set(true)))?;
+    let child = ports.child(turn, &record.execution_nonce)?;
     let logical = &turn.owner.logical_key;
     if let Some(awaited) = awaited_clear(turn.channel_id, logical, &record.execution_nonce) {
-        return cleared_source(turn, record, target, awaited);
+        return cleared_source(turn, record, (target, child), awaited);
     }
     let binding = crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(logical)
         .ok_or_else(|| format!("herdr turn: {logical} has no attached source"))?;
@@ -385,6 +361,7 @@ fn bound_source(
         resumed: false,
         awaiting_clear: false,
         physical: physical(record),
+        child,
     })
 }
 
@@ -445,7 +422,7 @@ pub fn awaited_clear(channel: u64, logical: &str, nonce: &str) -> Option<Awaited
 fn cleared_source(
     turn: &HerdrTurn<'_>,
     record: &HostedExecution,
-    target: HerdrTarget,
+    (target, child): (HerdrTarget, Option<Arc<dyn ChildExecution>>),
     awaited: AwaitedClear,
 ) -> Result<Attached, String> {
     let session_id = awaited.session_id;
@@ -469,6 +446,7 @@ fn cleared_source(
         resumed: false,
         awaiting_clear: true,
         physical: physical(record),
+        child,
     })
 }
 
@@ -558,7 +536,7 @@ pub fn release_hold(nonce: &str) -> HoldRelease {
 }
 
 /// Unlinks the same validated nonce path for ordinary and durable hold release.
-pub fn unlink_hold(nonce: &str) -> Result<(PathBuf, bool), String> {
+pub(crate) fn unlink_hold(nonce: &str) -> Result<(PathBuf, bool), String> {
     let path = hold_path(nonce)?;
     unlink_path(&path).map(|removed| (path, removed))
 }
@@ -654,9 +632,10 @@ fn launch(
     turn: &HerdrTurn<'_>,
     session_id: Option<String>,
     resume: bool,
-    owner_port: OwnerPort,
+    _owner_port: OwnerPort,
 ) -> HerdrLaunch {
     HerdrLaunch {
+        child: None,
         endpoint: Some(turn.endpoint.clone()),
         owner: turn.owner.clone(),
         channel_id: Some(turn.channel_id),
@@ -664,7 +643,6 @@ fn launch(
         resume,
         provider_root: None,
         resume_start: None,
-        takeover_ended: owner_port.takeover_ended,
     }
 }
 
@@ -685,24 +663,27 @@ pub(crate) fn launched(
 /// Waits for execution `nonce`'s SessionStart (a resume for its own `source=resume` start); a wait
 /// that ran out, not one cancelled, is refused as this launch's own timeout.
 fn session_started(
+    turn: &HerdrTurn<'_>,
     runtime: &Handle,
     hooks: &mut broadcast::Receiver<HookEvent>,
     (session_id, nonce, resume): (&str, &str, bool),
-    cancel: Option<&CancelToken>,
     exited: &mut dyn FnMut() -> bool,
 ) -> Result<(), String> {
     let deadline = Instant::now() + SESSION_START_WAIT;
-    let cause = crate::domain::retry_wait::RetryCause::OwnLaunchTimeout {
-        nonce: nonce.to_owned(),
+    let timed_out = |detail: &str| {
+        let cause = crate::domain::retry_wait::RetryCause::OwnLaunchTimeout {
+            nonce: nonce.to_owned(),
+        };
+        retry_probe::refused(turn, session_id, cause, detail)
     };
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
         let missing = || format!("herdr turn: no SessionStart of {session_id}");
-        if cancel_requested(cancel) {
+        if cancel_requested(turn.cancel.as_deref()) {
             return Err(missing());
         }
         if left.is_zero() {
-            return Err(cause.refusal(&missing()));
+            return Err(timed_out(&missing()));
         }
         let poll = left.min(Duration::from_millis(200));
         match runtime.block_on(tokio::time::timeout(poll, hooks.recv())) {
@@ -718,7 +699,7 @@ fn session_started(
             _ if exited() => {
                 let detail =
                     format!("herdr turn: provider exited before SessionStart of {session_id}");
-                return Err(cause.refusal(&detail));
+                return Err(timed_out(&detail));
             }
             _ => {}
         }
@@ -757,6 +738,10 @@ fn attach(
         },
         other => return Err(format!("herdr turn: row unreadable: {other:?}")),
     };
+    if record.owner != turn.owner || record.state != HostedState::Pending {
+        return Err("herdr turn: pending owner moved on".into());
+    }
+    let child = ports.child(turn, nonce)?;
     let target = gate(&record)?;
     let home = launch_home(nonce)?;
     let transcript =
@@ -778,6 +763,7 @@ fn attach(
         resumed,
         awaiting_clear: false,
         physical: physical(&record),
+        child,
     })
 }
 
@@ -865,13 +851,11 @@ impl HerdrTurnLines {
 
     pub(crate) fn process(&mut self, line: &str, sender: &Sender<StreamMessage>) -> bool {
         let json = serde_json::from_str::<serde_json::Value>(line).ok();
-        if json
-            .as_ref()
-            .is_some_and(crate::services::tui_turn_state::claude_sidechain_record)
-        {
+        let row = json.as_ref().map(ClaudeRecord::new);
+        if row.is_some_and(|row| row.sidechain) {
             return false;
         }
-        if json.as_ref().is_some_and(is_root_prompt) {
+        if row.is_some_and(ClaudeRecord::root_prompt) {
             if self.prompt_seen {
                 self.mixed |= self.terminal().is_none();
             } else {
@@ -881,7 +865,7 @@ impl HerdrTurnLines {
                 self.stream.final_result = None;
             }
         } else if !self.prompt_seen {
-            self.mixed |= json.as_ref().is_some_and(is_root_output);
+            self.mixed |= row.is_some_and(ClaudeRecord::root_output);
         }
         process_claude_transcript_line(line, sender, &mut self.stream)
     }
@@ -922,48 +906,22 @@ pub fn herdr_terminal_frame(
 
 /// An assistant or result record: a turn's own output, never metadata.
 fn is_turn_output(line: &str) -> bool {
-    serde_json::from_str(line).is_ok_and(|json| is_root_output(&json))
-}
-
-fn is_root_output(json: &serde_json::Value) -> bool {
-    !crate::services::tui_turn_state::claude_sidechain_record(json)
-        && matches!(json["type"].as_str(), Some("assistant" | "result"))
+    serde_json::from_str(line).is_ok_and(|json| ClaudeRecord::new(&json).root_output())
 }
 
 /// A user record that is a prompt: text, not a tool result, a meta note, a compact summary or an
 /// interrupt marker.
 fn is_turn_prompt(line: &str) -> bool {
-    serde_json::from_str(line).is_ok_and(|json| is_root_prompt(&json))
-}
-
-fn is_root_prompt(json: &serde_json::Value) -> bool {
-    if crate::services::tui_turn_state::claude_sidechain_record(json)
-        || json.get("type").and_then(|kind| kind.as_str()) != Some("user")
-        || json.get("isMeta").and_then(|meta| meta.as_bool()) == Some(true)
-        || crate::services::tui_prompt_dedupe::is_claude_compact_summary(json)
-        || crate::services::tui_turn_state::envelope_is_turn_end_terminator(
-            &ProviderKind::Claude,
-            json,
-        )
-    {
-        return false;
-    }
-    match json.pointer("/message/content") {
-        Some(serde_json::Value::String(text)) => !text.trim().is_empty(),
-        Some(serde_json::Value::Array(blocks)) => {
-            let kind = |block: &serde_json::Value, named: &str| {
-                block.get("type").and_then(serde_json::Value::as_str) == Some(named)
-            };
-            blocks.iter().any(|block| kind(block, "text"))
-                && !blocks.iter().any(|block| kind(block, "tool_result"))
-        }
-        _ => false,
-    }
+    serde_json::from_str(line).is_ok_and(|json| ClaudeRecord::new(&json).root_prompt())
 }
 
 /// The row turns Bound once the pane's latest logged source is this execution's, `true` when this
 /// call bound it; until then it stays Pending and the next turn attaches it again.
-async fn bind_once_logged(turn: &HerdrTurn<'_>, nonce: &str) -> bool {
+async fn bind_once_logged(
+    turn: &HerdrTurn<'_>,
+    nonce: &str,
+    child: Option<&dyn ChildExecution>,
+) -> bool {
     let logical = turn.owner.logical_key.as_str();
     let Some(event) = latest_logged(turn.channel_id, logical).filter(|event| {
         event.provider == "claude" && event.execution_nonce.as_deref() == Some(nonce)
@@ -976,6 +934,12 @@ async fn bind_once_logged(turn: &HerdrTurn<'_>, nonce: &str) -> bool {
     let HostedLookup::Found(observed) = load(turn.pool, &turn.owner).await else {
         return false;
     };
+    if let HostedRecord::Known(record) = &observed.record
+        && record.state == HostedState::Pending
+        && child.is_some_and(|child| !child.can_bind(&source))
+    {
+        return false;
+    }
     let proof = (
         source.session_id.as_str(),
         source.path.as_path(),
@@ -988,6 +952,9 @@ async fn bind_once_logged(turn: &HerdrTurn<'_>, nonce: &str) -> bool {
         Ok(HostedCasOutcome::Written)
             | Err(HostedTransitionError::NotAllowed(Some(HostedState::Bound)))
     );
+    if own_bound && let Some(child) = child {
+        child.seed();
+    }
     if !own_bound {
         tracing::warn!(logical, ?bound, "herdr turn: row not bound");
     } else if let Err(error) = handoff::promote_auth(turn, observed.session_id(), nonce).await {
@@ -996,14 +963,14 @@ async fn bind_once_logged(turn: &HerdrTurn<'_>, nonce: &str) -> bool {
     own_bound
 }
 
+pub mod child;
 mod dead_resume;
+pub mod dispatch;
 mod live_reader;
 mod never_attached;
 mod pending;
-use pending::pending_source;
 pub mod retry_probe;
 use live_reader::read_to_provider_terminal;
-pub use retry_probe::take as take_retry_probe;
 pub mod start_offset;
 mod terminal_replay;
 pub use terminal_replay::closed_own_turn;

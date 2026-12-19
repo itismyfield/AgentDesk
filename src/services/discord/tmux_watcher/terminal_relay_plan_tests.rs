@@ -251,9 +251,11 @@ fn reader_pins_the_ledger_and_lease_operands_5464_c1() {
     let key = DeliveryLeaseKey::new(channel, 1, 7, None, Some(TURN_START));
     let lease = shared.delivery_lease(channel);
     assert!(!read(READER_DELIVERED_END).delivery_lease_present);
-    assert!(lease.try_acquire(key.clone(), holder, FRAME_START, FRAME_END, u64::MAX));
+    let epoch = lease
+        .acquire(key, holder, FRAME_START, FRAME_END, u64::MAX)
+        .expect("lease");
     assert!(read(READER_DELIVERED_END).delivery_lease_present);
-    assert!(lease.release(holder, key, FRAME_START, FRAME_END));
+    assert!(lease.release(epoch));
     assert!(!read(READER_DELIVERED_END).delivery_lease_present);
 
     // `/compact` shrinks the transcript below the frontier END: UNKNOWN (#4188).
@@ -359,7 +361,7 @@ fn the_dead_letter_row_preserves_the_unsent_tail_and_the_delivery_channel_5941()
 }
 
 /// Dedicated channel for the duplicate-guard test's cumulative counter.
-const DUPLICATE_GUARD_CHANNEL: u64 = 1_479_671_298_497_183_837;
+const DUPLICATE_GUARD_CHANNEL: u64 = 1_479_344_291_910_000_002;
 
 /// Losses ADMITTED for `channel` — the aggregate counter the seam raises only
 /// after `record_required` passes, i.e. exactly when a DLQ row is owed.
@@ -790,7 +792,7 @@ async fn bounded_terminal_cases(cases: &[u8]) {
             &ProviderKind::Claude,
             &facts,
         );
-        o_evidence_tests::flush_dlq_tasks().await;
+        fixture_test_support::flush_dlq_tasks().await;
         let rows: Vec<String> =
             sqlx::query_scalar("SELECT content FROM relay_dead_letter WHERE channel_id=$1")
                 .bind(f.row.channel_id.to_string())

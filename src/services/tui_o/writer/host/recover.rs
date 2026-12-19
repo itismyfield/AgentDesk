@@ -5,13 +5,13 @@ use tokio::sync::watch;
 
 use super::unless_stopped;
 use crate::services::tui_o::channel_policy;
-use crate::services::tui_o::writer::resume::Backoff;
-
 use crate::services::tui_o::store::ledger::Unsent;
 use crate::services::tui_o::store::{ChannelStore, OStore, StoreConfig, StoreError, transient_io};
+use crate::services::tui_o::writer::resume::Backoff;
+use adk_failure_policy::{Alarm, Failure, resolve};
 
 pub(super) enum Recovered {
-    Store(ChannelStore),
+    Store(Box<ChannelStore>),
     /// Neither the era nor an `init` names the channel: only a first activation may create it.
     Fresh(OStore),
 }
@@ -76,7 +76,7 @@ pub(super) fn recover(
             format!("store names channel {stored}"),
             None,
         )),
-        _ => Ok(Recovered::Store(opened)),
+        _ => Ok(Recovered::Store(Box::new(opened))),
     }
 }
 
@@ -85,12 +85,16 @@ pub(super) async fn recover_boot(
     runtime_root: &Path,
     channel: u64,
     stopping: &watch::Receiver<bool>,
+    report: impl Fn(&str, Alarm),
 ) -> Option<Result<Recovered, Unrecovered>> {
     let mut backoff = Backoff::default();
     loop {
         match recover(runtime_root, channel, None) {
             Err(error) if error.transient => {
-                let wait = backoff.next_wait();
+                let detail = "boot store retry cap reached";
+                let Some(wait) = backoff.next_wait(|alarm| report(detail, alarm)) else {
+                    return Some(Err(Unrecovered::from(detail)));
+                };
                 tracing::warn!(
                     channel,
                     detail = error.detail,
@@ -99,7 +103,13 @@ pub(super) async fn recover_boot(
                 );
                 unless_stopped(stopping, tokio::time::sleep(wait)).await?;
             }
-            result => return Some(result),
+            Err(error) => {
+                resolve(Failure::IntegrityUnproved, |alarm| {
+                    report(&error.detail, alarm)
+                });
+                return Some(Err(error));
+            }
+            Ok(recovered) => return Some(Ok(recovered)),
         }
     }
 }

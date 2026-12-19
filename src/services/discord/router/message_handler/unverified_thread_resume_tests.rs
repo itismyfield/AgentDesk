@@ -130,16 +130,29 @@ async fn unverified_thread_cold_resume_starts_fresh() {
             if send == 1 {
                 session = stored();
             }
+            let target = (pane.map(|_| TMUX), None);
             let state = prep::Restore {
+                selector_generation: None,
                 session_id: &mut session,
                 memento_context_loaded: &mut memento,
                 reason: &mut reason,
-                force_fresh: false,
                 cleared: false,
-                session_key: None,
-                tmux: pane.map(|_| TMUX),
+                session_key: target.1,
+                tmux: target.0,
             };
             prep::restore(&shared, &provider, channel, state).await;
+            super::apply(
+                &shared,
+                &provider,
+                channel,
+                target,
+                super::Selected {
+                    session_id: &mut session,
+                    memento_context_loaded: &mut memento,
+                    reason: &mut reason,
+                },
+            )
+            .await;
         }
         let kept = (!fresh).then_some(NATIVE);
         let code = if fresh { REASON } else { "before" };
@@ -156,7 +169,7 @@ async fn unverified_thread_cold_resume_starts_fresh() {
         let selected = session.as_deref();
         let none = None::<&()>;
         let recent = load_channel_recent_context(
-            None, channel, selected, false, false, false, profile, None, none,
+            None, channel, selected, false, false, false, profile, None, none, false,
         );
         let gate = if fresh {
             "postgres_unavailable;pairs=0"
@@ -176,4 +189,118 @@ async fn unverified_thread_cold_resume_starts_fresh() {
             "one notice for the replaced session, none for {name}"
         );
     }
+}
+
+#[tokio::test]
+async fn unverified_thread_first_prompt_keeps_the_failed_native_id_pg() -> anyhow::Result<()> {
+    use crate::db::session_transcripts::{
+        NativeTranscriptWrite, capture_native_transcript_revision, clear_fence_pg_tests::entry,
+        fetch_recent_channel_prompt_context, persist_native_completion_cas_db,
+    };
+
+    let host = crate::config::pin_runtime_host_for_test();
+    let cwd = host.root.path();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    p5::set_test_root(Some(cwd));
+    let shared =
+        crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let channel = ChannelId::new(8_452_013);
+    let native = "8452aaaa-0000-4000-8000-000000000001";
+    let key = crate::services::discord::adk_session::build_namespaced_session_key(
+        &shared.token_hash,
+        &Claude,
+        TMUX,
+    );
+    let project = crate::services::claude_tui::transcript_tail::claude_project_dir_for_cwd(
+        cwd,
+        Some(host.claude_home.path()),
+    )
+    .map_err(anyhow::Error::msg)?;
+    std::fs::create_dir_all(&project)?;
+    let transcript = project.join(format!("{native}.jsonl"));
+    std::fs::write(&transcript, "{}")?;
+    sqlx::query(
+        "INSERT INTO sessions (session_key, provider, status, claude_session_id, cwd)
+                 VALUES ($1, 'claude', 'idle', $2, $3)",
+    )
+    .bind(&key)
+    .bind(NATIVE)
+    .bind(cwd.to_string_lossy().into_owned())
+    .execute(&pool)
+    .await?;
+    let id = channel.get().to_string();
+    sqlx::query(
+        "INSERT INTO session_transcripts (turn_id, channel_id, user_message, assistant_message)
+                 VALUES ('one', $1, 'q', 'a'), ('two', $1, 'q', 'b'), ('three', $1, 'q', 'c')",
+    )
+    .bind(&id)
+    .execute(&pool)
+    .await?;
+    let _policy = thread_child(channel.get(), PARENT);
+    let _pane = Pane::set(TMUX, DeadOrAbsent);
+    crate::services::discord::host_defer_gate::tests::map_channel(&shared, channel, "t").await;
+    let (mut session, mut memento, mut reason) = (Some(native.to_owned()), true, "before");
+    let target = (Some(TMUX), Some(key.as_str()));
+    let restore = prep::Restore {
+        selector_generation: None,
+        session_id: &mut session,
+        memento_context_loaded: &mut memento,
+        reason: &mut reason,
+        cleared: false,
+        session_key: target.1,
+        tmux: target.0,
+    };
+    let started = chrono::Utc::now().timestamp_millis();
+    prep::restore(&shared, &Claude, channel, restore).await;
+    let selected = super::Selected {
+        session_id: &mut session,
+        memento_context_loaded: &mut memento,
+        reason: &mut reason,
+    };
+    super::apply(&shared, &Claude, channel, target, selected).await;
+    assert_eq!((reason, session.as_deref()), (REASON, None));
+    let profile = DispatchProfile::Full;
+    let pg = Some(&pool);
+    let none = None::<&()>;
+    let recent = load_channel_recent_context(
+        pg, channel, None, false, false, false, profile, None, none, false,
+    );
+    let recent = recent.await.unwrap();
+    let prompt = super::super::turn_context::TurnContext {
+        provider: &Claude,
+        session_id: None,
+        uploads: &[],
+        trigger: None,
+        reply: None,
+        recent: Some(&recent),
+        knowledge: None,
+        author_name: "author",
+        author_id: poise::serenity_prelude::UserId::new(10),
+        user_input: "follow up".into(),
+    }
+    .build();
+    let path = transcript.canonicalize()?;
+    assert!(prompt.contains(&format!(
+        "provider=claude session_id={native} path={path:?}"
+    )));
+    let audit = "resume_failed;pairs=3;previous_session=true";
+    assert_eq!(recent.audit_reason, audit);
+    let answer = entry("resume-answer", &id, started);
+    let text = answer.assistant_message;
+    let expected = capture_native_transcript_revision(&pool, answer.turn_id, &id).await?;
+    assert_eq!(
+        persist_native_completion_cas_db(pg, answer, true, &expected).await?,
+        NativeTranscriptWrite::Committed
+    );
+    let (pairs, pending) = fetch_recent_channel_prompt_context(&pool, &id, 3).await?;
+    assert!(pending.is_none());
+    let answers: Vec<_> = pairs
+        .iter()
+        .map(|pair| pair.assistant_message.as_str())
+        .collect();
+    assert_eq!(answers, ["b", "c", text]);
+    pool.close().await;
+    db.drop().await;
+    Ok(())
 }

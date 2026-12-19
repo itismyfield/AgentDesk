@@ -857,12 +857,10 @@ pub fn execute_command_streaming(
                             "  >>> ActiveUsageSnapshot: model={model:?}, input={input_tokens}, cache_create={cache_create_tokens}, cache_read={cache_read_tokens}"
                         ));
                     }
-                    StreamMessage::TmuxReady { .. }
-                    | StreamMessage::RuntimeReady { .. }
-                    | StreamMessage::ProviderProcessResumed { .. }
-                    | StreamMessage::ProcessReady { .. } => {
+                    StreamMessage::RuntimeReady { .. }
+                    | StreamMessage::ProviderProcessResumed { .. } => {
                         debug_log(
-                            "  >>> TmuxReady/RuntimeReady/ProcessReady (ignored in direct execution)",
+                            "  >>> RuntimeReady/ProviderProcessResumed (ignored in direct execution)",
                         );
                     }
                     StreamMessage::OutputOffset { offset } => {
@@ -1361,6 +1359,8 @@ fn execute_streaming_local_tui_tmux(
     system_prompt: Option<&str>,
     hook_endpoint: String,
 ) -> Result<(), String> {
+    let permit =
+        TeardownClearance::require_tmux(teardown, report_channel_id, ProviderKind::Claude)?;
     host_gate::tmux_turn_admitted(tmux_session_name)?;
     let publisher_observation =
         crate::services::tmux_common::runtime_hint_fence::TmuxPublisherObservation::capture(
@@ -1393,10 +1393,10 @@ fn execute_streaming_local_tui_tmux(
     let _receipt_end = guarded_outcome::seal_on_exit(tmux_session_name);
     tui_session_launch::record_locked_turn(tmux_session_name);
 
-    let session_id = profile_matches.then_some(session_id).flatten();
+    let eligible = session_id.filter(|_| profile_matches);
     let working_dir_path = std::path::Path::new(working_dir);
     let live = || Ok(host_gate::live_pane(tmux_session_name, session_exists)? && profile_matches);
-    let at = (working_dir_path, session_id, claude_home);
+    let at = (working_dir_path, eligible, claude_home);
     let found = resolve_live_claude_tui_session(tmux_session_name, at, (session_exists, live))?;
     let (session_resolution, substitution, has_live_pane) =
         (found.resolution, found.substitution, found.live);
@@ -1404,18 +1404,6 @@ fn execute_streaming_local_tui_tmux(
     let mut transcript_path = session_resolution.transcript_path;
     let mut transcript_path_string = transcript_path.display().to_string();
     let mut resume = session_resolution.resume;
-    // Told only when no live binding recovered the session, so the launch really starts fresh.
-    if let Some(lost) = substitution.filter(|_| !resume) {
-        let pool = crate::db::cancel_tombstones::global_pool();
-        let missing = lost.missing_transcript.as_path();
-        fresh_notice::announce(
-            pool,
-            report_channel_id,
-            &lost.requested,
-            fresh_notice::Lost::Missing(missing),
-        );
-    }
-
     if session_exists && has_live_pane && resume {
         crate::services::claude_tui::owner_input::launch_refuses_live()?;
         match guarded_outcome::warm_owned(|| {
@@ -1453,21 +1441,33 @@ fn execute_streaming_local_tui_tmux(
         token.bind_claude_tmux_session(tmux_session_name);
     }
     // A returned resume waits for its own resumed start; subscribed before the launch.
-    let returned = matches!(teardown, Some(TeardownClearance::Returned));
+    let returned = teardown.is_some_and(|clearance| clearance.is_returned());
     let mut starts =
         (returned && resume).then(crate::services::claude_tui::hook_server::subscribe_hook_events);
+    let previous = session_id.filter(|id| !resume && *id != resolved_session_id.as_str());
+    if let Some(lost) = substitution.filter(|lost| previous == Some(lost.requested.as_str())) {
+        fresh_notice::announce(
+            crate::db::cancel_tombstones::global_pool(),
+            report_channel_id,
+            &lost.requested,
+            fresh_notice::Lost::Missing(&lost.missing_transcript),
+        );
+    }
+    let fallback = cancel_token.as_ref().and_then(|token| {
+        token.claude_fallback_instructions(system_prompt, report_channel_id?, (previous?, None))
+    });
     let (owner_path, prepared, fence) = prepare_and_create_claude_tui_session(
         tmux_session_name,
         working_dir,
         working_dir_path,
         (&resolved_session_id, Some(&transcript_path)),
-        system_prompt,
+        fallback.as_deref().or(system_prompt),
         launch,
         hook_endpoint,
         resume,
         &auth_env_lines,
         claude_home,
-        report_channel_id,
+        &permit,
         returned && session_exists,
         Some(publisher_observation),
     )?;
@@ -2142,7 +2142,8 @@ mod local_tmux_lifecycle_tests {
         let suffix = uuid::Uuid::new_v4();
         // The two names the DM channel produces with and without a routine label.
         let canonical_tmux = format!("AgentDesk-claude-dm-100000000000000001-{suffix}");
-        let routine_tmux = format!("AgentDesk-claude-routine-family-probe---obujang-{suffix}");
+        let routine_tmux =
+            format!("AgentDesk-claude-routine-family-probe---fixture-owner-{suffix}");
         let canonical_session_id = uuid::Uuid::new_v4().to_string();
         let routine_session_id = uuid::Uuid::new_v4().to_string();
         assert_ne!(canonical_tmux, routine_tmux);
@@ -2378,7 +2379,7 @@ mod local_tmux_lifecycle_tests {
         }
         assert!(
             receiver.try_recv().is_err(),
-            "Claude direct TUI handoff must not emit legacy TmuxReady with an empty FIFO"
+            "Claude direct TUI handoff must not emit a second handoff"
         );
     }
 }

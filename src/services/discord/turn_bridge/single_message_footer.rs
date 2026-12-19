@@ -259,12 +259,13 @@ pub async fn complete_bridge_terminal_footer_or_status_panel<G: TurnGateway + ?S
         tmux_session_name.map(str::to_string),
         permits_channel_effects,
         provider_failure,
-        |tmux_session_name| async move {
+        move |tmux_session_name| async move {
             // #4353: `super::super::tmux` is cfg(unix). No tmux pane means nothing
             // can be pending in one.
             #[cfg(unix)]
             {
                 super::super::tmux::sniff_background_agent_pending_for_completion(
+                    provider,
                     tmux_session_name.as_deref(),
                     true,
                 )

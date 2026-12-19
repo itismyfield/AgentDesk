@@ -1,22 +1,38 @@
-//! The first live human input of an idle owner gets a Pending reaction before wake.
 use std::{collections::HashSet, future::Future, sync::Arc};
 
 use poise::serenity_prelude::{ChannelId, MessageId};
 
-use crate::services::discord::turn_view_reconciler::{TurnViewState, TurnViewTarget};
+use crate::services::discord::turn_view_reconciler::{
+    TurnViewIdentity, TurnViewOwner, TurnViewState, TurnViewTarget,
+};
 use crate::services::discord::{Intervention, SharedData};
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, PendingQueueItem};
 
 pub(super) fn eligible(input: &Intervention) -> bool {
-    !input.author_is_bot
-        && !input.text.starts_with("DISPATCH:")
-        && crate::services::discord::reaction_lifecycle::is_real_discord_message_id(
-            input.message_id,
-        )
+    crate::services::discord::reaction_lifecycle::is_real_discord_message_id(input.message_id)
 }
 
-pub(super) async fn note(shared: &SharedData, channel: ChannelId, message: MessageId) {
+pub(super) async fn note(
+    shared: &SharedData,
+    channel: ChannelId,
+    message: MessageId,
+    generation: u64,
+    idle_head: bool,
+) {
     let target = TurnViewTarget::intake_user_message(channel, message);
+    if !idle_head {
+        let owner = TurnViewOwner::for_message(channel, message, generation);
+        Box::pin(shared.turn_view_reconciler.note_queue_marker_added(
+            shared,
+            target,
+            owner,
+            TurnViewIdentity::IntakeShared,
+            '📬',
+            "owner_queued",
+        ))
+        .await;
+        return;
+    }
     let noted = Box::pin(shared.turn_view_reconciler.note_accept_pending(
         shared,
         target,
@@ -30,12 +46,12 @@ pub(super) async fn note(shared: &SharedData, channel: ChannelId, message: Messa
 }
 
 /// Settles the head on every handoff return, including early returns before provider dispatch.
-pub async fn after_handoff(
+pub async fn after_handoff<E>(
     runtime: Option<Arc<SharedData>>,
     channel: u64,
     message: u64,
-    handoff: impl Future<Output = Result<(), String>>,
-) -> Result<(), String> {
+    handoff: impl Future<Output = Result<(), E>>,
+) -> Result<(), E> {
     let result = handoff.await;
     if let Some(shared) = runtime.as_deref()
         && channel != 0

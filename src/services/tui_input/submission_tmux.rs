@@ -2,8 +2,7 @@
 
 use std::process::Output;
 
-use crate::services::claude_tui::host_input::InputTransport;
-use crate::services::session_host::{HostKey, SubmitPayload, TmuxHost};
+use crate::services::session_host::TmuxHost;
 
 pub mod guarded;
 
@@ -54,57 +53,12 @@ impl SubmissionTmux {
             .success()
             .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
     }
-}
 
-impl InputTransport for SubmissionTmux {
-    fn send_literal(&mut self, session: &str, text: &str) -> Result<Output, String> {
-        TmuxHost
-            .submission_input(session, SubmitPayload::Literal(text))
-            .into_output()
-    }
-
-    fn load_buffer(&mut self, buffer: &str, text: &str) -> Result<Output, String> {
-        TmuxHost
-            .submission_input("", SubmitPayload::LoadText { buffer, text })
-            .into_output()
-    }
-
-    fn paste_buffer(
-        &mut self,
-        session: &str,
-        buffer: &str,
-        delete: bool,
-    ) -> Result<Output, String> {
-        TmuxHost
-            .submission_input(session, SubmitPayload::Paste { buffer, delete })
-            .into_output()
-    }
-
-    fn send_keys(&mut self, session: &str, keys: &[HostKey]) -> Result<Output, String> {
-        TmuxHost
-            .submission_input(session, SubmitPayload::Keys(keys))
-            .into_output()
-    }
-
-    fn capture(&mut self, session: &str, scroll_back: i32) -> Option<String> {
-        self.capture_raw(session, scroll_back)
-    }
-
-    fn capture_draft(&mut self, session: &str) -> Option<String> {
-        self.capture_raw(session, -80)
-    }
-
-    fn pane_alive(&mut self, session: &str) -> bool {
+    pub(crate) fn pane_alive(&self, session: &str) -> bool {
         let target = format!("={session}:");
         self.run(&["display-message", "-p", "-t", &target, "#{pane_dead}"])
             .is_ok_and(|output| {
                 output.status.success() && String::from_utf8_lossy(&output.stdout).trim() == "0"
             })
     }
-
-    fn present(&mut self, session: &str) -> bool {
-        self.pane_alive(session)
-    }
-
-    fn retire(&mut self, _session: &str, _reason_code: &str, _reason: &str) {}
 }

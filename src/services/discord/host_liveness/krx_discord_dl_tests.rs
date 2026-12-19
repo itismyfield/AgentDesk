@@ -61,10 +61,10 @@ fn deferred_probe_logs_changed_evidence_and_recovery_at_info() {
     let lines = probe_logs(|name, marker| {
         for (kind, admitted) in [
             ("herdr", false),
-            ("process", false),
+            ("retired-fixture-host", false),
             ("tmux", true),
             ("tmux", true),
-            ("process", false),
+            ("retired-fixture-host", false),
         ] {
             std::fs::write(marker, kind).unwrap();
             assert_eq!(local_tmux(name, None), admitted);
@@ -75,7 +75,10 @@ fn deferred_probe_logs_changed_evidence_and_recovery_at_info() {
         ["INFO", "INFO", "INFO", "INFO"],
         "{lines:?}"
     );
-    assert!(lines[1].contains("Known(Process)"), "{lines:?}");
+    assert!(
+        lines[1].contains("Unrecognized") && lines[1].contains("retired-fixture-host"),
+        "{lines:?}"
+    );
     assert!(lines[2].contains("tmux probe resumed"), "{lines:?}");
     assert!(lines[3].contains("tmux probe deferred"), "{lines:?}");
 }

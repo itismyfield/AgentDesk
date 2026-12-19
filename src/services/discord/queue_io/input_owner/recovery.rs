@@ -12,6 +12,23 @@ pub async fn recover(
     pool: Option<&sqlx::PgPool>,
     (provider, channel, now): (&str, u64, u64),
 ) -> Result<usize, String> {
+    recover_owner(
+        handle,
+        (path, namespace),
+        Some(history),
+        pool,
+        (provider, channel, now),
+    )
+    .await
+}
+
+pub async fn recover_owner(
+    handle: &ChannelMailboxHandle,
+    (path, namespace): (std::path::PathBuf, String),
+    history: Option<Registry>,
+    pool: Option<&sqlx::PgPool>,
+    (provider, channel, now): (&str, u64, u64),
+) -> Result<usize, String> {
     let pre_key_hold = crate::services::claude_tui::owner_input::pre_key_hold_enabled(channel);
     handle.v2_ensure(path, namespace).await?;
     handle
@@ -28,15 +45,17 @@ pub async fn recover(
             owner.recover_retained_inputs(pre_key_hold).map(drop)
         })
         .await?;
-    let synced = handle
-        .v2_request(move |slot| {
-            slot.as_ref()
-                .ok_or("no input owner")?
-                .sync_history(&history)
-        })
-        .await;
-    if let Err(error) = synced {
-        tracing::warn!(%error, channel, "input owner history projection failed after restart");
+    if let Some(history) = history {
+        let synced = handle
+            .v2_request(move |slot| {
+                slot.as_ref()
+                    .ok_or("no input owner")?
+                    .sync_history(&history)
+            })
+            .await;
+        if let Err(error) = synced {
+            tracing::warn!(%error, channel, "input owner history projection failed after restart");
+        }
     }
     // The drain also settles the receipts a removal committed before the restart still owes.
     match pool {

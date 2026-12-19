@@ -167,7 +167,7 @@ impl Rig {
     /// A channel with a provider session, one input dequeued behind its marker, one queued
     /// behind it and an armed catch-up retry; `fault` is then set up.
     async fn channel(&self, n: u64, fault: Fault) -> (ChannelId, Option<Arc<CancelToken>>) {
-        let channel = ChannelId::new(1_479_671_305_340_201_000 + 1_000 * n);
+        let channel = ChannelId::new(1_479_671_304_258_000_000 + 1_000 * n);
         let name = format!("adk-clear-entry-{n}-{}", uuid::Uuid::new_v4().simple());
         map_channel(self.shared(), channel, &name).await;
         let mut core = self.shared().core.lock().await;
@@ -448,6 +448,16 @@ async fn discord_clear_audits_verified_actor_once_pg() {
             assert_eq!(rig.clear(Entry::Slash, slash_channel).await.len(), 1);
 
             let text_channel = ChannelId::new(slash_channel.get() + 1_000);
+            let live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
+            let provider = rig.data.provider.as_str();
+            crate::config_live_reload::install(
+                serde_json::from_value(serde_json::json!({
+                    "server": {},
+                    "agents": [{"id": "clear-entry", "name": "Clear", "provider": provider,
+                        "channels": {(provider): {"id": text_channel.to_string()}}}]
+                }))
+                .unwrap(),
+            );
             for (offset, author) in [(1, UserId::new(43)), (2, text_author)] {
                 let mut message =
                     discord_mock::user_message(text_channel.get() + offset, "  !clear  ");
@@ -464,6 +474,7 @@ async fn discord_clear_audits_verified_actor_once_pg() {
                 let replies = replies.iter().filter(|call| call.starts_with("POST "));
                 assert_eq!(replies.count(), usize::from(author == text_author));
             }
+            drop(live);
 
             // A pre-migration table still yields its row count without a detail column.
             let rows: Vec<(String, String, String, Option<Value>)> = sqlx::query_as(
@@ -634,7 +645,7 @@ async fn slash_clear_spools_a_stalled_audit_insert_and_discards_queue_pg() {
 async fn clear_survives_audit_outage_and_transient_lookup_pg() {
     use std::sync::atomic::AtomicUsize;
 
-    let transient_channel = ChannelId::new(1_479_671_305_340_255_000);
+    let transient_channel = ChannelId::new(1_479_671_304_508_000_000);
     let transient_name = format!("adk-clear-transient-{}", uuid::Uuid::new_v4().simple());
     let lookups = Arc::new(AtomicUsize::new(0));
     let seen_lookups = lookups.clone();
@@ -668,7 +679,7 @@ async fn clear_survives_audit_outage_and_transient_lookup_pg() {
     .await;
 
     let rig = Rig::start_with_api(api).await;
-    let outage_channel = ChannelId::new(1_479_671_305_340_242_000);
+    let outage_channel = ChannelId::new(1_479_671_304_341_000_000);
     let outage_name = format!("adk-clear-outage-{}", uuid::Uuid::new_v4().simple());
     map_channel(rig.shared(), outage_channel, &outage_name).await;
     let outage_key = rig.key(outage_channel).await;
@@ -740,7 +751,7 @@ async fn clear_survives_audit_outage_and_transient_lookup_pg() {
         write!(f, "{{\"spool_id\":\"truncated-crash\",\"key\":\"broken").unwrap();
         f.sync_all().unwrap();
     }
-    let second_outage = ChannelId::new(1_479_671_305_340_243_000);
+    let second_outage = ChannelId::new(1_479_671_304_425_000_000);
     let second_name = format!("adk-clear-outage2-{}", uuid::Uuid::new_v4().simple());
     map_channel(rig.shared(), second_outage, &second_name).await;
     let second_key = rig.key(second_outage).await;
@@ -807,7 +818,7 @@ async fn clear_survives_audit_outage_and_transient_lookup_pg() {
         crate::db::postgres::connect_test_pool(&rig.db.database_url, "audit lock contention")
             .await
             .unwrap();
-    let locked_sessions_channel = ChannelId::new(1_479_671_305_340_256_000);
+    let locked_sessions_channel = ChannelId::new(1_479_671_304_591_000_000);
     let locked_sessions_name = format!("adk-clear-locked-{}", uuid::Uuid::new_v4().simple());
     map_channel(rig.shared(), locked_sessions_channel, &locked_sessions_name).await;
     let locked_sessions_key = rig.key(locked_sessions_channel).await;
@@ -870,7 +881,7 @@ async fn clear_survives_audit_outage_and_transient_lookup_pg() {
     assert!(locked_replies[0].starts_with(SESSION_CLEARED_RESPONSE));
 
     // Crash while waiting on selector row lock after session lookup still recovers session/partial.
-    let row_locked_channel = ChannelId::new(1_479_671_305_340_257_000);
+    let row_locked_channel = ChannelId::new(1_479_671_304_675_000_000);
     let row_locked_name = format!("adk-clear-rowlock-{}", uuid::Uuid::new_v4().simple());
     map_channel(rig.shared(), row_locked_channel, &row_locked_name).await;
     let row_locked_key = rig.key(row_locked_channel).await;
@@ -929,7 +940,7 @@ async fn clear_survives_audit_outage_and_transient_lookup_pg() {
     row_lock_tx.rollback().await.unwrap();
 
     // Contended primary spool .lock + locked PG audit table must not block /clear queue discard.
-    let lock_contended_channel = ChannelId::new(1_479_671_305_340_258_000);
+    let lock_contended_channel = ChannelId::new(1_479_671_304_758_000_000);
     let lock_contended_name = format!("adk-clear-spoollock-{}", uuid::Uuid::new_v4().simple());
     map_channel(rig.shared(), lock_contended_channel, &lock_contended_name).await;
     let lock_contended_key = rig.key(lock_contended_channel).await;

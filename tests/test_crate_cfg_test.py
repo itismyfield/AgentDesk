@@ -1,3 +1,4 @@
+from argparse import Namespace
 from contextlib import redirect_stdout
 from hashlib import sha256
 from io import StringIO
@@ -57,6 +58,150 @@ class CrateCfgTest(unittest.TestCase):
             [sys.executable, str(SCRIPT), "--base-ref", base, *options],
             cwd=self.root, text=True, capture_output=True, check=False,
         )
+
+    def test_production_cfg_ratchet_tracks_behavior_not_locations(self):
+        path = "src/root_only.rs"
+        old = """fn store() {
+    #[cfg(not(any(test, feature = "test-support")))]
+    return Err("missing");
+    #[cfg(any(test, feature = "test-support"))] memory();
+}
+"""
+        change = old.replace('"missing"', '"unavailable"')
+        paired = """#[cfg(test)] pub fn get() -> u8 { 1 }
+#[cfg(not(test))] pub(crate) fn get() -> u8 { 1 }
+"""
+        self.write(path, old)
+        self.snapshot()
+        args = ("HEAD", "--production")
+        snapshot = self.run_gate(*args, "--snapshot")
+        self.assertEqual(snapshot.returncode, 0, snapshot.stderr)
+        baseline = "scripts/production_cfg_baseline.json"
+        self.assertEqual(json.loads(snapshot.stdout)[path][0]["kind"], "behavior")
+        self.write(baseline, snapshot.stdout)
+        self.commit_base()
+        self.write(path, old + change.replace("fn store", "fn claim"))
+        self.assertEqual(self.run_gate().returncode, 0)
+        result = self.run_gate(*args)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(f"PRODUCTION_CFG_NEW {path}:7 claim", result.stdout)
+        variants = (
+            ("\n// heading\n" + old.replace("return Err", "return /* note */ Err"), 0),
+            (old.replace('test, feature = "test-support"', 'feature = "test-support",\n test,')
+                .replace(")))]", "),),)]"), 0),
+            (old + paired, 0),
+            (old + paired.replace("u8 { 1 }", "u8 { 2 }", 1), 1),
+            (old + '// #[cfg(not(test))]\nconst X: &str = r#"#[cfg(not(test))]"#;', 0),
+            (old + "const X: &str = stringify!(#[cfg(not(test))] fn fake() {});", 0),
+            (old + "#[cfg(test)] mod tests { #[cfg(not(test))] fn inert() {} }", 0),
+            (old + "#[cfg(all(test, unix))] fn unused() { #[cfg(not(test))] return; }", 0),
+            ("mod tests { #![cfg(test)] } " + old + change.replace("store", "claim"), 1),
+            (old + '#[path="a.rs"] #[cfg(test)] mod api; #[path="b.rs"] #[cfg(not(test))] pub mod api;', 1),
+            (old + "fn f() { #[cfg(not(test))] { invoke(); } }", 1),
+            (old + "fn f() { let v = (#[cfg(not(test))] 1, 2); }", 1),
+            (old + "fn f() { match pool { #[cfg(not(test))] None => error(), _ => {} } }", 1),
+            (old + "fn f() { if cfg!(not(test)) { invoke(); } }", 1),
+            (old + "#[cfg(not(test))] fn f() { 1 }", 1),
+            (change, 1),
+            (old.replace("return Err", 'return Err("missing");\n    #[cfg(not(any(test, feature="test-support")))] return Err'), 1),
+        )
+        for source, expected in variants:
+            with self.subTest(source=source):
+                self.write(path, source)
+                result = self.run_gate(*args)
+                self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+                self.assertIn("behavior=" + str(1 if not expected or source == change else 2), result.stdout)
+                if source == old + paired:
+                    self.assertIn("visibility=1", result.stdout)
+        self.write(path, change)
+        self.write(baseline, self.run_gate(*args, "--snapshot").stdout)
+        result = self.run_gate(*args)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("PRODUCTION_CFG_BASELINE_FAIL", result.stdout)
+        self.assertIn(f"{path}:2", result.stdout)
+        self.write(baseline, snapshot.stdout)
+        self.write(path, "")
+        self.assertEqual(self.run_gate(*args, "--prune").returncode, 0)
+        self.assertEqual(json.loads((self.root / baseline).read_text()), {})
+        self.write(ATTACH_PATH, "#[cfg(not(test))] fn new_branch() {}")
+        result = self.run_gate(*args)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(f"{ATTACH_PATH}:1", result.stdout)
+
+    def test_production_cfg_accepts_only_the_pinned_initial_coverage_update(self):
+        path = "src/root_only.rs"
+        old_source = "#[cfg(not(test))] fn existing() {}"
+        new_source = old_source + "\nfn switch() { if cfg!(test) { probe(); } }"
+        args = Namespace(snapshot=False, list=False, base_ref="HEAD", prune=False)
+        self.write(path, old_source)
+        old = self.run_gate("HEAD", "--production", "--snapshot").stdout
+        self.write(gate.PRODUCTION_BASELINE, old)
+        self.commit_base()
+        self.write(path, new_source)
+        new = self.run_gate("HEAD", "--production", "--snapshot").stdout
+        self.write(gate.PRODUCTION_BASELINE, new)
+        self.assertNotEqual(old, new)
+
+        def result(expected_previous, expected_current):
+            with patch.object(gate, "PREVIOUS_PRODUCTION_SHA256", sha256(expected_previous.encode()).hexdigest()):
+                with patch.object(gate, "INITIAL_PRODUCTION_SHA256", sha256(expected_current.encode()).hexdigest()):
+                    output = StringIO()
+                    with redirect_stdout(output):
+                        status = gate.production_gate(self.root, args)
+                    return status, output.getvalue()
+
+        status, output = result(old, new)
+        self.assertEqual(status, 0, output)
+        self.assertIn("new=0 growth=0 stale=0", output)
+        status, output = result("{}\n", new)
+        self.assertEqual(status, 1, output)
+        self.assertIn("PRODUCTION_CFG_BASELINE_FAIL", output)
+
+        self.write(path, new_source + "\n#[cfg(not(test))] fn unrelated() {}")
+        self.write(gate.PRODUCTION_BASELINE, self.run_gate("HEAD", "--production", "--snapshot").stdout)
+        status, output = result(old, new)
+        self.assertEqual(status, 1, output)
+        self.assertIn("PRODUCTION_CFG_NEW", output)
+
+    def test_production_cfg_requires_the_same_platform_assignment(self):
+        for predicate, expected in (
+            ('all(not(test), not(feature = "test-support"))', 1),
+            ('all(unix, not(any(test, feature = "test-support")))', 1),
+            ('not(feature = "test-support")', 1),
+            ('all(unix, not(unix), not(test))', 0),
+            ('any(unix, all(unix, not(test)))', 0),
+            ('any(all(test, not(feature = "test-support")), not(all(test, feature = "test-support")))', 1),
+        ):
+            with self.subTest(predicate=predicate):
+                source = f"#[cfg({predicate})] fn production() {{ invoke(); }}"
+                findings = list(gate.production_sites(source))
+                self.assertEqual(len(findings), expected, findings)
+                if expected:
+                    self.assertEqual(findings[0][0][0], "production")
+                    self.assertEqual(findings[0][0][2], "behavior")
+
+    def test_production_cfg_macro_finds_both_directions_of_the_switch(self):
+        for predicate in (
+            "cfg!(test)",
+            'cfg!(any(test, feature = "test-support"))',
+            '!cfg!(any(test, feature = "test-support"))',
+            "cfg!(not(all(unix, test)))",
+            "cfg! { test, }",
+        ):
+            with self.subTest(predicate=predicate):
+                source = f"fn f() {{ if {predicate} {{ first(); }} else {{ second(); }} }}"
+                findings = list(gate.production_sites(source))
+                self.assertEqual(len(findings), 1, findings)
+                self.assertEqual(findings[0][0][2], "behavior")
+                self.assertIn("second", findings[0][0][1])
+        for source in (
+            "fn f() { if cfg!(unix) { first(); } }",
+            "fn f() { if cfg!(all(test, not(test))) { first(); } }",
+            "fn f() { stringify!(if cfg!(test) { first(); }); }",
+            '#[cfg(feature = "test-support")] fn f() { if cfg!(test) { first(); } }',
+        ):
+            with self.subTest(source=source):
+                self.assertEqual(list(gate.production_sites(source)), [])
 
     def test_switches_statements_fields_and_items_in_dependency_owned_files(self):
         self.write("src/dep.rs", """

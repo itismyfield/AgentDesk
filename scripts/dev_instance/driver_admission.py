@@ -26,15 +26,18 @@ class Admission:
 
 def admit(base, instance_id, deadline, request=None):
     request = request or identity.request_json
+    stage = "resource owner"
     try:
         root = instance_root(base, instance_id)
         owner = read_json(root / 'runtime/resources-owner.json')
         sockets = {path: tuple(value) for path, value in owner['sockets'].items()}
+        stage = "manifest and author IDs"
         manifest = validate(base, instance_id, {}, check_ports=False, live_sockets=sockets)
         bots = manifest['profile']['bots']
         authors = [snowflake(bots[role]) for role in (*profile_spec(manifest['profile'])['providers'], 'driver')]
         if len(set(authors)) != len(authors) or OPERATING_BOT_IDS.intersection(authors):
             raise IdentityRefused('instance author IDs are invalid')
+        stage = "runtime receipt"
         run = read_json(root / 'runtime/instance-run.json')
         if (run['instance_id'] != instance_id or run['head'] != manifest['head']
                 or run['port'] != manifest['api']['port'] or run['live_ready'] is not True
@@ -47,16 +50,20 @@ def admit(base, instance_id, deadline, request=None):
         if (OPERATING_BOT_IDS.intersection(expected.values())
                 or expected['notify_bot_token'] != bots['driver']):
             raise IdentityRefused('instance Driver role mismatch')
+        stage = "identity probe"
         observed = identity.probe(root, frame, deadline,
             request=lambda token,end: request('https://discord.com/api/v10/users/@me',end,token).get('id'),
             declared_roles=bots)
         if observed != run['identities']:
-            raise IdentityRefused('credential identity receipt mismatch')
+            raise IdentityRefused('identity probe receipt mismatch')
+        stage = "health"
         current = request(manifest['api']['self_url']+'/api/health', deadline)['test_instance']
         if (current.get('instance_id') != instance_id or current.get('nonce') != run['nonce']
                 or type(current.get('pid')) is not int or current['pid'] != run['pid']
                 or time.monotonic() >= deadline):
             raise IdentityRefused('current instance health mismatch')
         return Admission(manifest, run, observed)
-    except (InstanceError, OSError, ValueError, TypeError, KeyError, AttributeError, StopIteration):
-        raise IdentityRefused('instance identity admission refused') from None
+    except IdentityRefused:
+        raise
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, StopIteration) as error:
+        raise IdentityRefused(f'{stage}: {type(error).__name__}') from None

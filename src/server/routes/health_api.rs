@@ -18,6 +18,7 @@ use crate::services::{disk_monitor, health_diagnostics};
 
 use super::AppState;
 
+pub(super) mod dashboard_response;
 mod db_collection;
 mod discord_control;
 use discord_control::discord_control_endpoints_allowed;
@@ -34,7 +35,6 @@ mod response;
 mod runtime_profile;
 mod session_repair;
 mod writer_readiness;
-use public_projection::public_health_json;
 use runtime_profile::attach_runtime_profile;
 
 const X_AGENTDESK_SOURCE: &str = "x-agentdesk-source";
@@ -141,23 +141,26 @@ fn discord_send_caller_class(peer_addr: SocketAddr, headers: &HeaderMap) -> Send
     }
 }
 
-fn with_latest_startup_doctor(mut json: serde_json::Value, detailed: bool) -> serde_json::Value {
-    let doctor = crate::cli::doctor::startup::latest_startup_doctor_health_json(detailed);
-    let startup_status = startup_status_from_doctor(&doctor);
-    let mut startup_degraded_reasons = json
-        .get("startup_degraded_reasons")
-        .and_then(serde_json::Value::as_array)
-        .cloned()
-        .unwrap_or_else(|| startup_doctor_reasons_from_summary(&doctor));
-    ensure_startup_doctor_state_reason(&doctor, &mut startup_degraded_reasons);
-    let startup_degraded =
-        startup_status_is_degraded(startup_status) || !startup_degraded_reasons.is_empty();
+struct StartupHealth {
+    status: &'static str,
+    degraded: bool,
+    degraded_reasons: Vec<serde_json::Value>,
+    doctor: serde_json::Value,
+}
 
-    json["startup_status"] = serde_json::json!(startup_status);
-    json["startup_degraded"] = serde_json::json!(startup_degraded);
-    json["startup_degraded_reasons"] = serde_json::Value::Array(startup_degraded_reasons);
-    json["latest_startup_doctor"] = doctor;
-    json
+fn latest_startup_health(reasons: Option<Vec<serde_json::Value>>, detailed: bool) -> StartupHealth {
+    let doctor = crate::cli::doctor::startup::latest_startup_doctor_health_json(detailed);
+    let status = startup_status_from_doctor(&doctor);
+    let mut degraded_reasons =
+        reasons.unwrap_or_else(|| startup_doctor_reasons_from_summary(&doctor));
+    ensure_startup_doctor_state_reason(&doctor, &mut degraded_reasons);
+    let degraded = startup_status_is_degraded(status) || !degraded_reasons.is_empty();
+    StartupHealth {
+        status,
+        degraded,
+        degraded_reasons,
+        doctor,
+    }
 }
 
 fn startup_status_from_doctor(doctor: &serde_json::Value) -> &'static str {
@@ -793,41 +796,6 @@ pub async fn rebind_inflight_handler(
 
     let body_str = String::from_utf8_lossy(&body);
     let (status_str, response_body) = health::handle_rebind_inflight(registry, &body_str).await;
-    let status = parse_status_code(status_str);
-    let json: serde_json::Value =
-        serde_json::from_str(&response_body).unwrap_or(serde_json::json!({"error": "internal"}));
-    (status, Json(json)).into_response()
-}
-
-/// POST /api/discord/send-dm — send a DM to a Discord user.
-///
-/// Auth and `ConnectInfo` requirements as for `send_handler`.
-pub async fn senddm_handler(
-    State(state): State<AppState>,
-    ConnectInfo(peer_addr): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    if !discord_control_endpoints_allowed(&state.config, Some(peer_addr), &headers) {
-        return legacy_health_error(AppError::new(
-            StatusCode::FORBIDDEN,
-            ErrorCode::Policy,
-            "auth_token required for non-loopback host",
-        ))
-        .into_response();
-    }
-
-    let Some(registry) = state.health_registry.as_deref() else {
-        return legacy_health_error(AppError::new(
-            StatusCode::SERVICE_UNAVAILABLE,
-            ErrorCode::Config,
-            "Discord not available (standalone mode)",
-        ))
-        .into_response();
-    };
-
-    let body_str = String::from_utf8_lossy(&body);
-    let (status_str, response_body) = health::handle_senddm(registry, &body_str).await;
     let status = parse_status_code(status_str);
     let json: serde_json::Value =
         serde_json::from_str(&response_body).unwrap_or(serde_json::json!({"error": "internal"}));

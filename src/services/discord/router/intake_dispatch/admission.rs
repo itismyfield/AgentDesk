@@ -12,7 +12,7 @@ fn attachment_failure(error: store::ReadError) -> IntakeBlockedReason {
 
 fn dependency_refusal(reason: IntakeBlockedReason) -> IntakeAdmission {
     match reason {
-        IntakeBlockedReason::Transient(reason) => IntakeAdmission::Transient(reason),
+        IntakeBlockedReason::Transient(reason) => IntakeAdmission::Transient(reason, Vec::new()),
         reason => IntakeAdmission::Blocked { reason },
     }
 }
@@ -133,9 +133,10 @@ pub(super) async fn admit_after_remote_check(
             Err(error) => {
                 if crate::db::retryable_pg_read(&error) {
                     tracing::warn!(%error, "intake Postgres observation unavailable");
-                    return IntakeAdmission::Transient(TransientIntake::Postgres(
-                        "routed source lookup",
-                    ));
+                    return IntakeAdmission::Transient(
+                        TransientIntake::Postgres("routed source lookup"),
+                        Vec::new(),
+                    );
                 }
                 tracing::warn!(%error, "[intake_dispatch] routed source lookup failed; deferring for retry");
                 return IntakeAdmission::ReplayDeferred(
@@ -144,36 +145,26 @@ pub(super) async fn admit_after_remote_check(
             }
             Ok(None) => {}
         }
-        let instance =
-            crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
-        let ctx = replay_admission::ReplayAdmissionContext::production(
-            pool,
-            &instance,
-            crate::domain::process_incarnation::incarnation(),
-        )
-        .for_channel(&channel_id);
         // Consume every absorbed source before routing or attachment effects; mixed items stay intact.
         let proof = crate::logging::intake_stage::Span::start(
             request.user_msg_id.get(),
             "source_preflight_pg",
         );
-        let preflight = replay_admission::preflight_source(&ctx, &input).await;
+        let preflight = replay_admission::preflight_source(pool, &input).await;
         proof.finish(match &preflight {
             replay_admission::ReplayPreflight::LegacyUnprotected => "legacy",
-            replay_admission::ReplayPreflight::Admit(_) => "admitted",
             replay_admission::ReplayPreflight::ConsumeProtected(_) => "protected",
             replay_admission::ReplayPreflight::Defer(_) => "deferred",
         });
         match preflight {
-            replay_admission::ReplayPreflight::LegacyUnprotected
-            | replay_admission::ReplayPreflight::Admit(_) => {}
+            replay_admission::ReplayPreflight::LegacyUnprotected => {}
             replay_admission::ReplayPreflight::ConsumeProtected(_) => {
                 return IntakeAdmission::ConsumedToHold;
             }
             replay_admission::ReplayPreflight::Defer(replay_admission::ReplayDefer::Transient(
                 reason,
             )) => {
-                return IntakeAdmission::Transient(reason);
+                return IntakeAdmission::Transient(reason, Vec::new());
             }
             replay_admission::ReplayPreflight::Defer(defer) => {
                 return IntakeAdmission::ReplayDeferred(defer);
@@ -268,16 +259,6 @@ pub(super) async fn admit_after_remote_check(
         super::super::TurnKind::Foreground => "foreground",
         super::super::TurnKind::BackgroundTrigger => "background_trigger",
     };
-    let replay_sources = checkpoint_waits_for_admission(request.channel_id).then(|| {
-        replay_admission::discord_input(
-            submission.provider.as_str(),
-            request.channel_id.get(),
-            request.user_msg_id.get(),
-            request.source_message_ids.iter().map(|source| source.get()),
-            &request.user_text,
-        )
-        .sources
-    });
     let routed_reply_context = RetryPromptContext::for_routing(
         request.reply_context.clone(),
         matches!(submission.origin, IntakeOrigin::QueuedDrain(_)),
@@ -289,7 +270,7 @@ pub(super) async fn admit_after_remote_check(
         channel_id: &channel_id,
         policy_channel_id: &policy_channel_id,
         user_msg_id: &user_msg_id,
-        replay_source_message_ids: replay_sources.as_deref(),
+        replay_source_message_ids: None,
         request_owner_id: &request_owner_id,
         request_owner_name: Some(&request.request_owner_name),
         user_text: &request.user_text,
@@ -395,6 +376,7 @@ pub(super) async fn admit_after_remote_check(
             prepared_uploads: uploads,
             ..
         } => *uploads = prepared_uploads,
+        IntakeAdmission::Transient(_, uploads) => *uploads = prepared_uploads,
         _ => {}
     }
     log_nonlocal_admission(&admission, &channel_id, &user_msg_id);
@@ -416,7 +398,7 @@ pub(super) fn admission_for_decision(
                 crate::services::cluster::intake_router_hook::ObservedIntakeOutcome::WouldBlock {
                     reason: IntakeBlockedReason::Transient(reason),
                 },
-        } => IntakeAdmission::Transient(reason),
+        } => IntakeAdmission::Transient(reason, Vec::new()),
         IntakeRouterDecision::RanLocal { .. } | IntakeRouterDecision::Observed { .. } => {
             IntakeAdmission::Local(LocalAdmissionPermit::for_submission(submission))
         }

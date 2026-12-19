@@ -1,0 +1,150 @@
+import http from 'node:http'
+import https from 'node:https'
+import dns from 'node:dns/promises'
+import ipaddr from 'ipaddr.js'
+import type { Config } from './config.js'
+import { demand, httpsUrl, timeout } from './config.js'
+
+export interface Response {
+  status: number
+  body: string
+}
+export interface Keys {
+  get(id: string): Promise<string | undefined | null>
+  set(id: string, value: string): Promise<unknown>
+  remove(id: string): Promise<unknown>
+}
+export interface Hooks {
+  now(): number
+  introspect(bearer: string): Promise<Record<string, unknown>>
+  callback(url: string, body: string, headers: Record<string, string>, ms: number, readBody: boolean): Promise<Response>
+  secrets: Keys
+}
+
+export async function bytes(input: http.IncomingMessage, max: number) {
+  let size = 0
+  const chunks: Buffer[] = []
+  for await (const chunk of input) {
+    size += chunk.length
+    demand(size <= max)
+    chunks.push(chunk)
+  }
+  return new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks))
+}
+
+function post(
+  secure: boolean,
+  options: https.RequestOptions,
+  body: string,
+  signal: AbortSignal,
+  readBody = false,
+): Promise<Response> {
+  return new Promise((resolve, reject) => {
+    const req = (secure ? https : http).request(
+      { ...options, method: 'POST', agent: false, signal },
+      async (res) => {
+        const status = res.statusCode ?? 0
+        if (!readBody) {
+          resolve({ status, body: '' })
+          res.destroy()
+          return
+        }
+        try {
+          resolve({ status, body: await bytes(res, 64 * 1024) })
+        } catch {
+          reject(new Error('response unavailable'))
+        }
+      },
+    )
+    req.on('error', () => reject(new Error('transport unavailable')))
+    req.end(body)
+  })
+}
+
+export function publicAddress(address: string) {
+  const ip = ipaddr.parse(address)
+  return ip.range() === 'unicast' && (ip.kind() === 'ipv4' || (ip.toByteArray()[0] & 0xe0) === 0x20)
+}
+
+export function callbackUrl(raw: string, origin: string) {
+  const u = httpsUrl(raw)
+  demand(u.origin === origin && u.href.length <= 4096)
+  return u
+}
+
+export async function callbackPost(url: URL, body: string, headers: Record<string, string>, ms: number, readBody = false) {
+  const signal = AbortSignal.timeout(ms)
+  const addresses = await new Promise<{ address: string; family: number }[]>((resolve, reject) => {
+    const abort = () => reject(new Error('resolution timeout'))
+    signal.addEventListener('abort', abort, { once: true })
+    dns
+      .lookup(url.hostname, { all: true })
+      .then(resolve, reject)
+      .finally(() => signal.removeEventListener('abort', abort))
+  })
+  demand(addresses.length && addresses.every((a) => publicAddress(a.address)))
+  signal.throwIfAborted()
+  return post(
+    true,
+    {
+      hostname: addresses[0].address,
+      port: url.port || 443,
+      servername: url.hostname,
+      path: url.pathname + url.search,
+      headers: { ...headers, host: url.host },
+    },
+    body,
+    signal,
+    readBody,
+  )
+}
+
+export function replyPost(cfg: Config, body: string, ms: number) {
+  return post(
+    false,
+    {
+      hostname: cfg.replies.address,
+      port: cfg.replies.port,
+      path: '/replies',
+      headers: { 'content-type': 'application/json' },
+    },
+    body,
+    AbortSignal.timeout(ms),
+  )
+}
+
+export function liveHooks(cfg: Config): Hooks {
+  const entry = async (id: string) => new (await import('@napi-rs/keyring')).AsyncEntry('agentdesk-mailbox', id)
+  return {
+    now: Date.now,
+    callback: (url, body, headers, ms, readBody) => callbackPost(callbackUrl(url, cfg.origin), body, headers, ms, readBody),
+    secrets: {
+      get: async (id) => (await entry(id)).getPassword(AbortSignal.timeout(timeout)),
+      set: async (id, value) => (await entry(id)).setPassword(value, AbortSignal.timeout(timeout)),
+      remove: async (id) => (await entry(id)).deleteCredential(AbortSignal.timeout(timeout)),
+    },
+    introspect: async (token) => {
+      const u = httpsUrl(cfg.introspection)
+      const form = new URLSearchParams({ token, token_type_hint: 'access_token' })
+      const formValue = (s: string) => new URLSearchParams({ v: s }).toString().slice(2)
+      const auth = Buffer.from(formValue(cfg.client) + ':' + formValue(cfg.clientSecret)).toString('base64')
+      const r = await post(
+        true,
+        {
+          hostname: u.hostname,
+          port: u.port || 443,
+          path: u.pathname,
+          headers: {
+            'content-type': 'application/x-www-form-urlencoded',
+            authorization: 'Basic ' + auth,
+          },
+        },
+        form.toString(),
+        AbortSignal.timeout(timeout),
+        true,
+      )
+      demand(r.status === 200)
+      return JSON.parse(r.body)
+    },
+  }
+}

@@ -98,10 +98,11 @@ use tokio::sync::Notify;
 // about a visible, still-stranded composer draft without ever double-submitting.
 const DEFAULT_LITERAL_CHUNK_CHARS: usize = 1800;
 
-pub(super) mod composer_content;
+#[cfg(unix)]
+pub mod compact;
+pub(crate) mod composer_content;
 mod composer_lock;
 pub mod submission;
-pub use submission::owned_preserved_plan;
 #[cfg(any(test, feature = "test-support"))]
 pub use submission::{draft_notice_event_for_test, enqueue_draft_notice_for_test};
 pub use submission::{
@@ -117,8 +118,9 @@ pub(crate) use composer_content::active_composer_visible_prompt_draft_in_pane;
 #[cfg(unix)]
 pub(crate) use composer_content::pane_has_codex_active_turn_in_pane;
 pub use composer_content::{
-    ComposerContent, active_composer_content_in_pane, submission_busy_in_pane,
-    submission_draft_in_pane, submission_modal_in_pane,
+    BoxedComposerEvidence, ComposerContent, active_composer_content_in_pane,
+    boxed_composer_evidence, submission_busy_in_pane, submission_draft_in_pane,
+    submission_modal_in_pane,
 };
 use composer_content::{
     composer_ready, pane_has_codex_prompt_draft, pane_has_dim_composer,
@@ -126,7 +128,7 @@ use composer_content::{
 };
 #[allow(unused_imports)]
 pub use composer_lock::try_with_composer_mutation_lock;
-use composer_lock::with_composer_mutation_lock;
+pub(crate) use composer_lock::with_composer_mutation_lock;
 pub(crate) use composer_status::pane_shows_codex_interactive_modal;
 use composer_status::{
     SCAN_ROWS as PROMPT_READY_SCAN_LINES,
@@ -424,27 +426,9 @@ pub enum TuiInputAction {
 /// to a Codex TUI composer. Multiline prompts use a paste buffer so
 /// embedded newlines do not get interpreted as `Enter` submissions.
 pub fn plan_prompt_submit(prompt: &str) -> Result<Vec<TuiInputAction>, String> {
-    let normalized_prompt;
-    let prompt = if prompt.contains('\r') {
-        normalized_prompt = prompt.replace("\r\n", "\n").replace('\r', "\n");
-        normalized_prompt.as_str()
-    } else {
-        prompt
-    };
-    plan_submit_bytes(prompt)
-}
-
-/// The plan for an approved Decision opinion: its frame's bytes go out with no line-ending rewrite.
-pub(crate) fn plan_preserved_submit(
-    frame: &crate::services::tui_input::human_frame::PreservedFrame,
-) -> Result<Vec<TuiInputAction>, String> {
-    plan_submit_bytes(frame.as_str())
-}
-
-fn plan_submit_bytes(prompt: &str) -> Result<Vec<TuiInputAction>, String> {
     validate_prompt_text(prompt)?;
     validate_prompt_not_empty(prompt)?;
-    let mut actions = if prompt.contains('\n') {
+    let mut actions = if prompt.contains(['\n', '\r']) {
         vec![TuiInputAction::PasteBuffer(prompt.to_string())]
     } else {
         split_literal_chunks(prompt, DEFAULT_LITERAL_CHUNK_CHARS)
@@ -1067,8 +1051,11 @@ pub fn admit_owned_codex_prompt(
     plan_prompt_submit(prompt).map_err(Err)?;
     let command = crate::services::platform::binary_resolver::runtime_command("tmux")
         .map_err(|_| Ok(Veto::PaneUnavailable))?;
-    let pane = super::busy_inject::Pane::with_program(session_name, command.get_program().into())
-        .map_err(|_| Ok(Veto::PaneUnavailable))?;
+    let pane = crate::services::session_host::BusyTarget::with_program(
+        session_name,
+        command.get_program().into(),
+    )
+    .map_err(|_| Ok(Veto::PaneUnavailable))?;
     let capture = super::busy_inject::owned_composer_capture(&pane).map_err(Ok)?;
     Ok((owned_prompt_plan(prompt).map_err(Err)?, capture))
 }
@@ -1432,14 +1419,13 @@ mod tests {
     #[test]
     fn run_actions_stops_between_literal_chunks_when_token_flips() {
         let token = Arc::new(CancelToken::new());
-        let state = std::rc::Rc::new(std::cell::RefCell::new(host_input::spy::SpyState {
+        let guard = host_input::spy::SpyGuard::install(host_input::spy::SpyState {
             cancel_after_send: Some((0, token.clone())),
             ..host_input::spy::SpyState::default()
-        }));
+        });
         let run = host_input::run_plan(
             &host_input::InputTarget::legacy_tmux("agentdesk-codex-tui-input-test"),
             &host_input::LegacyTmuxGate,
-            &mut host_input::spy::Spy(state.clone()),
             &[
                 TuiInputAction::Literal("first".to_string()),
                 TuiInputAction::Literal("second".to_string()),
@@ -1453,7 +1439,7 @@ mod tests {
         let error = host_input::legacy_result(run.run)
             .expect_err("cancelled token must stop before next literal chunk");
         assert_eq!(error, PROMPT_READY_CANCELLED_ERROR);
-        assert_eq!(state.borrow().calls, ["literal:first"]);
+        assert_eq!(guard.calls(), ["literal:first"]);
     }
 
     #[test]

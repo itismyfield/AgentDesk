@@ -1,5 +1,3 @@
-use std::collections::HashMap;
-
 use anyhow::{Result, anyhow};
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
@@ -30,47 +28,6 @@ impl TurnTokenUsage {
             .saturating_add(self.cache_create_tokens)
             .saturating_add(self.cache_read_tokens)
     }
-}
-
-#[derive(Clone, Copy, Default)]
-pub struct StoredTurnTokenCounts {
-    pub input_tokens: Option<i64>,
-    pub output_tokens: Option<i64>,
-    pub cache_create_tokens: Option<i64>,
-    pub cache_read_tokens: Option<i64>,
-}
-
-/// Load counts for the selected transcript turns. A default zero has no measurement evidence.
-pub async fn load_turn_token_counts_pg(
-    pool: &PgPool,
-    turn_ids: &[&str],
-) -> Result<HashMap<String, StoredTurnTokenCounts>, sqlx::Error> {
-    if turn_ids.is_empty() {
-        return Ok(HashMap::new());
-    }
-
-    let rows = sqlx::query_as::<_, (String, i64, i64, i64, i64)>(
-        "SELECT turn_id, input_tokens, output_tokens, cache_create_tokens, cache_read_tokens
-         FROM turns WHERE turn_id = ANY($1)",
-    )
-    .bind(turn_ids)
-    .fetch_all(pool)
-    .await?;
-
-    Ok(rows
-        .into_iter()
-        .map(
-            |(turn_id, input_tokens, output_tokens, cache_create_tokens, cache_read_tokens)| {
-                let counts = StoredTurnTokenCounts {
-                    input_tokens: (input_tokens > 0).then_some(input_tokens),
-                    output_tokens: (output_tokens > 0).then_some(output_tokens),
-                    cache_create_tokens: (cache_create_tokens > 0).then_some(cache_create_tokens),
-                    cache_read_tokens: (cache_read_tokens > 0).then_some(cache_read_tokens),
-                };
-                (turn_id, counts)
-            },
-        )
-        .collect())
 }
 
 #[cfg(test)]
@@ -290,16 +247,34 @@ pub(crate) async fn record_turn_receipt_pg(
     conn: &mut sqlx::PgConnection,
     receipt: &TurnReceipt<'_>,
 ) -> Result<()> {
+    record_turn_receipt_checked(conn, receipt, false).await
+}
+
+#[cfg(unix)]
+pub async fn record_native_turn_receipt(pool: &PgPool, receipt: &TurnReceipt<'_>) -> Result<()> {
+    let mut conn = pool.acquire().await?;
+    record_turn_receipt_checked(&mut conn, receipt, true).await
+}
+
+pub(crate) async fn record_turn_receipt_checked(
+    conn: &mut sqlx::PgConnection,
+    receipt: &TurnReceipt<'_>,
+    exact: bool,
+) -> Result<()> {
     let turn_id = receipt.turn_id.trim();
     let channel_id = receipt.channel_id.trim();
     if turn_id.is_empty() || channel_id.is_empty() {
         return Err(anyhow!("turn receipt needs a turn_id and a channel_id"));
     }
     // A row needs a start instant; an unreadable one falls back to the terminal instant.
-    let started_at = normalized_opt(receipt.started_at)
-        .and_then(|value| parse_timestamp(&value).ok())
-        .unwrap_or(receipt.confirmed_at);
-    sqlx::query(
+    let session_key = normalized_opt(receipt.session_key);
+    let started_at =
+        normalized_opt(receipt.started_at).and_then(|value| parse_timestamp(&value).ok());
+    if exact && started_at.is_none() {
+        return Err(anyhow!("native turn receipt lacks start identity"));
+    }
+    let started_at = started_at.unwrap_or(receipt.confirmed_at);
+    let stored: Option<(Option<String>, chrono::DateTime<chrono::Utc>, String)> = sqlx::query_as(
         "INSERT INTO turns (
             turn_id, session_key, channel_id, agent_id, provider, started_at, finished_at,
             consumed_origin_ids, terminal_outcome, terminal_confirmed_at
@@ -310,12 +285,25 @@ pub(crate) async fn record_turn_receipt_pg(
                 FROM unnest(turns.consumed_origin_ids || EXCLUDED.consumed_origin_ids) AS origin
                 ORDER BY origin
             ),
+            started_at = CASE WHEN $10 AND turns.terminal_outcome IS NULL
+                THEN EXCLUDED.started_at ELSE turns.started_at END,
+            finished_at = CASE WHEN $10 AND turns.terminal_outcome IS NULL
+                THEN EXCLUDED.finished_at ELSE turns.finished_at END,
             terminal_outcome = COALESCE(turns.terminal_outcome, EXCLUDED.terminal_outcome),
             terminal_confirmed_at =
-                COALESCE(turns.terminal_confirmed_at, EXCLUDED.terminal_confirmed_at)",
+                COALESCE(turns.terminal_confirmed_at, EXCLUDED.terminal_confirmed_at)
+         WHERE NOT $10::boolean OR (
+            turns.session_key IS NOT DISTINCT FROM EXCLUDED.session_key
+            AND turns.provider = EXCLUDED.provider AND turns.channel_id = EXCLUDED.channel_id
+            AND (turns.terminal_outcome IS NULL OR (
+                turns.started_at = EXCLUDED.started_at AND turns.terminal_outcome = EXCLUDED.terminal_outcome
+                AND turns.consumed_origin_ids @> EXCLUDED.consumed_origin_ids
+            ))
+         )
+         RETURNING session_key, started_at, terminal_outcome",
     )
     .bind(turn_id)
-    .bind(normalized_opt(receipt.session_key))
+    .bind(&session_key)
     .bind(channel_id)
     .bind(normalized_opt(receipt.agent_id))
     .bind(receipt.provider)
@@ -323,9 +311,21 @@ pub(crate) async fn record_turn_receipt_pg(
     .bind(receipt.confirmed_at)
     .bind(receipt.consumed_origin_ids)
     .bind(receipt.outcome.as_str())
-    .execute(conn)
+    .bind(exact)
+    .fetch_optional(conn)
     .await
     .map_err(|e| anyhow!("persist turn receipt failed: {e}"))?;
+    if exact
+        && !stored.is_some_and(|(session, start, outcome)| {
+            session == session_key
+                && start.timestamp_micros() == started_at.timestamp_micros()
+                && outcome == receipt.outcome.as_str()
+        })
+    {
+        return Err(anyhow!(
+            "native turn receipt conflicts with stored execution"
+        ));
+    }
     Ok(())
 }
 

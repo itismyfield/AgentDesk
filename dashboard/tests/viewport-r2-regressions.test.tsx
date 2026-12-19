@@ -1,20 +1,19 @@
+import { routineDefaults } from "./routineDefaults";
 // @vitest-environment happy-dom
 
-import { act, createRef, useRef, useState, type ReactNode } from "react";
+import { act, createRef, useState, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import * as api from "../src/api";
-import type { CampaignNode } from "../src/api/campaigns";
-import type { PipelineDefinition } from "../src/api/serverCampaignPipeline";
+import { campaignNodeSchema } from "../src/api/campaigns";
 import { AppTopBar } from "../src/app/AppTopBar";
 import { PRIMARY_ROUTES } from "../src/app/routes";
 import EmojiPicker from "../src/components/agent-manager/EmojiPicker";
 import EmojiPickerLibraryPanel from "../src/components/agent-manager/EmojiPickerLibraryPanel";
 import { FilterChipGroup } from "../src/components/audit/AuditDetailFrame";
 import { TaskInspector } from "../src/components/campaigns/CampaignGroupInspector";
-import PipelineStatePicker from "../src/components/campaigns/PipelineStatePicker";
 import { ActionMenu } from "../src/components/common/ActionMenu";
 import { BottomSheet } from "../src/components/common/overlay/BottomSheet";
 import { Drawer } from "../src/components/common/overlay/Drawer";
@@ -250,50 +249,19 @@ describe("Round 2B viewport, overlay, focus & light theme regressions", () => {
     expect(koCloseButtons).toHaveLength(2);
   });
 
-  it("applies 44px touch heights and 16px input font classes in PipelineStatePicker and CampaignGroupInspector", async () => {
-    const draft: PipelineDefinition = {
-      start: "plan",
-      states: [
-        { id: "plan", kind: "agent_task", title: "Plan" },
-        { id: "verify", kind: "auto_check", title: "Verify" },
-      ],
-      transitions: [],
-      events: [],
-    };
-
-    function PickerHarness() {
-      const anchor = useRef<HTMLButtonElement | null>(null);
-      return (
-        <div>
-          <button ref={anchor} type="button">
-            Anchor
-          </button>
-          <PipelineStatePicker
-            open={true}
-            anchor={anchor}
-            draft={draft}
-            from={{ name: "Plan", label: "done" }}
-            onPick={() => {}}
-            onCreate={() => {}}
-            onClose={() => {}}
-            tr={(_ko, en) => en}
-          />
-        </div>
-      );
-    }
-
-    const sampleNode: CampaignNode = {
+  it("applies 44px touch heights in CampaignGroupInspector", async () => {
+    const sampleNode = campaignNodeSchema.parse({
       id: "task-1",
       title: "Fix touch targets",
       status: "running",
       issue_url: "https://github.com/itismyfield/AgentDesk/issues/8400",
       dependencies: [],
       acceptance: [],
-    } as CampaignNode;
+      round: 1,
+      updated_at: "2026-11-26T00:00:00Z",
+    });
 
     await render(
-      <>
-        <PickerHarness />
         <TaskInspector
           node={sampleNode}
           nodes={[sampleNode]}
@@ -302,24 +270,7 @@ describe("Round 2B viewport, overlay, focus & light theme regressions", () => {
           onOpenTask={() => {}}
           tr={(_ko, en) => en}
         />
-      </>,
     );
-
-    const searchInput = document.querySelector<HTMLInputElement>('input[aria-label="Find a state"]')!;
-    expect(searchInput).not.toBeNull();
-    expect(searchInput.className).toContain("max-[899px]:!min-h-11");
-    expect(searchInput.className).toContain("pointer-coarse:!min-h-11");
-    expect(searchInput.className).toContain("max-[899px]:!text-base");
-    expect(searchInput.className).toContain("pointer-coarse:!text-base");
-
-    const pickerButtons = Array.from(
-      document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'),
-    );
-    expect(pickerButtons.length).toBeGreaterThan(2);
-    for (const button of pickerButtons) {
-      expect(button.className).toContain("max-[899px]:!min-h-11");
-      expect(button.className).toContain("pointer-coarse:!min-h-11");
-    }
 
     const issueLink = container.querySelector<HTMLAnchorElement>('a[href="https://github.com/itismyfield/AgentDesk/issues/8400"]')!;
     expect(issueLink.className).toContain("max-[899px]:min-h-11");
@@ -525,7 +476,7 @@ describe("Round 2B viewport, overlay, focus & light theme regressions", () => {
     }
   });
 
-  it("renders EmojiPicker dialog at z-[110] with localized labels and 16px search input classes", async () => {
+  it("renders EmojiPicker modal dialog at z-[100] with localized labels and 16px search input classes", async () => {
     await render(
       <I18nProvider language="ja">
         <EmojiPicker value="🤖" onChange={() => {}} />
@@ -537,14 +488,16 @@ describe("Round 2B viewport, overlay, focus & light theme regressions", () => {
     expect(trigger.getAttribute("aria-label")).toBe("選択中のアイコン: 🤖、アイコンを変更");
 
     await act(async () => {
+      trigger.focus();
       trigger.click();
     });
 
-    const dialog = container.querySelector<HTMLElement>('div[role="dialog"]')!;
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
     expect(dialog).not.toBeNull();
+    expect(dialog.getAttribute("aria-modal")).toBe("true");
     expect(dialog.getAttribute("aria-label")).toBe("アイコンを選択");
-    expect(dialog.className).toContain("z-[110]");
-    expect(dialog.className).toContain("max-w-[calc(100vw-1.5rem)]");
+    expect(dialog.className).toContain("z-[100]");
+    expect(dialog.className).toContain("w-[calc(100vw-2rem)]");
 
     const mockEpr = container.querySelector<HTMLElement>('[data-testid="mock-epr"]')!;
     expect(mockEpr.getAttribute("data-placeholder")).toBe("絵文字を検索");
@@ -555,9 +508,9 @@ describe("Round 2B viewport, overlay, focus & light theme regressions", () => {
     const outside = document.createElement("div");
     document.body.appendChild(outside);
     await act(async () => {
-      outside.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+      outside.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true }));
     });
-    expect(container.querySelector('div[role="dialog"]')).toBeNull();
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
     outside.remove();
 
     await render(
@@ -634,17 +587,15 @@ describe("Round 2B viewport, overlay, focus & light theme regressions", () => {
           routine={{
             id: "r-1",
             agent_id: "ada",
-            script_ref: "daily.sh",
+            ...routineDefaults, script_ref: "daily.sh",
             name: "daily-sync",
             status: "enabled",
-            execution_strategy: "fresh",
             schedule: "0 9 * * *",
             next_due_at: null,
             last_run_at: null,
             last_result: null,
             checkpoint: null,
             discord_thread_id: null,
-            timeout_secs: 300,
             in_flight_run_id: null,
             created_at: "2026-11-26T00:00:00Z",
             updated_at: "2026-11-26T00:00:00Z",

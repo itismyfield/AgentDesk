@@ -1,6 +1,5 @@
 use super::{
-    PromptContentVisibility, PromptManifestBuilder, estimate_tokens_from_chars,
-    fetch_prompt_manifest, save_prompt_manifest,
+    PromptContentVisibility, PromptManifestBuilder, fetch_prompt_manifest, save_prompt_manifest,
 };
 
 struct PromptManifestPgDatabase {
@@ -54,14 +53,6 @@ impl PromptManifestPgDatabase {
 }
 
 #[test]
-fn prompt_manifest_token_estimate_is_chars_div_four() {
-    assert_eq!(estimate_tokens_from_chars(0), 0);
-    assert_eq!(estimate_tokens_from_chars(3), 0);
-    assert_eq!(estimate_tokens_from_chars(4), 1);
-    assert_eq!(estimate_tokens_from_chars(17), 4);
-}
-
-#[test]
 fn prompt_manifest_builder_separates_content_visibility() {
     let manifest = PromptManifestBuilder::new(" turn-1 ", " channel-1 ")
         .dispatch_id(" dispatch-1 ")
@@ -82,6 +73,14 @@ fn prompt_manifest_builder_separates_content_visibility() {
             PromptContentVisibility::UserDerived,
             "sensitive user content",
         )
+        .content_layer(
+            "disabled",
+            false,
+            Some("test"),
+            Some("absent"),
+            PromptContentVisibility::AdkProvided,
+            "this disabled body must not affect totals",
+        )
         .build()
         .expect("build manifest");
 
@@ -89,6 +88,7 @@ fn prompt_manifest_builder_separates_content_visibility() {
     assert_eq!(manifest.channel_id, "channel-1");
     assert_eq!(manifest.dispatch_id.as_deref(), Some("dispatch-1"));
     assert_eq!(manifest.profile.as_deref(), Some("project-agentdesk"));
+    assert_eq!(manifest.layers.len(), 3);
     assert_eq!(manifest.layer_count, 2);
     assert_eq!(manifest.total_input_bytes, 26);
     assert_eq!(manifest.total_input_tokens_est, 6);
@@ -109,40 +109,12 @@ fn prompt_manifest_builder_separates_content_visibility() {
     );
 }
 
-#[test]
-fn prompt_manifest_totals_exclude_disabled_layers() {
-    let manifest = PromptManifestBuilder::new("turn-enabled-only", "channel-1")
-        .content_layer(
-            "enabled",
-            true,
-            Some("test"),
-            Some("present"),
-            PromptContentVisibility::AdkProvided,
-            "12345678",
-        )
-        .content_layer(
-            "disabled",
-            false,
-            Some("test"),
-            Some("absent"),
-            PromptContentVisibility::AdkProvided,
-            "this disabled body must not affect totals",
-        )
-        .build()
-        .expect("manifest");
-
-    assert_eq!(manifest.layers.len(), 2);
-    assert_eq!(manifest.layer_count, 1);
-    assert_eq!(manifest.total_input_bytes, 8);
-    assert_eq!(manifest.total_input_tokens_est, 2);
-}
-
 #[tokio::test]
 async fn prompt_manifest_save_fetch_round_trip_pg() {
     let test_db = PromptManifestPgDatabase::create().await;
     let pool = test_db.migrate().await;
 
-    let manifest = PromptManifestBuilder::new("turn-round-trip", "1499610614904131594")
+    let manifest = PromptManifestBuilder::new("turn-round-trip", "1498750000025000000")
         .dispatch_id("dispatch-1")
         .profile("project-agentdesk")
         .content_layer(
@@ -175,7 +147,7 @@ async fn prompt_manifest_save_fetch_round_trip_pg() {
 
     assert_eq!(fetched.id, Some(manifest_id));
     assert_eq!(fetched.turn_id, "turn-round-trip");
-    assert_eq!(fetched.channel_id, "1499610614904131594");
+    assert_eq!(fetched.channel_id, "1498750000025000000");
     assert_eq!(fetched.total_input_bytes, manifest.total_input_bytes);
     assert_eq!(fetched.dispatch_id.as_deref(), Some("dispatch-1"));
     assert_eq!(fetched.profile.as_deref(), Some("project-agentdesk"));
@@ -218,7 +190,7 @@ async fn manifest_storage_stats_counts_utf8_bytes_not_chars_pg() {
         "multibyte fixture must distinguish UTF-8 bytes from characters"
     );
 
-    let manifest = PromptManifestBuilder::new("turn-utf8-storage-stats", "1499610614904131594")
+    let manifest = PromptManifestBuilder::new("turn-utf8-storage-stats", "1498750000025000000")
         .content_layer(
             "system",
             true,
@@ -263,109 +235,136 @@ async fn manifest_storage_stats_counts_utf8_bytes_not_chars_pg() {
     test_db.drop().await;
 }
 
+#[tokio::test]
+async fn prompt_manifest_original_bytes_migration_is_idempotent_pg() {
+    let test_db = PromptManifestPgDatabase::create().await;
+    let pool = test_db.migrate().await;
+    sqlx::query("ALTER TABLE prompt_manifest_layers ALTER COLUMN original_bytes DROP NOT NULL")
+        .execute(&pool)
+        .await
+        .expect("restore legacy schema for fixture");
+    let id: i64 = sqlx::query_scalar(
+        "INSERT INTO prompt_manifests (turn_id, channel_id) VALUES ('legacy-bytes', '42') RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("seed legacy manifest");
+    sqlx::query(
+        "INSERT INTO prompt_manifest_layers
+             (manifest_id, layer_name, enabled, chars, content_sha256, content_visibility,
+              full_content, redacted_preview, original_bytes)
+         VALUES
+             ($1, 'body', TRUE, 3, 'hash', 'adk_provided', '한글🙂', 'preview', NULL),
+             ($1, 'preview', TRUE, 100, 'hash', 'user_derived', NULL, '요청', NULL),
+             ($1, 'bodyless', TRUE, 31, 'hash', 'user_derived', NULL, NULL, NULL),
+             ($1, 'empty', TRUE, 17, 'hash', 'adk_provided', '', NULL, NULL),
+             ($1, 'canonical', TRUE, 120, 'hash', 'adk_provided', 'short', NULL, 900)",
+    )
+    .bind(id)
+    .execute(&pool)
+    .await
+    .expect("seed legacy and already canonical layers");
+
+    const MIGRATION: &str =
+        include_str!("../../../migrations/postgres/0235_prompt_manifest_original_bytes.sql");
+    sqlx::raw_sql(sqlx::AssertSqlSafe(MIGRATION))
+        .execute(&pool)
+        .await
+        .expect("backfill legacy layer sizes");
+    sqlx::query(
+        "UPDATE prompt_manifest_layers SET chars=1, full_content=NULL, redacted_preview=NULL",
+    )
+    .execute(&pool)
+    .await
+    .expect("trim the old metadata sources after backfill");
+    sqlx::raw_sql(sqlx::AssertSqlSafe(MIGRATION))
+        .execute(&pool)
+        .await
+        .expect("reapply the same migration after the source values changed");
+
+    let manifest = fetch_prompt_manifest(Some(&pool), "legacy-bytes")
+        .await
+        .expect("read canonical layer sizes")
+        .expect("legacy manifest remains present");
+    let sizes = manifest
+        .layers
+        .iter()
+        .map(|layer| (layer.layer_name.as_str(), layer.original_bytes))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    assert_eq!(
+        sizes,
+        std::collections::BTreeMap::from([
+            ("body", 10),
+            ("preview", 6),
+            ("bodyless", 31),
+            ("empty", 0),
+            ("canonical", 900),
+        ])
+    );
+    let cfg = crate::config::PromptManifestRetentionConfig::default();
+    let stats = super::manifest_storage_stats(&pool, &cfg)
+        .await
+        .expect("aggregate canonical byte sizes");
+    assert_eq!(
+        (stats.total_original_bytes, stats.total_stored_bytes),
+        (947, 0)
+    );
+    let err = sqlx::query(
+        "UPDATE prompt_manifest_layers SET original_bytes=NULL WHERE layer_name='body'",
+    )
+    .execute(&pool)
+    .await
+    .expect_err("legacy nulls cannot return after migration");
+    assert_eq!(
+        err.as_database_error().and_then(|db| db.code()).as_deref(),
+        Some("23502")
+    );
+
+    crate::db::postgres::close_test_pool(pool, "prompt manifest pg")
+        .await
+        .expect("close test pool");
+    test_db.drop().await;
+}
+
 #[test]
 fn prompt_manifest_layer_truncates_adk_provided_at_byte_cap() {
-    let cfg = crate::config::PromptManifestRetentionConfig {
-        enabled: true,
-        full_content_days: 30,
-        // 64-byte cap for adk_provided.
-        per_layer_max_bytes_adk_provided: 64,
-        per_layer_max_bytes_user_derived: 0,
-    };
-    let body = "A".repeat(2_048);
-    let layer = super::PromptManifestLayer::from_content_with_retention(
-        "system",
-        true,
-        Some("prompt_builder"),
-        Some("base"),
-        PromptContentVisibility::AdkProvided,
-        body.clone(),
-        Some(&cfg),
-    );
+    for (enabled, cap, body) in [
+        (true, 64, "A".repeat(2_048)),
+        (true, 64, "한".repeat(200)),
+        (false, 8, "A".repeat(1_024)),
+        (true, 0, "A".repeat(1_024)),
+    ] {
+        let cfg = crate::config::PromptManifestRetentionConfig {
+            enabled,
+            full_content_days: 30,
+            per_layer_max_bytes_adk_provided: cap,
+            per_layer_max_bytes_user_derived: 0,
+        };
+        let layer = super::PromptManifestLayer::from_content_with_retention(
+            "system",
+            true,
+            Some("prompt_builder"),
+            Some("base"),
+            PromptContentVisibility::AdkProvided,
+            body.clone(),
+            Some(&cfg),
+        );
 
-    assert!(layer.is_truncated, "layer should be flagged truncated");
-    assert_eq!(
-        layer.original_bytes,
-        Some(body.len() as i64),
-        "original_bytes must reflect the pre-truncation size"
-    );
-    let stored = layer.full_content.as_deref().unwrap();
-    assert!(stored.len() <= 64, "stored body must fit byte cap");
-    assert!(stored.ends_with("[truncated by retention policy]"));
-
-    // Hash MUST match the original (full) content, never the truncated body.
-    let expected_hash = super::sha256_hex(&body);
-    assert_eq!(layer.content_sha256, expected_hash);
-}
-
-#[test]
-fn prompt_manifest_layer_truncation_disabled_when_config_disabled() {
-    let cfg = crate::config::PromptManifestRetentionConfig {
-        enabled: false,
-        full_content_days: 30,
-        per_layer_max_bytes_adk_provided: 8,
-        per_layer_max_bytes_user_derived: 8,
-    };
-    let body = "A".repeat(1_024);
-    let layer = super::PromptManifestLayer::from_content_with_retention(
-        "system",
-        true,
-        None::<&str>,
-        None::<&str>,
-        PromptContentVisibility::AdkProvided,
-        body.clone(),
-        Some(&cfg),
-    );
-    assert!(!layer.is_truncated);
-    assert_eq!(layer.full_content.as_deref(), Some(body.as_str()));
-}
-
-#[test]
-fn prompt_manifest_layer_zero_cap_disables_truncation_for_visibility() {
-    let cfg = crate::config::PromptManifestRetentionConfig {
-        enabled: true,
-        full_content_days: 30,
-        per_layer_max_bytes_adk_provided: 0, // disabled
-        per_layer_max_bytes_user_derived: 0,
-    };
-    let body = "A".repeat(1_024);
-    let layer = super::PromptManifestLayer::from_content_with_retention(
-        "system",
-        true,
-        None::<&str>,
-        None::<&str>,
-        PromptContentVisibility::AdkProvided,
-        body.clone(),
-        Some(&cfg),
-    );
-    assert!(!layer.is_truncated);
-    assert_eq!(layer.full_content.as_deref(), Some(body.as_str()));
-}
-
-#[test]
-fn prompt_manifest_layer_truncation_handles_utf8_boundary() {
-    let cfg = crate::config::PromptManifestRetentionConfig {
-        enabled: true,
-        full_content_days: 30,
-        per_layer_max_bytes_adk_provided: 64,
-        per_layer_max_bytes_user_derived: 0,
-    };
-    // Mix of multi-byte chars to ensure we never split a codepoint.
-    let body: String = std::iter::repeat("한").take(200).collect();
-    let layer = super::PromptManifestLayer::from_content_with_retention(
-        "system",
-        true,
-        None::<&str>,
-        None::<&str>,
-        PromptContentVisibility::AdkProvided,
-        body.clone(),
-        Some(&cfg),
-    );
-    let stored = layer.full_content.as_deref().unwrap();
-    // Must be valid UTF-8 (would panic on `as_str()` otherwise).
-    let _: &str = stored;
-    assert!(layer.is_truncated);
-    assert!(stored.len() <= 64);
+        let stored = layer.full_content.as_deref().unwrap();
+        let truncated = enabled && cap != 0;
+        assert_eq!(
+            layer.is_truncated, truncated,
+            "enabled={enabled}, cap={cap}"
+        );
+        if truncated {
+            assert!(stored.len() <= usize::try_from(cap).unwrap());
+            assert!(stored.ends_with("[truncated by retention policy]"));
+            assert_eq!(layer.original_bytes, body.len() as i64);
+            assert_eq!(layer.content_sha256, super::sha256_hex(&body));
+        } else {
+            assert_eq!(stored, body.as_str());
+        }
+    }
 }
 
 #[tokio::test]
@@ -383,7 +382,7 @@ async fn prompt_manifest_save_applies_write_time_cap_via_global_pg() {
     });
 
     let big_body = "B".repeat(8_192);
-    let manifest = PromptManifestBuilder::new("turn-write-cap", "1499610614904131594")
+    let manifest = PromptManifestBuilder::new("turn-write-cap", "1498750000025000000")
         .content_layer(
             "system",
             true,
@@ -408,7 +407,7 @@ async fn prompt_manifest_save_applies_write_time_cap_via_global_pg() {
     let stored: Option<String> = row.try_get("full_content").unwrap_or(None);
     let is_truncated: bool = row.try_get("is_truncated").unwrap_or(false);
     let content_sha256: String = row.try_get("content_sha256").unwrap_or_default();
-    let original_bytes: Option<i64> = row.try_get("original_bytes").ok().flatten();
+    let original_bytes: i64 = row.try_get("original_bytes").expect("saved byte count");
 
     let stored = stored.expect("body stored");
     assert!(stored.len() <= 64, "saved body must fit byte cap");
@@ -416,7 +415,7 @@ async fn prompt_manifest_save_applies_write_time_cap_via_global_pg() {
     assert_eq!(content_sha256, super::sha256_hex(&big_body));
     assert_eq!(
         original_bytes,
-        Some(big_body.len() as i64),
+        big_body.len() as i64,
         "original_bytes must reflect the pre-truncation length"
     );
 
@@ -433,7 +432,7 @@ async fn prompt_manifest_apply_retention_trims_old_full_content_pg() {
     let pool = test_db.migrate().await;
 
     // Seed a manifest with full content, then back-date it past the horizon.
-    let manifest = PromptManifestBuilder::new("turn-retention", "1499610614904131594")
+    let manifest = PromptManifestBuilder::new("turn-retention", "1498750000025000000")
         .content_layer(
             "system",
             true,

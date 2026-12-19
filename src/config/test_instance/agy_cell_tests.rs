@@ -98,18 +98,18 @@ fn agy_child_gets_only_declared_env_and_the_mcp_free_login_home() {
             usize::from(!with_mcp),
             "turn launches with MCP={with_mcp}"
         );
+        assert!(!root.join("home/agy-probe.log").exists());
+        assert!(login.join("agy-probe.log").is_file());
         let path = format!(
             "{}:/usr/bin:/bin",
             root.join("fixture-worktree/target/debug").display()
         );
         for (kind, env) in &runs {
-            // The version probe keeps the instance HOME; only the turn runs from the login home.
-            let home = if kind == "--version" {
-                root.join("home")
-            } else {
-                login.clone()
-            };
-            assert_eq!(env.get("HOME").map(String::as_str), home.to_str(), "{kind}");
+            assert_eq!(
+                env.get("HOME").map(String::as_str),
+                login.to_str(),
+                "{kind}"
+            );
             assert_eq!(env.get("PATH"), Some(&path), "{kind}");
             let turn_key = key.as_ref().filter(|_| kind != "--version");
             assert_eq!(env.get("GEMINI_API_KEY"), turn_key, "{case} {kind}");
@@ -210,4 +210,59 @@ fn test_slot_binds_only_its_dedicated_directory_and_admits_by_metadata() {
     assert!(super::super::claude_slot::logged_in(&slot));
     std::fs::set_permissions(&credentials, std::fs::Permissions::from_mode(0o644)).unwrap();
     assert!(!super::super::claude_slot::logged_in(&slot));
+    codex_slot_declaration_rejects_mismatched_metadata_and_receipt();
+}
+
+fn codex_slot_declaration_rejects_mismatched_metadata_and_receipt() {
+    let (_temp, root, host) = super::super::login_test_support::claude_login_fixture(false);
+    let login_home = super::super::codex_slot::directory(&host, 2);
+    let codex_home = root.join("home/.adk/profiles/codex/test-codex");
+    let cli = host.join(".local/bin/codex");
+    std::fs::write(&cli, "synthetic executable").unwrap();
+    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+    for dir in [&login_home, &codex_home] {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let auth = dir.join("auth.json");
+        std::fs::write(&auth, "synthetic").unwrap();
+        std::fs::set_permissions(&auth, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let manifest_path = root.join("manifest.json");
+    let receipt_path = root.join("receipt.json");
+    let config_path = root.join("config/agentdesk.yaml");
+    let mut manifest = read_json(&manifest_path).unwrap();
+    let mut receipt = read_json(&receipt_path).unwrap();
+    let login = json!({"mode":"test_slot","account_slot":2,
+        "login_home":login_home,"codex_home":codex_home,"cli":cli});
+    manifest["codex_login"] = login.clone();
+    std::fs::write(&manifest_path, manifest.to_string()).unwrap();
+    let load = || load_instance_declaration(&manifest_path, &root, &config_path);
+    assert!(load().is_err());
+    receipt["codex_login"] = login.clone();
+    std::fs::write(&receipt_path, receipt.to_string()).unwrap();
+    assert!(load().is_ok());
+    for (field, value) in [
+        ("login_home", json!(host.join(".codex"))),
+        ("codex_home", json!(login_home)),
+        ("account_slot", json!(4)),
+    ] {
+        manifest["codex_login"][field] = value.clone();
+        receipt["codex_login"][field] = value;
+        std::fs::write(&manifest_path, manifest.to_string()).unwrap();
+        std::fs::write(&receipt_path, receipt.to_string()).unwrap();
+        assert!(load().is_err(), "accepted {field}");
+        manifest["codex_login"] = login.clone();
+        receipt["codex_login"] = login.clone();
+    }
+    std::fs::write(&manifest_path, manifest.to_string()).unwrap();
+    std::fs::write(&receipt_path, receipt.to_string()).unwrap();
+
+    let copy = codex_home.join("auth.json");
+    let source = login_home.join("auth.json");
+    std::fs::remove_file(&copy).unwrap();
+    std::fs::hard_link(&source, &copy).unwrap();
+    assert!(load().is_err());
+    std::fs::remove_file(&copy).unwrap();
+    std::os::unix::fs::symlink(&source, &copy).unwrap();
+    assert!(load().is_err());
 }

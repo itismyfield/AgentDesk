@@ -35,7 +35,6 @@ pub(super) async fn terminal_body(
         && *provider == ProviderKind::Claude
         && row.tmux_session_name.is_some()
         && !row.has_native_herdr_input()
-        && row.routine_presentation.process_thread.is_none()
         && row.output_path.is_some()
         && !answer.trim().is_empty()
     {

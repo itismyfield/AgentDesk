@@ -49,6 +49,7 @@ mod onboarding;
 mod peer_filter;
 mod prompt_manifest_retention;
 pub mod reload_classes;
+pub mod remote_agents;
 pub mod retired_providers;
 mod routines_config;
 mod server_surface;
@@ -79,12 +80,6 @@ pub fn runtime_config() -> Config {
     snapshot()
         .map(|config| (*config).clone())
         .unwrap_or_else(load_graceful)
-}
-
-pub fn runtime_config_strict() -> Result<Config> {
-    snapshot()
-        .map(|config| Ok((*config).clone()))
-        .unwrap_or_else(load)
 }
 
 pub fn runtime_config_optional() -> Option<Config> {
@@ -155,6 +150,11 @@ pub struct Config {
     /// Channels run on a Herdr endpoint; restart-required, empty by default.
     #[serde(default, skip_serializing_if = "SessionHostsConfig::is_empty")]
     pub session_hosts: SessionHostsConfig,
+    #[serde(
+        default,
+        skip_serializing_if = "remote_agents::RemoteAgentsConfig::is_empty"
+    )]
+    pub remote_agents: remote_agents::RemoteAgentsConfig,
     #[serde(
         default,
         skip_serializing_if = "crate::services::agy_acp::AgyAcpConfig::is_default"
@@ -305,34 +305,34 @@ semaphores:
             r#"
 enabled: true
 nodes:
-  mac-mini-release:
+  worker-a-release:
     max_concurrent_dispatches: 4
-    trusted_forward_origin: "http://mac-mini.tailnet.example:8791"
+    trusted_forward_origin: "http://worker-a.example:8791"
     allow_private_forwarding: true
     allow_insecure_http_forwarding: true
 blackout_windows:
-  mac-mini-release:
+  worker-a-release:
     - start: "23:00"
       end: "23:30"
       reason: maintenance
 dispatch_routing:
-  wait_timeout_secs: 600
+  constraints: [blackout]
 "#,
         )
         .expect("cluster node config parses");
 
         assert_eq!(
-            config.nodes["mac-mini-release"].max_concurrent_dispatches,
+            config.nodes["worker-a-release"].max_concurrent_dispatches,
             Some(4)
         );
         assert_eq!(
-            config.nodes["mac-mini-release"]
+            config.nodes["worker-a-release"]
                 .trusted_forward_origin
                 .as_deref(),
-            Some("http://mac-mini.tailnet.example:8791")
+            Some("http://worker-a.example:8791")
         );
-        assert!(config.nodes["mac-mini-release"].allow_private_forwarding);
-        assert!(config.nodes["mac-mini-release"].allow_insecure_http_forwarding);
+        assert!(config.nodes["worker-a-release"].allow_private_forwarding);
+        assert!(config.nodes["worker-a-release"].allow_insecure_http_forwarding);
         let defaults: ClusterConfig = serde_yaml::from_str(
             "nodes:\n  worker-default:\n    trusted_forward_origin: https://worker.example:8791\n",
         )
@@ -340,12 +340,12 @@ dispatch_routing:
         assert!(!defaults.nodes["worker-default"].allow_private_forwarding);
         assert!(!defaults.nodes["worker-default"].allow_insecure_http_forwarding);
         assert_eq!(
-            config.blackout_windows["mac-mini-release"][0]
+            config.blackout_windows["worker-a-release"][0]
                 .reason
                 .as_deref(),
             Some("maintenance")
         );
-        assert_eq!(config.dispatch_routing.wait_timeout_secs, Some(600));
+        assert_eq!(config.dispatch_routing.constraints, vec!["blackout"]);
     }
 
     #[test]
@@ -744,17 +744,10 @@ mod routine_config_unit_tests {
     use super::*;
 
     #[test]
-    fn headless_fresh_agents_deserializes_opt_in() {
-        let config: RoutinesConfig =
-            serde_json::from_str(r#"{"headless_fresh_agents":true}"#).expect("headless opt-in");
-        assert!(config.headless_fresh_agents);
-    }
-
-    #[test]
     fn routine_script_dirs_preserve_default_then_operator_order() {
         let config = RoutinesConfig {
             additional_dirs: vec![
-                PathBuf::from("/Users/kunkun/routines"),
+                PathBuf::from("/Users/user/routines"),
                 PathBuf::from("./routines"),
                 PathBuf::from("/Volumes/ops/agentdesk-routines"),
             ],
@@ -765,7 +758,7 @@ mod routine_config_unit_tests {
             config.script_dirs(),
             vec![
                 PathBuf::from("./routines"),
-                PathBuf::from("/Users/kunkun/routines"),
+                PathBuf::from("/Users/user/routines"),
                 PathBuf::from("/Volumes/ops/agentdesk-routines")
             ]
         );
@@ -816,12 +809,16 @@ const DEFAULT_MEMENTO_MCP_SERVER_NAME: &str = "memento";
 const DEFAULT_MEMENTO_MCP_URL: &str = "http://127.0.0.1:57332/mcp";
 const DEFAULT_MEMENTO_MCP_TOKEN_ENV_VAR: &str = "MEMENTO_ACCESS_KEY";
 
+pub(crate) fn allows_host_env_defaults() -> bool {
+    !test_instance::requested()
+}
+
 fn env_var_is_present(name: &str) -> bool {
     std::env::var_os(name).is_some_and(|value| !value.is_empty())
 }
 
 fn default_memento_mcp_server() -> Option<(String, McpServerConfig)> {
-    (!test_instance::requested() && env_var_is_present(DEFAULT_MEMENTO_MCP_TOKEN_ENV_VAR)).then(
+    (allows_host_env_defaults() && env_var_is_present(DEFAULT_MEMENTO_MCP_TOKEN_ENV_VAR)).then(
         || {
             (
                 DEFAULT_MEMENTO_MCP_SERVER_NAME.to_string(),
@@ -921,6 +918,7 @@ impl Default for Config {
             prompt_manifest_retention: PromptManifestRetentionConfig::default(),
             tui_o: None,
             session_hosts: SessionHostsConfig::default(),
+            remote_agents: Default::default(),
             agy_acp: Default::default(),
             config_hot_reload: default_true(),
         }
@@ -974,7 +972,8 @@ pub fn validate_config(config: &Config) -> Result<()> {
     test_instance::environment::validate_config(config).map_err(anyhow::Error::msg)?;
     runtime_validation::validate(config)?;
     config.decision_gate.validate()?;
-    crate::services::tui_o::channel_policy::BootChannels::validate(config)?;
+    let writer = crate::services::tui_o::channel_policy::BootChannels::validate(config)?;
+    writer.validate_remote_agents(config)?;
     config.cluster.runtime_profile.validate(&config.cluster)?;
     session_hosts::validate(config)?;
     config.onboarding.warn_invalid_rules();

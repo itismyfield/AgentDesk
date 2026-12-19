@@ -1,0 +1,42 @@
+# Remote agent mailbox
+
+Disabled by default. The application owns the Discord request, deadline and replies, not provider credentials or an Internet-facing mailbox. Installations must supply a separately reviewed driver on the home node before enabling a binding. No service is enabled or verified by this change.
+
+## Configuration
+
+Use a new guild text channel with no local role, session, host, O writer or queued input. Multiple bindings can share the mailbox. Each Discord channel ID may appear only once across all services. Restart to apply changes. The home node is the cluster instance ID, or `single-node` outside a cluster. Keep the two addresses stable while requests are pending.
+
+```yaml
+remote_agents:
+  bindings:
+    - channel_id: 123456789
+      ingress_bot_user_id: 987654321
+      service: pilot
+  mailbox:
+    home_node: single-node
+    register: "127.0.0.1:43101"
+    replies: "127.0.0.1:43102"
+```
+
+Only the selected bot can accept ordinary human text from the configured owner or allowed users. Bot, webhook, thread, attachment and referenced messages do not start remote work. The request is committed before local deduplication. After rebinding, the shared database still owns each original Discord message ID, including IDs first seen on another node after boot.
+
+## Private HTTP boundary
+
+Both addresses must be distinct numeric loopback sockets with nonzero ports. The home node binds a dedicated listener, not the dashboard server. No public reverse proxy or forwarding is supported. Do not share the home machine with untrusted processes: loopback limits network reachability, not the identity of another local process. Treat each random request ID as private. Do not log payloads.
+
+| Direction | JSON POST | Result |
+| --- | --- | --- |
+| AgentDesk to driver, `/requests` | `{"request_id":"<uuid>","service":"pilot","text":"question"}` | Any 2xx acknowledges registration. A connection refusal or explicit 4xx except 408 fails registration. No redirects, proxy lookup or HTTP retries. |
+| Driver to AgentDesk, `/replies` | `{"request_id":"<uuid>","kind":"progress","text":"working"}` or kind `final` | 204 confirms a committed or already accepted reply. Retry an identical reply after a lost response. 400 invalid content, 403 nonlocal or browser origin/host mismatch, 404 unknown request, 409 conflicting final, 410 closed or expired, 503 storage unavailable. |
+
+Use JSON with exactly the documented fields. A reply is nonblank and at most 1,600 UTF-16 units. The driver never supplies a destination. Repeated identical progress text produces a single notice per request. Different progress text can produce more notices. The first final locks the request, queues its answer and closes it in one transaction. Replayed finals cannot queue another answer, even after restart. Progress received after a final has no effect.
+
+## Failure and recovery
+
+The home worker scans every three seconds even when another node leads. It binds the reply port before attempting a registration. Each attempt is durably fenced before the POST, whose timeout is the smaller of eight seconds and the remaining deadline. A lost response, unexpected status or abandoned attempt cannot cause automatic re-registration. A committed progress or final is also evidence of acceptance. Otherwise the worker records `delivery_unknown` and queues the original channel notice in one transaction. A failed transaction leaves the attempt fenced; expiry reconciles it after 30 seconds or at the ten-minute deadline, whichever comes first. A request never attempted or accepted without a final times out at the deadline.
+
+The channel, guild and bot come from the original row. Message outbox IDs determine ownership, not a reserved agent name. The shared stored-nonce sender suppresses mentions and embeds and never substitutes a different bot or destination. An interrupted Discord post is held rather than blindly redriven. An accepted outbox entry is not proof that Discord displayed it. A minute-based sweep prunes settled request and answer bodies after seven days; ID ownership and hashes remain. The outbox retains its normal retention policy.
+
+External transport, subscriptions and service authorization belong to the separate driver. Neither a live Dot, GrokBot, Pickle or Muse exchange nor provider execution is certified by the local protocol tests.
+
+See the [optional local sidecar](../sidecars/remote-agent-mailbox/README.md) and its [operator approval checklist](design/remote-agent-sidecar-cautions.md#operator-decisions-before-live-use) before considering public exposure, IdP registration or an external account.

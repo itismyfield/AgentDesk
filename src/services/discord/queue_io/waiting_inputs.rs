@@ -12,8 +12,6 @@ pub struct WaitingInput {
     pub message_id: u64,
     #[serde(serialize_with = "id_string")]
     pub author_id: u64,
-    /// `synthetic` for a system input (author ID 0 or 1), else `bot` or `user`.
-    pub author_kind: &'static str,
     pub queued_at_ms: Option<u64>,
     /// `queued` waits for its turn; `retained` was kept after a delivery that did not run.
     pub source: &'static str,
@@ -22,7 +20,7 @@ pub struct WaitingInput {
 
 impl WaitingInput {
     pub fn new(
-        author: (u64, bool),
+        author: u64,
         message_id: u64,
         at: Option<u64>,
         text: String,
@@ -30,12 +28,7 @@ impl WaitingInput {
     ) -> Self {
         Self {
             message_id,
-            author_id: author.0,
-            author_kind: match author {
-                (0 | 1, _) => "synthetic",
-                (_, true) => "bot",
-                _ => "user",
-            },
+            author_id: author,
             queued_at_ms: at,
             source: if retained { "retained" } else { "queued" },
             text,
@@ -59,7 +52,7 @@ pub async fn list_waiting_inputs(
         return Ok(items
             .into_iter()
             .map(|(item, retained)| {
-                let author = (item.author_id, item.author_is_bot);
+                let author = item.author_id;
                 let at = item.created_at_wall_time_ms;
                 WaitingInput::new(author, item.message_id, at, item.text, retained)
             })
@@ -71,7 +64,7 @@ pub async fn list_waiting_inputs(
         .filter(|item| item.mode == InterventionMode::Soft)
         .map(|item| {
             let age = item.created_at.elapsed().as_millis().min(u64::MAX as u128) as u64;
-            let author = (item.author_id.get(), item.author_is_bot);
+            let author = item.author_id.get();
             let at = Some(now.saturating_sub(age));
             WaitingInput::new(author, item.message_id.get(), at, item.text, false)
         })
@@ -89,10 +82,11 @@ pub async fn load_waiting_queue(
     if adopted {
         return Ok(mailbox);
     }
-    let hydrated = crate::services::discord::mailbox_ops::mailbox_hydrate_pending_queue_from_disk(
-        shared, provider, channel_id,
-    );
-    match hydrated.await {
+    let persistence = queue_persistence_context(shared, provider, channel_id);
+    match shared
+        .hydrate_pending_queue_from_disk(channel_id, persistence)
+        .await
+    {
         Ok(result) => result.persistence_error.map_or(Ok(mailbox), Err),
         Err(refusal) => Err(format!("mailbox: {refusal:?}")),
     }

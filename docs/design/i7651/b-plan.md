@@ -1,4 +1,5 @@
 # #7651 B 설계
+<!-- doc-path-refs: removed src/services/discord/relay_recovery.rs src/services/discord/relay_recovery/apply.rs src/services/discord/relay_recovery/decision.rs src/services/discord/relay_recovery/idle_tmux.rs src/services/discord/relay_recovery_auto_heal_apply.rs src/services/discord/relay_recovery_leaked_row_sweep.rs src/services/discord/relay_recovery_reattach_apply.rs -->
 
 기준은 main `92970bd7920f1052133f028684d839760da2f4d5`와 11-21 06:57 판정이다. Claude·Codex TUI의 구경로 게시, watcher 복구, inflight legacy 재생을 제거한다. sweep·정산·wake와 source discovery는 기존 위치 그대로 사용한다. 사용자에게 필요한 추가 동작은 재시작으로 끊긴 턴의 채널 안내 한 번과 대기 원본의 인계다. R1~R7을 착지 조건에 넣지 않는다. **구경로와의 동등성 증명은 DoD가 아니다.**
 
@@ -6,20 +7,20 @@
 
 ## 전수표
 
-프로덕션 진입점 기준이다. main census의 lexical scan은 send site 275곳·108파일과 cutover gate 66곳·45파일을 확인했다. 이 수치에는 공용 transport·비본문도 들어가며 전수표 행 수와는 기준이 다르다. 같은 행의 여러 좌표는 하나의 호출 경계에 속하는 생산자와 sink다. 파일에 세 분기가 섞이면 각 도달 분기를 따로 센다. 본문 생산자는 `scripts/check_tui_o_writer_census.py:255–374`의 W 분류와 `BodySite`, 복구는 부팅·수동·주기·입력·handoff의 호출부와 re-export를 역추적했다. 표의 `지움`은 전용 코드 또는 Claude/Codex 분기이며, 공용 함수와 agy 호출이 있는 파일은 부분 삭제다. 아직 복구되지 않은 source와 소유권 `Unknown`에 구경로 쓰기 권한을 주지 않는다. 삭제를 적용할 코호트는 기존 O store로 재부팅이 되고 새 세션은 현행 fresh activation으로 시작함을 먼저 확인한다. Warm 최초 인수가 Legacy cursor를 기다리는 조건은 `src/services/tui_o/writer/host/first_init.rs:66–85`에 있다. 현행 TUI 경계로 아직 전환되지 않은 코호트는 먼저 기존 절차로 전환하며 R1 인수 동작으로 보완하지 않는다. 실행 허가의 기준은 routing과 지원되는 TUI 대상이며 provider 문자열만으로 headless를 자르지 않는다.
+프로덕션 진입점 기준이다. main census의 lexical scan은 send site 275곳·108파일과 cutover gate 66곳·45파일을 확인했다. 이 수치에는 공용 transport·비본문도 들어가며 전수표 행 수와는 기준이 다르다. 같은 행의 여러 좌표는 하나의 호출 경계에 속하는 생산자와 sink다. 파일에 세 분기가 섞이면 각 도달 분기를 따로 센다. 본문 생산자는 [`check_tui_o_writer_census` L255–374](https://github.com/itismyfield/AgentDesk/blob/92970bd7920f1052133f028684d839760da2f4d5/scripts/check_tui_o_writer_census.py#L255-L374)의 W 분류와 `BodySite`, 복구는 부팅·수동·주기·입력·handoff의 호출부와 re-export를 역추적했다. 표의 `지움`은 전용 코드 또는 Claude/Codex 분기이며, 공용 함수와 agy 호출이 있는 파일은 부분 삭제다. 아직 복구되지 않은 source와 소유권 `Unknown`에 구경로 쓰기 권한을 주지 않는다. 삭제를 적용할 코호트는 기존 O store로 재부팅이 되고 새 세션은 현행 fresh activation으로 시작함을 먼저 확인한다. Warm 최초 인수가 Legacy cursor를 기다리는 조건은 `src/services/tui_o/writer/host/first_init.rs:66–85`에 있다. 현행 TUI 경계로 아직 전환되지 않은 코호트는 먼저 기존 절차로 전환하며 R1 인수 동작으로 보완하지 않는다. 실행 허가의 기준은 routing과 지원되는 TUI 대상이며 provider 문자열만으로 headless를 자르지 않는다.
 
 | 행 | 판정 | main 코드 좌표 | 삭제·유지 범위 |
 |---|---|---|---|
 | D01 | 지움 | `src/services/discord/tui_prompt_relay/claude_idle_runtime.rs:27–37,67–109`, `src/services/discord/tui_prompt_relay/source_tick.rs:51–111` | Claude idle tick의 legacy 본문 후보·본문 릴레이. source phase는 S01. |
-| D02 | 지움 | `src/services/discord/tui_prompt_relay/codex_idle_rollout.rs:93–137,324,660–808`, `src/services/discord/tui_prompt_relay/source_tick.rs:115–190` | Codex idle rollout의 legacy 답변 replay/tail 및 본문 후보. 바인딩·회전은 S01. |
+| D02 | 지움 | `src/services/discord/tui_prompt_relay/codex_idle_rollout.rs`, `src/services/discord/tui_prompt_relay/source_tick.rs:115–190` | Codex idle rollout의 legacy 답변 replay/tail 및 본문 후보. 바인딩·회전은 S01. |
 | D03 | 지움 | `src/services/discord/tmux_watcher.rs:1956–1979`, `src/services/discord/tmux_watcher/terminal_send.rs:228–252`, `src/services/discord/tmux_watcher/terminal_direct_fallback.rs:180–245,645`, `src/services/discord/tmux_watcher/terminal_direct_fallback_edit.rs:45–83` | W01 terminal short·direct·edit 본문과 새 메시지 fallback. |
 | D04 | 지움 | `src/services/discord/tmux_watcher/terminal_long_chunks.rs:296–317,477–511`, `src/services/discord/tmux_watcher/task_response_authority.rs:414–434` | W01 long-chunk 및 task-response 본문 백업. |
 | D05 | 지움 | `src/services/discord/tmux_watcher/streaming_status_tick.rs`, `src/services/discord/tmux_watcher/provider_output_guard.rs:97–118` | W02/W03 rollover 본문과 provider snapshot 본문. |
 | D06 | 지움 | `src/services/discord/footer_view_reconciler/mod.rs:357–366,434–445,479–489` | 기존 답변을 재전송하는 W04 body refresh/fallback만. 카드·상태 유지. |
-| D07 | 지움 | `src/services/discord/turn_bridge/stream_tick/output.rs:71–99,299–322,341`, `src/services/discord/turn_bridge/stream_tick/rollover_guard.rs:24–82`, `src/services/discord/turn_bridge/stream_loop/types.rs:85–121` | W14 및 W10e의 TUI preview·rollover·direct body 쓰기. |
-| D08 | 지움 | `src/services/discord/turn_bridge/terminal_outcome_delivery.rs:441,649,779–805,909–925`, `src/services/discord/turn_bridge/terminal_controller_cutover.rs:274–290,414–438,558`, `src/services/discord/turn_bridge/terminal_delivery.rs:163–182`, `src/services/discord/tui_prompt_relay/bridge_gateway.rs:3` | W10 short/controller/long/new-chunks의 TUI 본문만. O 결과·queue/dispatch completion 유지. |
+| D07 | 지움 | `src/services/discord/turn_bridge/stream_tick/output.rs:71–99,299–322,341`, [`stream_tick::rollover_guard` L24–82](https://github.com/itismyfield/AgentDesk/blob/92970bd7920f1052133f028684d839760da2f4d5/src/services/discord/turn_bridge/stream_tick/rollover_guard.rs#L24-L82), `src/services/discord/turn_bridge/stream_loop/types.rs:85–121` | W14 및 W10e의 TUI preview·rollover·direct body 쓰기. |
+| D08 | 지움 | `src/services/discord/turn_bridge/terminal_outcome_delivery.rs:441,649,779–805,909–925`, `src/services/discord/turn_bridge/terminal_controller_cutover.rs:274–290,414–438,558`, `src/services/discord/turn_bridge/terminal_delivery.rs:163–182`, `src/services/discord/tui_prompt_relay/bridge_gateway.rs:3` (removed) | W10 short/controller/long/new-chunks의 TUI 본문만. O 결과·queue/dispatch completion 유지. |
 | D09 | 지움 | `src/services/discord/turn_bridge/terminal_outcome_delivery/cancel_prompt_replace.rs:238–269,353–378`, `src/services/discord/turn_bridge/terminal_outcome_delivery/foreign_terminal_handoff.rs:575–614` | W11/W13 TUI partial·foreign fallback 본문. 취소·목적지 판정과 비본문 유지. |
-| D10 | 지움 | `src/services/discord/session_relay_sink.rs:619–710`, `src/services/discord/session_relay_sink/journal.rs:14–48`, `src/services/discord/session_relay_sink/short_controller.rs:84–111`, `src/services/discord/session_relay_sink/task_notification_context.rs:343–370,474–498`, `src/services/discord/task_notification_delivery/response_chunks.rs:132–153,330–351` | W20/W21의 TUI 본문 생성·수정·task fallback만. 범위/영수증 소비, 비TUI delivery 유지. |
+| D10 | 지움 | `src/services/discord/session_relay_sink.rs:619–710`, [`session_relay_sink::journal` L14–48](https://github.com/itismyfield/AgentDesk/blob/92970bd7920f1052133f028684d839760da2f4d5/src/services/discord/session_relay_sink/journal.rs#L14-L48), `src/services/discord/session_relay_sink/short_controller.rs:84–111`, `src/services/discord/session_relay_sink/task_notification_context.rs:343–370,474–498`, `src/services/discord/task_notification_delivery/response_chunks.rs:132–153,330–351` | W20/W21의 TUI 본문 생성·수정·task fallback만. 범위/영수증 소비, 비TUI delivery 유지. |
 | D11 | 지움 | `src/services/discord/tui_prompt_relay/source_tick.rs`의 `codex_source_phase`, `src/services/discord/watchers/lifecycle/restore_retry.rs`의 `after_rehydration` (삭제됨) | Codex 재수화 뒤 legacy watcher retry와 완료 표식을 삭제했다. 확인된 소스는 기존 입력 큐를 깨운다. `restore.rs`의 부팅 `restore_tmux_watchers`와 그 안의 `DeadSessionCleanup` 호출을 유지한다. |
 | D12 | 지움 | `src/services/discord/router/message_handler/intake_turn.rs:1723`, `src/services/discord/router/message_handler/watchdog.rs:128–167,204–241,300–407` | ingress·paused watcher 복구 중 본문 릴레이 생성만. 인계/정지/held wake 유지. |
 | D13 | 지움 | `src/services/discord/turn_bridge/runtime_handoff_loop.rs`의 `handle_runtime_handoff_loop_message` | 라이브 handoff에서 legacy 출력 watcher 재생성만. standby와 공유 사용자 세션 인계는 S16. |
@@ -51,8 +52,8 @@
 | S17 | 남겨 둠(tui_o 공용) | `src/services/discord/runtime_bootstrap/recovery_flush.rs:40–53,74–79,89–122,135–141`, `src/services/discord/runtime_bootstrap/queued_recovery.rs:26–52,65–71,155–210,218–273` | catch-up, snapshot/dispatch marker/consent, 조건부 merge retry와 대기열 kickoff. |
 | S18 | 남겨 둠(tui_o 공용) | `src/services/discord/runtime_bootstrap/shutdown.rs:114–181`, `src/services/discord/runtime_bootstrap/gateway_lease.rs:627–664`, `src/services/discord/runtime_bootstrap.rs:35–42` | 기존 배수·저장 순서와 gateway fence. hot swap, process generation 및 재조정 완료 경계. |
 | S19 | 남겨 둠(tui_o 공용) | `src/services/turn_orchestrator/pending_queue_persistence/queued_recovery.rs:91`, `src/services/turn_orchestrator/queued_head/v2/actor.rs:18`, `src/services/discord/queue_io/input_owner/recovery.rs:8–42`, `src/services/discord/router/message_handler/provider_dispatch/owner_input.rs:756–781` | V2 파일 재채택, known-unsent만 requeue, durable receipt 및 held front 보존. |
-| S20 | 남겨 둠(tui_o 공용) | `src/services/discord/runtime_bootstrap.rs:340–343,414,457`, `src/services/discord/runtime_bootstrap/o_writer_host.rs:343–353,399–408,817–850`, `src/services/discord/outbound/o_writer_legacy.rs` (삭제됨), `src/services/tui_o/writer/host.rs:609` | O host·readiness 유지. `LegacyView` 채택 조회는 #8705 L1①c에서 삭제. 기존 writer의 정합성과 R1의 새 동작은 별개다. |
-| S21 | 남겨 둠(tui_o 공용) | `src/services/discord/turn_bridge/headless_delivery.rs:185,319,508,596`, `src/services/discord/turn_bridge/headless_delivery/intake_outbox_argument.rs:3`, `src/services/discord/outbound/manual_delivery/resolved.rs:146–182`, `src/services/message_outbox/body_census.rs:7–34` | 검증된 headless/수동/outbox 전달 및 입력 provenance. 경계가 섞인 호출에서 TUI body만 제거한다. |
+| S20 | 남겨 둠(tui_o 공용) | `src/services/discord/runtime_bootstrap.rs`, `src/services/discord/runtime_bootstrap/o_writer_host.rs`의 `spawn`·`spawn_execution`·`resume_gateway`, `src/services/tui_o/writer/host/managed_start.rs`의 `start_managed` | O host·readiness 유지. `LegacyView` 채택 조회는 #8705 L1①c에서 삭제. 기존 writer의 정합성과 R1의 새 동작은 별개다. |
+| S21 | 남겨 둠(tui_o 공용) | `src/services/discord/turn_bridge/headless_delivery.rs:185,319,508,596`, `src/services/discord/turn_bridge/headless_delivery/intake_outbox_argument.rs:3`, `src/services/discord/outbound/manual_delivery/resolved.rs:146–182`, [`message_outbox::body_census` L7–34](https://github.com/itismyfield/AgentDesk/blob/92970bd7920f1052133f028684d839760da2f4d5/src/services/message_outbox/body_census.rs#L7-L34) | 검증된 headless/수동/outbox 전달 및 입력 provenance. 경계가 섞인 호출에서 TUI body만 제거한다. |
 | S22 | 남겨 둠(tui_o 공용) | `src/services/discord/outbound/o_writer_io.rs:23–39,110,197`, `src/services/discord/outbound/turn_output_controller.rs:662,692,773`, `src/services/discord/outbound/transport.rs:22–42`, `src/services/discord/gateway.rs:600–626` | Discord transport·shared lease·편집/nonce. 몸통을 없앤 뒤에도 O와 비본문이 쓰는 포트. |
 | S23 | 남겨 둠(tui_o 공용) | `src/services/discord/tmux_watcher/no_result_exits.rs:615–622,706–715`, `src/services/discord/tmux_watcher/pre_emit_guard.rs:352`, `src/services/discord/placeholder_controller.rs:205`, `src/services/discord/footer_view_reconciler/mod.rs:89,131,137,479` | no-result, placeholder와 footer의 비본문 상태 갱신. |
 | S24 | 남겨 둠(tui_o 공용) | `src/services/discord/turn_bridge/terminal_outcome_delivery/foreign_terminal_handoff.rs:10,119,271–315,396–459`, `src/services/discord/router/message_handler/headless_turn.rs:1010`, `src/server/worker_registry/registry.rs:394` | durable terminal custody, headless watcher 소비자와 session relay supervisor. legacy TUI 본문 효과만 D09/D10/D12에서 차단한다. |
@@ -175,7 +176,7 @@ stateDiagram-v2
 
 | W34 운영 진입점 | 합류 |
 |---|---|
-| watcher 메인 루프의 세션 종료 `src/services/discord/tmux_watcher.rs:2454` | `src/services/discord/watchers/lifecycle/liveness.rs:207` |
+| watcher 메인 루프의 세션 종료: `src/services/discord/tmux_watcher.rs`의 `tmux_output_watcher_with_restore` | `src/services/discord/watchers/lifecycle/liveness.rs`의 `handle_tmux_watcher_observed_death` → `resume_aborted_restart_turn` |
 | 출력 poll의 종료 `src/services/discord/tmux_watcher/loop_poll_prologue.rs:322` | 같은 watcher 종료 통지 |
 | 생존 poll의 종료 `src/services/discord/tmux_watcher/loop_poll_prologue.rs:597` | 같은 watcher 종료 통지 |
 | 결과 없이 빠져나갈 때 감지한 종료 `src/services/discord/tmux_watcher/no_result_exits.rs:574` | 같은 watcher 종료 통지 |
@@ -192,7 +193,7 @@ stateDiagram-v2
 
 | 전이 | 코드 좌표 |
 |---|---|
-| `LiveRuntimeReady` | `src/services/discord/turn_bridge/stream_loop.rs:641`에서 받은 Claude·Codex·ProcessBackend와 기존 tmux wrapper의 좌표를 `src/services/discord/turn_bridge/runtime_handoff_loop.rs:148`에서 저장한다. `src/services/discord/turn_bridge/runtime_handoff_loop/guarded_save.rs:122`의 `RuntimeLocator::stamp`가 소유자가 바뀐 행의 갱신을 거절한다. |
+| `LiveRuntimeReady` | `src/services/discord/turn_bridge/stream_loop.rs:641`에서 받은 Claude·Codex·ProcessBackend의 좌표를 `src/services/discord/turn_bridge/runtime_handoff_loop.rs`의 `handle_runtime_handoff_loop_message`에서 저장한다. `src/services/discord/turn_bridge/runtime_handoff_loop/guarded_save.rs:122`의 `RuntimeLocator::stamp`가 소유자가 바뀐 행의 갱신을 거절한다. |
 | `LiveEndsBeforeReady` | Herdr Claude 미확인 종료는 `RuntimeReady`를 보내지 않는다 `src/services/claude/herdr_turn/first_input.rs:666`. Codex는 `Completed`가 아니면 보내지 않는다 `src/services/codex/herdr_turn.rs:862`. |
 | `BridgeSettlesReceipt` | watcher 위임 판정 `src/services/discord/turn_bridge/post_loop_finalize.rs:376`가 거짓이 되어 bridge가 종료 전달을 소유하고, `src/services/discord/turn_bridge/completion_postlude.rs` `run_completion_postlude`에서 `src/services/discord/turn_bridge/finalize_epilogue.rs:44`가 대기 턴 하나를 진행한다. |
 | `WatcherSettlesReceipt` | D13 수정 전 모델에서만 도달한다. TB①b에서 tmux wrapper의 watcher 인계도 제거했다. |
@@ -200,9 +201,9 @@ stateDiagram-v2
 
 | 진입점 | `RuntimeReady` 생산 | 합류 |
 |---|---|---|
-| Discord | [당시 Discord intake](https://github.com/itismyfield/AgentDesk/blob/80fd088005872462e1af934d1950cf055523fd22/src/services/discord/router/message_handler/intake_turn.rs#L1830) | Claude `src/services/claude_tui/hosting/fresh_lifecycle.rs:148`, `src/services/claude_tui/hosting/warm_followup.rs:508`, `src/services/claude/first_input.rs:110`, `src/services/claude/herdr_turn/first_input.rs:670`. Codex `src/services/codex/tui_session_launch.rs:498`, `src/services/codex/herdr_turn.rs:866`. 모두 `src/services/discord/turn_bridge/runtime_handoff_loop.rs:130`. |
-| HTTP | `src/server/routes/agents_turn_target.rs:237` → `src/services/discord/router/message_handler/headless_turn.rs:1275` | 같은 provider 생산자와 같은 합류. |
-| 루틴 | `src/services/discord/health/turn_deliver.rs:453` → `src/services/discord/router/message_handler/headless_turn.rs:1275` | 같은 생산자와 같은 합류. |
+| Discord | [당시 `spawn_turn_bridge` 호출](https://github.com/itismyfield/AgentDesk/blob/80fd088005872462e1af934d1950cf055523fd22/src/services/discord/router/message_handler/intake_turn.rs#L1820) | Claude `src/services/claude_tui/hosting/fresh_lifecycle.rs:148`, `src/services/claude_tui/hosting/warm_followup.rs:508`, `src/services/claude/first_input.rs:110`, `src/services/claude/herdr_turn/first_input.rs:670`. Codex `src/services/codex/tui_session_launch.rs:498`, `src/services/codex/herdr_turn.rs:866`. 모두 `src/services/discord/turn_bridge/runtime_handoff_loop.rs`의 `handle_runtime_handoff_loop_message`. |
+| HTTP | `src/server/routes/agents_turn_target.rs:237` → `src/services/discord/router/message_handler/headless_turn.rs`의 `spawn_turn_bridge` 호출 | 같은 provider 생산자와 같은 합류. |
+| 루틴 | `src/services/discord/health/turn_deliver.rs:453` → `src/services/discord/router/message_handler/headless_turn.rs`의 `spawn_turn_bridge` 호출 | 같은 생산자와 같은 합류. |
 | 직접 TUI | bridge와 `RuntimeReady`가 없다. 본문은 tui_o가 맡는다. | 해당 없음. |
 | 부팅 | `src/services/discord/recovery_engine/restore_inflight.rs`의 `restore_inflight_states`가 `spawn_turn_bridge`를 호출하고 `RestoredOutput::stream`이 `RuntimeReady`를 보낸다. | 같은 합류. 복원된 TUI 턴도 watcher 없이 bridge가 정산한다. 부팅 watcher 복원 자체는 범위 밖. |
 
@@ -257,11 +258,11 @@ D20 병합 전 예약을 반영한 모델을 TLC 2.19로 검사했다. 두 실�
 
 | 남은 W32 호출 | 실제 위치와 census |
 |---|---|
-| 본문 진입 4곳 | `recovery_engine/completion_delivery.rs:223,358,467`과 `recovery_paths/restart.rs`의 `try_recover_anchor_repost`가 공용 본문 함수에 진입한다. 467행의 상위 호출은 작업 나무 복구 거절 안내 `recovery_engine/restore_inflight.rs:1769,2042` 두 곳이다. |
+| 본문 진입 4곳 | `recovery_engine/completion_delivery.rs:223,358,467`과 `recovery_paths/restart.rs`의 `try_recover_anchor_repost`가 공용 본문 함수에 진입한다. 467행의 상위 호출은 작업 나무 복구 거절 안내 `recovery_engine/restore_inflight.rs`의 `restore_inflight_states` 내 `observe_worktree_recovery_refusal` 호출 두 곳이다. |
 | 기존 카드 교체 | `recovery_engine/completion_delivery.rs:552` → `recovery_engine/terminal_text_idempotency.rs`의 `replace_anchored_terminal_text`. `replace_long_message*` 2곳은 교체 한 번과 결과 변환 한 번이다. |
 | 카드 없는 본문 송신 | `recovery_engine/completion_delivery.rs:576` → `recovery_engine/terminal_text_idempotency.rs`의 `relay_no_anchor_terminal_text`. 복구 문맥 유무에 따른 `send_long_message*` 2곳이다. |
 
-`scripts/check_tui_o_writer_census.py`에서 `herdr_row_end.rs`의 `KEEP_NONBODY`는 단일 편집과 단발 게시 각 1곳이다. `terminal_text_idempotency.rs`의 `COV:W32` 및 `scripts/tui_o_body_probes.json:18–21`의 본문 관측 대상 4곳은 유지한다. 크레이트 소속과 모듈 목록에는 변경이 없다.
+[`check_tui_o_writer_census`](https://github.com/itismyfield/AgentDesk/blob/92970bd7920f1052133f028684d839760da2f4d5/scripts/check_tui_o_writer_census.py)에서 `herdr_row_end.rs`의 `KEEP_NONBODY`는 단일 편집과 단발 게시 각 1곳이다. `terminal_text_idempotency.rs`의 `COV:W32` 및 [`tui_o_body_probes` L18–21](https://github.com/itismyfield/AgentDesk/blob/92970bd7920f1052133f028684d839760da2f4d5/scripts/tui_o_body_probes.json#L18-L21)의 본문 관측 대상 4곳은 유지한다. 크레이트 소속과 모듈 목록에는 변경이 없다.
 
 ### D16 재시작 보고서와 배수가 끝난 결과
 
@@ -350,8 +351,8 @@ D19 W32 합류 전 main의 `I7651RestartAfter.cfg`는 깊이 27에서 고유 상
 |---|---|
 | Gateway `runtime_bootstrap/recovery_flush.rs:45`, REST worker `runtime_bootstrap.rs:360`, `runtime_bootstrap/queued_recovery.rs:25` | `runtime_bootstrap/queued_recovery.rs:227` → `recovery_engine/restore_inflight.rs:89,111`. 부팅 시 캡처 정산은 같은 파일 `1535,1538`에서 W31로 간다. |
 | 부팅 중 보류된 전송과 Herdr 종료 | `recovery_engine/restore_inflight.rs:157,215` → `recovery_engine/restore_inflight/replay_hold.rs:162`, `recovery_engine/herdr_admitted_restart.rs:127,144`. 종료 안내와 미전달 본문 보류를 구분한다. |
-| 유휴 캡처 | `tui_prompt_relay/claude_idle_runtime.rs:110`은 Claude 행을, `tui_prompt_relay/codex_idle_rollout.rs:121,126`은 고정 범위 복구가 필요한 Codex 행을 넘긴다. `recovery_engine/idle_captured_response.rs:40,70,81,85`에서 고정 범위가 없는 행만 pane 준비를 확인한 뒤 공통 게시 판정으로 합류한다. |
-| Codex 및 Claude 유휴 행 종료 | `tui_prompt_relay/source_tick.rs:35,155` → `recovery_engine/herdr_row_end.rs:118`. `tui_prompt_relay/synthetic_start/bridge_handoff.rs:684,713`의 휴면 인수는 Codex에 고정 증거를 요구한다. |
+| 유휴 캡처 | `relay_claude_inputs_and_recovery`는 Claude 행을, `replay_and_recover_codex_sources`는 고정 범위 복구가 필요한 Codex 행을 넘긴다. `recovery_engine/idle_captured_response.rs:40,70,81,85`에서 고정 범위가 없는 행만 pane 준비를 확인한 뒤 공통 게시 판정으로 합류한다. |
+| Codex 및 Claude 유휴 행 종료 | `tui_prompt_relay/source_tick.rs:35,155` → `recovery_engine/herdr_row_end.rs:118`. `src/services/discord/tui_prompt_relay/synthetic_start/bridge_handoff.rs`의 `capture_dormant_partial`은 Codex에 고정 증거를 요구한다. |
 | 유휴 sweep, W33, watcher 종료 | `relay_recovery_leaked_row_sweep.rs:71`, `health/recovery.rs:384`, `watchers/lifecycle/liveness.rs:207` → `tmux_restart_handoff.rs:500,588`. 각 경로는 유휴 캡처 콜백과 독립적이다. |
 | 명시 종료와 Herdr 취소 | `commands/text_commands.rs:99`, `commands/text_commands/native_stop.rs:12`, `commands/stop.rs:107,125,149` → `turn_stop/judged_stop.rs:293,303,357,321`. 종료 권한과 정산은 이 경로가 소유한다. |
 | 재시작, 초기화, 관리 종료 및 런타임 정리 | `commands/restart.rs:237`, `commands/control/clear_teardown.rs:312`, `admin_host_guard.rs:268`, `health/recovery.rs:287`, `health/recovery/runtime_stop.rs:67`, `turn_bridge/terminal_outcome_delivery/cancel_prompt_replace.rs:178`은 유휴 게시 판정에 진입하지 않는다. |

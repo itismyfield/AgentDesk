@@ -133,8 +133,9 @@ pub(in crate::services::discord) async fn cmd_system_prompt(ctx: Context<'_>) ->
         ctx.say("현재 provider 세션이 없어요.").await?;
         return Ok(());
     };
-    if !matches!(provider, ProviderKind::Claude | ProviderKind::Codex) {
-        ctx.say("이 명령은 Claude와 Codex 세션을 지원해요.").await?;
+    if !provider.is_supported() {
+        ctx.say("이 provider의 시스템 프롬프트는 지원하지 않아요.")
+            .await?;
         return Ok(());
     }
     let inspection = load_or_reconstruct(

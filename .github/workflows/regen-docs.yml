@@ -11,16 +11,20 @@ concurrency:
   cancel-in-progress: false
 
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
 
 jobs:
   regen:
+    if: github.ref == 'refs/heads/main' && github.ref_protected
+    permissions:
+      contents: write
+      pull-requests: write
     name: Regen inventory docs
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           ref: main
           fetch-depth: 0
 
@@ -64,7 +68,7 @@ jobs:
           short_sha="${BASE_SHA:0:7}"
           branch="regen-docs/${short_sha}"
 
-          if git ls-remote --exit-code --heads origin "$branch" >/dev/null 2>&1; then
+          if git -c credential.helper= -c 'credential.helper=!gh auth git-credential' ls-remote --exit-code --heads origin "$branch" >/dev/null 2>&1; then
             echo "Branch $branch already exists on remote; another regen run handled it."
             exit 0
           fi
@@ -72,7 +76,7 @@ jobs:
           git checkout -b "$branch"
           git add ARCHITECTURE.md docs/generated/route-inventory.md docs/generated/worker-inventory.md docs/generated/env-reference.md docs/generated/cli-reference.md
           git commit -m "chore: regenerate inventory docs"
-          git push -u origin "$branch"
+          git -c credential.helper= -c 'credential.helper=!gh auth git-credential' push -u origin "$branch"
 
           gh pr create \
             --base main \

@@ -8,7 +8,8 @@ use axum::{Router, http::header, response::Html, routing::get};
 use super::{dashboard_auth::DashboardAccess, dashboard_provision, routes, ws};
 
 pub(super) mod browser_guard;
-mod host_allowlist;
+pub(super) mod cluster_setup;
+pub(super) mod host_allowlist;
 mod peer_filter;
 
 pub(super) fn router(
@@ -29,7 +30,8 @@ pub(super) fn router(
     }
     app = app.nest(
         "/api",
-        routes::api_router_with_dashboard_access(state.clone(), access),
+        routes::api_router_with_dashboard_access(state.clone(), access)
+            .fallback(|| async { axum::http::StatusCode::NOT_FOUND }),
     );
     if include_hook_receiver {
         app = app.merge(

@@ -9,8 +9,7 @@ use chrono::{DateTime, Utc};
 use sqlx::{PgPool, Row};
 
 use super::super::ResponseDeliveryClaim;
-#[cfg(not(any(test, feature = "test-support")))]
-use super::memory_fallback_unavailable;
+use super::{Store, required_store};
 use super::{db_id, message_id};
 
 const AMBIGUOUS_BACKOFF_SECONDS: i64 = 300;
@@ -72,8 +71,8 @@ pub(in super::super) async fn prepare_response_chunk(
     bot_user_id: u64,
     referenced_message_id: Option<u64>,
 ) -> Result<ResponseChunkJournal, ResponseChunkPrepareError> {
-    match pool {
-        Some(pool) => {
+    match required_store(pool)? {
+        Store::Postgres(pool) => {
             prepare_response_chunk_pg(
                 pool,
                 claim,
@@ -87,7 +86,7 @@ pub(in super::super) async fn prepare_response_chunk(
             .await
         }
         #[cfg(any(test, feature = "test-support"))]
-        None => prepare_response_chunk_memory(
+        Store::Memory => prepare_response_chunk_memory(
             claim,
             chunk_index,
             chunk_count,
@@ -96,10 +95,6 @@ pub(in super::super) async fn prepare_response_chunk(
             bot_user_id,
             referenced_message_id,
         ),
-        #[cfg(not(any(test, feature = "test-support")))]
-        None => Err(ResponseChunkPrepareError::Store(
-            memory_fallback_unavailable(),
-        )),
     }
 }
 
@@ -109,12 +104,12 @@ pub(in super::super) async fn confirm_response_chunk(
     prepared: &PreparedResponseChunk,
     discord_message_id: u64,
 ) -> Result<(), String> {
-    match pool {
-        Some(pool) => confirm_response_chunk_pg(pool, claim, prepared, discord_message_id).await,
+    match required_store(pool)? {
+        Store::Postgres(pool) => {
+            confirm_response_chunk_pg(pool, claim, prepared, discord_message_id).await
+        }
         #[cfg(any(test, feature = "test-support"))]
-        None => confirm_response_chunk_memory(claim, prepared, discord_message_id),
-        #[cfg(not(any(test, feature = "test-support")))]
-        None => Err(memory_fallback_unavailable()),
+        Store::Memory => confirm_response_chunk_memory(claim, prepared, discord_message_id),
     }
 }
 
@@ -123,12 +118,10 @@ pub(in super::super) async fn mark_response_chunk_posting(
     claim: &ResponseDeliveryClaim,
     prepared: &PreparedResponseChunk,
 ) -> Result<PreparedResponseChunk, String> {
-    match pool {
-        Some(pool) => mark_response_chunk_posting_pg(pool, claim, prepared).await,
+    match required_store(pool)? {
+        Store::Postgres(pool) => mark_response_chunk_posting_pg(pool, claim, prepared).await,
         #[cfg(any(test, feature = "test-support"))]
-        None => mark_response_chunk_posting_memory(claim, prepared),
-        #[cfg(not(any(test, feature = "test-support")))]
-        None => Err(memory_fallback_unavailable()),
+        Store::Memory => mark_response_chunk_posting_memory(claim, prepared),
     }
 }
 
@@ -138,12 +131,12 @@ pub(in super::super) async fn mark_response_chunk_ambiguous(
     prepared: &PreparedResponseChunk,
     reason: &str,
 ) -> Result<(), String> {
-    match pool {
-        Some(pool) => mark_response_chunk_ambiguous_pg(pool, claim, prepared, reason).await,
+    match required_store(pool)? {
+        Store::Postgres(pool) => {
+            mark_response_chunk_ambiguous_pg(pool, claim, prepared, reason).await
+        }
         #[cfg(any(test, feature = "test-support"))]
-        None => mark_response_chunk_ambiguous_memory(claim, prepared, reason),
-        #[cfg(not(any(test, feature = "test-support")))]
-        None => Err(memory_fallback_unavailable()),
+        Store::Memory => mark_response_chunk_ambiguous_memory(claim, prepared, reason),
     }
 }
 

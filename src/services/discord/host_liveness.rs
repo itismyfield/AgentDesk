@@ -17,6 +17,15 @@ use crate::services::session_host::{
 };
 use crate::services::tmux_turn_liveness::IndependentTmuxReadiness;
 
+pub fn unfinished_tmux_output(row: &InflightTurnState) -> bool {
+    !row.terminal_delivery_completed()
+        && matches!(
+            &row.host_locator,
+            Some(super::inflight::PersistedHostLocator::Known(locator))
+                if locator.host_kind == session_host::HostKind::Tmux
+        )
+}
+
 /// Tmux only when neither the `.host_kind` marker nor the inflight row records another
 /// host; only the hosted binding writes a row locator, so any locator is such a record.
 pub fn local_tmux(name: &str, row: Option<&InflightTurnState>) -> bool {

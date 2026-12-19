@@ -31,13 +31,13 @@ pub(super) fn is_allowed_discord_attachment_url(raw_url: &str) -> bool {
 #[cfg(any(test, feature = "test-support"))]
 thread_local! {
     /// Bytes a test serves for an attachment URL in place of the CDN.
-    pub(in crate::services::discord::router) static TEST_DOWNLOADS:
+    pub(in crate::services::discord) static TEST_DOWNLOADS:
         std::cell::RefCell<std::collections::HashMap<String, Vec<u8>>> = Default::default();
 }
 
 pub(super) async fn download_discord_attachment(raw_url: &str) -> Result<Vec<u8>, String> {
     #[cfg(any(test, feature = "test-support"))]
-    if let Some(bytes) = TEST_DOWNLOADS.with(|served| served.borrow().get(raw_url).cloned()) {
+    if let Some(bytes) = TEST_DOWNLOADS.with(|served| served.borrow_mut().remove(raw_url)) {
         return Ok(bytes);
     }
     if !is_allowed_discord_attachment_url(raw_url) {
@@ -326,12 +326,14 @@ mod attachment_tests {
                 "fixture must reach the save failure status"
             );
         }
-        let calls = api.take();
-        assert_eq!(calls.len(), 1, "one attachment result POST: {calls:?}");
+        let mut writes = api.take();
+        writes.retain(|call| !call.starts_with("GET "));
+        let [post] = writes.as_slice() else {
+            panic!("expected one attachment result POST: {writes:?}");
+        };
         let prefix = format!("POST /api/v10/channels/{}/messages ", channel.get());
         let body: serde_json::Value = serde_json::from_str(
-            calls[0]
-                .strip_prefix(&prefix)
+            post.strip_prefix(&prefix)
                 .expect("actual attachment status POST"),
         )
         .unwrap();

@@ -64,7 +64,7 @@ fn execute_observed(
         allowed_tools,
         cancel_token,
         tmux_session_name,
-        teardown: _,
+        teardown,
         report_channel_id,
         report_provider,
         model,
@@ -80,7 +80,7 @@ fn execute_observed(
     #[cfg(not(unix))]
     let entrypoint_supports_tui_hosting = false;
     #[cfg(not(unix))]
-    let _ = observation;
+    let _ = (observation, teardown);
     let session_selection =
         crate::services::provider_hosting::resolve_provider_session_selection_with_channel(
             &ProviderKind::Codex,
@@ -103,7 +103,7 @@ fn execute_observed(
                 "codex.execute_command_streaming",
                 CodexRuntimeKind::DirectTui,
             );
-            if observation.is_none() {
+            if observation.is_none() && teardown.is_none() {
                 return execute_streaming_local_tui_tmux(
                     &prompt,
                     session_id,
@@ -143,6 +143,7 @@ fn execute_observed(
                     force_fresh_provider_session,
                 },
                 observation,
+                teardown,
             );
         }
         return Err(session_selection.managed_refusal(tmux_name));

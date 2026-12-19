@@ -15,6 +15,42 @@ pub struct Plan {
     pub expected: Option<(String, i64, String)>,
 }
 
+fn context_from_proof(proof: &Value, policy: &str, pair: [String; 2]) -> snapshot::Context {
+    snapshot::Context {
+        fixed: proof["o_home"].is_string(),
+        policy_channel: policy.into(),
+        pair,
+        gateway: Some(
+            crate::services::cluster::node_registry::resolve_self_instance_id_without_config(),
+        ),
+        auth_profile: proof["auth_profile"].as_str().unwrap_or_default().into(),
+        lease_seconds: i64::try_from(super::super::worker_heartbeat_lease_secs())
+            .unwrap_or(i64::MAX),
+    }
+}
+
+impl Plan {
+    pub(super) async fn proof_holds_on_tx(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        id: &OwnerIdentity,
+    ) -> Result<bool, sqlx::Error> {
+        let proof = &self.home_proof;
+        let Some(policy) = proof["policy_channel"].as_str() else {
+            return Ok(false);
+        };
+        let Some(target) = proof["o_home"].as_str() else {
+            let home = snapshot::home_rows(tx, id, policy).await?;
+            return Ok(["raw", "parent", "agents"]
+                .iter()
+                .all(|part| home[*part] == proof[*part]));
+        };
+        let context = context_from_proof(proof, policy, [target.into(), target.into()]);
+        let fresh = snapshot::read_on_tx(tx, id, &context).await?;
+        Ok(fresh.proof == *proof && fresh.availability[0].is_available())
+    }
+}
+
 fn owner(snapshot: &snapshot::Shared) -> Option<(String, i64, String)> {
     snapshot
         .owner
@@ -101,7 +137,7 @@ pub(crate) async fn channel_proof(
     pool: &sqlx::PgPool,
     id: &OwnerIdentity,
 ) -> Result<Option<Value>, sqlx::Error> {
-    sqlx::query_scalar("SELECT routing_plan->'home_proof' FROM intake_outbox WHERE provider=$1 AND channel_id=$2 AND routing_plan IS NOT NULL ORDER BY id DESC LIMIT 1")
+    sqlx::query_scalar("SELECT routing_plan->'home_proof' FROM intake_outbox WHERE provider=$1 AND channel_id=$2 AND routing_receipt_id IS NOT NULL AND routing_plan IS NOT NULL ORDER BY id DESC LIMIT 1")
         .bind(id.provider()).bind(id.raw_channel_id()).fetch_optional(pool).await
 }
 
@@ -170,20 +206,17 @@ pub(crate) async fn replan_stale(
     let policy = proof["policy_channel"]
         .as_str()
         .unwrap_or(id.raw_channel_id());
-    let (fallback, _) = crate::services::cluster::input_fallback_config::current();
-    let Some(pair) = fallback.pair_for(id.raw_channel_id(), policy).cloned() else {
-        return release_held(pool, id).await.map(|()| None);
+    let fixed = proof["o_home"].as_str();
+    let pair = if let Some(home) = fixed {
+        [home.into(), home.into()]
+    } else {
+        let (fallback, _) = crate::services::cluster::input_fallback_config::current();
+        let Some(pair) = fallback.pair_for(id.raw_channel_id(), policy).cloned() else {
+            return release_held(pool, id).await.map(|()| None);
+        };
+        pair
     };
-    let context = snapshot::Context {
-        policy_channel: policy.into(),
-        pair,
-        gateway: Some(
-            crate::services::cluster::node_registry::resolve_self_instance_id_without_config(),
-        ),
-        auth_profile: proof["auth_profile"].as_str().unwrap_or_default().into(),
-        lease_seconds: i64::try_from(super::super::worker_heartbeat_lease_secs())
-            .unwrap_or(i64::MAX),
-    };
+    let context = context_from_proof(proof, policy, pair);
     replan_held(pool, id, &context).await
 }
 

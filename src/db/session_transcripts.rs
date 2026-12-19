@@ -9,6 +9,7 @@ mod event;
 pub use event::{NO_REPLY_RESULT_STATUS, SessionTranscriptEvent, SessionTranscriptEventKind};
 
 mod channel_clear_boundary;
+pub(crate) use channel_clear_boundary::record_native_context_boundary_tx;
 pub use channel_clear_boundary::{
     PreviousProviderSession, RecentContextBoundary, RecentContextBoundaryKind,
     fetch_recent_channel_prompt_context, record_recent_context_boundary,
@@ -45,13 +46,13 @@ pub fn discord_message_started_at_millis(message_id: Option<MessageId>) -> Optio
 /// The transaction's `NOW()` — the value that becomes `cleared_at` — is already
 /// frozen here, which is why it can be earlier than a transcript this clear
 /// ends up covering.
-pub async fn begin_channel_clear_boundary_tx(pool: &PgPool) -> Result<Transaction<'_, Postgres>> {
+async fn begin_channel_clear_boundary_tx(pool: &PgPool) -> Result<Transaction<'_, Postgres>> {
     pool.begin()
         .await
         .map_err(|error| anyhow!("begin channel clear boundary transaction failed: {error}"))
 }
 
-pub fn chronological_channel_pairs_from_desc(
+fn chronological_channel_pairs_from_desc(
     mut pairs: Vec<ChannelTranscriptPair>,
 ) -> Vec<ChannelTranscriptPair> {
     pairs.reverse();
@@ -152,20 +153,6 @@ pub async fn routine_attempt_owns_turn_pg(
         .is_ok_and(|rows| rows.len() == 1)
 }
 
-/// Whether routine run `run_id` was claimed as headless; `None` when no such run exists.
-pub async fn routine_run_claimed_headless_pg(
-    pool: &PgPool,
-    run_id: &str,
-) -> sqlx::Result<Option<bool>> {
-    sqlx::query_scalar(
-        "SELECT COALESCE(run_spec ->> 'execution_mode' = 'headless', FALSE)
-         FROM routine_runs WHERE id = $1",
-    )
-    .bind(run_id)
-    .fetch_optional(pool)
-    .await
-}
-
 pub async fn persist_dispatch_evidence(
     pool: &PgPool,
     entry: PersistSessionTranscript<'_>,
@@ -223,18 +210,72 @@ pub(crate) async fn persist_turn_db_with_clear_fence(
     persist_turn_db_in_context(pg_pool, entry, fence, true).await
 }
 
-enum TranscriptWriter {
-    Ordinary(Option<ChannelClearFence>),
-    NativeCompletion,
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct NativeTranscriptRevision {
+    turn_id: String,
+    channel_id: String,
+    row: Option<(i64, String)>,
 }
 
-pub async fn persist_native_completion_db(
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NativeTranscriptWrite {
+    Committed,
+    Changed,
+}
+
+pub async fn capture_native_transcript_revision(
+    pool: &PgPool,
+    turn_id: &str,
+    channel_id: &str,
+) -> Result<NativeTranscriptRevision> {
+    let (turn_id, channel_id) = (turn_id.trim(), channel_id.trim());
+    if turn_id.is_empty() || channel_id.is_empty() {
+        return Err(anyhow!(
+            "native transcript revision requires a turn and channel"
+        ));
+    }
+    let observed = sqlx::query_as::<_, (Option<String>, i64, String)>(
+        "SELECT channel_id, id, xmin::text FROM session_transcripts WHERE turn_id = $1",
+    )
+    .bind(turn_id)
+    .fetch_optional(pool)
+    .await?;
+    let row = match observed {
+        Some((channel, id, version)) if channel.as_deref() == Some(channel_id) => {
+            Some((id, version))
+        }
+        Some(_) => {
+            return Err(anyhow!(
+                "native transcript revision has a different channel"
+            ));
+        }
+        None => None,
+    };
+    Ok(NativeTranscriptRevision {
+        turn_id: turn_id.to_owned(),
+        channel_id: channel_id.to_owned(),
+        row,
+    })
+}
+
+enum TranscriptWriter<'a> {
+    Ordinary(Option<ChannelClearFence>),
+    NativeCompletion(&'a NativeTranscriptRevision),
+}
+
+pub async fn persist_native_completion_cas_db(
     pg_pool: Option<&PgPool>,
     entry: PersistSessionTranscript<'_>,
     channel_context: bool,
-) -> Result<bool> {
-    let writer = TranscriptWriter::NativeCompletion;
-    persist_transcript(pg_pool, entry, channel_context, writer).await
+    expected: &NativeTranscriptRevision,
+) -> Result<NativeTranscriptWrite> {
+    let writer = TranscriptWriter::NativeCompletion(expected);
+    let committed = persist_transcript(pg_pool, entry, channel_context, writer).await?;
+    Ok(if committed {
+        NativeTranscriptWrite::Committed
+    } else {
+        NativeTranscriptWrite::Changed
+    })
 }
 
 /// `channel_context` false stores the turn as completion evidence that its channel's
@@ -253,17 +294,30 @@ async fn persist_transcript(
     pg_pool: Option<&PgPool>,
     entry: PersistSessionTranscript<'_>,
     channel_context: bool,
-    writer: TranscriptWriter,
+    writer: TranscriptWriter<'_>,
 ) -> Result<bool> {
     let Some(pool) = pg_pool else {
         return Err(anyhow!("postgres pool is required to persist transcript"));
     };
 
+    let expected = match &writer {
+        TranscriptWriter::NativeCompletion(expected) => Some(*expected),
+        TranscriptWriter::Ordinary(_) => None,
+    };
     let prepared = prepare_persist_entry_pg(pool, &entry).await?;
     let Some(mut prepared) = prepared else {
+        if expected.is_some() {
+            return Err(anyhow!("native transcript has no durable contents"));
+        }
         return Ok(false);
     };
     prepared.channel_context = channel_context;
+    if let Some(expected) = expected
+        && (expected.turn_id != prepared.turn_id
+            || Some(expected.channel_id.as_str()) != prepared.channel_id.as_deref())
+    {
+        return Err(anyhow!("native transcript revision scope mismatch"));
+    }
 
     // Required proof never falls back to the legacy timestamp/fail-open path.
     if let TranscriptWriter::Ordinary(Some(captured)) = &writer {
@@ -299,7 +353,7 @@ async fn persist_transcript(
         return Ok(true);
     }
 
-    let native = matches!(writer, TranscriptWriter::NativeCompletion);
+    let native = matches!(writer, TranscriptWriter::NativeCompletion(_));
     let started = entry
         .turn_started_at_millis
         .and_then(chrono::DateTime::<chrono::Utc>::from_timestamp_millis);
@@ -390,11 +444,17 @@ async fn persist_transcript(
         }
     }
 
-    persist_turn_pg_on(&mut *tx, &prepared).await?;
+    let committed = match expected {
+        Some(expected) => persist_native_turn_pg_on(&mut tx, &prepared, expected).await?,
+        None => {
+            persist_turn_pg_on(&mut *tx, &prepared).await?;
+            true
+        }
+    };
     tx.commit()
         .await
         .map_err(|error| anyhow!("commit postgres transcript failed: {error}"))?;
-    Ok(true)
+    Ok(committed)
 }
 
 async fn lock_channel_transcript_clear_fence(
@@ -417,7 +477,75 @@ async fn persist_turn_pg_on<'e, E>(executor: E, entry: &PreparedSessionTranscrip
 where
     E: sqlx::Executor<'e, Database = Postgres>,
 {
-    sqlx::query(
+    write_turn_pg_on(executor, entry, true).await?;
+    Ok(())
+}
+
+async fn persist_native_turn_pg_on(
+    tx: &mut Transaction<'_, Postgres>,
+    entry: &PreparedSessionTranscript,
+    expected: &NativeTranscriptRevision,
+) -> Result<bool> {
+    match &expected.row {
+        None if write_turn_pg_on(&mut **tx, entry, false).await? => return Ok(true),
+        None => {}
+        Some((id, version)) => {
+            let written = bind_transcript(
+                "UPDATE session_transcripts SET
+                     session_key = $2,
+                     channel_id = $3,
+                     agent_id = COALESCE($4, agent_id),
+                     provider = $5,
+                     dispatch_id = COALESCE($6, dispatch_id),
+                     user_message = $7,
+                     assistant_message = $8,
+                     events_json = CAST($9 AS jsonb),
+                     duration_ms = $10,
+                     channel_context = channel_context AND $11
+                 WHERE turn_id = $1 AND channel_id = $3 AND id = $12 AND xmin::text = $13",
+                entry,
+            )
+            .bind(id)
+            .bind(version)
+            .execute(&mut **tx)
+            .await?
+            .rows_affected();
+            if written == 1 {
+                return Ok(true);
+            }
+        }
+    }
+    let same = sqlx::query_scalar::<_, bool>(
+        "SELECT session_key IS NOT DISTINCT FROM $3
+             AND provider IS NOT DISTINCT FROM $4
+             AND dispatch_id IS NOT DISTINCT FROM $5
+             AND user_message = $6 AND assistant_message = $7 AND events_json = CAST($8 AS jsonb)
+             AND (NOT channel_context OR $9)
+         FROM session_transcripts WHERE turn_id = $1 AND channel_id = $2 FOR UPDATE",
+    )
+    .bind(&entry.turn_id)
+    .bind(&entry.channel_id)
+    .bind(&entry.session_key)
+    .bind(&entry.provider)
+    .bind(&entry.dispatch_id)
+    .bind(&entry.user_message)
+    .bind(&entry.assistant_message)
+    .bind(&entry.events_json)
+    .bind(entry.channel_context)
+    .fetch_optional(&mut **tx)
+    .await?;
+    Ok(same == Some(true))
+}
+
+async fn write_turn_pg_on<'e, E>(
+    executor: E,
+    entry: &PreparedSessionTranscript,
+    replace: bool,
+) -> Result<bool>
+where
+    E: sqlx::Executor<'e, Database = Postgres>,
+{
+    let result = bind_transcript(
         "INSERT INTO session_transcripts (
             turn_id,
             session_key,
@@ -441,23 +569,33 @@ where
             assistant_message = EXCLUDED.assistant_message,
             events_json = EXCLUDED.events_json,
             duration_ms = EXCLUDED.duration_ms,
-            channel_context = session_transcripts.channel_context AND EXCLUDED.channel_context",
+            channel_context = session_transcripts.channel_context AND EXCLUDED.channel_context
+         WHERE $12",
+        entry,
     )
-    .bind(&entry.turn_id)
-    .bind(&entry.session_key)
-    .bind(&entry.channel_id)
-    .bind(&entry.agent_id)
-    .bind(&entry.provider)
-    .bind(&entry.dispatch_id)
-    .bind(&entry.user_message)
-    .bind(&entry.assistant_message)
-    .bind(&entry.events_json)
-    .bind(entry.duration_ms)
-    .bind(entry.channel_context)
+    .bind(replace)
     .execute(executor)
     .await
     .map_err(|e| anyhow!("persist postgres transcript failed: {e}"))?;
-    Ok(())
+    Ok(result.rows_affected() == 1)
+}
+
+fn bind_transcript(
+    sql: &'static str,
+    entry: &PreparedSessionTranscript,
+) -> sqlx::query::Query<'static, Postgres, sqlx::postgres::PgArguments> {
+    sqlx::query(sql)
+        .bind(&entry.turn_id)
+        .bind(&entry.session_key)
+        .bind(&entry.channel_id)
+        .bind(&entry.agent_id)
+        .bind(&entry.provider)
+        .bind(&entry.dispatch_id)
+        .bind(&entry.user_message)
+        .bind(&entry.assistant_message)
+        .bind(&entry.events_json)
+        .bind(entry.duration_ms)
+        .bind(entry.channel_context)
 }
 
 /// #4307: per-turn memento recall/feedback stats surfaced by the `/api/stats`
@@ -696,8 +834,75 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn late_native_completion_does_not_overwrite_a_same_turn_successor_pg() -> Result<()> {
+        use clear_fence_pg_tests::{create_pool, entry};
+
+        let (db, pool) = create_pool().await;
+        let (turn_id, channel) = ("discord:9054:1", "9054");
+        let events = |content: &str| {
+            [SessionTranscriptEvent {
+                content: content.to_owned(),
+                ..SessionTranscriptEvent::new(SessionTranscriptEventKind::ToolUse)
+            }]
+        };
+        let old_events = events("old tool");
+        let next_events = events("next tool");
+        let old = PersistSessionTranscript {
+            assistant_message: "old body",
+            events: &old_events,
+            ..entry(turn_id, channel, 0)
+        };
+        let next = PersistSessionTranscript {
+            assistant_message: "next body",
+            events: &next_events,
+            ..old.clone()
+        };
+        let capture = || capture_native_transcript_revision(&pool, turn_id, channel);
+        let empty = capture().await?;
+        assert_eq!(
+            persist_native_completion_cas_db(Some(&pool), old.clone(), true, &empty).await?,
+            NativeTranscriptWrite::Committed,
+        );
+        let version = capture().await?;
+        assert_eq!(
+            persist_native_completion_cas_db(Some(&pool), next.clone(), true, &version).await?,
+            NativeTranscriptWrite::Committed,
+        );
+        let committed = capture().await?;
+        assert_eq!(
+            committed.row.as_ref().map(|row| row.0),
+            version.row.as_ref().map(|row| row.0)
+        );
+        assert_ne!(committed, version);
+
+        for stale in [&empty, &version] {
+            assert_eq!(
+                persist_native_completion_cas_db(Some(&pool), old.clone(), true, stale).await?,
+                NativeTranscriptWrite::Changed,
+            );
+        }
+        assert_eq!(
+            persist_native_completion_cas_db(Some(&pool), next, true, &version).await?,
+            NativeTranscriptWrite::Committed,
+        );
+        assert_eq!(capture().await?, committed);
+        let (body, events, context): (String, serde_json::Value, bool) = sqlx::query_as(
+            "SELECT assistant_message, events_json, channel_context FROM session_transcripts WHERE turn_id = $1",
+        )
+        .bind(turn_id)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(body, "next body");
+        assert_eq!(events, serde_json::to_value(next_events)?);
+        assert!(context);
+        pool.close().await;
+        db.drop().await;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn recent_channel_pairs_query_breaks_created_at_ties_by_desc_id() -> Result<()> {
-        let (db, pool) = clear_fence_pg_tests::create_pool().await;
+        let (db, pool): (_, sqlx::PgPool) = clear_fence_pg_tests::create_pool().await;
         sqlx::query(
             "INSERT INTO session_transcripts (turn_id, channel_id, user_message, assistant_message)
              VALUES ('first', 'tied', 'first', 'one'), ('second', 'tied', 'second', 'two'),
@@ -720,7 +925,7 @@ mod tests {
     {
         use clear_fence_pg_tests::{CLEARED, create_pool, entry};
 
-        let (db, pool) = create_pool().await;
+        let (db, pool): (_, sqlx::PgPool) = create_pool().await;
         let channel = "persisted";
         let before = entry("before", channel, 0);
         assert!(persist_turn_db(Some(&pool), before).await?);

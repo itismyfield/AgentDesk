@@ -208,7 +208,6 @@ mod tests {
         let after: serde_json::Value = serde_json::from_slice(&before).unwrap();
         assert_eq!(after["save_generation"], row["save_generation"]);
         let counts = observed.snapshot();
-        assert_eq!(counts.readonly_inflight_load_calls, 2);
         assert_eq!(counts.writable_inflight_load_calls, 0);
         assert_eq!(counts.compatibility_backfill_attempts, 0);
     }

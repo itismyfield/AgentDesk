@@ -50,7 +50,7 @@ pub(super) fn returned_dead_pane(
 ) -> Result<bool, String> {
     use crate::services::platform::tmux::{PaneLiveness, pane_liveness};
     use crate::services::provider_teardown::TeardownClearance;
-    if !matches!(teardown, Some(TeardownClearance::Returned)) {
+    if !matches!(teardown, Some(TeardownClearance::Returned(_))) {
         return Ok(false);
     }
     match pane_liveness(name) {

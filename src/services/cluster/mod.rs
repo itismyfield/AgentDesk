@@ -16,8 +16,6 @@ pub mod execution_requirements;
 #[cfg(test)]
 pub(crate) mod input_fallback;
 pub mod input_fallback_config;
-#[cfg(test)]
-pub(crate) mod intake_preflight;
 pub mod intake_router_hook;
 pub(crate) mod intake_routing;
 pub mod intake_routing_config;

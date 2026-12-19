@@ -1,4 +1,5 @@
 //! Gateway IO fixtures for the real writer host.
+pub use super::missing::read_missing_producer;
 use super::*;
 use crate::services::tui_o::shadow::SourceId;
 use crate::services::tui_o::writer::binding::{
@@ -152,8 +153,15 @@ pub struct TestHost {
 
 impl TestHost {
     pub fn new(sources: impl IntoIterator<Item = (u64, SourceId)>) -> Arc<Self> {
+        Self::with_posts(sources, Arc::default())
+    }
+
+    pub fn with_posts(
+        sources: impl IntoIterator<Item = (u64, SourceId)>,
+        posts: Arc<Posts>,
+    ) -> Arc<Self> {
         Arc::new(Self {
-            posts: Arc::default(),
+            posts,
             alarms: Alarms::default(),
             sources: sources.into_iter().collect(),
             facts: Mutex::default(),

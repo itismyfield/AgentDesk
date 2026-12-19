@@ -446,7 +446,7 @@ pub fn launch_hook() -> Option<LaunchHook> {
 
 /// Refuses a write that is not the created execution's first prompt while an owner waits for it.
 #[cfg(unix)]
-pub fn launch_refuses_live() -> Result<(), String> {
+pub(crate) fn launch_refuses_live() -> Result<(), String> {
     match LAUNCH.with(|hook| hook.borrow().is_some()) {
         true => Err("owner launch: a live session takes no first prompt".into()),
         false => Ok(()),
@@ -508,11 +508,9 @@ pub struct LaunchGuard;
 #[cfg(unix)]
 impl LaunchGuard {
     /// A driver that ended well without handing its first prompt over wrote nothing owned.
-    pub fn finish(self, driven: Result<(), String>) -> Result<(), String> {
+    pub fn finish<E>(self, driven: Result<(), E>, not_owned: impl FnOnce() -> E) -> Result<(), E> {
         match driven {
-            Ok(()) if LAUNCH.with(|hook| hook.borrow().is_some()) => {
-                Err("NotSent(\"launch_not_owned\")".into())
-            }
+            Ok(()) if LAUNCH.with(|hook| hook.borrow().is_some()) => Err(not_owned()),
             other => other,
         }
     }
@@ -770,8 +768,12 @@ impl NotSentProof {
     pub fn take_preparation_watch(&mut self) -> Option<(u64, PreparationWatch)> {
         self.preparation_watch.take()
     }
+    pub fn matches_attempt(&self, key: &serde_json::Value) -> bool {
+        self.attempt == *key
+    }
+
     pub fn into_reason(self, key: &serde_json::Value) -> Result<String, String> {
-        if self.attempt != *key {
+        if !self.matches_attempt(key) {
             return Err("NotSent proof belongs to another attempt".into());
         }
         Ok(self.reason)
@@ -796,7 +798,7 @@ pub fn pre_key_hold_enabled(channel: u64) -> bool {
 }
 
 #[cfg(unix)]
-pub fn scope_pre_key_hold_enabled() -> bool {
+pub(crate) fn scope_pre_key_hold_enabled() -> bool {
     current().is_some_and(|scope| pre_key_hold_enabled(scope.channel))
 }
 

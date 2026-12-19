@@ -1,9 +1,9 @@
 use super::composer_status::{
-    DimRead, SCAN_ROWS, action_banner_above, compact_body_is_fully_dim, guarded_modal,
-    line_is_codex_compact_prompt_marker, line_is_codex_compact_status_line,
-    line_is_codex_fast_context_status, line_is_codex_model_first_status,
-    line_is_legacy_codex_prompt, modal_header, pane_has_interactive_modal, recent,
-    short_composer_footer, shown_dim,
+    DimRead, SCAN_ROWS, action_banner_above, compact_body_is_fully_dim, composer_footer,
+    default_context_footer, guarded_modal, last_prompt, line_is_codex_compact_prompt_marker,
+    line_is_codex_compact_status_line, line_is_codex_fast_context_status,
+    line_is_codex_model_first_status, line_is_legacy_codex_prompt, modal_header,
+    pane_has_interactive_modal, recent, short_composer_footer, shown_dim,
 };
 use crate::services::tui_input::ansi::strip_ansi_escape_sequences;
 
@@ -60,12 +60,16 @@ pub(crate) fn pane_has_codex_active_turn_in_pane(pane: &str) -> bool {
 pub enum ComposerContent {
     Empty,
     Draft,
-    /// Not one compact composer this reader can prove whole, such as any boxed screen.
     Unread,
 }
 
-/// Reads the compact composer anchored by the current footer at the bottom of a Herdr capture.
-fn compact_content(pane: &str, plain: &str) -> ComposerContent {
+pub(super) struct ComposerBounds {
+    pub(super) prompt_at: usize,
+    pub(super) top: usize,
+    pub(super) content: ComposerContent,
+}
+
+pub(super) fn compact_composer(pane: &str, plain: &str) -> Option<ComposerBounds> {
     let lines: Vec<&str> = plain.lines().map(|line| line.trim_end()).collect();
     let shown: Vec<usize> = (0..lines.len())
         .rev()
@@ -73,30 +77,64 @@ fn compact_content(pane: &str, plain: &str) -> ComposerContent {
         .take(3)
         .collect();
     let rows: Vec<&str> = shown.iter().map(|&i| lines[i]).collect();
-    let Some(prompt) = compact_composer_prompt(&rows) else {
-        return ComposerContent::Unread;
+    let (prompt_at, top) = if let Some(prompt) = compact_composer_prompt(&rows) {
+        let at = shown[prompt];
+        let gap = shown[prompt - 1] - at;
+        if (at > 0 && !lines[at - 1].trim_matches(blank).is_empty())
+            || (default_context_footer(rows[prompt - 1]).is_some() && !(2..=9).contains(&gap))
+        {
+            return None;
+        }
+        (at, at)
+    } else {
+        let (footer, status) = composer_footer(shown.iter().map(|&at| (at, lines[at])))?;
+        if footer < 3
+            || !line_is_codex_fast_context_status(status)
+            || guarded_modal(plain, Some(footer - 3))
+            || action_banner_above(&lines, footer - 3)
+        {
+            return None;
+        }
+        let edge = lines[footer - 1];
+        if edge != lines[footer - 3]
+            || !line_is_codex_composer_edge(edge)
+            || !edge.chars().all(|ch| ch == '─')
+        {
+            return None;
+        }
+        (footer - 2, footer - 3)
     };
-    let prompt_at = shown[prompt];
-    let blank_above = prompt_at
-        .checked_sub(1)
-        .is_none_or(|above| lines[above].trim_matches(blank).is_empty());
-    let Some(input) = rows[prompt].strip_prefix('›') else {
-        return ComposerContent::Unread;
-    };
-    if !blank_above {
-        return ComposerContent::Unread;
+    let preceding: Vec<_> = lines[..top]
+        .iter()
+        .rev()
+        .copied()
+        .filter(|line| !line.is_empty())
+        .take(ACTIVE_TURN_ROWS)
+        .collect();
+    if active_turn_marker(&preceding).is_some() {
+        return None;
     }
-    if input.trim_matches(blank).is_empty()
+    let input = lines[prompt_at].strip_prefix('›')?;
+    let empty = input.trim_matches(blank).is_empty()
         || pane
             .lines()
             .nth(prompt_at)
-            .is_some_and(compact_body_is_fully_dim)
-    {
-        ComposerContent::Empty
-    } else {
-        ComposerContent::Draft
-    }
+            .is_some_and(compact_body_is_fully_dim);
+    Some(ComposerBounds {
+        prompt_at,
+        top,
+        content: if empty {
+            ComposerContent::Empty
+        } else {
+            ComposerContent::Draft
+        },
+    })
 }
+
+const PLACEHOLDERS: [&str; 2] = [
+    "Ask Codex to do anything",
+    "Use /skills to list available skills",
+];
 
 fn blank(ch: char) -> bool {
     ch.is_whitespace() || ch == '\u{00a0}'
@@ -107,15 +145,57 @@ pub fn active_composer_content_in_pane(pane: &str) -> ComposerContent {
     if pane_has_codex_active_turn_in_pane(&plain) || pane_has_interactive_modal(&plain) {
         return ComposerContent::Unread;
     }
-    compact_content(pane, &plain)
+    compact_composer(pane, &plain).map_or(ComposerContent::Unread, |composer| composer.content)
+}
+
+pub struct BoxedComposerEvidence {
+    pub boxed: bool,
+    pub active: bool,
+    pub modal: bool,
+    pub draft: bool,
+    pub empty_ready: bool,
+}
+
+pub fn boxed_composer_evidence(pane: &str) -> BoxedComposerEvidence {
+    let plain = strip_ansi_escape_sequences(pane);
+    let mut tail = plain
+        .lines()
+        .rev()
+        .map(str::trim)
+        .filter(|line| !line.is_empty());
+    let shape = (tail.next(), tail.next(), tail.next(), tail.next());
+    let boxed = matches!(
+        shape,
+        (Some(_), Some(bottom), Some(body), Some(top))
+            if bottom.starts_with('╰') && bottom.ends_with('╯')
+                    && body.starts_with('│') && body.ends_with('│')
+                    && top.starts_with('╭') && top.ends_with('╮')
+    );
+    let empty_boxed = boxed
+        && shape.0.is_some_and(editing_footer)
+        && shape.2.is_some_and(|body| {
+            body.strip_prefix('│')
+                .and_then(|body| body.strip_suffix('│'))
+                .is_some_and(|body| body.trim() == "▌")
+        });
+    let active = pane_has_codex_active_turn_in_pane(&plain) || submission_busy_in_pane(&plain);
+    let state = submission(pane, &plain);
+    let modal = state.modal
+        || pane_has_interactive_modal(&plain)
+        || super::composer_status::owned_overlay(&plain);
+    BoxedComposerEvidence {
+        boxed,
+        active,
+        modal,
+        draft: state.draft,
+        empty_ready: empty_boxed && state.ready && !active && !modal,
+    }
 }
 
 pub(crate) fn active_composer_visible_prompt_draft_in_pane(pane: &str) -> Option<&str> {
     let rows = recent(pane, SCAN_ROWS, |line| line.trim_end());
-    if recent_has_codex_compact_composer(&rows) {
-        return rows
-            .get(1)
-            .and_then(|line| codex_visible_prompt_draft_text(line));
+    if let Some(prompt) = compact_composer_prompt(&rows) {
+        return codex_visible_prompt_draft_text(rows[prompt]);
     }
     let start = anchors(&rows)? + 1;
     let end = start
@@ -139,27 +219,24 @@ pub(super) fn pane_has_dim_composer(pane: &str, plain: &str) -> bool {
 }
 
 fn compact_composer_prompt(recent: &[&str]) -> Option<usize> {
-    let status = if recent
-        .first()
-        .is_some_and(|line| line.trim_start().starts_with("← for agents"))
-    {
-        1
-    } else {
-        0
-    };
+    let (status, footer) = composer_footer(recent.iter().copied().enumerate())?;
     let prompt = recent.get(status + 1)?;
-    let footer = recent[status];
     (line_is_codex_compact_prompt_marker(prompt)
         && (line_is_codex_compact_status_line(footer)
             || line_is_codex_fast_context_status(footer)
-            || (short_composer_footer(footer) && !line_is_legacy_codex_prompt(prompt))))
+            || (short_composer_footer(footer) && !line_is_legacy_codex_prompt(prompt))
+            || default_context_footer(footer).is_some_and(|idle| {
+                idle == prompt.trim().strip_prefix('›').is_some_and(|body| {
+                    body.trim().is_empty() || PLACEHOLDERS.contains(&body.trim())
+                })
+            })))
     .then_some(status + 1)
 }
 
 fn composer_draft(pane: &str, plain: &str) -> Option<(usize, String)> {
     let raw: Vec<&str> = pane.lines().collect();
     let lines: Vec<&str> = plain.lines().collect();
-    let last = lines.iter().rposition(|line| !line.trim().is_empty())?;
+    let (last, footer) = composer_footer(lines.iter().copied().enumerate().rev())?;
     if lines[last].starts_with('›') && compact_body_is_fully_dim(raw[last]) {
         let at = last;
         let body = lines[at].strip_prefix('›')?.trim();
@@ -168,17 +245,12 @@ fn composer_draft(pane: &str, plain: &str) -> Option<(usize, String)> {
             .rev()
             .find(|line| !line.trim().is_empty());
         let modal = header.is_some_and(|line| modal_header(line.trim()));
-        return ([
-            "Ask Codex to do anything",
-            "Use /skills to list available skills",
-        ]
-        .contains(&body)
+        return (PLACEHOLDERS.contains(&body)
             && !modal
             && !action_banner_above(&lines, at)
             && !pane_has_codex_active_turn_in_pane(plain))
         .then(|| (at, body.to_string()));
     }
-    let footer = lines[last];
     let clipped = short_composer_footer(footer);
     if !clipped
         && !line_is_codex_footer_hint(footer)
@@ -221,7 +293,7 @@ fn composer_draft(pane: &str, plain: &str) -> Option<(usize, String)> {
         }
         return (cursors == 1).then(|| (start, rows.join("\n")));
     }
-    let start = (0..=end).rfind(|&at| lines[at].starts_with('›'))?;
+    let start = last_prompt(&lines[..=end])?;
     let rows = compact_rows(lines[start..=end].iter().copied(), CompactRows::Submission)?;
     if clipped
         && (action_banner_above(&lines, start) || rows.iter().all(|row| row.trim().is_empty()))
@@ -290,9 +362,7 @@ fn codex_composer_placeholder_text(text: &str) -> bool {
     .contains(&text.trim().to_ascii_lowercase().as_str())
 }
 
-const CODEX_TUI_FOOTER_HINTS: &[&str] = &[
-    "Esc to interrupt",
-    "esc to interrupt",
+const EDIT_HINTS: &[&str] = &[
     "Ctrl+J newline",
     "Ctrl+J for newline",
     "ctrl+j newline",
@@ -301,11 +371,12 @@ const CODEX_TUI_FOOTER_HINTS: &[&str] = &[
     "↵ send",
 ];
 
+fn editing_footer(line: &str) -> bool {
+    EDIT_HINTS.iter().any(|hint| line.contains(hint))
+}
+
 fn line_is_codex_footer_hint(line: &str) -> bool {
-    let trimmed = line.trim();
-    CODEX_TUI_FOOTER_HINTS
-        .iter()
-        .any(|hint| trimmed.contains(hint))
+    editing_footer(line) || line.contains("Esc to interrupt") || line.contains("esc to interrupt")
 }
 
 const COMPOSER_EDGE_MIN_GLYPHS: usize = 8;
@@ -324,12 +395,7 @@ fn is_box_drawing_char(ch: char) -> bool {
     (0x2500..=0x257F).contains(&(ch as u32))
 }
 
-const STATUS_MARKERS: &[&str] = &[
-    "context left",
-    "% left",
-    "tab to queue message",
-    " · ← for agents",
-];
+const STATUS_MARKERS: &[&str] = &["context left", "% left", "tab to queue message"];
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Composer {
     Empty,
@@ -343,14 +409,16 @@ pub(in crate::services::codex_tui) fn current_body_is_dim(capture: &str, body: &
         .iter()
         .map(|line| strip_ansi_escape_sequences(line))
         .collect();
-    let Some(start) = plain.iter().rposition(|line| line.starts_with('›')) else {
+    let Some(start) = last_prompt(&plain) else {
         return false;
     };
     let end = start + body.split('\n').count();
     let Some(rows) = plain.get(start..end) else {
         return false;
     };
-    if plain[end..]
+    let footer = composer_footer(plain[end..].iter().map(String::as_str).enumerate().rev())
+        .map_or(end, |(at, _)| end + at + 1);
+    if plain[end..footer]
         .iter()
         .filter(|line| !line.trim().is_empty())
         .count()
@@ -372,33 +440,27 @@ pub(in crate::services::codex_tui) fn append_composer(
     plain: &[String],
 ) -> (Composer, bool) {
     let blank = |at: usize| plain[at].trim().is_empty();
-    let Some(status) = (0..plain.len()).rev().find(|at| !blank(*at)) else {
+    let Some((status, footer)) =
+        composer_footer(plain.iter().map(String::as_str).enumerate().rev())
+    else {
         return (Composer::Unread, false);
     };
-    if !STATUS_MARKERS
-        .iter()
-        .any(|mark| plain[status].contains(mark))
-    {
+    if !STATUS_MARKERS.iter().any(|mark| footer.contains(mark)) {
         return (Composer::Unread, false);
     }
     let Some(last) = status.checked_sub(2).filter(|_| blank(status - 1)) else {
         return (Composer::Unread, false);
     };
-    let mut top = last;
-    loop {
-        let row = &plain[top];
-        if row.starts_with('›') {
-            break;
-        }
-        if !row.starts_with("  ") || row.trim().is_empty() || last - top >= MAX_COMPOSER_ROWS {
-            return (Composer::Unread, false);
-        }
-        let Some(above) = top.checked_sub(1) else {
-            return (Composer::Unread, false);
-        };
-        top = above;
-    }
-    if top == 0 || !blank(top - 1) {
+    let Some(top) = last_prompt(&plain[..=last]) else {
+        return (Composer::Unread, false);
+    };
+    if top == 0
+        || !blank(top - 1)
+        || last - top > MAX_COMPOSER_ROWS
+        || plain[top + 1..last + 1]
+            .iter()
+            .any(|line| !line.starts_with("  ") || line.trim().is_empty())
+    {
         return (Composer::Unread, false);
     }
     let mut above = top - 1;
@@ -465,33 +527,53 @@ fn compact_rows<'a>(
         .collect()
 }
 
+fn captured_draft(pane: &str) -> Option<(usize, String)> {
+    composer_draft(pane, &strip_ansi_escape_sequences(pane))
+}
+
 pub fn submission_draft_in_pane(pane: &str) -> Option<String> {
-    let plain = strip_ansi_escape_sequences(pane);
-    composer_draft(pane, &plain).map(|(_, body)| body)
+    captured_draft(pane).map(|(_, body)| body)
 }
 
-pub(in crate::services::codex_tui) fn submission_composer_start(pane: &str) -> Option<usize> {
-    let plain = strip_ansi_escape_sequences(pane);
-    composer_draft(pane, &plain).map(|(start, _)| start)
+fn submission_composer_start(pane: &str) -> Option<usize> {
+    captured_draft(pane).map(|(start, _)| start)
 }
 
-pub(super) fn submission_readiness(pane: &str, plain: &str) -> (bool, bool) {
-    let draft = composer_draft(pane, plain);
-    let content = draft.as_ref().is_some_and(|(_, body)| !body.is_empty());
-    let dim = draft
+pub(crate) struct Submission {
+    pub(crate) ready: bool,
+    pub(crate) draft: bool,
+    pub(crate) modal: bool,
+    pub(crate) body: Option<String>,
+}
+
+pub(crate) fn submission(pane: &str, plain: &str) -> Submission {
+    let parsed = composer_draft(pane, plain);
+    let draft = parsed
         .as_ref()
-        .is_some_and(|(at, body)| dim_hint(pane, *at, body));
-    let ready = if draft.is_some() && (!content || dim) {
-        let start = submission_composer_start(plain);
-        !guarded_modal(plain, start) && !guarded_busy(plain, start)
+        .is_some_and(|(at, body)| !body.is_empty() && !dim_hint(pane, *at, body));
+    let empty = parsed.is_some() && !draft;
+    let displayed = if pane == plain {
+        parsed
     } else {
-        false
+        captured_draft(plain)
     };
-    (ready, content && !dim)
+    let start = displayed.as_ref().map(|(at, _)| *at);
+    let modal = guarded_modal(plain, start);
+    let ready = empty && !modal && !guarded_busy(plain, start);
+    Submission {
+        ready,
+        draft,
+        modal,
+        body: displayed.map(|(_, body)| body),
+    }
 }
 
 pub fn submission_modal_in_pane(pane: &str) -> bool {
     guarded_modal(pane, submission_composer_start(pane))
+}
+
+pub(in crate::services::codex_tui) fn owned_modal(plain: &str) -> bool {
+    submission_modal_in_pane(plain) || super::composer_status::owned_overlay(plain)
 }
 
 pub fn submission_busy_in_pane(pane: &str) -> bool {

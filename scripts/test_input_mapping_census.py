@@ -125,8 +125,6 @@ def revival_paths(root):
 EXPECTED = {
     "health/snapshot.rs": {"get": 1, "iter": 2, "contains_key": 1},
     "reaction_lifecycle.rs": {"declare": 1, "into_iter": 1, "iter": 1},
-    "relay_recovery/apply.rs": {"len": 2, "retain": 1},
-    "router/intake_gate.rs": {"get": 1, "remove": 1},
     "router/message_handler/intake_turn/adk_thread.rs": {"contains_key": 1, "insert": 1, "iter": 1, "retain": 1},
     "router/message_handler/intake_turn.rs": {"contains_key": 1},
     "runtime_bootstrap/shared_data.rs": {"initialize": 1},
@@ -141,15 +139,11 @@ RETAIN_ARGUMENTS = {
     "turn_finalizer/cleanup.rs": [
         "|parent,thread|{letremove=*thread==channel_id;ifremove{parents.push(*parent);}!remove}",
     ],
-    "relay_recovery/apply.rs": [
-        "|parent,thread|{letremove=*parent==channel||*thread==channel;ifremove{removed_parents.push(*parent);}!remove}",
-    ],
 }
 
 RELEASES = {
     "collect_and_clear_thread_parents": {
         "turn_finalizer/cleanup.rs": 1,
-        "relay_recovery/apply.rs": 1,
         "turn_finalizer/policy_commit.rs": 1,
     },
     "kick_thread_parents_after_turn_release": {
@@ -189,12 +183,6 @@ class Census(unittest.TestCase):
                 if count:
                     actual[path.removeprefix(D)] = count
             self.assertEqual(actual, expected, helper)
-        kicks = sum(RELEASES["kick_thread_parents_after_turn_release"].values())
-        direct_collects = sum(count for path, count in RELEASES["collect_and_clear_thread_parents"].items()
-                              if path != "turn_finalizer/cleanup.rs")
-        direct_deletions = sum(count for path, ops in EXPECTED.items() if path != "turn_finalizer/cleanup.rs"
-                               for method, count in ops.items() if method in {"remove", "remove_if", "retain"})
-        self.assertEqual(kicks + direct_collects + direct_deletions, 10)
 
     def test_retain_predicates_only_remove_edges(self):
         # Retain exposes a mutable value, so operation counts alone miss edge replacement.
@@ -240,14 +228,14 @@ class Census(unittest.TestCase):
         root = re.sub(r"\s+", "", self.sources[D + "router/message_handler/intake_turn.rs"])
         body = root.index("pub(super)asyncfnhandle_text_message(")
         admitted = root.index(
-            "letinbound=(channel_id,channel_id,_queued_drain);letinput=(preloaded_uploads,None);"
+            "letinbound=(channel_id,channel_id,_queued_drain);letinput=(preloaded_uploads,agy_ready);"
             "letadmitted=host_refusal::admitted_owner_uploads(http,shared,&settings_provider,inbound,owner.as_ref(),input);"
             "letSome(preloaded_uploads)=admitted.await?else{returnOk(IntakeExecution::Executed);};",
             body,
         )
         resolve = root.index("letroute=adk_thread::resolve(shared,channel_id,queued);letchannel_id=route.target;", body)
         binding = root.index(
-            "letSome(mutresolved_role_binding)=adk_thread::turn_binding(deps,route,final_thread_parent.as_ref(),"
+            "letSome(resolved_role_binding)=adk_thread::turn_binding(deps,route,final_thread_parent.as_ref(),"
             "(original_channel_id,&mutpending_uploads,taken),).awaitelse{"
             "returnpre_admission_control::handled_locally(owner).await;};",
             body,

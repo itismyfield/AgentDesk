@@ -48,7 +48,6 @@ pub(super) struct RestoredSessionState<'a> {
     pub(super) fast_mode_channels: &'a [ChannelId],
     pub(super) fast_mode_reset_entries: &'a [String],
     pub(super) fast_mode_reset_channels: &'a [ChannelId],
-    pub(super) codex_goals_channels: &'a [ChannelId],
     pub(super) codex_goals_reset_channels: &'a [ChannelId],
 }
 
@@ -91,7 +90,6 @@ pub(super) fn run_bot_build_shared_data(
         fast_mode_channels: restored_fast_mode_channels,
         fast_mode_reset_entries: restored_fast_mode_reset_entries,
         fast_mode_reset_channels: restored_fast_mode_reset_channels,
-        codex_goals_channels: restored_codex_goals_channels,
         codex_goals_reset_channels: restored_codex_goals_reset_channels,
     } = restored;
     let process_generation = runtime_store::allocate_process_generation();
@@ -167,14 +165,19 @@ pub(super) fn run_bot_build_shared_data(
         // `Instant::now` ↔ `TurnFinalizer::spawn` ↔ `broadcast::channel`) is
         // preserved.
         restart: RestartLifecycle {
+            pending_starts: Default::default(),
+            channel_recovery: Default::default(),
             replay_restart: std::sync::OnceLock::new(),
+            #[cfg(unix)]
+            native_channel_owners: std::sync::OnceLock::new(),
             recovering_channels: dashmap::DashMap::new(),
             shutting_down: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             intake_worker_lifecycle:
                 crate::services::cluster::intake_worker::IntakeWorkerLifecycle::default(),
             finalizing_turns: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             current_generation: process_generation,
-            restart_pending: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            restoring_inputs:Default::default(),
+ restart_pending: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             reconcile_done: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             deferred_hook_backlog: std::sync::atomic::AtomicUsize::new(0),
             deferred_hook_channels: dashmap::DashMap::new(),
@@ -218,13 +221,6 @@ pub(super) fn run_bot_build_shared_data(
                 let set = dashmap::DashSet::new();
                 for entry in restored_fast_mode_reset_entries {
                     set.insert(entry.clone());
-                }
-                set
-            },
-            codex_goals_channels: {
-                let set = dashmap::DashSet::new();
-                for channel_id in restored_codex_goals_channels {
-                    set.insert(*channel_id);
                 }
                 set
             },
@@ -309,7 +305,6 @@ pub(crate) fn shared_data_without_policy_for_tests(
             fast_mode_channels: &[],
             fast_mode_reset_entries: &[],
             fast_mode_reset_channels: &[],
-            codex_goals_channels: &[],
             codex_goals_reset_channels: &[],
         },
     );
@@ -534,7 +529,6 @@ mod tests {
                     fast_mode_channels: &[],
                     fast_mode_reset_entries: &[],
                     fast_mode_reset_channels: &[],
-                    codex_goals_channels: &[],
                     codex_goals_reset_channels: &[],
                 },
             );

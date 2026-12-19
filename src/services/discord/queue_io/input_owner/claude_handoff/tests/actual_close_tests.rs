@@ -125,7 +125,7 @@ async fn active_legacy_first_message_begins_before_busy_registration_and_two_inp
             })
             .await
             .unwrap();
-        assert_eq!((drive.handoff)(front).await.unwrap_err(), HELD);
+        assert_eq!((drive.handoff)(front).await.unwrap_err().as_str(), HELD);
         let state = mailbox
             .v2_request(|slot| slot.as_ref().unwrap().json())
             .await
@@ -248,7 +248,7 @@ async fn handoff_retry_notice_enqueue_failure_warns_pg() {
                     })
                     .await
                     .unwrap();
-                assert_eq!((drive.handoff)(front).await.unwrap_err(), HELD);
+                assert_eq!((drive.handoff)(front).await.unwrap_err().as_str(), HELD);
             }
         }
         .with_subscriber(subscriber),
@@ -406,7 +406,7 @@ async fn f3_a_changed_pin_holds_the_original_without_launching_or_closing_a_peer
     let shared =
         crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
     shared.restart.reconcile_done.store(true, Ordering::Release);
-    let channel = Channel::new(1_479_671_301_387_059_301);
+    let channel = Channel::new(1_479_671_299_170_000_001);
     let logical = "i8077-actual-pin-revocation";
     let old = PrivateOldTmuxForTest::new(logical, None);
     old.start();
@@ -462,7 +462,7 @@ async fn f3_a_changed_pin_holds_the_original_without_launching_or_closing_a_peer
     let wake_guard = WakeGuard(channel);
     assert!(previous.is_none());
     old.revoke_nonce_on_recheck();
-    assert_eq!((drive.handoff)(front).await.unwrap_err(), HELD);
+    assert_eq!((drive.handoff)(front).await.unwrap_err().as_str(), HELD);
     let state = mailbox
         .v2_request(|slot| slot.as_ref().unwrap().json())
         .await
@@ -543,15 +543,15 @@ async fn exact_close_interleaves_with_idle_keep_without_closing_the_remaining_pe
         kill_proven_idle_provider_session, provider_session_is_proven_idle,
     };
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let channel = 1_479_671_301_387_059_302;
-    let logical = "AgentDesk-claude-t1479671301387059302";
+    let channel = 1_479_671_299_170_000_002;
+    let logical = "AgentDesk-claude-t1479671299170000002";
     let old = PrivateOldTmuxForTest::new_for_channel(logical, None, channel);
     old.start();
     assert!(old.exists() && old.peer_exists());
     let entered = tokio::sync::Barrier::new(2);
     let release = tokio::sync::Barrier::new(2);
     let checks = AtomicUsize::new(0);
-    let close = pinned_tmux::end(logical, channel, None, |_| {
+    let close = pinned_tmux::end("claude", logical, channel, None, |_, _| {
         let first = checks.fetch_add(1, Ordering::SeqCst) == 0;
         let (entered, release) = (&entered, &release);
         async move {

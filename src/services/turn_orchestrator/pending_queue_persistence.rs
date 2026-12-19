@@ -11,15 +11,15 @@ use super::{
     ChannelMailboxState, Intervention, InterventionMode, QueuePersistenceContext,
     SourceMessageQueuedGeneration, SourceMessageTextSegment,
 };
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::runtime_store;
-use crate::services::provider::ProviderKind;
 
 pub(super) mod queued_recovery;
 mod snapshot_io;
 #[cfg(unix)]
-pub use queued_recovery::{channel_has_recovery_work, v2_channels};
+pub use queued_recovery::v2_channels;
 pub use queued_recovery::{
-    load_pending_queues_checked, persisted_holds_input, queue_holds_source, v2_held_sources,
+    boot_queue_channels, load_pending_queues_checked, persisted_holds_input,
 };
 
 const STALE_PENDING_QUEUE_TMP_AGE: Duration = Duration::from_secs(60);
@@ -35,7 +35,7 @@ pub struct PendingQueueItem {
     /// Only true is persisted; absent metadata suppresses recovery notices.
     /// Fresh false stays in memory until the notice is claimed.
     #[serde(default, skip_serializing_if = "queue_notice_unclaimed")]
-    pub(crate) queue_notice_claimed: Option<bool>,
+    pub(super) queue_notice_claimed: Option<bool>,
     /// #4180: original wall-clock timestamp for `Intervention::created_at`,
     /// persisted as Unix milliseconds so restart restore can recreate the
     /// monotonic age instead of stamping the item as newly queued.
@@ -560,6 +560,47 @@ pub fn save_channel_pending_dispatch_marker(
         .token_hash(token_hash)
         .channel_id(channel_id.get());
     runtime_store::critical_publish(&path, &json, context)
+}
+
+pub(super) fn capture_clear_marker(
+    provider: &ProviderKind,
+    token: &str,
+    channel: ChannelId,
+) -> Result<Option<(PendingQueueItem, String)>, String> {
+    let path = pending_dispatch_marker_file_path(provider, token, channel)
+        .ok_or("dispatch marker root unavailable")?;
+    let bytes = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.to_string()),
+    };
+    let item: PendingQueueItem =
+        serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
+    if item.channel_id.is_some_and(|owner| owner != channel.get()) {
+        return Err("dispatch marker belongs to another channel".into());
+    }
+    Ok(Some((item, blake3::hash(&bytes).to_hex().to_string())))
+}
+
+pub(super) fn clear_exact_marker(
+    provider: &ProviderKind,
+    token: &str,
+    channel: ChannelId,
+    expected: Option<&str>,
+) -> Result<(), String> {
+    let Some(expected) = expected else {
+        return Ok(());
+    };
+    match capture_clear_marker(provider, token, channel)? {
+        Some((_, current)) if current == expected => {
+            remove_channel_pending_dispatch_marker(provider, token, channel)?;
+        }
+        Some(_) => return Ok(()),
+        None => {}
+    }
+    let path = pending_dispatch_marker_file_path(provider, token, channel)
+        .ok_or("dispatch marker root unavailable")?;
+    crate::domain::file_sync::fsync_parent_dir(&path).map_err(|error| error.to_string())
 }
 
 pub(super) fn remove_channel_pending_dispatch_marker(

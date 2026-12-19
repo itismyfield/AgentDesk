@@ -44,29 +44,18 @@ enum Stored {
 }
 
 impl Node {
-    async fn bind(rig: &herdr::P11TerminationRig, token_hash: Option<&str>) -> Self {
-        Self::store(rig, token_hash, Stored::Bound).await
-    }
-
-    async fn store(
-        rig: &herdr::P11TerminationRig,
-        token_hash: Option<&str>,
-        stored: Stored,
-    ) -> Self {
+    async fn store(rig: &herdr::P11TerminationRig, stored: Stored) -> Self {
         let db = TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let (shared, registry) =
             crate::services::discord::host_teardown_fixture_test_host::runtime(&pool).await;
-        let hash = token_hash.unwrap_or(&shared.token_hash).to_string();
+        let hash = &shared.token_hash;
         let key = format!("claude/{hash}/{}:AgentDesk-claude-act", herdr::NODE);
         let _switches = match stored {
-            Stored::Bound => {
-                rig.bind(&pool, &hash, &key, herdr::HostedState::Bound)
-                    .await
-            }
-            Stored::NeverAttached => rig.bind_never_attached(&pool, &hash, &key).await,
-            Stored::WithoutEvidence => rig.bind_without_evidence(&pool, &hash, &key).await,
-            Stored::Legacy => rig.bind_legacy(&pool, &hash, &key).await,
+            Stored::Bound => rig.bind(&pool, hash, &key, herdr::HostedState::Bound).await,
+            Stored::NeverAttached => rig.bind_never_attached(&pool, hash, &key).await,
+            Stored::WithoutEvidence => rig.bind_without_evidence(&pool, hash, &key).await,
+            Stored::Legacy => rig.bind_legacy(&pool, hash, &key).await,
         };
         Self {
             db,
@@ -105,6 +94,12 @@ impl Node {
         Some((herdr::HostedState::Bound, herdr::EXECUTION.to_string()))
     }
 
+    async fn assert_untouched(&self, rig: &herdr::P11TerminationRig) {
+        assert_eq!(closes(rig), 0);
+        assert_eq!(self.row().await, self.bound());
+        assert!(herdr::held());
+    }
+
     async fn finish(self) {
         self.pool.close().await;
         self.db.drop().await;
@@ -113,18 +108,19 @@ impl Node {
 
 /// The rig for test `name` in its child, with this thread and the runtime's on its registry.
 fn rig_child(name: &str) -> Option<(herdr::P11TerminationRig, tokio::runtime::Runtime)> {
-    let path = format!("{}::{name}", module_path!());
-    if !herdr::in_child(&path, CHANNEL) {
-        return None;
-    }
-    let rig = herdr::P11TerminationRig::boot(CHANNEL);
-    rig.thread_installer()();
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .on_thread_start(rig.thread_installer())
-        .build()
-        .unwrap();
-    Some((rig, runtime))
+    super::http_force_tests::test_rig(module_path!(), CHANNEL, name, false)
+}
+
+fn with_node(name: &str, stored: Stored, body: impl AsyncFnOnce(&herdr::P11TerminationRig, &Node)) {
+    let Some((rig, runtime)) = rig_child(name) else {
+        return;
+    };
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    runtime.block_on(async {
+        let node = Node::store(&rig, stored).await;
+        body(&rig, &node).await;
+        node.finish().await;
+    });
 }
 
 fn closes(rig: &herdr::P11TerminationRig) -> usize {
@@ -143,12 +139,7 @@ fn closes(rig: &herdr::P11TerminationRig) -> usize {
 #[test]
 fn act_route_marker_lost_provider_running_retires_by_pane_pg() {
     let name = "act_route_marker_lost_provider_running_retires_by_pane_pg";
-    let Some((rig, runtime)) = rig_child(name) else {
-        return;
-    };
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    runtime.block_on(async {
-        let node = Node::bind(&rig, None).await;
+    with_node(name, Stored::Bound, async |rig, node| {
         std::fs::remove_file(node.marker()).unwrap();
         let (results, _logs) = capture();
         let (status, reply) = node.terminate(herdr::EXECUTION).await;
@@ -163,9 +154,7 @@ fn act_route_marker_lost_provider_running_retires_by_pane_pg() {
             retire,
             Err(crate::services::herdr_launch::retire::RetireRefusal::ProviderRunning)
         );
-        assert_eq!(closes(&rig), 0);
-        assert_eq!(node.row().await, node.bound());
-        assert!(herdr::held());
+        node.assert_untouched(rig).await;
 
         let (status, reply) = node.terminate_by_pane().await;
         assert_eq!(
@@ -173,7 +162,7 @@ fn act_route_marker_lost_provider_running_retires_by_pane_pg() {
             (StatusCode::OK, &json!("retired")),
             "{reply}"
         );
-        assert_eq!(closes(&rig), 1);
+        assert_eq!(closes(rig), 1);
         let records = results.take();
         let by_pane: Vec<_> = records
             .iter()
@@ -185,7 +174,6 @@ fn act_route_marker_lost_provider_running_retires_by_pane_pg() {
         let retired = (herdr::HostedState::Retired, herdr::EXECUTION.to_string());
         assert_eq!(node.row().await, Some(retired));
         assert!(!herdr::held());
-        node.finish().await;
     });
 }
 
@@ -194,17 +182,13 @@ fn act_route_marker_lost_provider_running_retires_by_pane_pg() {
 #[test]
 fn act_route_by_pane_refuses_other_host_or_other_execution_pg() {
     let name = "act_route_by_pane_refuses_other_host_or_other_execution_pg";
-    let Some((rig, runtime)) = rig_child(name) else {
-        return;
-    };
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    runtime.block_on(async {
-        let node = Node::bind(&rig, None).await;
+    with_node(name, Stored::Bound, async |rig, node| {
         std::fs::write(node.marker(), "tmux").unwrap();
         let (status, reply) = node.terminate_by_pane().await;
         assert_eq!(status, StatusCode::CONFLICT, "{reply}");
         let detail = reply["detail"].as_str().unwrap();
         assert!(detail.contains("MarkerOtherHost"), "{detail}");
+        node.assert_untouched(rig).await;
 
         std::fs::remove_file(node.marker()).unwrap();
         rig.run_other_execution();
@@ -217,10 +201,7 @@ fn act_route_by_pane_refuses_other_host_or_other_execution_pg() {
                 &json!("OtherNonce")
             )
         );
-        assert_eq!(closes(&rig), 0);
-        assert_eq!(node.row().await, node.bound());
-        assert!(herdr::held());
-        node.finish().await;
+        node.assert_untouched(rig).await;
     });
 }
 
@@ -228,34 +209,26 @@ fn act_route_by_pane_refuses_other_host_or_other_execution_pg() {
 // change; each still leaves one result record.
 #[test]
 fn act_route_wrong_nonce_zero_effect_pg() {
-    let Some((rig, runtime)) = rig_child("act_route_wrong_nonce_zero_effect_pg") else {
-        return;
-    };
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    runtime.block_on(async {
-        let node = Node::bind(&rig, None).await;
+    let name = "act_route_wrong_nonce_zero_effect_pg";
+    with_node(name, Stored::Bound, async |rig, node| {
         let (results, _logs) = capture();
-        let (status, reply) = node.terminate("other-nonce").await;
-        assert_eq!(
-            (status, &reply["result"]),
-            (StatusCode::CONFLICT, &json!("refused"))
-        );
-        assert_eq!(reply["detail"], "execution identity differs");
-        assert_eq!(closes(&rig), 0);
-        assert_eq!(node.row().await, node.bound());
-        assert!(herdr::held());
-        herdr::input_pin(&rig.record(&node.shared.token_hash, &node.key)).unwrap();
-        let logged = results_of(results.take(), &node.key, "other-nonce");
-        assert_eq!(logged, ["refused"]);
-
         let missing = "claude/h/mac-mini:AgentDesk-claude-missing";
-        let (status, reply) = post(&node.app(), LOOPBACK, &[JSON], &body(missing, "n")).await;
-        assert_eq!(
-            (status, &reply["detail"]),
-            (StatusCode::CONFLICT, &json!("missing row"))
-        );
-        assert_eq!(results_of(results.take(), missing, "n"), ["refused"]);
-        node.finish().await;
+        for (key, nonce, detail) in [
+            (
+                node.key.as_str(),
+                "other-nonce",
+                "execution identity differs",
+            ),
+            (missing, "n", "missing row"),
+        ] {
+            let (status, reply) = post(&node.app(), LOOPBACK, &[JSON], &body(key, nonce)).await;
+            assert_eq!(status, StatusCode::CONFLICT, "{reply}");
+            assert_eq!(reply["result"], "refused", "{reply}");
+            assert_eq!(reply["detail"], detail, "{reply}");
+            node.assert_untouched(rig).await;
+            herdr::input_pin(&rig.record(&node.shared.token_hash, &node.key)).unwrap();
+            assert_eq!(results_of(results.take(), key, nonce), ["refused"]);
+        }
     });
 }
 
@@ -263,19 +236,15 @@ fn act_route_wrong_nonce_zero_effect_pg() {
 // the next request closes, retires, releases the hold and is the only 200.
 #[test]
 fn act_route_retired_is_the_only_success_pg() {
-    let Some((rig, runtime)) = rig_child("act_route_retired_is_the_only_success_pg") else {
-        return;
-    };
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    runtime.block_on(async {
-        let node = Node::bind(&rig, None).await;
+    let name = "act_route_retired_is_the_only_success_pg";
+    with_node(name, Stored::Bound, async |rig, node| {
         let record = rig.record(&node.shared.token_hash, &node.key);
         let (results, _logs) = capture();
         rig.require_confirmation(true);
         let (status, reply) = node.terminate(herdr::EXECUTION).await;
         assert_eq!(status, StatusCode::CONFLICT);
         assert_eq!(reply["result"], "confirmation_required");
-        assert_eq!(closes(&rig), 1, "one close, no escalation");
+        assert_eq!(closes(rig), 1, "one close, no escalation");
         assert_eq!(node.row().await, node.bound());
         assert!(herdr::held());
         herdr::input_pin(&record).unwrap();
@@ -291,13 +260,12 @@ fn act_route_retired_is_the_only_success_pg() {
                     "session_key": node.key, "execution_nonce": herdr::EXECUTION})
             )
         );
-        assert_eq!(closes(&rig), 2);
+        assert_eq!(closes(rig), 2);
         let retired = (herdr::HostedState::Retired, herdr::EXECUTION.to_string());
         assert_eq!(node.row().await, Some(retired));
         assert!(!herdr::held());
         let logged = results_of(results.take(), &node.key, herdr::EXECUTION);
         assert_eq!(logged, ["confirmation_required", "retired"]);
-        node.finish().await;
     });
 }
 
@@ -305,13 +273,8 @@ fn act_route_retired_is_the_only_success_pg() {
 // untouched pane; the row and hold stay for a rerun and no second close is sent.
 #[test]
 fn act_route_endpoint_lost_after_close_is_indeterminate_pg() {
-    let Some((rig, runtime)) = rig_child("act_route_endpoint_lost_after_close_is_indeterminate_pg")
-    else {
-        return;
-    };
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    runtime.block_on(async {
-        let node = Node::bind(&rig, None).await;
+    let name = "act_route_endpoint_lost_after_close_is_indeterminate_pg";
+    with_node(name, Stored::Bound, async |rig, node| {
         probe_after_close(Box::new(|| {
             Box::pin(async { herdr::clear_endpoints_here() })
         }));
@@ -321,10 +284,9 @@ fn act_route_endpoint_lost_after_close_is_indeterminate_pg() {
             (StatusCode::INTERNAL_SERVER_ERROR, &json!("indeterminate"))
         );
         assert_eq!(reply["detail"], "no local endpoint after the close");
-        assert_eq!(closes(&rig), 1);
+        assert_eq!(closes(rig), 1);
         assert_eq!(node.row().await, node.bound());
         assert!(herdr::held());
-        node.finish().await;
     });
 }
 
@@ -333,12 +295,7 @@ fn act_route_endpoint_lost_after_close_is_indeterminate_pg() {
 #[test]
 fn act_route_never_attached_pending_with_reprobed_evidence_retires_pg() {
     let name = "act_route_never_attached_pending_with_reprobed_evidence_retires_pg";
-    let Some((rig, runtime)) = rig_child(name) else {
-        return;
-    };
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    runtime.block_on(async {
-        let node = Node::store(&rig, None, Stored::NeverAttached).await;
+    with_node(name, Stored::NeverAttached, async |rig, node| {
         assert!(!herdr::held(), "no attach took its hold");
         let (status, reply) = node.terminate(herdr::EXECUTION).await;
         assert_eq!(
@@ -346,10 +303,9 @@ fn act_route_never_attached_pending_with_reprobed_evidence_retires_pg() {
             (StatusCode::OK, &json!("retired")),
             "{reply}"
         );
-        assert_eq!(closes(&rig), 1);
+        assert_eq!(closes(rig), 1);
         let retired = (herdr::HostedState::Retired, herdr::EXECUTION.to_string());
         assert_eq!(node.row().await, Some(retired));
-        node.finish().await;
     });
 }
 
@@ -358,12 +314,7 @@ fn act_route_never_attached_pending_with_reprobed_evidence_retires_pg() {
 #[test]
 fn act_route_pending_without_launch_evidence_is_refused_for_it_pg() {
     let name = "act_route_pending_without_launch_evidence_is_refused_for_it_pg";
-    let Some((rig, runtime)) = rig_child(name) else {
-        return;
-    };
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    runtime.block_on(async {
-        let node = Node::store(&rig, None, Stored::WithoutEvidence).await;
+    with_node(name, Stored::WithoutEvidence, async |rig, node| {
         let channel = ChannelId::new(CHANNEL);
         test_queue::queue_original(&node.shared, channel).await;
         let pending = Some((herdr::HostedState::Pending, herdr::EXECUTION.to_string()));
@@ -381,10 +332,9 @@ fn act_route_pending_without_launch_evidence_is_refused_for_it_pg() {
             &json!("missing launch evidence"),
         );
         assert_eq!((status, &reply["result"], &reply["detail"]), refused);
-        assert_eq!(closes(&rig), 0);
+        assert_eq!(closes(rig), 0);
         assert_eq!(node.row().await, pending);
         let queued = test_queue::queued_texts(&node.shared, channel).await;
         assert_eq!(queued, [test_queue::ORIGINAL]);
-        node.finish().await;
     });
 }

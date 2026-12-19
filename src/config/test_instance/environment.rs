@@ -5,13 +5,14 @@ use std::process::Command;
 use serde_json::Value;
 
 use super::agy_cell::{self, AgyLogin};
-use super::claude_slot;
 use super::{checked_path, current, rejected, requested};
+use super::{claude_slot, codex_slot};
 
 #[derive(Debug)]
 pub struct Environment {
     api: String,
     claude_login: Option<ClaudeLogin>,
+    codex_login: Option<CodexLogin>,
     agy_login: Option<AgyLogin>,
     #[cfg(unix)]
     pub(super) credentials: &'static [&'static str],
@@ -50,6 +51,7 @@ impl Environment {
             return Err(rejected("environment.config"));
         }
         let claude_login = ClaudeLogin::load(root, manifest)?;
+        let codex_login = CodexLogin::load(root, manifest)?;
         let agy_login = AgyLogin::load(root, manifest)?;
         let profile = agy_cell::profile(manifest);
         let mut required = BTreeMap::new();
@@ -95,7 +97,7 @@ impl Environment {
             ),
             (
                 "PATH",
-                required_runtime_path(worktree, claude_login.is_some())?,
+                required_runtime_path(worktree, claude_login.is_some() || codex_login.is_some())?,
             ),
         ] {
             required.insert(key.into(), value);
@@ -103,6 +105,12 @@ impl Environment {
         if let Some(login) = &claude_login {
             required.insert(
                 "AGENTDESK_CLAUDE_PATH".into(),
+                login.cli.to_string_lossy().into_owned(),
+            );
+        }
+        if let Some(login) = &codex_login {
+            required.insert(
+                "AGENTDESK_CODEX_PATH".into(),
                 login.cli.to_string_lossy().into_owned(),
             );
         }
@@ -173,6 +181,7 @@ impl Environment {
         Ok(Self {
             api,
             claude_login,
+            codex_login,
             agy_login,
             #[cfg(unix)]
             credentials: profile.credentials,
@@ -211,10 +220,10 @@ impl Environment {
     }
 }
 
-fn required_runtime_path(worktree: &Path, claude_login: bool) -> Result<String, String> {
+fn required_runtime_path(worktree: &Path, provider_login: bool) -> Result<String, String> {
     let base = format!("{}/target/debug:/usr/bin:/bin", worktree.display());
     #[cfg(target_os = "macos")]
-    if claude_login {
+    if provider_login {
         use std::os::unix::fs::PermissionsExt;
         let source = ["/opt/homebrew/opt/tmux/bin", "/usr/local/opt/tmux/bin"]
             .into_iter()
@@ -239,34 +248,36 @@ fn required_runtime_path(worktree: &Path, claude_login: bool) -> Result<String, 
         }
         return Ok(format!("{base}:{}", directory.display()));
     }
-    let _ = claude_login;
+    let _ = provider_login;
     Ok(base)
 }
 
+const FORBIDDEN_KEYS: &[&str] = &[
+    "ANTHROPIC_API_KEY",
+    "OPENAI_API_KEY",
+    "XAI_API_KEY",
+    "DASHSCOPE_API_KEY",
+    "GEMINI_API_KEY",
+    "GOOGLE_API_KEY",
+    "NVIDIA_API_KEY",
+    "CLAUDE_CODE_OAUTH_TOKEN",
+    "BASH_ENV",
+    "ENV",
+    "ZDOTDIR",
+    "USERPROFILE",
+    "XDG_DATA_HOME",
+    "XDG_STATE_HOME",
+    "XDG_CACHE_HOME",
+    "XDG_RUNTIME_DIR",
+    "QWEN_HOME",
+    "GEMINI_CLI_HOME",
+    "GROK_HOME",
+    "OPENCODE_CONFIG",
+];
+
 fn forbidden(key: &str) -> bool {
-    matches!(
-        key,
-        "ANTHROPIC_API_KEY"
-            | "OPENAI_API_KEY"
-            | "XAI_API_KEY"
-            | "DASHSCOPE_API_KEY"
-            | "GEMINI_API_KEY"
-            | "GOOGLE_API_KEY"
-            | "NVIDIA_API_KEY"
-            | "CLAUDE_CODE_OAUTH_TOKEN"
-            | "BASH_ENV"
-            | "ENV"
-            | "ZDOTDIR"
-            | "USERPROFILE"
-            | "XDG_DATA_HOME"
-            | "XDG_STATE_HOME"
-            | "XDG_CACHE_HOME"
-            | "XDG_RUNTIME_DIR"
-            | "QWEN_HOME"
-            | "GEMINI_CLI_HOME"
-            | "GROK_HOME"
-            | "OPENCODE_CONFIG"
-    ) || key.starts_with("MEMENTO_")
+    FORBIDDEN_KEYS.contains(&key)
+        || key.starts_with("MEMENTO_")
         || key.starts_with("OP_")
         || key.starts_with("AGENT_OP_")
         || key.contains("DISCORD") && (key.ends_with("TOKEN") || key.ends_with("KEY"))
@@ -280,6 +291,10 @@ fn scope() -> Result<Option<&'static Environment>, String> {
     };
     instance.environment.verify()?;
     Ok(Some(&instance.environment))
+}
+
+pub(crate) fn relay_shell_environment() -> Result<String, String> {
+    Ok(scope()?.map_or_else(String::new, |snapshot| snapshot.shell_script(" && ")))
 }
 
 pub(crate) fn runtime_path() -> Result<Option<&'static str>, String> {
@@ -348,6 +363,12 @@ pub(crate) fn validate_overlay(
         return Err(rejected("validate_overlay.profile"));
     }
     let snapshot = scope()?.ok_or_else(|| rejected("validate_overlay.scope"))?;
+    if provider == "codex" && snapshot.check_codex_login()? {
+        if env.len() != 1 || env.get("CODEX_HOME") != snapshot.required.get("CODEX_HOME") {
+            return Err(rejected("validate_overlay.codex_env"));
+        }
+        return validate_provider_home(provider, &expected);
+    }
     if provider == "claude"
         && let Some(login) = scope()?.and_then(|s| s.claude_login.as_ref())
     {
@@ -378,6 +399,16 @@ pub(crate) fn validate_overlay(
         return Err(rejected("validate_overlay.env"));
     }
     validate_provider_home(provider, &expected)
+}
+
+pub(crate) fn configure_version_probe(command: &mut Command, binary: &str) -> Result<(), String> {
+    configure_child_command(command)?;
+    if binary == "agy"
+        && let Some(home) = provider_home("antigravity")?
+    {
+        command.env("HOME", home);
+    }
+    Ok(())
 }
 
 pub fn configure_child_command(command: &mut Command) -> Result<(), String> {
@@ -447,21 +478,31 @@ pub fn shell_environment() -> Result<String, String> {
     let Some(snapshot) = scope()? else {
         return Ok(String::new());
     };
-    // A long-lived tmux server can retain credentials absent from this process.
-    let mut script = String::from(
-        "unset BASH_ENV ENV ZDOTDIR USERPROFILE XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME XDG_RUNTIME_DIR CLAUDE_CODE_OAUTH_TOKEN QWEN_HOME GEMINI_CLI_HOME GROK_HOME OPENCODE_CONFIG ANTHROPIC_API_KEY OPENAI_API_KEY XAI_API_KEY DASHSCOPE_API_KEY GEMINI_API_KEY GOOGLE_API_KEY NVIDIA_API_KEY MEMENTO_ACCESS_KEY OP_SERVICE_ACCOUNT_TOKEN OP_CONNECT_TOKEN AGENTDESK_TOKEN DISCORD_TOKEN DISCORD_BOT_TOKEN CLAUDE_BOT_TOKEN CODEX_BOT_TOKEN DRIVER_BOT_TOKEN TMUX TMUX_PANE\n",
-    );
-    script.push_str("for adk_instance_env_key in $(/usr/bin/env | /usr/bin/sed -n 's/^\\([A-Za-z_][A-Za-z0-9_]*\\)=.*/\\1/p'); do\ncase \"$adk_instance_env_key\" in MEMENTO_*|OP_*|AGENT_OP_*|*DISCORD*TOKEN|*DISCORD*KEY|*_BOT_TOKEN) unset \"$adk_instance_env_key\";; esac\ndone\nunset adk_instance_env_key\n");
-    if snapshot.claude_login.is_some() {
-        script.push_str("unset AGENTDESK_TEST_CLAUDE_LOGIN CLAUDE_SECURESTORAGE_CONFIG_DIR\n");
+    Ok(snapshot.shell_script("\n"))
+}
+
+impl Environment {
+    fn shell_script(&self, separator: &str) -> String {
+        let mut script = format!(
+            "unset {} MEMENTO_ACCESS_KEY OP_SERVICE_ACCOUNT_TOKEN OP_CONNECT_TOKEN AGENTDESK_TOKEN DISCORD_TOKEN DISCORD_BOT_TOKEN CLAUDE_BOT_TOKEN CODEX_BOT_TOKEN DRIVER_BOT_TOKEN TMUX TMUX_PANE{separator}",
+            FORBIDDEN_KEYS.join(" ")
+        );
+        script.push_str(r#"for adk_instance_env_key in $(/usr/bin/env | /usr/bin/sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p'); do case "$adk_instance_env_key" in MEMENTO_*|OP_*|AGENT_OP_*|*DISCORD*TOKEN|*DISCORD*KEY|*_BOT_TOKEN) unset "$adk_instance_env_key";; esac; done"#);
+        script.push_str(separator);
+        script.push_str("unset adk_instance_env_key");
+        script.push_str(separator);
+        if self.claude_login.is_some() {
+            script.push_str("unset AGENTDESK_TEST_CLAUDE_LOGIN CLAUDE_SECURESTORAGE_CONFIG_DIR");
+            script.push_str(separator);
+        }
+        for (key, value) in self.flags.iter().chain(&self.required) {
+            script.push_str(&format!(
+                "export {key}={}{separator}",
+                crate::services::process::shell_escape(value)
+            ));
+        }
+        script
     }
-    for (key, value) in snapshot.flags.iter().chain(&snapshot.required) {
-        script.push_str(&format!(
-            "export {key}={}\n",
-            crate::services::process::shell_escape(value)
-        ));
-    }
-    Ok(script)
 }
 
 pub fn validate_api_target(target: &str) -> Result<(), String> {
@@ -619,6 +660,82 @@ impl ClaudeLogin {
     }
 }
 
+#[derive(Debug)]
+struct CodexLogin {
+    login_home: PathBuf,
+    codex_home: PathBuf,
+    cli: PathBuf,
+}
+
+impl CodexLogin {
+    fn load(root: &Path, manifest: &Value) -> Result<Option<Self>, String> {
+        let Some(value) = manifest.get("codex_login") else {
+            return Ok(None);
+        };
+        let keys = ["mode", "account_slot", "login_home", "codex_home", "cli"];
+        if !agy_cell::profile(manifest).providers.contains(&"codex")
+            || value
+                .as_object()
+                .is_none_or(|v| v.len() != keys.len() || keys.iter().any(|k| !v.contains_key(*k)))
+            || value["mode"] != codex_slot::MODE
+        {
+            return Err(rejected("codex_login.schema"));
+        }
+        let slot = value["account_slot"]
+            .as_u64()
+            .filter(|n| (1..=3).contains(n))
+            .ok_or_else(|| rejected("codex_login.slot"))?;
+        let path = |key| {
+            value[key]
+                .as_str()
+                .map(PathBuf::from)
+                .ok_or_else(|| rejected("codex_login.path"))
+        };
+        let login = Self {
+            login_home: path("login_home")?,
+            codex_home: path("codex_home")?,
+            cli: path("cli")?,
+        };
+        let instances = root
+            .parent()
+            .ok_or_else(|| rejected("codex_login.layout"))?;
+        let home = instances
+            .ancestors()
+            .nth(3)
+            .filter(|home| instances == home.join(".adk/dev/instances"))
+            .ok_or_else(|| rejected("codex_login.layout"))?;
+        if login.login_home != codex_slot::directory(home, slot)
+            || login.codex_home != home_at(root, "codex")?
+        {
+            return Err(rejected("codex_login.layout"));
+        }
+        login.verify()?;
+        Ok(Some(login))
+    }
+
+    fn verify(&self) -> Result<(), String> {
+        for path in [&self.login_home, &self.codex_home, &self.cli] {
+            checked_path(path)?;
+        }
+        if !codex_slot::logged_in(&self.login_home)
+            || !codex_slot::logged_in(&self.codex_home)
+            || !codex_slot::executable(&self.cli)
+        {
+            return Err(rejected("codex_login.metadata"));
+        }
+        Ok(())
+    }
+}
+
+impl Environment {
+    fn check_codex_login(&self) -> Result<bool, String> {
+        if let Some(login) = &self.codex_login {
+            login.verify()?;
+        }
+        Ok(self.codex_login.is_some())
+    }
+}
+
 pub fn claude_login_enabled() -> bool {
     scope()
         .ok()
@@ -678,6 +795,16 @@ pub fn provider_shell_environment(
     overlay: &crate::services::provider_auth_profile::ProviderAuthOverlay,
 ) -> Result<String, String> {
     let mut script = shell_environment()?;
+    if overlay.provider == crate::services::provider::ProviderKind::Codex
+        && codex_login_enabled_checked()?
+    {
+        validate_overlay(
+            "codex",
+            &overlay.profile_id,
+            overlay.home.as_deref(),
+            &overlay.env,
+        )?;
+    }
     if overlay.provider == crate::services::provider::ProviderKind::Claude
         && let Some(login) = scope()?.and_then(|s| s.claude_login.as_ref())
     {
@@ -845,8 +972,16 @@ pub(crate) fn claude_login_enabled_checked() -> Result<bool, String> {
     Ok(scope()?.is_some_and(|snapshot| snapshot.claude_login.is_some()))
 }
 
+pub(crate) fn codex_login_enabled_checked() -> Result<bool, String> {
+    scope()?.map_or(Ok(false), Environment::check_codex_login)
+}
+
 pub(crate) fn provider_resolution_allowed(provider: &str) -> Result<bool, String> {
-    Ok(!provider.trim().eq_ignore_ascii_case("codex") || !claude_login_enabled_checked()?)
+    if !provider.trim().eq_ignore_ascii_case("codex") {
+        return Ok(true);
+    }
+    let codex = codex_login_enabled_checked()?;
+    Ok(!claude_login_enabled_checked()? || codex)
 }
 
 #[cfg(any(test, feature = "test-support"))]

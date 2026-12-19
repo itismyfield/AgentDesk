@@ -1,14 +1,11 @@
 //! A paused turn attach on a Herdr pane skips the tmux wait and commits only under the
 //! reconcile's admission; a withheld attach leaves the inflight row and the registry as they were.
 
-use super::cold_start_retry_tests::RetryTestGuard;
+use super::cold_start_retry_tests::WatcherProbe;
 use super::*;
 use crate::services::discord::host_teardown_fixture_test_host::shared_on;
 use crate::services::discord::host_teardown_gate::test_support::{Stored, channel_key, seed};
-
-fn http() -> Arc<serenity::Http> {
-    Arc::new(serenity::Http::new("Bot test-token"))
-}
+use std::sync::atomic::Ordering::Relaxed;
 
 // The turn-start attach on a pane only its sessions row puts on Herdr, never admitted, sets no
 // owner, saves nothing and schedules no tmux retry; a legacy row still defers to tmux as before.
@@ -17,9 +14,7 @@ fn http() -> Arc<serenity::Http> {
 #[tokio::test]
 async fn intake_on_an_o_body_makes_no_legacy_watcher_and_keeps_the_input_pg() {
     use crate::services::agent_protocol::RuntimeHandoffKind::{ClaudeTui, CodexTui};
-    use std::sync::atomic::Ordering::Relaxed;
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let _retry = RetryTestGuard::new();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let shared = shared_on(&pool).await;
@@ -84,8 +79,7 @@ async fn intake_on_an_o_body_makes_no_legacy_watcher_and_keeps_the_input_pg() {
             Stored::Legacy,
         )
         .await;
-        let live_names = [name.as_str()];
-        set_test_paused_watcher_tmux_live_override(Some(&live_names[..usize::from(live)]));
+        let probe = WatcherProbe::new(&name, live);
         let held = existing.map(|owner| {
             let handle = super::cold_start_retry_tests::test_watcher_handle(&name, &output, false);
             let flags = (handle.paused.clone(), handle.pause_epoch.clone());
@@ -117,26 +111,27 @@ async fn intake_on_an_o_body_makes_no_legacy_watcher_and_keeps_the_input_pg() {
         row.runtime_kind = Some(kind);
         crate::services::discord::inflight::save_inflight_state_create_new(&row).unwrap();
         let channel_id = serenity::ChannelId::new(channel);
-        let args = (Some(name.clone()), Some(output.clone()));
         let owner = if intake {
             attach_intake_turn_watcher(&shared, channel_id, Some(name.as_str()), true, &mut row)
         } else {
-            attach_paused_turn_watcher_for_inflight(
+            test_attach_request(
                 &shared,
-                http(),
                 &provider,
                 channel_id,
-                args.0,
-                args.1,
+                &name,
+                &output,
                 0,
                 "turn_start_headless",
-                None,
-                &mut row,
             )
+            .attach_for_inflight(&mut row, probe.clone())
             .await
         };
-        let pending = pending_paused_watcher_attach_count_for_tests();
-        clear_pending_paused_watcher_attaches_for_tests();
+        assert_eq!(
+            probe.checks.load(Relaxed),
+            usize::from(!intake),
+            "{channel}"
+        );
+        assert_eq!(probe.spawns.load(Relaxed), 0, "{channel}");
         let expected = serenity::ChannelId::new(expected);
         assert_eq!(owner, Some(expected), "{channel}: owner");
         assert_eq!(
@@ -144,7 +139,10 @@ async fn intake_on_an_o_body_makes_no_legacy_watcher_and_keeps_the_input_pg() {
             Some(expected.get()),
             "{channel}"
         );
-        assert_eq!(pending, 0, "{channel}: no cold retry scheduled");
+        assert!(
+            !pending_for_test(channel_id, &name),
+            "{channel}: no cold retry scheduled"
+        );
         assert_eq!(
             shared.tmux_watchers.len(),
             usize::from(held.is_some()),
@@ -185,7 +183,6 @@ async fn intake_on_an_o_body_makes_no_legacy_watcher_and_keeps_the_input_pg() {
         Stored::Legacy,
     )
     .await;
-    set_test_paused_watcher_tmux_live_override(Some(&[name, other]));
     shared
         .tmux_watchers
         .restore_owner_channel_for_tmux_session(name, serenity::ChannelId::new(restored));
@@ -222,7 +219,7 @@ async fn intake_on_an_o_body_makes_no_legacy_watcher_and_keeps_the_input_pg() {
         true,
         &mut row,
     );
-    clear_pending_paused_watcher_attaches_for_tests();
+    assert!(!pending_for_test(serenity::ChannelId::new(c_other), name));
     assert_eq!(owner, Some(serenity::ChannelId::new(c_other)));
     assert_eq!(row.watcher_owner_channel_id, Some(c_other));
     assert!(!paused.load(Relaxed), "other session's watcher not paused");

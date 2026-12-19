@@ -1,10 +1,11 @@
-"""E-65 verdicts from observed Discord bodies, completion footers and turn leases.
+"""E-65 verdicts from observed Discord bodies, completion footers and execution identities.
 
 A verdict is PASS only when every required piece of evidence was observed; a missing
 observation is a reason, never a silent success.
 """
 from dataclasses import dataclass, field
 import re
+from typing import Optional, Union
 
 LATE_WINDOW_S = 5.0
 # The relay's one-shot fresh-session line (session_panel.rs `SessionPanelKind::Fresh`) on a turn's first body.
@@ -34,13 +35,13 @@ class Turn:
     footer_prefix: str
     bodies: dict = field(default_factory=dict)
     done_at: float = None
-    lease_turn: dict = None
+    identity: dict = None
     idle_at: float = None
     session: str = None
     observed_until: float = None
     timed_out: bool = False
     guid: str = None
-    acp: list = None
+    acp: Optional[Union[dict, str]] = None
     after: str = None
 
     def observe(self, row, now):
@@ -57,7 +58,8 @@ class Turn:
             current.update(content=body, changed=now)
 
     def terminal(self):
-        return self.done_at is not None and self.lease_turn is not None and self.idle_at is not None
+        return (self.done_at is not None and self.identity is not None and self.idle_at is not None
+                and (self.guid is None or isinstance(self.acp, dict)))
 
     def ordered(self):
         """Bodies by message ID; only the first may carry the fresh-session banner, which is not answer text."""
@@ -69,26 +71,65 @@ class Turn:
         return bodies
 
 
-def acp_complete(records):
-    """The ACP child opened this human HTTP input, initialised a conversation and finished it."""
-    kinds = [row.get("kind") for row in records]
-    opened = next((row for row in records if row.get("kind") == "open"), {})
-    return (isinstance(opened.get("data"), dict) and opened["data"].get("ingress") == "imessage_http"
-            and "init" in kinds and "done" in kinds and "failed" not in kinds)
+@dataclass
+class StopTurn(Turn):
+    proof: dict = None
+    log_id: str = None
+    phase: str = "pending"
+    attempted: bool = False
+    command_id: str = None
+    settled: bool = False
+    consumed: bool = False
+    quiet_since: float = None
+    failed_footer: str = None
+    rejected: bool = False
+
+    def confirmed(self):
+        return (not self.rejected and self.consumed and self.phase == "cancelled" and self.acp == "Failed"
+                and self.settled and self.idle_at is not None and self.failed_footer is not None
+                and self.done_at is None)
+
+    def terminal(self):
+        return (not self.timed_out and self.confirmed() and self.quiet_since is not None
+                and self.observed_until >= self.quiet_since + LATE_WINDOW_S)
+
+    def reasons(self):
+        return [name for name, missing in (
+            ("stop_not_sent", not self.attempted),
+            ("stop_send_unconfirmed", self.attempted and self.command_id is None),
+            ("stop_command_not_consumed", not self.consumed),
+            ("stop_command_rejected", self.rejected),
+            ("stop_not_cancelled", self.phase != "cancelled" or self.acp != "Failed"),
+            ("mailbox_not_idle", self.idle_at is None),
+            ("stop_not_settled", not self.settled),
+            ("failed_footer_unobserved", self.failed_footer is None),
+            ("unexpected_completion_footer", self.done_at is not None or isinstance(self.acp, dict)),
+            ("timeout", self.timed_out),
+        ) if missing]
 
 
 def judge_turn(turn, last):
+    if isinstance(turn, StopTurn):
+        return turn.reasons()
     reasons = []
     if turn.timed_out:
         reasons.append("timeout")
     if turn.done_at is None:
         reasons.append("no_completion_footer")
-    if turn.lease_turn is None or str(turn.lease_turn.get("user_message_id")) != turn.input_id:
+    if turn.identity is None or str(turn.identity.get("user_message_id")) != turn.input_id:
         reasons.append("turn_identity_unobserved")
     if turn.idle_at is None:
-        reasons.append("lease_not_released")
-    if turn.guid is not None and not acp_complete(turn.acp or []):
-        reasons.append("acp_evidence_missing")
+        reasons.append("mailbox_not_idle")
+    if turn.guid is not None:
+        if turn.acp == "Failed":
+            reasons.append("acp_terminal_failed")
+        elif turn.acp is None:
+            reasons.append("acp_evidence_missing")
+        else:
+            body = turn.acp["body"]
+            observed = body.strip() if turn.kind == "short" else [line for line in body.splitlines() if line.strip()]
+            if observed != turn.expected:
+                reasons.append("acp_body_mismatch")
     bodies = turn.ordered()
     contents = [body["content"] for body in bodies]
     if len(set(contents)) != len(contents):
@@ -117,13 +158,24 @@ def verdict(turns, health_nonce_before, health_nonce_after):
     """Combine the T1 → L → T2 turns into one E-65 result."""
     reasons = {}
     for index, (name, turn) in enumerate(turns):
-        found = judge_turn(turn, last=index == len(turns) - 1)
+        found = judge_turn(turn, last=name == "T2" or index == len(turns) - 1)
         if found:
             reasons[name] = found
-    nonces = [turn.lease_turn.get("turn_nonce") for _, turn in turns if turn.lease_turn]
+    for index, (name, turn) in enumerate(turns):
+        if not isinstance(turn, StopTurn):
+            continue
+        if index + 1 >= len(turns) or turns[index + 1][0] != "stop_followup" or not turns[index + 1][1].identity:
+            reasons.setdefault(name, []).append("followup_not_started")
+        else:
+            followup = turns[index + 1][1]
+            if ("stop_followup" in reasons or not followup.terminal() or not followup.identity.get("turn_nonce")
+                    or any(prior.identity and prior.identity.get("turn_nonce") == followup.identity["turn_nonce"]
+                           for _, prior in turns[:index + 1])):
+                reasons.setdefault(name, []).append("followup_not_completed")
+    nonces = [turn.identity.get("turn_nonce") for _, turn in turns if turn.identity]
     if len(nonces) != len(turns) or len(set(nonces)) != len(nonces):
         reasons.setdefault("scenario", []).append("turn_ids_not_distinct")
-    sessions = {turn.session for _, turn in turns}
+    sessions = {turn.session for name, turn in turns if name in ("T1", "L", "T2")}
     if None in sessions or len(sessions) != 1:
         reasons.setdefault("scenario", []).append("conversation_not_continued")
     if health_nonce_before is None or health_nonce_before != health_nonce_after:

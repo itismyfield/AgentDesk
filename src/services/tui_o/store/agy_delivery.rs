@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 pub(crate) type Hash = [u8; 32];
 const DIR: &str = "agy-delivery";
-pub const READABLE_VERSIONS: [u32; 4] = [1, 2, 3, 4];
+pub const READABLE_VERSIONS: [u32; 5] = [1, 2, 3, 4, 5];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TurnKey {
@@ -32,6 +32,7 @@ pub enum QueueEvidence {
 }
 
 pub(crate) struct Seal {
+    pub steered: Vec<u64>,
     pub key: TurnKey,
     pub last_seq: u64,
     pub terminal: Terminal,
@@ -52,6 +53,8 @@ pub(crate) enum Terminal {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Recorded {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steered: Vec<u64>,
     pub terminal: Terminal,
     pub output_origin: Option<Origin>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -71,7 +74,8 @@ pub(crate) struct PlanStamp<'a> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum Stage {
     Footer,
-    Inflight,
+    #[serde(rename = "Inflight")]
+    Settle,
     Release,
     Queue,
     Complete,
@@ -101,10 +105,28 @@ pub(crate) struct Receipt {
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct TranscriptSource {
+    pub session_key: String,
+    pub logical_channel: u64,
+    pub channel_name: Option<String>,
+    pub dispatch_id: Option<String>,
+    pub user_text: String,
+    pub started_at: String,
+    pub channel_context: bool,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Live {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transcript: Option<TranscriptSource>,
     pub execution_nonce: Uuid,
     pub origin: Option<Origin>,
     pub cards: Vec<Card>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hidden_through: Option<usize>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inputs: Vec<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -163,21 +185,34 @@ impl State {
         });
     }
 
+    pub(crate) fn has_receipt(&self, id: NonZeroU64) -> bool {
+        self.receipts
+            .iter()
+            .chain(&self.footer)
+            .chain(
+                self.live
+                    .iter()
+                    .flat_map(|live| live.cards.iter().filter_map(|card| card.receipt.as_ref())),
+            )
+            .any(|receipt| receipt.message == id)
+    }
+
     fn valid_attempt(&self) -> bool {
         match self.attempt {
             Some(Attempt::HandedOffWithHistory { .. }) => {
-                matches!(self.version, 2..=4) && self.receipts.is_empty()
+                matches!(self.version, 2..=5) && self.receipts.is_empty()
             }
             Some(Attempt::HandedOff) => self.version == 1 || !self.receipts.is_empty(),
             _ => true,
         }
     }
 
-    pub(in super::super) fn recorded_source(&self) -> Result<(Seal, &Recorded), StoreError> {
+    pub(crate) fn recorded_source(&self) -> Result<(Seal, &Recorded), StoreError> {
         let Some(recorded) = &self.recorded else {
             return Err(damage("missing agy delivery source"));
         };
         let seal = Seal {
+            steered: recorded.steered.clone(),
             key: self.key,
             last_seq: self.last_seq,
             terminal: recorded.terminal.clone(),
@@ -202,7 +237,7 @@ impl State {
         let mut positions = std::collections::HashSet::new();
         let mut messages = std::collections::HashSet::new();
         let mut bot = None;
-        self.version == 4
+        matches!(self.version, 4 | 5)
             && !live.execution_nonce.is_nil()
             && live.cards.len() <= 4096
             && live.cards.iter().all(|card| {
@@ -236,7 +271,9 @@ impl State {
     pub(in super::super) fn validate_plan(&self, plan: PlanStamp<'_>) -> Result<(), StoreError> {
         let fingerprint = match (self.version, &self.recorded) {
             (1 | 2, None) if plan.version == 3 => plan.legacy_fingerprint,
-            (3 | 4, Some(source)) if source == plan.recorded && self.version == plan.version => {
+            (3..=5, Some(source))
+                if source == plan.recorded && (self.version == 3) == (plan.version == 3) =>
+            {
                 plan.fingerprint
             }
             _ => return Err(damage("agy delivery version or source mismatch")),
@@ -300,7 +337,7 @@ impl<'a> Journal<'a> {
 
     #[cfg(unix)]
     pub(crate) fn open_recorded(root: &Path, plan: PlanStamp<'_>) -> Result<Self, StoreError> {
-        if plan.version != 4 {
+        if plan.version != 5 {
             return Err(damage("recorded agy replay requires a recorded plan"));
         }
         let dir = recorded_dir(root, plan.key.destination.get(), false)?
@@ -356,7 +393,7 @@ impl<'a> Journal<'a> {
     pub(crate) fn live_recorded(
         root: &Path,
         lease: TurnLease,
-        execution_nonce: Uuid,
+        (execution_nonce, inputs, transcript): (Uuid, &[String], Option<&TranscriptSource>),
         origin: Option<&Origin>,
         only_new: bool,
     ) -> Result<Self, StoreError> {
@@ -369,7 +406,7 @@ impl<'a> Journal<'a> {
             Backing::Recorded { failed: false },
             &dir,
             lease,
-            execution_nonce,
+            (execution_nonce, inputs, transcript),
             origin,
             only_new,
         )
@@ -380,7 +417,7 @@ impl<'a> Journal<'a> {
         backing: Backing<'a>,
         dir: &Path,
         lease: TurnLease,
-        execution_nonce: Uuid,
+        (execution_nonce, inputs, transcript): (Uuid, &[String], Option<&TranscriptSource>),
         origin: Option<&Origin>,
         only_new: bool,
     ) -> Result<Self, StoreError> {
@@ -395,7 +432,7 @@ impl<'a> Journal<'a> {
             return Err(damage("agy activity recovery requires its reservation"));
         }
         let state = saved.unwrap_or_else(|| State {
-            version: 4,
+            version: 5,
             key: lease.key,
             revision: lease.revision,
             fingerprint: [0; 32],
@@ -409,6 +446,9 @@ impl<'a> Journal<'a> {
                 execution_nonce,
                 origin: origin.cloned(),
                 cards: Vec::new(),
+                hidden_through: None,
+                inputs: inputs.to_vec(),
+                transcript: transcript.cloned(),
             }),
         });
         if state.lease() != lease
@@ -441,6 +481,22 @@ impl<'a> Journal<'a> {
     }
 
     #[cfg(unix)]
+    pub(crate) fn discard_unsealed(self) -> Result<(), StoreError> {
+        if !matches!(self.backing, Backing::Recorded { failed: false })
+            || self.state.sealed()
+            || self.state.last_seq != 0
+            || self
+                .state
+                .live
+                .as_ref()
+                .is_none_or(|live| !live.cards.is_empty())
+        {
+            return Err(damage("agy reservation is not empty"));
+        }
+        Ok(durable::unlink_synced(&self.path, false)?)
+    }
+
+    #[cfg(unix)]
     pub(crate) fn seal(&mut self, plan: PlanStamp<'_>) -> Result<(), StoreError> {
         if self.state.sealed() {
             return self.state.validate_plan(plan);
@@ -450,7 +506,7 @@ impl<'a> Journal<'a> {
             .live
             .as_ref()
             .is_none_or(|live| live.origin != plan.recorded.output_origin)
-            || plan.version != 4
+            || plan.version != 5
             || self.state.key != plan.key
         {
             return Err(damage("agy seal differs from admitted live source"));
@@ -568,7 +624,7 @@ fn directory_exists(path: &Path) -> Result<bool, StoreError> {
 }
 
 #[cfg(unix)]
-pub fn holds_recorded(
+pub(crate) fn holds_recorded(
     root: &Path,
     key: TurnKey,
     execution_nonce: Uuid,
@@ -646,4 +702,31 @@ pub(crate) fn survey(root: &Path, channel: u64) -> Result<Vec<State>, StoreError
         states.push(state);
     }
     Ok(states)
+}
+
+impl TurnLease {
+    pub async fn settle_session(
+        self,
+        pool: &sqlx::PgPool,
+        token_hash: &str,
+        execution: Option<uuid::Uuid>,
+    ) -> Result<(), String> {
+        sqlx::query(
+                        "UPDATE sessions SET status='idle', active_turn_nonce=NULL, last_heartbeat=NOW()
+                         WHERE provider='antigravity' AND identity_kind='discord_channel'
+                           AND channel_id=$1 AND discord_token_hash=$2 AND active_dispatch_id IS NULL
+                           AND ((active_turn_nonce=$3 AND hosted_execution->>'execution_nonce'=$4)
+                             OR (active_turn_nonce IS NULL AND (hosted_execution IS NULL
+                                 OR hosted_execution->>'state'='retired'
+                                 OR hosted_execution->>'execution_nonce'=$4)))",
+                    )
+                    .bind(self.key.destination.to_string())
+                    .bind(token_hash)
+                    .bind(self.key.nonce.to_string())
+                    .bind(execution.map(|execution| execution.simple().to_string()))
+                    .execute(pool)
+                    .await
+                    .map_err(|error| error.to_string())?;
+        Ok(())
+    }
 }

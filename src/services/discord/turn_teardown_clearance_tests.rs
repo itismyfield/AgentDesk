@@ -6,7 +6,7 @@ use crate::db::dispatched_sessions::HookSessionUpsert;
 use crate::db::dispatched_sessions::hosted_execution::test_support::TOKEN;
 use crate::services::discord::inflight::seed_session_row_keyed;
 
-const CHANNEL: u64 = 1_479_671_301_387_059_700;
+const CHANNEL: u64 = 1_479_671_299_418_000_000;
 
 fn key(name: &str) -> String {
     format!("claude/{TOKEN}/mac-mini:{name}")
@@ -15,10 +15,10 @@ fn key(name: &str) -> String {
 async fn verdict(pool: Option<&PgPool>, key: Option<&str>, tmux: Option<&str>) -> String {
     match for_turn(pool, &ProviderKind::Claude, CHANNEL, key, tmux).await {
         None => "no tmux".to_string(),
-        Some(TeardownClearance::Cleared(session)) => format!("cleared {}", session.name()),
-        Some(TeardownClearance::Refused(_)) => "refused".to_string(),
-        Some(TeardownClearance::Unkeyed) => "unkeyed".to_string(),
-        Some(TeardownClearance::Returned) => "returned".to_string(),
+        Some(TeardownClearance::Cleared(session, _)) => format!("cleared {}", session.name()),
+        Some(TeardownClearance::Refused(..)) => "refused".to_string(),
+        Some(TeardownClearance::Unkeyed(_)) => "unkeyed".to_string(),
+        Some(TeardownClearance::Returned(_)) => "returned".to_string(),
     }
 }
 
@@ -50,6 +50,48 @@ async fn a_turn_is_cleared_only_by_the_row_its_writer_posted_pg() {
         no_pool, "refused",
         "a keyed turn without a pool is not unkeyed"
     );
+    use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
+    let parent = CHANNEL + 1;
+    let hosts =
+        crate::config::session_hosts::force_for_test(Some("mac-mini"), &[(parent, "mac-mini")]);
+    let direct = for_turn(Some(&pool), &ProviderKind::Claude, parent, None, Some(name))
+        .await
+        .unwrap();
+    assert!(direct.create_permit().is_none());
+    use crate::services::session_host::{SessionPresence, host_decision::force_presence_for_test};
+    force_presence_for_test(name, SessionPresence::Present);
+    for parent in [parent, CHANNEL + 2] {
+        let relation = force_relation_for_test(CHANNEL, Relation::Child { parent });
+        let turn = for_turn(
+            Some(&pool),
+            &ProviderKind::Claude,
+            CHANNEL,
+            Some(&first),
+            Some(name),
+        )
+        .await
+        .unwrap();
+        let permit = turn
+            .create_permit()
+            .expect("a live tmux child keeps its execution");
+        assert_eq!(permit.verify(Some(CHANNEL), ProviderKind::Claude), Ok(()));
+        assert!(permit.verify(Some(parent), ProviderKind::Claude).is_err());
+        assert!(permit.verify(Some(CHANNEL), ProviderKind::Codex).is_err());
+        if parent == CHANNEL + 1 {
+            let held = for_turn(
+                None,
+                &ProviderKind::Claude,
+                CHANNEL,
+                Some(&first),
+                Some(name),
+            )
+            .await
+            .unwrap();
+            assert!(held.create_permit().is_none());
+        }
+        drop(relation);
+    }
+    drop(hosts);
     pool.close().await;
     db.drop().await;
 }

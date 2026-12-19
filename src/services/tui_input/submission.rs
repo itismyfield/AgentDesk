@@ -142,20 +142,52 @@ mod tests {
 
     #[test]
     fn idle_submission_refuses_busy_before_payload() {
-        let before = "✳ Architecting…\n────────────────────\n❯ \n────────────────────\n";
-        assert_eq!(
-            run_prompt_submission_using(
+        let busy = "✳ Architecting…\n────────────────────\n❯ \n────────────────────\n";
+        let invalid = [
+            "".to_owned(),
+            " \n\t".into(),
+            "a".repeat(65537),
+            format!("{}aa", "가".repeat(21845)),
+            "hello\u{1b}[2J".into(),
+            "hello\u{7}".into(),
+            "hello\u{7f}".into(),
+            "hello\u{9b}2J".into(),
+        ];
+        let refusal_cases = invalid
+            .iter()
+            .map(|frame| (submission(frame), Refusal::InvalidPrompt))
+            .chain([(
                 Submission {
-                    before: Some(before),
+                    before: Some(busy),
                     ..submission("own")
                 },
-                None,
-                || panic!("busy payload"),
-                || panic!("capture"),
-                || panic!("enter"),
-            ),
-            InputRun::Refused(InputRefusal::Composer(Refusal::NotReady))
-        );
+                Refusal::NotReady,
+            )]);
+        for (submission, reason) in refusal_cases {
+            assert_eq!(
+                run_prompt_submission_using(
+                    submission,
+                    None,
+                    || panic!("refused payload"),
+                    || panic!("capture"),
+                    || panic!("enter"),
+                ),
+                InputRun::Refused(InputRefusal::Composer(reason))
+            );
+        }
+        for frame in ["a".repeat(65536), format!("{}a", "가".repeat(21845))] {
+            assert_eq!(frame.len(), 65536);
+            assert_eq!(
+                run_prompt_submission_using(
+                    submission(&frame),
+                    None,
+                    || InputRun::Refused(InputRefusal::Unknown),
+                    || panic!("stopped payload captured"),
+                    || panic!("stopped payload entered"),
+                ),
+                InputRun::Refused(InputRefusal::Unknown)
+            );
+        }
     }
 
     #[test]
@@ -249,44 +281,6 @@ mod tests {
                 },
             );
             assert_eq!(*enters.borrow(), entered, "{after:?}");
-        }
-    }
-
-    #[test]
-    fn byte_bound_and_terminal_controls_are_checked_before_payload() {
-        for frame in [
-            "".into(),
-            " \n\t".into(),
-            "a".repeat(65537),
-            format!("{}aa", "가".repeat(21845)),
-            "hello\u{1b}[2J".into(),
-            "hello\u{7}".into(),
-            "hello\u{7f}".into(),
-            "hello\u{9b}2J".into(),
-        ] {
-            assert_eq!(
-                run_prompt_submission_using(
-                    submission(&frame),
-                    None,
-                    || panic!("invalid payload"),
-                    || panic!("capture"),
-                    || panic!("enter"),
-                ),
-                InputRun::Refused(InputRefusal::Composer(Refusal::InvalidPrompt))
-            );
-        }
-        for frame in ["a".repeat(65536), format!("{}a", "가".repeat(21845))] {
-            assert_eq!(frame.len(), 65536);
-            assert_eq!(
-                run_prompt_submission_using(
-                    submission(&frame),
-                    None,
-                    || InputRun::Refused(InputRefusal::Unknown),
-                    || panic!("stopped payload captured"),
-                    || panic!("stopped payload entered"),
-                ),
-                InputRun::Refused(InputRefusal::Unknown)
-            );
         }
     }
 

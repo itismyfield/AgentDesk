@@ -124,7 +124,7 @@ pub(super) async fn returning_session_key(
 /// write no row and run off tmux, and no inflight row is stored for it.
 fn unkeyed_and_idle(provider: &ProviderKind, channel_id: u64) -> bool {
     let fallback = super::adk_session::registered_channel_fallback_name;
-    let inflight = super::inflight::load_inflight_state_read_only_result(provider, channel_id);
+    let inflight = super::inflight::legacy_channel_state_result(provider, channel_id);
     fallback(ChannelId::new(channel_id), provider).is_none() && matches!(inflight, Ok(None))
 }
 
@@ -497,7 +497,7 @@ pub fn with_mirror_timeout_summary(provider: &ProviderKind, rehydrate: impl FnOn
         provider,
         previous: MIRROR_TIMEOUT_PASS.replace(Some(MirrorTimeoutPass::default())),
     };
-    rehydrate();
+    crate::logging::pg_census::path("turn_presence.rehydrate").in_scope(rehydrate);
 }
 
 #[cfg(unix)]
@@ -554,8 +554,13 @@ pub fn mirror_evict_admitted(
             .unwrap_or(0);
         let hashes = provider_hashes(shared, provider).await;
         use tracing::Instrument as _;
+        let label = if MIRROR_TIMEOUT_PASS.with_borrow(Option::is_some) {
+            "host_defer.mirror.rehydrate"
+        } else {
+            "host_defer.mirror"
+        };
         let lookup = identity_lookup(shared, &hashes, None, provider, channel, tmux_name)
-            .instrument(crate::logging::pg_census::path("host_defer.mirror"))
+            .instrument(crate::logging::pg_census::path(label))
             .await;
         let key = super::adk_session::build_namespaced_session_key(
             &shared.token_hash,

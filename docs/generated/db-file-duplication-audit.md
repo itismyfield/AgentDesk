@@ -77,7 +77,7 @@ Classification key:
 | `slo_alert_cooldowns` | small | runtime only | keep-db-canonical | Alert debounce. |
 | `api_friction_events` | 1k+ | runtime only | keep-db-canonical | Friction signal stream. |
 | `api_friction_issues` | 100 | runtime only | keep-db-canonical | Friction rollups. |
-| `pending_dm_replies` | small | runtime only | keep-db-canonical | DM queue. |
+| `pending_dm_replies` | small | retired | dropped | Historical DM reply registration queue; removed by #8813. |
 | `rate_limit_cache` | small | runtime only | keep-db-canonical | Rate limiter state. |
 | `session_termination_events` | 10k | runtime only | keep-db-canonical | Termination ledger. |
 | `deferred_hooks` | small | runtime only | keep-db-canonical | Hook queue. |

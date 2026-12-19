@@ -6,7 +6,7 @@
 
 use reqwest::{Client, StatusCode};
 use serde_json::{Value, json};
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::{
@@ -25,33 +25,19 @@ struct TestServer {
 
 /// The server refuses to boot without PostgreSQL, so the shared server gets a
 /// database of its own on the same fixture server the lib PG tests use.
-struct SmokeDatabase {
+pub(super) struct SmokeDatabase {
     admin_url: String,
     name: String,
-    url: String,
+    pub(super) url: String,
 }
 
 impl SmokeDatabase {
-    /// `None` only without a fixture base; `AGENTDESK_REQUIRE_PG=1` makes that a failure (#5218).
-    fn create() -> Option<Self> {
+    pub(super) fn create() -> Self {
         let base = std::env::var("POSTGRES_TEST_DATABASE_URL_BASE")
             .ok()
             .map(|value| value.trim().trim_end_matches('/').to_string())
-            .filter(|value| !value.is_empty());
-        let Some(base) = base else {
-            assert_ne!(
-                std::env::var("AGENTDESK_REQUIRE_PG").as_deref(),
-                Ok("1"),
-                "PG required but POSTGRES_TEST_DATABASE_URL_BASE unset"
-            );
-            // Straight to stderr, which libtest does not capture, so the skip
-            // shows in the log and as a CI annotation rather than as a quiet pass.
-            let _ = writeln!(
-                std::io::stderr(),
-                "\n::warning title=e2e smoke skipped::POSTGRES_TEST_DATABASE_URL_BASE is unset; the smoke tests need PostgreSQL and did not start a server"
-            );
-            return None;
-        };
+            .filter(|value| !value.is_empty())
+            .expect("PG required but POSTGRES_TEST_DATABASE_URL_BASE unset");
         let base = explicit_fixture_base(&base)
             .unwrap_or_else(|error| panic!("POSTGRES_TEST_DATABASE_URL_BASE: {error}"));
         let admin_db =
@@ -65,10 +51,10 @@ impl SmokeDatabase {
         database
             .admin(format!("CREATE DATABASE \"{}\"", database.name))
             .expect("failed to create smoke-test database");
-        Some(database)
+        database
     }
 
-    fn drop_database(&self) {
+    pub(super) fn drop_database(&self) {
         let _ = self.admin(format!(
             "DROP DATABASE IF EXISTS \"{}\" WITH (FORCE)",
             self.name
@@ -266,14 +252,14 @@ database:
     }
 }
 
-static SHARED_SERVER: OnceLock<Option<TestServer>> = OnceLock::new();
+static SHARED_SERVER: OnceLock<TestServer> = OnceLock::new();
 static SHARED_SERVER_CLEANUP: Once = Once::new();
 static SHARED_SERVER_STARTS: AtomicUsize = AtomicUsize::new(0);
 static RESOURCE_COUNTER: AtomicUsize = AtomicUsize::new(0);
 static TEST_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
 
 extern "C" fn cleanup_shared_server() {
-    if let Some(Some(server)) = SHARED_SERVER.get() {
+    if let Some(server) = SHARED_SERVER.get() {
         if let Ok(mut child) = server.child.lock() {
             let _ = child.kill();
             let _ = child.wait();
@@ -283,17 +269,15 @@ extern "C" fn cleanup_shared_server() {
     }
 }
 
-fn shared_server() -> Option<&'static TestServer> {
-    SHARED_SERVER
-        .get_or_init(|| {
-            let database = SmokeDatabase::create()?;
-            SHARED_SERVER_CLEANUP.call_once(|| unsafe {
-                let _ = libc::atexit(cleanup_shared_server);
-            });
-            SHARED_SERVER_STARTS.fetch_add(1, Ordering::SeqCst);
-            Some(TestServer::start(database))
-        })
-        .as_ref()
+fn shared_server() -> &'static TestServer {
+    SHARED_SERVER.get_or_init(|| {
+        let database = SmokeDatabase::create();
+        SHARED_SERVER_CLEANUP.call_once(|| unsafe {
+            let _ = libc::atexit(cleanup_shared_server);
+        });
+        SHARED_SERVER_STARTS.fetch_add(1, Ordering::SeqCst);
+        TestServer::start(database)
+    })
 }
 
 async fn suite_lock() -> tokio::sync::MutexGuard<'static, ()> {
@@ -330,7 +314,7 @@ fn next_channel_id() -> String {
     )
 }
 
-fn get_free_port() -> u16 {
+pub(super) fn get_free_port() -> u16 {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("failed to bind for port");
     listener.local_addr().unwrap().port()
 }
@@ -363,10 +347,9 @@ struct TestContext {
 }
 
 impl TestContext {
-    /// `None` when no PostgreSQL fixture base is configured (see [`SmokeDatabase::create`]).
-    async fn new(prefix: &str) -> Option<Self> {
+    async fn new(prefix: &str) -> Self {
         let guard = suite_lock().await;
-        let server = shared_server()?;
+        let server = shared_server();
         server.wait_ready().await;
         assert_eq!(
             SHARED_SERVER_STARTS.load(Ordering::SeqCst),
@@ -374,12 +357,12 @@ impl TestContext {
             "shared smoke-test server should start exactly once"
         );
 
-        Some(Self {
+        Self {
             _guard: guard,
             client: Client::new(),
             server,
             prefix: next_resource_name(prefix),
-        })
+        }
     }
 
     fn title(&self, suffix: &str) -> String {
@@ -518,10 +501,8 @@ fn find_by_id<'a>(items: &'a [Value], id: &str) -> Option<&'a Value> {
     target_os = "windows",
     ignore = "server startup unreliable on Windows CI"
 )]
-async fn smoke_health_and_agents() {
-    let Some(ctx) = TestContext::new("smoke-health-and-agents").await else {
-        return;
-    };
+async fn smoke_health_and_agents_pg() {
+    let ctx = TestContext::new("smoke-health-and-agents").await;
 
     let (status, body) = json_response(
         ctx.client
@@ -561,7 +542,7 @@ async fn smoke_health_and_agents() {
     assert_eq!(body["agent"]["name"], updated_name);
 
     let (status, body) = get_agent(&ctx, "nonexistent-id").await;
-    assert_eq!(status, StatusCode::OK);
+    assert_eq!(status, StatusCode::NOT_FOUND);
     assert!(
         body.get("error").is_some(),
         "non-existent agent should have error field"
@@ -585,10 +566,8 @@ async fn smoke_health_and_agents() {
     target_os = "windows",
     ignore = "server startup unreliable on Windows CI"
 )]
-async fn smoke_settings_and_errors() {
-    let Some(ctx) = TestContext::new("smoke-settings-and-errors").await else {
-        return;
-    };
+async fn smoke_settings_and_errors_pg() {
+    let ctx = TestContext::new("smoke-settings-and-errors").await;
 
     let (status, original_settings) = get_settings(&ctx).await;
     assert_eq!(status, StatusCode::OK);
@@ -621,4 +600,633 @@ async fn smoke_settings_and_errors() {
     );
 
     put_settings(&ctx, original_settings).await;
+}
+
+#[cfg(target_os = "linux")]
+mod fake_discord {
+    use super::*;
+    use crate::scenario::{Scenario, executable};
+    use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
+
+    async fn relay_thread_body(body: &str, lose_tail: bool) -> Vec<(Vec<String>, bool)> {
+        use crate::discord_mock::{self, BOT_ID, CHANNEL_ID, DiscordMockState};
+        use adk_discord::services::discord::outbound::o_writer_io::GatewayPort;
+        use adk_runtime::services::tui_o::{
+            shadow::{CapturedRecord, ShadowProvider},
+            store::ledger::PieceOutcome,
+            writer::{
+                deliver::{ChannelWriter, Step},
+                pieces::{Derived, UnitDeriver},
+                test_support::Harness,
+            },
+        };
+        use std::sync::Arc;
+
+        let thread = CHANNEL_ID + 20;
+        let mut results = Vec::new();
+        for (provider, token, bot, record) in [
+            (
+                ShadowProvider::Claude,
+                "fake-claude",
+                BOT_ID,
+                json!({"type":"assistant","uuid":"a","apiBlockIndex":0,"message":{"id":"reply","content":[{"type":"text","text":body}]}}),
+            ),
+            (
+                ShadowProvider::Codex,
+                "fake-codex",
+                BOT_ID + 1,
+                json!({"type":"response_item","payload":{"type":"message","role":"assistant","id":"reply","content":[{"type":"output_text","text":body}]}}),
+            ),
+        ] {
+            let mock = DiscordMockState::new();
+            mock.add_thread(thread, CHANNEL_ID);
+            *mock.events.lock().unwrap() = Some(tempfile::tempfile().unwrap());
+            let (origin, _, server) = discord_mock::start(mock.clone()).await;
+            let http = serenity::http::HttpBuilder::new(token)
+                .proxy(origin)
+                .ratelimiter_disabled(true)
+                .build();
+            let port = GatewayPort::new(Arc::new(http), bot)
+                .with_settlement_look_delays(Duration::ZERO, Duration::ZERO);
+            let h = Harness::build_channel(thread, |_| Vec::new());
+            h.gate.acquired();
+            let mut writer =
+                ChannelWriter::new(h.channel(), h.gate, Arc::new(port), h.lease, h.alarms);
+            let line = serde_json::to_vec(&record).unwrap();
+            let work = UnitDeriver::new(thread, provider).derive(&CapturedRecord {
+                start: 0,
+                end: line.len() as u64 + 1,
+                line,
+            });
+            assert!(!work.is_empty());
+            if lose_tail {
+                let [Derived::Piece(_), Derived::Piece(tail)] = work.as_slice() else {
+                    panic!("expected split reply")
+                };
+                assert!(tail.payload.starts_with("  - "));
+                *mock.unconfirmed_write.lock().unwrap() = Some((thread, tail.payload.clone()));
+            }
+            for item in &work {
+                assert_eq!(writer.deliver(item).await, Step::Done);
+            }
+            assert!(mock.unconfirmed_write.lock().unwrap().is_none());
+            assert!(mock.unhandled.lock().unwrap().is_empty());
+            let ledger = writer.store().ledger();
+            let settled = work.iter().all(|item| match item {
+                Derived::Piece(piece) => ledger
+                    .latest_piece(&piece.unit_key, piece.index)
+                    .is_some_and(|(_, p)| matches!(p.outcome, Some(PieceOutcome::Posted(_)))),
+                Derived::Excluded { unit_key, .. } => ledger.excluded(unit_key).is_some(),
+                _ => false,
+            });
+            results.push((mock.visible_texts(thread), settled));
+            server.abort();
+        }
+        results
+    }
+
+    #[tokio::test]
+    async fn i9743_split_reply_recovers_lost_tail_once() {
+        let (first, last) = ("a".repeat(1980), "b".repeat(30));
+        let body = format!("{first}\n\n  - {last}");
+        let results = await_within(relay_thread_body(&body, true), WAIT_CAP).await;
+        let expected = vec![first, format!("- {last}")];
+        for (visible, posted) in results {
+            assert_eq!(visible, expected);
+            assert!(posted, "lost tail was not confirmed from Discord history");
+        }
+    }
+
+    #[tokio::test]
+    async fn i9743_thread_suppresses_six_newlines_then_no_reply() {
+        let results =
+            await_within(relay_thread_body("\n\n\n\n\n\nNO_REPLY", false), WAIT_CAP).await;
+        assert_eq!(results, [(Vec::<String>::new(), true), (vec![], true)]);
+    }
+
+    #[tokio::test]
+    async fn fake_discord_boundary_deleted_reply_is_no_longer_visible() {
+        use crate::discord_mock::{self, CHANNEL_ID, DiscordMockState};
+        let mock = DiscordMockState::new();
+        *mock.events.lock().unwrap() = Some(tempfile::tempfile().unwrap());
+        let (origin, _, _server) = discord_mock::start(mock.clone()).await;
+        let url = format!("{origin}/api/v10/channels/{CHANNEL_ID}/messages");
+        let client = Client::builder().no_proxy().build().unwrap();
+        let post: Value = client
+            .post(&url)
+            .header("authorization", "Bot fake-claude")
+            .json(&json!({"content":"answer9379\n-# ✅ done"}))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(mock.visible_texts(CHANNEL_ID), ["answer9379\n-# ✅ done"]);
+        client
+            .delete(format!("{url}/{}", post["id"].as_str().unwrap()))
+            .header("authorization", "Bot fake-claude")
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        assert!(mock.visible_texts(CHANNEL_ID).is_empty());
+    }
+
+    #[tokio::test]
+    async fn fake_discord_boundary_rejects_unregistered_requests_and_sessions() {
+        use crate::discord_mock::{self, CHANNEL_ID, DiscordMockState};
+        use futures::{SinkExt, StreamExt};
+        async fn exchange(url: &str, frame: String) -> Option<Value> {
+            let (mut ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+            let hello = ws.next().await.unwrap().unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(hello.to_text().unwrap()).unwrap()["op"],
+                10
+            );
+            ws.send(frame.into()).await.unwrap();
+            let reply = ws.next().await?.ok()?;
+            if reply.is_close() {
+                return None;
+            }
+            Some(serde_json::from_str(reply.to_text().unwrap()).unwrap())
+        }
+        await_within(
+            async {
+                let mock = DiscordMockState::new();
+                *mock.events.lock().unwrap() = Some(tempfile::tempfile().unwrap());
+                let (origin, gateway, _server) = discord_mock::start(mock.clone()).await;
+                let client = Client::builder().no_proxy().build().unwrap();
+                let post = client
+                    .post(format!("{origin}/api/v10/channels/{CHANNEL_ID}/messages"))
+                    .json(&json!({"content":"unauthorized"}))
+                    .send()
+                    .await
+                    .unwrap();
+                let bad_method = client
+                    .post(format!("{origin}/gateway"))
+                    .send()
+                    .await
+                    .unwrap();
+                let ready = exchange(
+                    &gateway,
+                    json!({"op":2,"d":{"token":"fake-claude"}}).to_string(),
+                )
+                .await
+                .unwrap();
+                let session = ready["d"]["session_id"].as_str().unwrap();
+                let mut accepted = Vec::new();
+                for frame in [
+                    json!({"op":2,"d":{"token":"unknown"}}).to_string(),
+                    json!({"op":2,"d":{}}).to_string(),
+                    json!({"op":6,"d":{"token":"fake-codex","session_id":session,"seq":1}})
+                        .to_string(),
+                    json!({"op":6,"d":{"token":"fake-claude","session_id":"unknown","seq":1}})
+                        .to_string(),
+                    "{".to_owned(),
+                ] {
+                    if exchange(&gateway, frame.clone()).await.is_some() {
+                        accepted.push(frame);
+                    }
+                }
+                let evidence = mock.unhandled.lock().unwrap().clone();
+                assert!(
+                    post.status() == StatusCode::UNAUTHORIZED
+                        && bad_method.status().is_client_error()
+                        && accepted.is_empty()
+                        && [
+                            "POST /api/v10/channels/",
+                            "POST /gateway",
+                            "IDENTIFY",
+                            "RESUME",
+                            "malformed"
+                        ]
+                        .iter()
+                        .all(|kind| evidence.iter().any(|event| event.contains(kind))),
+                    "POST {} /gateway {} accepted={accepted:?} evidence={evidence:?}",
+                    post.status(),
+                    bad_method.status()
+                );
+            },
+            WAIT_CAP,
+        )
+        .await;
+    }
+
+    #[test]
+    fn fake_discord_rejects_invalid_override_before_boot() {
+        let root = tempfile::tempdir().unwrap();
+        for args in [vec![], vec!["dcserver"]] {
+            for value in [
+                "https://example.com/api/v10",
+                "http://192.168.0.10:8080",
+                "127.0.0.1:8000",
+                "https://localhost:443",
+                "http://secret@127.0.0.1:1234",
+                "http://localhost",
+                "http://[::1]:8080/bad",
+                "http://127.0.0.1:123/api/v10?secret",
+            ] {
+                let out = Command::new(executable())
+                    .args(&args)
+                    .env_clear()
+                    .current_dir(root.path())
+                    .env("HOME", root.path())
+                    .env("AGENTDESK_DISCORD_API_BASE_URL", value)
+                    .env("AGENTDESK_ROOT_DIR", root.path())
+                    .env("AGENTDESK_CONFIG", root.path().join("absent.yaml"))
+                    .output()
+                    .unwrap();
+                let err = String::from_utf8_lossy(&out.stderr);
+                assert!(
+                    !out.status.success()
+                        && err.contains("AGENTDESK_DISCORD_API_BASE_URL rejected"),
+                    "{err}"
+                );
+                assert!(
+                    !err.contains("secret")
+                        && !String::from_utf8_lossy(&out.stdout).contains("secret")
+                );
+            }
+        }
+        for value in ["", "  "] {
+            let out = Command::new(executable())
+                .arg("--version")
+                .env_clear()
+                .current_dir(root.path())
+                .env("HOME", root.path())
+                .env("AGENTDESK_DISCORD_API_BASE_URL", value)
+                .env("AGENTDESK_ROOT_DIR", root.path())
+                .env("AGENTDESK_CONFIG", root.path().join("absent.yaml"))
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn fake_discord_rejects_external_gateway_and_lookup_failure_pg() {
+        await_within(
+            async {
+                for (name, reply) in [
+                    ("external", json!({"url":"ws://192.0.2.1:1234/gateway"})),
+                    ("failed", Value::Null),
+                ] {
+                    let test = Scenario::new(name).await;
+                    test.rejected_gateway(reply).await;
+                    test.assert_handled();
+                }
+            },
+            WAIT_CAP,
+        )
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_herdr_restart_mid_turn_delivers_once_and_drains_queued_inputs_pg() {
+        herdr_restart_mid_turn_delivers_once_and_drains_queued_inputs("claude").await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_codex_herdr_restart_mid_turn_delivers_once_and_drains_queued_inputs_pg() {
+        herdr_restart_mid_turn_delivers_once_and_drains_queued_inputs("codex").await;
+    }
+
+    async fn herdr_restart_mid_turn_delivers_once_and_drains_queued_inputs(provider: &'static str) {
+        await_within(
+            async {
+                let markers = ["first9379", "second9379", "third9379"];
+                let mut test = Scenario::start_for(provider,
+                    "restart",
+                    json!({
+                        "first9379":{"stream":"working9379","wait_dialog":true,"answer":"result-one9379"},
+                        "second9379":{"answer":"result-two9379"},
+                        "third9379":{"answer":"result-three9379"}
+                    }),
+                )
+                .await;
+                let first=test.send(markers[0]);
+                test.visible("working9379").await;
+                for marker in &markers[1..] {
+                    let event=test.send(marker);
+                    test.queued(&event).await;
+                }
+                test.visible("큐에 들어갔습니다").await;
+                test.assert_inputs(&markers[..1]);
+                test.restart().await;
+                test.release();
+                test.until("FIFO completion", || {
+                    test.count("result-three9379") > 0 && test.summaries() == test.receipts("inputs").len()
+                })
+                .await;
+                if provider=="claude" {
+                    test.completed(&first).await;
+                }
+                test.assert_inputs(&markers);
+                for answer in ["working9379", "result-one9379", "result-two9379", "result-three9379"] {
+                    assert_eq!(test.count(answer), 1, "{answer}");
+                }
+                assert_eq!(test.summaries(), test.receipts("inputs").len());
+                test.assert_handled();
+            },
+            WAIT_CAP,
+        )
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_resume_and_busy_replay_deliver_once_pg() {
+        resume_and_busy_replay_deliver_once("claude").await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_codex_resume_and_busy_replay_deliver_once_pg() {
+        resume_and_busy_replay_deliver_once("codex").await;
+    }
+
+    async fn resume_and_busy_replay_deliver_once(provider: &'static str) {
+        await_within(async{
+            let t=Scenario::start_for(provider,"duplicate",json!({
+                "repeat9379":{"stream":"running","wait_dialog":true,"tool":true,"duplicate_result":true,"answer":"original9379"},
+                "busy9379":{"answer":"finished9379"}
+            })).await;
+            let event=t.send("repeat9379");
+            t.mock.dispatch.send(event.clone()).unwrap();
+            t.until("streaming",||t.evidence.join("streaming.json").is_file()).await;
+            t.mock.dispatch.send(json!({"op":7,"d":null})).unwrap();
+            t.until("Gateway RESUMED",||t.mock.resumed.load(Ordering::SeqCst)).await;
+            t.mock.dispatch.send(event.clone()).unwrap();
+            let busy=t.send("busy9379");
+            t.mock.dispatch.send(busy.clone()).unwrap();
+            t.queued(&busy).await;
+            t.release();
+            t.visible("finished9379").await;
+            t.until("both turns completed",|| t.summaries()>=2).await;
+            t.completed(&event).await;
+            t.assert_inputs(&["repeat9379","busy9379"]);
+            t.assert_injection_delay(&busy,"busy9379");
+        },WAIT_CAP).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_approval_dialog_holds_followup_pg() {
+        approval_dialog_holds_followup("claude").await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_codex_approval_dialog_holds_followup_pg() {
+        approval_dialog_holds_followup("codex").await;
+    }
+
+    async fn approval_dialog_holds_followup(provider: &'static str) {
+        await_within(
+            async {
+                let (opening, notice) = match provider {
+                    "codex" => (
+                        json!({"stream":"approval9379","wait_dialog":true,"answer":"started9379"}),
+                        "큐에 들어갔습니다",
+                    ),
+                    _ => (
+                        json!({"answer":"started9379","approval":true}),
+                        "큐에 들어갔습니다 · 승인 창 응답 대기",
+                    ),
+                };
+                let t = Scenario::start_for(
+                    provider,
+                    "dialog",
+                    json!({
+                        "approved9379":opening,
+                        "pending9379":{"answer":"unblocked9379"}
+                    }),
+                )
+                .await;
+                t.send("approved9379");
+                t.blocked().await;
+                if provider == "claude" {
+                    t.until("completed before dialog", || t.summaries() == 1)
+                        .await;
+                }
+                t.send("pending9379");
+                t.visible(notice).await;
+                t.assert_inputs(&["approved9379"]);
+                t.release();
+                t.visible("unblocked9379").await;
+                t.assert_inputs(&["approved9379", "pending9379"]);
+            },
+            WAIT_CAP,
+        )
+        .await;
+    }
+
+    async fn readiness_timeout(provider: &'static str) {
+        await_within(
+            async {
+                let mut t = Scenario::start_for(
+                    provider,
+                    "timeout",
+                    json!({
+                        "warm9379":{"answer":"warmed9379","withhold":true},
+                        "next9379":{"answer":"recovered9379"}
+                    }),
+                )
+                .await;
+                t.send("warm9379");
+                t.until("warm completion", || t.summaries() == 1).await;
+                std::fs::write(t.evidence.join("withhold"), "").unwrap();
+                t.blocked().await;
+                if provider == "claude" {
+                    t.restart().await;
+                }
+                let start = std::time::Instant::now();
+                t.send("held9379");
+                let notice = "전달되지 않은 것을 확인해 원문을 보관했습니다";
+                t.visible(notice).await;
+                let window = Duration::from_secs(10);
+                if provider == "claude" {
+                    assert!(start.elapsed() >= window);
+                } else {
+                    assert!(start.elapsed() < window);
+                    t.until("no injection while the pane is blank", || {
+                        t.assert_inputs(&["warm9379"]);
+                        start.elapsed() >= window
+                    })
+                    .await;
+                }
+                t.assert_inputs(&["warm9379"]);
+                t.release();
+                t.until("readiness restored", || {
+                    t.evidence.join("restored.json").is_file()
+                })
+                .await;
+                t.send("next9379");
+                t.visible("recovered9379").await;
+                t.assert_inputs(&["warm9379", "next9379"]);
+                assert_eq!(t.count(notice), 1);
+            },
+            WAIT_CAP,
+        )
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_claude_readiness_timeout_pg() {
+        readiness_timeout("claude").await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_claude_consent_after_restart_pg() {
+        await_within(Scenario::consent_decision("claude", false), WAIT_CAP).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_claude_approve_consent_after_restart_pg() {
+        await_within(Scenario::consent_decision("claude", true), WAIT_CAP).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_codex_blank_pane_retains_unsent_input_pg() {
+        readiness_timeout("codex").await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_codex_consent_after_restart_pg() {
+        await_within(Scenario::consent_decision("codex", false), WAIT_CAP).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_codex_approve_consent_after_restart_pg() {
+        await_within(Scenario::consent_decision("codex", true), WAIT_CAP).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_thread_reply_and_completion_pg() {
+        await_within(Scenario::thread_smoke("claude", "thread"), WAIT_CAP).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_herdr_parent_new_thread_claude_pg() {
+        await_within(Scenario::thread_smoke("claude", "new-thread"), WAIT_CAP).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_herdr_parent_new_thread_codex_pg() {
+        await_within(Scenario::thread_smoke("codex", "new-thread"), WAIT_CAP).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_herdr_parent_new_thread_agy_pg() {
+        await_within(
+            Scenario::thread_smoke("antigravity", "new-thread"),
+            WAIT_CAP,
+        )
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_herdr_parent_confirmed_refusal_notifies_once_without_retry_pg() {
+        await_within(Scenario::refused_thread(), WAIT_CAP).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_long_korean_input_reaches_provider_intact_pg() {
+        await_within(
+            async {
+                let body = format!("long9765{}tail9765", "가".repeat(1500));
+                let t = Scenario::start("long", json!({"long9765":{"answer":"long-ok9765"}})).await;
+                let event = t.send(&body);
+                t.visible("long-ok9765").await;
+                t.completed(&event).await;
+                let delivered: Vec<usize> = t
+                    .receipts("inputs")
+                    .iter()
+                    .filter_map(|input| input["prompt"].as_str().map(str::len))
+                    .collect();
+                assert!(
+                    t.receipts("inputs").iter().any(|input| input["prompt"]
+                        .as_str()
+                        .is_some_and(|prompt| prompt.contains(&body))),
+                    "{} bytes sent, provider received {delivered:?}",
+                    body.len()
+                );
+                t.assert_inputs(&["long9765", "tail9765"]);
+            },
+            WAIT_CAP,
+        )
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_replay_duplicate_excerpt_once_pg() {
+        await_within(
+            async {
+                let t = Scenario::replay_excerpt().await;
+                t.visible("replayed9379").await;
+                t.until("one replay summary", || t.summaries() == 1).await;
+                t.assert_inputs(&["excerpt9379"]);
+                assert_eq!(t.count("replayed9379"), 1);
+            },
+            WAIT_CAP,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn fake_discord_unknown_request_fails_with_evidence_pg() {
+        if std::env::var_os("FAKE_E2E_UNKNOWN_REQUEST").is_some() {
+            let test = Scenario::start("unknown", json!({})).await;
+            test.unregistered().await;
+            return;
+        }
+        let scratch = tempfile::tempdir().unwrap();
+        let evidence = std::env::var_os("FAKE_E2E_EVIDENCE")
+            .map(|root| tempfile::tempdir_in(root).unwrap().keep())
+            .unwrap_or_else(|| scratch.path().to_owned());
+        let output = await_within(
+            tokio::process::Command::new(std::env::current_exe().unwrap())
+                .arg("fake_discord_unknown_request_fails_with_evidence_pg")
+                .args(["--test-threads=1", "--nocapture"])
+                .env("FAKE_E2E_UNKNOWN_REQUEST", "1")
+                .env("FAKE_E2E_EVIDENCE", &evidence)
+                .kill_on_drop(true)
+                .output(),
+            WAIT_CAP,
+        )
+        .await
+        .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success()
+                && stderr.contains("unhandled Discord requests")
+                && stderr.contains("GET /api/v10/unregistered"),
+            "{stderr}"
+        );
+        let dir = std::fs::read_dir(&evidence)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        for name in [
+            "fake-discord-events.jsonl",
+            "provider-starts.jsonl",
+            "provider-inputs.jsonl",
+            "dcserver.stdout.log",
+            "dcserver.stderr.log",
+            "herdr-pane-screen.txt",
+        ] {
+            assert!(dir.join(name).is_file(), "{name}");
+        }
+        assert!(
+            std::fs::read_to_string(dir.join("fake-discord-events.jsonl"))
+                .unwrap()
+                .contains("/api/v10/unregistered")
+        );
+    }
 }

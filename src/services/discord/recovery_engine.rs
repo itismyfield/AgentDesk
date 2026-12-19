@@ -166,7 +166,7 @@ pub(in crate::services::discord) use self::crash_resume_guard::{
 };
 
 // Re-import moved items so existing call sites stay byte-identical.
-use self::jsonl_extract::extract_response_from_output;
+use self::jsonl_extract::extract_response_from_output_pub as extract_response_from_output;
 #[cfg(unix)]
 use self::output_path_detect::{
     DetectedRebindOutputPath, StaleOutputCandidate, detect_rebind_output_path_from_candidates,
@@ -201,8 +201,8 @@ use self::terminal_watcher::{
 // stay private to the submodule.
 use self::rebind_runtime::{resolve_rebind_runtime_state, spawn_codex_tui_rebind_relay_output};
 use self::state_extractors::{
-    inflight_or_legacy_tmux_ready_for_input, interrupted_recovery_message, recovery_spawn_adk_cwd,
-    recovery_tmux_session_name, restore_recovered_session_worktree,
+    inflight_or_legacy_tmux_ready_for_input, recovery_spawn_adk_cwd, recovery_tmux_session_name,
+    restore_recovered_session_worktree,
 };
 // `save_missing_session_handoff` is re-exported (not just re-imported) so the
 // `recovery_engine::save_missing_session_handoff` path stays valid for the
@@ -225,14 +225,13 @@ pub(in crate::services::discord) use self::runtime::reregister_active_turn_from_
 // byte-identical. Its private `reseed_watcher_owned_finalizer_ledger` helper is
 // not re-exported.
 use self::completion_delivery::{
-    CapturedRecoveryDelivery, RECOVERED_WITHOUT_TEXT, RecoveryCompletionOutcome,
-    complete_recovery_visible_turn, relay_captured_recovery_terminal_notice,
-    relay_captured_recovery_terminal_notice_with_gateway, relay_recovery_body_notice,
-    relay_recovery_body_to_placeholder, relay_recovery_terminal_notice,
+    CapturedRecoveryDelivery, RecoveryCompletionOutcome, complete_recovery_visible_turn,
+    relay_captured_recovery_terminal_notice, relay_captured_recovery_terminal_notice_with_gateway,
+    relay_recovery_body_notice, relay_recovery_body_to_placeholder, relay_recovery_terminal_notice,
     should_advance_recovery_dispatch_after_relay,
 };
 pub(in crate::services::discord) use self::completion_delivery::{
-    carries_body, relay_recovered_body_to_placeholder, relay_recovered_terminal_text_to_placeholder,
+    relay_recovered_body_to_placeholder, relay_recovered_terminal_text_to_placeholder,
 };
 // `detect_live_tmux_output_path` exists only under `#[cfg(unix)]` in the child;
 // a by-name import of a cfg'd-out item is a hard E0432 on non-unix targets.
@@ -436,35 +435,14 @@ fn observe_liveness_with_retry(name: &str) -> SessionLiveness {
     retry_liveness(|| host_liveness::observe_liveness(name, None))
 }
 
-fn recovery_input_fifo_for_runtime(
-    runtime_kind: RuntimeHandoffKind,
-    input_fifo_path: Option<String>,
-) -> Result<Option<String>, &'static str> {
-    if runtime_kind.requires_input_fifo() {
-        input_fifo_path
-            .filter(|path| !path.is_empty())
-            .map(Some)
-            .ok_or("input fifo path missing during recovery")
-    } else {
-        Ok(input_fifo_path.filter(|path| !path.is_empty()))
-    }
-}
-
 fn runtime_handoff_for_recovery(
     runtime_kind: RuntimeHandoffKind,
     output_path: String,
-    input_fifo_path: Option<String>,
     tmux_session_name: String,
     session_id: Option<String>,
     last_offset: u64,
-) -> RuntimeHandoff {
-    match runtime_kind {
-        RuntimeHandoffKind::LegacyTmuxWrapper => RuntimeHandoff::LegacyTmuxWrapper {
-            output_path,
-            input_fifo_path: input_fifo_path.unwrap_or_default(),
-            tmux_session_name,
-            last_offset,
-        },
+) -> Option<RuntimeHandoff> {
+    Some(match runtime_kind {
         RuntimeHandoffKind::ClaudeTui => RuntimeHandoff::ClaudeTui {
             transcript_path: output_path,
             tmux_session_name,
@@ -477,12 +455,8 @@ fn runtime_handoff_for_recovery(
             tmux_session_name,
             last_offset,
         },
-        RuntimeHandoffKind::ProcessBackend => RuntimeHandoff::ProcessBackend {
-            output_path,
-            session_name: tmux_session_name,
-            last_offset,
-        },
-    }
+        RuntimeHandoffKind::LegacyTmuxWrapper | RuntimeHandoffKind::ProcessBackend => return None,
+    })
 }
 
 fn emit_recovery_quality_event(
@@ -649,9 +623,6 @@ pub use restore_persist_outcome::codex_restart_output_for_tests;
 pub(in crate::services::discord) mod o_settlement_tests;
 
 #[cfg(all(unix, any(test, feature = "test-support")))]
-pub fn interrupted_recovery_message_for_test(
-    row: &inflight::InflightTurnState,
-    text: &str,
-) -> String {
-    interrupted_recovery_message(row, text)
+pub fn interrupted_recovery_message_for_test(text: &str) -> String {
+    stale_inflight_message(text)
 }

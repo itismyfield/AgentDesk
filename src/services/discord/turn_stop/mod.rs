@@ -1,5 +1,4 @@
 use super::*;
-use crate::domain::lifecycle::InflightRestartMode;
 use crate::services::provider::cancel_token_cleanup::executor::{
     CleanupOutcome, CleanupRequest, TmuxCleanupIntent,
 };
@@ -692,46 +691,16 @@ pub fn tmux_runtime_paths(tmux_session_name: &str) -> (String, String) {
 }
 
 pub fn stale_inflight_message(saved_response: &str) -> String {
-    let cleaned = restart_saved_response_for_discord(saved_response);
+    use super::response_sanitizer::sanitize_hidden_context_and_strip_chrome;
+    use crate::services::tui_o::store::restart_notice::INCOMPLETE_RESPONSE_NOTICE;
+
+    let cleaned = sanitize_hidden_context_and_strip_chrome(saved_response.trim());
     let cleaned = cleaned.trim();
     if cleaned.is_empty() {
-        "⚠️ AgentDesk가 재시작되어 진행 중이던 응답을 이어붙이지 못했습니다.".to_string()
-    } else {
-        let formatted = format_for_discord(cleaned);
-        format!("{formatted}\n\n[Interrupted by restart]")
+        return INCOMPLETE_RESPONSE_NOTICE.to_owned();
     }
-}
-
-pub(super) fn handoff_interrupted_message(
-    restart_mode: InflightRestartMode,
-    saved_response: &str,
-) -> String {
-    let cleaned = restart_saved_response_for_discord(saved_response);
-    let cleaned = cleaned.trim();
-    match restart_mode {
-        InflightRestartMode::DrainRestart => {
-            if cleaned.is_empty() {
-                "⚠️ dcserver 재시작 중이던 turn을 다시 붙이지 못했습니다. 다음 메시지부터 새 turn으로 이어갑니다.".to_string()
-            } else {
-                let formatted = format_for_discord(cleaned);
-                format!("{formatted}\n\n[Restart handoff incomplete]")
-            }
-        }
-        InflightRestartMode::HotSwapHandoff => {
-            if cleaned.is_empty() {
-                "⚠️ 런타임 handoff 중 세션 재연결이 완료되지 않았습니다. 다음 메시지부터 새 turn으로 이어갑니다.".to_string()
-            } else {
-                let formatted = format_for_discord(cleaned);
-                format!("{formatted}\n\n[Runtime handoff incomplete]")
-            }
-        }
-    }
-}
-
-fn restart_saved_response_for_discord(saved_response: &str) -> String {
-    crate::services::discord::response_sanitizer::sanitize_hidden_context_and_strip_chrome(
-        saved_response.trim(),
-    )
+    let formatted = format_for_discord(cleaned);
+    format!("{formatted}\n\n{INCOMPLETE_RESPONSE_NOTICE}")
 }
 
 #[cfg(any(test, feature = "test-support"))]

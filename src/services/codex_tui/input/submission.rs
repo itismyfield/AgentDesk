@@ -7,20 +7,8 @@ const MAX_UNFOLDED_SUBMISSION_CHARS: usize = 1000;
 const SUBMISSION_RESERVED_ROWS: usize = 10;
 const MAX_SUBMISSION_ROWS: usize = 40;
 
-/// One bracketed paste avoids digit actions and preserves the plan's normalized payload bytes.
 pub fn owned_prompt_plan(prompt: &str) -> Result<Vec<TuiInputAction>, String> {
-    one_paste(plan_prompt_submit(prompt)?)
-}
-
-/// The owner's plan for an approved Decision opinion, from the planner that keeps its bytes.
-pub fn owned_preserved_plan(
-    frame: &crate::services::tui_input::human_frame::PreservedFrame,
-) -> Result<Vec<TuiInputAction>, String> {
-    one_paste(plan_preserved_submit(frame)?)
-}
-
-fn one_paste(plan: Vec<TuiInputAction>) -> Result<Vec<TuiInputAction>, String> {
-    let text = plan
+    let text = plan_prompt_submit(prompt)?
         .into_iter()
         .filter_map(|action| match action {
             TuiInputAction::Literal(text) | TuiInputAction::PasteBuffer(text) => Some(text),
@@ -210,8 +198,8 @@ pub(super) fn submission_snapshot_with_pane(
 
 pub fn submission_readiness_from_ansi_pane(pane: &str) -> (bool, bool, String) {
     let plain = strip_ansi_escape_sequences(pane);
-    let (ready, draft) = super::composer_content::submission_readiness(pane, &plain);
-    (ready, draft, prompt_ready_debug_tail(&plain))
+    let state = super::composer_content::submission(pane, &plain);
+    (state.ready, state.draft, prompt_ready_debug_tail(&plain))
 }
 
 #[cfg(test)]

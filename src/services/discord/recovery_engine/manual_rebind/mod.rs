@@ -194,6 +194,15 @@ async fn rebind_inflight_for_channel_inner(
             if expected_episode.is_some_and(|pin| !pin.matches_state(&existing)) {
                 return Err(RebindError::InflightEpisodeChanged);
             }
+            if let Some(runtime_kind) = existing
+                .recorded_runtime_kind()
+                .filter(|kind| kind.is_retired_pipe())
+            {
+                return Err(RebindError::RuntimeBindingUnavailable {
+                    tmux_session: existing.tmux_session_name.unwrap_or_default(),
+                    runtime_kind,
+                });
+            }
             match recovery_phase_for_existing_inflight_rebind(&existing) {
                 // The durable automatic lane owns one exact live episode.
                 // Preserve that row and adopt it below; clearing it into a
@@ -352,7 +361,6 @@ async fn rebind_inflight_for_channel_inner(
         };
     let mut output_path = runtime_state.output_path;
     let mut synthetic_initial_offset = runtime_state.synthetic_initial_offset;
-    let input_fifo_for_state = runtime_state.input_fifo_path;
     let runtime_kind_for_state = runtime_state.runtime_kind;
     let session_id_for_state = runtime_state.session_id;
     let mut force_initial_offset = runtime_state.force_initial_offset;
@@ -665,7 +673,6 @@ async fn rebind_inflight_for_channel_inner(
             coordinate_adoption::AdoptionCoordinates {
                 tmux_session_name: &tmux_session_name,
                 output_path: &output_path,
-                input_fifo_for_state: &input_fifo_for_state,
                 existing_offset_rebase_to_output,
                 runtime_kind_for_state,
                 session_id_for_state: &session_id_for_state,
@@ -721,7 +728,7 @@ async fn rebind_inflight_for_channel_inner(
             None, // session_id
             Some(tmux_session_name.clone()),
             Some(output_path.clone()),
-            input_fifo_for_state.clone(),
+            None,
             initial_offset,
         );
         state.runtime_kind = runtime_kind_for_state;
@@ -979,32 +986,8 @@ mod post_adoption_guard_tests;
 #[cfg(test)]
 mod post_work_evidence_tests {
     use super::*;
-    use crate::services::agent_protocol::RuntimeHandoffKind;
     use crate::services::discord::inflight;
     use crate::services::provider::ProviderKind;
-
-    #[test]
-    fn recovery_input_fifo_requirement_is_runtime_specific() {
-        assert_eq!(
-            recovery_input_fifo_for_runtime(RuntimeHandoffKind::ClaudeTui, None).unwrap(),
-            None
-        );
-        assert_eq!(
-            recovery_input_fifo_for_runtime(RuntimeHandoffKind::CodexTui, None).unwrap(),
-            None
-        );
-        assert!(
-            recovery_input_fifo_for_runtime(RuntimeHandoffKind::LegacyTmuxWrapper, None).is_err()
-        );
-        assert_eq!(
-            recovery_input_fifo_for_runtime(
-                RuntimeHandoffKind::LegacyTmuxWrapper,
-                Some("/tmp/session.input".to_string())
-            )
-            .unwrap(),
-            Some("/tmp/session.input".to_string())
-        );
-    }
 
     #[test]
     fn tmux_ready_completion_requires_current_turn_work_evidence() {
@@ -1097,7 +1080,7 @@ mod stall_watchdog_respawn_deadlock_tests {
         let _env = crate::config::set_agentdesk_root_for_test(tmp.path());
 
         let provider = ProviderKind::Claude;
-        let channel_id = 1_479_671_298_497_184_007_u64;
+        let channel_id = 1_479_562_296_635_000_000_u64;
         assert!(
             super::inflight::load_inflight_state(&provider, channel_id).is_none(),
             "preflight must observe no existing inflight (the 07-07 shape)"

@@ -66,10 +66,7 @@ pub(crate) async fn run_producer_resume_pass_for_tests(
 }
 mod relay_progress;
 pub(crate) mod role_expected;
-mod routine_process;
-mod routine_reset;
 pub(crate) use super::queue_io::input_owner::closed::repair_cleared_row;
-pub(crate) use routine_process::cancel_routine_process_turn;
 mod channel_clear;
 pub(crate) use channel_clear::ChannelClearError;
 mod channel_home_seed;
@@ -117,26 +114,18 @@ pub(crate) use super::turn_presence::supervisor::tests::seed_long_unknown_for_te
 pub(crate) use super::turn_presence::supervisor::tests::seed_presence_for_tests;
 #[cfg(test)]
 pub use crate::domain::human_input::{ExternalHold, HumanInputDelivery, HumanInputError};
-pub(crate) use crate::services::discord::outbound::send_api::{handle_send, handle_senddm};
-use crate::services::discord::outbound::send_gate::dm_default_agent_authorizes_unmapped_private_channel;
+pub(crate) use crate::services::discord::outbound::send_api::handle_send;
 #[allow(unused_imports)]
 pub use crate::services::discord::outbound::send_gate::is_allowed_send_source_for;
 pub(crate) use crate::services::discord::outbound::send_gate::{
     ManualOutboundOptions, send_message_with_backends_and_delivery_options,
 };
-#[allow(unused_imports)]
-pub use headless_turn::HeadlessAgentTurnReservation;
-pub use headless_turn::{
-    reserve_headless_agent_turn, reserve_headless_agent_turn_in_dm, start_headless_agent_turn,
-    start_reserved_headless_agent_turn_in_dm,
-    start_reserved_headless_agent_turn_with_owner_channel,
-};
+pub use headless_turn::start_headless_agent_turn;
 pub use mailbox::purge_idle_channel_mailbox_registry_entry;
 pub(crate) use presence_unknown::attach_turn_presence_unknown;
 #[cfg(all(test, unix))]
 pub(crate) use transcript_binding_stall::o_verdict_for_tests;
 pub(in crate::services::discord) use turn_deliver::CodexLedger;
-pub(crate) use turn_deliver::decision_target;
 #[cfg(test)]
 #[cfg(unix)]
 pub(crate) use turn_deliver::inject::first_input::v2_cold_bootstrap;
@@ -415,6 +404,11 @@ impl UtilityBotUserIdResolution {
     }
 }
 
+fn agy_gateway_restarting(shared: &SharedData) -> bool {
+    shared.restart.shutting_down.load(Ordering::Acquire)
+        || shared.restart.restart_pending.load(Ordering::Acquire)
+}
+
 impl HealthRegistry {
     #[cfg(test)]
     pub(in crate::services::discord) fn age_for_tests(&mut self, seconds: i64) {
@@ -547,43 +541,6 @@ impl HealthRegistry {
         self.registrations.fetch_add(1, Ordering::AcqRel);
     }
 
-    pub(in crate::services::discord) async fn dm_default_agent_authorizes_private_channel(
-        &self,
-        channel_id: ChannelId,
-        is_private_channel: bool,
-        source: &str,
-    ) -> bool {
-        if !is_private_channel {
-            return false;
-        }
-
-        let shared_runtimes: Vec<Arc<SharedData>> = self
-            .providers
-            .lock()
-            .await
-            .iter()
-            .map(|entry| entry.shared.clone())
-            .collect();
-
-        for shared in shared_runtimes {
-            let provider = { shared.settings.read().await.provider.clone() };
-            let session_bound = {
-                let data = shared.core.lock().await;
-                data.sessions.contains_key(&channel_id)
-            };
-            if dm_default_agent_authorizes_unmapped_private_channel(
-                is_private_channel,
-                source,
-                &provider,
-                session_bound,
-            ) {
-                return true;
-            }
-        }
-
-        false
-    }
-
     /// Owned view of the registered providers, with the mutex RELEASED before
     /// the caller probes them (#5736).
     ///
@@ -645,6 +602,49 @@ impl HealthRegistry {
         resolve_direct_channel_shared(self, channel_id, provider)
             .await
             .ok()
+    }
+
+    #[cfg(unix)]
+    pub(crate) async fn agy_recorded_input_readiness_by(
+        &self,
+        channels: &[u64],
+        deadline: tokio::time::Instant,
+    ) -> std::collections::HashMap<u64, Result<(), &'static str>> {
+        use tokio::time::{Instant, timeout_at};
+        let expired = Err("ACP readiness deadline exceeded");
+        let timed_out = || channels.iter().map(|&channel| (channel, expired)).collect();
+        if channels.is_empty() || Instant::now() >= deadline {
+            return timed_out();
+        }
+        let Ok(entries) = timeout_at(deadline, self.provider_entries_snapshot()).await else {
+            return timed_out();
+        };
+        let entries = &entries;
+        let checks = channels.iter().copied().map(|id| async move {
+            let check = async {
+                if id == 0 {
+                    return Err("ACP channel is invalid");
+                }
+                let channel = ChannelId::new(id);
+                let shared = runtime_resolve::resolve_confirmed_gateway_channel_shared(
+                    entries,
+                    channel,
+                    &ProviderKind::Antigravity,
+                )
+                .await
+                .ok_or("ACP channel owner is unconfirmed")?;
+                Self::live_delivery_runtime(&shared)?;
+                if agy_gateway_restarting(&shared) {
+                    return Err("ACP gateway is restarting");
+                }
+                super::router::agy_recorded_input_readiness(&shared, channel)
+            };
+            (id, timeout_at(deadline, check).await.unwrap_or(expired))
+        });
+        futures::future::join_all(checks)
+            .await
+            .into_iter()
+            .collect()
     }
 
     /// Every runtime registered under `provider`'s name.
@@ -825,7 +825,9 @@ impl HealthRegistry {
         let bot_name = role.alias();
         let credential = role.credential_label();
         if let Some(token) = crate::credential::read_bot_token(bot_name) {
-            let http = Arc::new(serenity::Http::new(&format!("Bot {token}")));
+            let http = Arc::new(adk_runtime::services::discord_http::build_serenity_http(
+                &format!("Bot {token}"),
+            ));
             *runtime.http.lock().await = Some(http);
             // Invalidate the cached user-id so the next utility call re-resolves
             // it via the rotated token; otherwise a stale id from a revoked bot

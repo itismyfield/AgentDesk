@@ -2,15 +2,14 @@
 use super::super::provider_dispatch::replay_scope;
 use super::*;
 use crate::db::replay_disposition::write::CanonicalInput;
-use crate::domain::process_incarnation::incarnation;
 use crate::services::cluster::attachment_transfer::uploads::PendingUploads;
 use crate::services::discord::gateway::{DiscordGateway, HeadlessExactGateway, TurnGateway};
 use crate::services::discord::replay_policy::permit::EffectTarget;
 use crate::services::discord::replay_policy::{self, ExactHandoff, ExactRetry};
 use crate::services::discord::router::intake_dispatch::replay_admission::{
-    self as admission, PreparedEffectProjection, ReplayAdmissionContext, ReplayPreflight,
-    ReplayStart, StartStop,
+    self as admission, PreparedEffectProjection, ReplayPreflight, ReplayStart, StartStop,
 };
+use crate::services::turn_host::HerdrRefusal;
 
 tokio::task_local! { static REENTRY: Arc<OwnedRequest>; }
 
@@ -27,7 +26,6 @@ pub(super) struct Request<'a> {
     pub source: Option<&'a str>,
     pub metadata: Option<&'a serde_json::Value>,
     pub channel_hint: Option<&'a str>,
-    pub tmux_label: Option<&'a str>,
     pub dm_hint: Option<bool>,
     pub reservation: HeadlessTurnReservation,
 }
@@ -42,62 +40,83 @@ pub(super) struct Prepared<'a> {
 }
 
 impl Request<'_> {
-    pub(super) async fn identity_changed(&self) -> bool {
-        if retrying()
-            || !routine_metadata_agent_id(self.metadata)
-                .zip(self.agent)
-                .is_some_and(|(metadata_agent, role)| metadata_agent == role)
+    pub(super) async fn refusal(&self) -> Option<crate::services::turn_host::HerdrRefusal> {
+        crate::services::turn_host::intake_refusal_before_turn(
+            self.shared.pg_pool.as_ref(),
+            self.provider,
+            self.channel.get(),
+            || headless_session_key(self.shared, self.channel, self.provider),
+        )
+        .await
+    }
+
+    pub(super) async fn register(&self, pane: &mut Option<String>) -> (Option<String>, bool) {
+        let key = headless_session_key(self.shared, self.channel, self.provider).await;
+        let canonical = crate::services::discord::session_locator::headless_registration(
+            pane,
+            key.as_deref(),
+            true,
+        );
+        (key, canonical)
+    }
+
+    pub(super) fn host_refusal(
+        &self,
+        refusal: Option<HerdrRefusal>,
+        bypass_unsupported: bool,
+        #[cfg(unix)] local_channel: Option<ChannelId>,
+    ) -> Option<HerdrRefusal> {
+        #[cfg(unix)]
+        if !bypass_unsupported
+            && let Some(logical) = local_channel
+            && !matches!(refusal, Some(HerdrRefusal::HostedRowUnreadable { .. }))
+            && super::super::agy_recorded::expects_recorded_writer(
+                self.provider,
+                self.channel,
+                logical,
+            )
         {
-            return false;
+            return Some(HerdrRefusal::OWriterNotReady);
         }
-        let Some(hint) = self.channel_hint.filter(|value| !value.trim().is_empty()) else {
-            return false;
-        };
-        self.shared
-            .core
-            .lock()
-            .await
-            .sessions
-            .get(&self.channel)
-            .is_some_and(|session| session.channel_name.as_deref() != Some(hint))
+        refusal.filter(|reason| {
+            !bypass_unsupported || !matches!(reason, HerdrRefusal::ProviderUnsupported { .. })
+        })
     }
 
     #[cfg(unix)]
-    fn has_recorded_imessage_claim(&self) -> bool {
+    pub(super) fn recorded_candidate(
+        &self,
+        ordinary: bool,
+    ) -> Result<Option<super::super::agy_recorded::Candidate>, HeadlessTurnStartError> {
         #[cfg(any(test, feature = "test-support"))]
         if crate::services::imsg_reply::agy_input::SELECTED_WRITER
             .try_with(|_| ())
             .is_ok()
         {
-            return false;
+            return Ok(None);
         }
-        crate::services::imsg_reply::agy_input::claimed().is_some()
-    }
-
-    #[cfg(unix)]
-    pub(super) fn recorded_imessage_candidate(
-        &self,
-        ordinary: bool,
-    ) -> Option<super::super::agy_recorded::Candidate> {
-        if !ordinary || self.source != Some("imessage") || !self.has_recorded_imessage_claim() {
-            return None;
-        }
-        super::super::agy_recorded::candidate(
+        let candidate = super::super::agy_recorded::candidate(
             self.shared,
             self.provider,
             (self.channel, self.reservation.user_msg_id()),
-            (None, TurnKind::Foreground, true),
-        )
+            !ordinary,
+        );
+        if candidate.is_none() && crate::services::imsg_reply::agy_input::claimed().is_some() {
+            return Err(HeadlessTurnStartError::Conflict(
+                "agy recorded iMessage writer held".into(),
+            ));
+        }
+        Ok(candidate)
     }
 
     #[cfg(unix)]
-    pub(super) async fn recorded_imessage(
+    pub(super) async fn recorded(
         &self,
         http: &Arc<serenity::Http>,
         state: &mut InflightTurnState,
         input: super::super::agy_recorded::Input<'_>,
         start: &crate::services::discord::router::intake_dispatch::replay_admission::ReplayStart,
-        ordinary: bool,
+        candidate: Option<super::super::agy_recorded::Candidate>,
     ) -> Result<
         Option<(
             super::super::agy_recorded::Handoff,
@@ -105,18 +124,15 @@ impl Request<'_> {
         )>,
         HeadlessTurnStartError,
     > {
-        if !self.has_recorded_imessage_claim() {
+        let Some(candidate) = candidate else {
             return Ok(None);
-        }
+        };
         super::super::provider_dispatch::AgyForeground::stamp_http(state);
-        let candidate = self.recorded_imessage_candidate(ordinary).ok_or_else(|| {
-            HeadlessTurnStartError::Conflict("agy recorded iMessage writer held".into())
-        })?;
+        candidate.stamp_target(state);
         let (recorded, host) = candidate
-            .prepare(http, self.shared, state, input, start, ordinary)
+            .prepare(http, self.shared, state, input, start)
             .await
             .map_err(HeadlessTurnStartError::Conflict)?;
-        recorded.stamp(state);
         Ok(Some((recorded, host)))
     }
 
@@ -234,6 +250,7 @@ impl Request<'_> {
         session_id: &mut Option<String>,
         memento_context_loaded: &mut bool,
         session_strategy_reason: &mut &'static str,
+        start: crate::services::discord::commands::ResetStart<'_>,
     ) {
         // The effort continuation resumes the session its restart already relaunched; a pending
         // reset waits for the next input instead of starting it over.
@@ -246,6 +263,7 @@ impl Request<'_> {
                 self.provider,
                 self.channel,
                 fast_mode_channel_id,
+                Some(start),
             )
             .await;
             refresh_session_strategy_after_pending_reset(
@@ -310,8 +328,6 @@ impl Request<'_> {
     }
 
     async fn preflight(&self) -> Result<(), StartStop> {
-        let channel = self.channel.to_string();
-        let requested = !crate::services::discord::router::replay_producers_dormant(&channel);
         if retrying() {
             return if REENTRY
                 .with(|old| old.provider == *self.provider && old.agent.as_deref() == self.agent)
@@ -321,6 +337,9 @@ impl Request<'_> {
                 Err(StartStop::Deferred("headless exact owner changed".into()))
             };
         }
+        let Some(pool) = self.shared.pg_pool.as_ref() else {
+            return Ok(());
+        };
         let name = self
             .shared
             .core
@@ -329,55 +348,13 @@ impl Request<'_> {
             .sessions
             .get(&self.channel)
             .and_then(|session| session.channel_name.clone());
-        let tmux = routine_tmux_session_name(
-            self.provider,
-            self.metadata,
-            self.tmux_label,
-            name.as_deref().or(self.channel_hint),
-        );
+        let tmux = headless_tmux_session_name(self.provider, name.as_deref().or(self.channel_hint));
         let scope = replay_scope::selected(self.provider, self.channel.get(), tmux.as_deref());
         if scope.driver == crate::services::provider_hosting::ProviderSessionDriver::TuiHosting {
             return Ok(());
         }
-        if self.shared.pg_pool.is_none()
-            && (!requested
-                || !replay_policy::activation::supported(
-                    self.provider.as_str(),
-                    scope.driver.as_str(),
-                    scope.runtime,
-                ))
-        {
-            return Ok(());
-        }
-        if requested
-            && replay_policy::activation::supported(
-                self.provider.as_str(),
-                scope.driver.as_str(),
-                scope.runtime,
-            )
-            && let Some(turn) = self.metadata.and_then(|value| value.get("turn_id"))
-            && turn.as_str() != Some(self.reservation.turn_id(self.channel).as_str())
-        {
-            return Err(StartStop::Deferred(
-                "headless reservation differs from its durable turn identity".into(),
-            ));
-        }
-        let pool = self
-            .shared
-            .pg_pool
-            .as_ref()
-            .ok_or_else(|| StartStop::Deferred("no replay store".into()))?;
-        let instance =
-            crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
-        let context = ReplayAdmissionContext::production(pool, &instance, incarnation()).for_scope(
-            &channel,
-            self.provider.as_str(),
-            scope.driver.as_str(),
-            scope.runtime,
-            false,
-        );
-        match admission::preflight_source(&context, &self.input()).await {
-            ReplayPreflight::Admit(_) | ReplayPreflight::LegacyUnprotected => Ok(()),
+        match admission::preflight_source(pool, &self.input()).await {
+            ReplayPreflight::LegacyUnprotected => Ok(()),
             ReplayPreflight::ConsumeProtected(_) => Err(StartStop::Consumed),
             other => Err(StartStop::Deferred(format!(
                 "{other:?}; retry with the original reservation"
@@ -391,47 +368,17 @@ impl Request<'_> {
         prepared: Prepared<'_>,
     ) -> Result<(ReplayStart, bool), StartStop> {
         let channel = self.channel.to_string();
-        let continuation = replay_policy::take_continuation();
-        let scope = replay_scope::selected(self.provider, self.channel.get(), prepared.tmux);
-        let supported = replay_policy::activation::supported(
-            self.provider.as_str(),
-            scope.driver.as_str(),
-            scope.runtime,
-        );
-        if !supported && continuation.is_some() {
-            return Err(StartStop::Consumed);
-        }
-        if continuation.is_none() && (!supported || !replay_policy::activation::requested(&channel))
-        {
-            let Some(pool) = self.shared.pg_pool.as_ref() else {
-                return Ok((
-                    admission::dormant_start_for_scope(
-                        &channel,
-                        self.provider.as_str(),
-                        scope.driver.as_str(),
-                        scope.runtime,
-                    )
-                    .ok_or(StartStop::Consumed)?,
-                    false,
-                ));
+        let Some(retry) = replay_policy::take_continuation() else {
+            return match self.shared.pg_pool.as_ref() {
+                Some(pool) => admission::legacy_start(pool, &self.input())
+                    .await
+                    .map(|start| (start, false)),
+                None => Ok((ReplayStart::legacy(), false)),
             };
-            let ctx = ReplayAdmissionContext::production(pool, "", incarnation());
-            return admission::admit_start(
-                &ctx,
-                &self.input(),
-                PreparedEffectProjection {
-                    target: EffectTarget::ProviderStart {
-                        provider: self.provider.as_str().into(),
-                        channel,
-                    },
-                    input_hash: admission::input_hash(prepared.prompt),
-                    binding: serde_json::json!({}),
-                    session_key: None,
-                },
-                None,
-            )
-            .await
-            .map(|s| (s, false));
+        };
+        let scope = replay_scope::selected(self.provider, self.channel.get(), prepared.tmux);
+        if !replay_policy::live::permits_exact_retry(self.provider, scope.driver, scope.runtime) {
+            return Err(StartStop::Consumed);
         }
         let session_key = prepared
             .session_key
@@ -470,11 +417,7 @@ impl Request<'_> {
             agent_id: self.agent.unwrap_or_default().into(),
             attachments: serde_json::json!(uploads),
             reply_context: prepared.reply.map(str::to_owned),
-            provenance: if continuation.is_some() {
-                "reentry"
-            } else {
-                "new_input"
-            },
+            provenance: "reentry",
             ..self.input()
         };
         let projection = PreparedEffectProjection {
@@ -487,7 +430,7 @@ impl Request<'_> {
             binding: serde_json::json!({"turn_nonce":inflight.turn_nonce, "user_msg_id":inflight.user_msg_id,
                 "placeholder_msg_id":inflight.current_msg_id, "turn_id":self.reservation.turn_id(self.channel),
                 "source":self.source, "metadata":self.metadata, "request_owner_name":self.owner_name,
-                "channel_name_hint":self.channel_hint, "tmux_session_label":self.tmux_label,
+                "channel_name_hint":self.channel_hint,
                 "is_dm_hint":self.dm_hint, "session_key":session_key, "cwd":prepared.cwd,
                 "driver_scope":scope.driver.as_str(), "runtime_scope":scope.runtime}),
         };
@@ -497,7 +440,7 @@ impl Request<'_> {
             inflight,
             input,
             projection,
-            continuation,
+            Some(retry),
             scope,
         )
         .await
@@ -508,10 +451,7 @@ impl Request<'_> {
         inflight: &mut InflightTurnState,
         uploads: &PendingUploads,
         cwd: &str,
-        (host, standing): (
-            &crate::services::turn_host::TurnHost,
-            super::admission::Standing,
-        ),
+        host: &crate::services::turn_host::TurnHost,
     ) -> Arc<dyn TurnGateway> {
         use crate::services::agent_protocol::RuntimeHandoffKind;
         use crate::services::turn_host::TurnHost;
@@ -522,8 +462,7 @@ impl Request<'_> {
             crate::services::discord::inflight::StartEntry::Headless,
         );
         // The channel's Herdr execution runs the start as its own turn.
-        let channel_turn = standing == super::admission::Standing::Channel;
-        let presentation = (channel_turn && matches!(host, TurnHost::Herdr(_))).then(|| {
+        let presentation = matches!(host, TurnHost::Herdr(_)).then(|| {
             Arc::new(DiscordGateway::new(
                 self.ctx.http.clone(),
                 self.shared.clone(),
@@ -587,7 +526,6 @@ impl Request<'_> {
             source: self.source.map(str::to_owned),
             metadata: self.metadata.cloned(),
             channel_hint: self.channel_hint.map(str::to_owned),
-            tmux_label: self.tmux_label.map(str::to_owned),
             dm_hint: self.dm_hint,
             reservation: self.reservation,
             receipt,
@@ -618,7 +556,6 @@ struct OwnedRequest {
     source: Option<String>,
     metadata: Option<serde_json::Value>,
     channel_hint: Option<String>,
-    tmux_label: Option<String>,
     dm_hint: Option<bool>,
     reservation: HeadlessTurnReservation,
     receipt: i64,
@@ -673,7 +610,6 @@ impl OwnedRequest {
                     self.source.as_deref(),
                     self.metadata.clone(),
                     self.channel_hint.clone(),
-                    self.tmux_label.clone(),
                     self.dm_hint,
                     self.reservation,
                 );
@@ -699,8 +635,6 @@ pub(super) async fn wait_for_retry_owner(
     receipt: i64,
     message: u64,
 ) -> bool {
-    #[cfg(any(test, feature = "test-support"))]
-    replay_policy::activation::record_read(&format!("headless_retry_wait:{channel}"));
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
     loop {
         let busy = crate::services::discord::mailbox_snapshot(shared, channel)

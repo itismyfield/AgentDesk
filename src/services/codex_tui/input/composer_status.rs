@@ -18,6 +18,9 @@ pub(super) fn line_is_codex_model_first_status(line: &str) -> bool {
 }
 
 fn status_parts(line: &str) -> Vec<&str> {
+    let Some(line) = without_agent_shortcut(line) else {
+        return Vec::new();
+    };
     let status = strip_warning_notice(line);
     // An invalid right-aligned notice cannot stand in for an opaque clipped slot.
     if status == line && line.contains("  ⚠ ") {
@@ -45,6 +48,39 @@ fn strip_warning_notice(line: &str) -> &str {
         && ((notice.len() == 2 && matches!(notice[1], "warning" | "warnings"))
             || (notice.len() == 1 && hint == Some("f2")));
     if counted { status } else { line }
+}
+
+fn without_agent_shortcut(line: &str) -> Option<&str> {
+    let without_warning = strip_warning_notice(line);
+    let status = without_warning.trim();
+    let status = if without_warning != line {
+        status.strip_suffix('·').map_or(status, str::trim_end)
+    } else {
+        status
+    };
+    if matches!(status, "← for agents" | "← for agents · ? for shortcuts") {
+        return None;
+    }
+    let Some((footer, suffix)) = status.rsplit_once(" · ← for agents") else {
+        return Some(line);
+    };
+    if !footer.is_empty() && matches!(suffix.trim(), "" | "· ? for shortcuts") {
+        Some(footer.trim_end())
+    } else {
+        Some(line)
+    }
+}
+
+pub(super) fn composer_footer<'a>(
+    rows: impl Iterator<Item = (usize, &'a str)>,
+) -> Option<(usize, &'a str)> {
+    let mut shown = rows.filter(|(_, line)| !line.trim().is_empty());
+    let (at, line) = shown.next()?;
+    if let Some(footer) = without_agent_shortcut(line) {
+        return Some((at, footer));
+    }
+    let (at, line) = shown.next()?;
+    without_agent_shortcut(line).map(|footer| (at, footer))
 }
 
 fn model_first_status(parts: &[&str]) -> bool {
@@ -185,12 +221,19 @@ pub(super) fn short_composer_footer(line: &str) -> bool {
 }
 
 pub(super) fn recent(pane: &str, rows: usize, trim: fn(&str) -> &str) -> Vec<&str> {
-    pane.lines()
+    let mut shown = pane
+        .lines()
         .rev()
         .map(trim)
         .filter(|line| !line.trim().is_empty())
-        .take(rows)
-        .collect()
+        .peekable();
+    if shown
+        .peek()
+        .is_some_and(|line| without_agent_shortcut(line).is_none())
+    {
+        shown.next();
+    }
+    shown.take(rows).collect()
 }
 
 pub(super) const CODEX_STARTUP_UPDATE_MODAL_MARKERS: &[&str] = &[
@@ -230,15 +273,23 @@ pub(super) fn pane_has_interactive_modal(pane: &str) -> bool {
     header.is_some_and(|line| modal_header(line))
 }
 
+const BLOCKING_ACTION_HINTS: &[&str] = &[
+    "Press a number to choose",
+    "Press enter to confirm or esc to cancel",
+];
+
 pub(super) fn action_banner_above(lines: &[&str], at: usize) -> bool {
     lines[..at]
         .iter()
         .rev()
-        .filter(|line| !line.trim().is_empty())
+        .map(|line| line.trim())
+        .filter(|line| !line.is_empty())
         .take(2)
         .any(|line| {
             line.contains("esc to dismiss")
-                || line.trim_start().starts_with("Press a number to choose")
+                || BLOCKING_ACTION_HINTS
+                    .iter()
+                    .any(|hint| line.starts_with(hint))
         })
 }
 
@@ -255,7 +306,22 @@ pub(super) fn line_is_codex_compact_prompt_marker(line: &str) -> bool {
     trimmed == "›" || trimmed.starts_with("› ")
 }
 
+pub(super) fn default_context_footer(line: &str) -> Option<bool> {
+    let prefix = line.trim().strip_suffix("% context left")?;
+    let (idle, percent) = match prefix.strip_prefix("? for shortcuts  ") {
+        Some(percent) => (true, percent.trim_start_matches(' ')),
+        None => (false, prefix),
+    };
+    (!percent.is_empty()
+        && percent.bytes().all(|b| b.is_ascii_digit())
+        && percent.parse::<u8>().is_ok_and(|value| value <= 100))
+    .then_some(idle)
+}
+
 pub(super) fn line_is_codex_compact_status_line(line: &str) -> bool {
+    let Some(line) = without_agent_shortcut(line) else {
+        return false;
+    };
     let trimmed = line.trim();
     let parts: Vec<&str> = trimmed.split('·').map(|line| line.trim()).collect();
     if parts.len() < 2 || !parts[0].starts_with("gpt-") {
@@ -295,19 +361,12 @@ pub(super) fn pane_has_dismissible_action_banner(pane: &str) -> bool {
     pane_has_action_hint(pane, &[DISMISSIBLE_ACTION_BANNER_HINT])
 }
 
-fn pane_has_blocking_action_menu(pane: &str) -> bool {
-    pane_has_action_hint(
-        pane,
-        &[
-            "Press a number to choose",
-            "Press enter to confirm or esc to cancel",
-        ],
-    )
-}
-
 fn pane_has_action_hint(pane: &str, hints: &[&str]) -> bool {
     let recent = recent(pane, 4, |line| line.trim());
     let [status, composer, hint, ..] = recent[..] else {
+        return false;
+    };
+    let Some(status) = without_agent_shortcut(status) else {
         return false;
     };
     (line_is_codex_compact_status_line(status) || line_is_codex_fast_context_status(status))
@@ -329,9 +388,13 @@ const MODAL_FOOTERS: &[&str] = &[
     "enter select · esc back",
     "enter submit · esc back",
 ];
+pub(in crate::services::codex_tui) fn last_prompt(rows: &[impl AsRef<str>]) -> Option<usize> {
+    rows.iter().rposition(|row| row.as_ref().starts_with('›'))
+}
+
 fn completion_popup(plain: &str) -> bool {
     let rows: Vec<_> = plain.lines().collect();
-    let Some(composer) = rows.iter().rposition(|row| row.starts_with('›')) else {
+    let Some(composer) = last_prompt(&rows) else {
         return false;
     };
     rows[..composer]
@@ -416,52 +479,52 @@ fn option(line: &str) -> Option<&str> {
 pub(super) fn guarded_modal(pane: &str, composer: Option<usize>) -> bool {
     let Some(composer) = composer else {
         return pane_has_interactive_modal(pane)
-            || pane
-                .trim_end()
-                .to_ascii_lowercase()
-                .ends_with("press enter to continue");
+            || recent(pane, 1, str::trim).first().is_some_and(|line| {
+                line.to_ascii_lowercase()
+                    .ends_with("press enter to continue")
+            });
     };
-    let lines: Vec<_> = pane.lines().collect();
-    let start = lines[..composer]
-        .iter()
-        .rposition(|line| line.trim().is_empty())
-        .map_or(0, |at| at + 1);
-    let controls = &lines[start..composer];
+    let legends = [
+        "enter to confirm",
+        "esc to cancel",
+        "press enter to continue",
+        "select an option",
+    ];
+    let lines: Vec<_> = pane.lines().take(composer).map(str::trim).collect();
+    let mut blocks = lines.rsplit(|line| line.is_empty());
+    let (controls, padded) = match blocks.next().unwrap_or_default() {
+        [] => (blocks.next().unwrap_or_default(), true),
+        adjacent => (adjacent, false),
+    };
+    let last = controls.last().copied().unwrap_or_default();
     let choice = |line: &str| {
-        let line = line.trim();
-        numbered_choice(line.strip_prefix('›').unwrap_or(line).trim(), true).is_some()
+        let cursor = line.strip_prefix('›');
+        (cursor.is_some() || !padded)
+            && numbered_choice(cursor.unwrap_or(line).trim(), true).is_some()
     };
     let has_choice = controls.iter().any(|line| choice(line));
-    controls
-        .iter()
-        .rev()
-        .find(|line| !line.trim().is_empty())
-        .is_some_and(|line| choice(line) || modal_label(line, ModalRow::Anywhere))
-        || controls.iter().any(|line| {
-            let lower = line.trim().to_ascii_lowercase();
-            [
-                "enter to confirm",
-                "esc to cancel",
-                "press enter to continue",
-                "select an option",
-            ]
-            .iter()
-            .any(|legend| lower.contains(legend))
-                || label_lower(&lower, ModalRow::Control { has_choice })
-        })
+    (if padded {
+        has_choice
+    } else {
+        choice(last) || modal_label(last, ModalRow::Anywhere)
+    }) || controls.iter().any(|line| {
+        let lower = line.to_ascii_lowercase();
+        legends.iter().any(|legend| lower.contains(legend))
+            || label_lower(&lower, ModalRow::Control { has_choice })
+    })
 }
 
-pub(in crate::services::codex_tui) fn owned_modal(plain: &str, composer: Option<usize>) -> bool {
-    guarded_modal(plain, composer)
-        || pane_has_blocking_action_menu(plain)
-        || completion_popup(plain)
-        || overlay(plain.lines())
+pub(super) fn owned_overlay(plain: &str) -> bool {
+    non_completion_overlay(plain) || completion_popup(plain)
+}
+
+pub(super) fn non_completion_overlay(plain: &str) -> bool {
+    pane_has_action_hint(plain, BLOCKING_ACTION_HINTS) || overlay(plain.lines())
 }
 
 fn overlay<'a>(rows: impl DoubleEndedIterator<Item = &'a str>) -> bool {
-    rows.rev()
-        .find(|line| !line.trim().is_empty())
-        .is_some_and(|line| MODAL_FOOTERS.iter().any(|hint| line.contains(hint)))
+    composer_footer(rows.rev().enumerate())
+        .is_some_and(|(_, line)| MODAL_FOOTERS.iter().any(|hint| line.contains(hint)))
 }
 
 pub(in crate::services::codex_tui) fn overlay_or_interactive(rows: &[String]) -> bool {
@@ -510,28 +573,6 @@ pub(super) fn compact_body_is_fully_dim(line: &str) -> bool {
     shown_dim(line, DimRead::Single)
 }
 
-fn sgr_dim(params: &str, mut dim: bool) -> bool {
-    let mut params = params.split(';');
-    while let Some(param) = params.next() {
-        match param {
-            "" | "0" | "22" => dim = false,
-            "2" => dim = true,
-            "38" | "48" | "58" => {
-                let skip = match params.next() {
-                    Some("5") => 1,
-                    Some("2") => 3,
-                    _ => 0,
-                };
-                for _ in 0..skip {
-                    params.next();
-                }
-            }
-            _ => {}
-        }
-    }
-    dim
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum DimRead {
     Single,
@@ -576,7 +617,7 @@ pub(super) fn shown_dim(mut remaining: &str, read: DimRead) -> bool {
                 };
                 dim = value;
             } else {
-                dim = sgr_dim(parameters, dim);
+                dim = crate::services::tui_input::ansi::sgr_faint(parameters, dim);
             }
             remaining = after;
         } else if read == DimRead::Single && character.is_control() {

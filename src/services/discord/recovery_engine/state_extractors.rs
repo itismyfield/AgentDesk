@@ -13,8 +13,13 @@
 
 use super::*;
 
+pub(super) fn interrupted_notice(state: &inflight::InflightTurnState) -> String {
+    stale_inflight_message(&state.full_response)
+}
+
 pub(super) enum RecoveryPayload<'a> {
     Text(&'a str),
+    Interrupted(&'a str),
     #[cfg(unix)]
     LiveExecutionEnded,
 }
@@ -28,7 +33,7 @@ impl<'a, T: AsRef<str> + ?Sized> From<&'a T> for RecoveryPayload<'a> {
 impl RecoveryPayload<'_> {
     pub(super) fn text(&self) -> &str {
         match self {
-            Self::Text(text) => text,
+            Self::Text(text) | Self::Interrupted(text) => text,
             #[cfg(unix)]
             Self::LiveExecutionEnded => "",
         }
@@ -39,26 +44,17 @@ impl RecoveryPayload<'_> {
         state: &inflight::InflightTurnState,
         owned: bool,
     ) -> Option<String> {
-        match self {
-            Self::Text(_) if !owned => None,
+        match (self, state.restart_mode) {
+            (Self::Text(_), _) => None,
+            (Self::Interrupted(_), _) if !owned => None,
             #[cfg(unix)]
-            Self::LiveExecutionEnded if state.restart_mode.is_none() => Some(
+            (Self::LiveExecutionEnded, None) => Some(
                 "⚠️ 공급자 프로세스가 종료되어 진행 중이던 응답을 이어붙이지 못했습니다."
                     .to_owned(),
             ),
-            _ => Some(interrupted_recovery_message(state, "")),
+            _ => Some(stale_inflight_message("")),
         }
     }
-}
-
-pub(super) fn interrupted_recovery_message(
-    state: &inflight::InflightTurnState,
-    saved_response: &str,
-) -> String {
-    state
-        .restart_mode
-        .map(|mode| super::turn_stop::handoff_interrupted_message(mode, saved_response))
-        .unwrap_or_else(|| stale_inflight_message(saved_response))
 }
 
 /// WARN-only trace (160-char response tail) — writes NOTHING to disk. The
@@ -167,9 +163,6 @@ pub(super) fn recovery_output_path_with_tmux_fallback(
     state: &inflight::InflightTurnState,
     fallback_output: String,
 ) -> Option<String> {
-    if state.routine_presentation.process_thread.is_some() {
-        return None;
-    }
     state
         .output_path
         .clone()
@@ -181,9 +174,6 @@ pub(super) fn restore_tmux_session_name(
     provider: &ProviderKind,
     state: &inflight::InflightTurnState,
 ) -> Option<String> {
-    if state.routine_presentation.process_thread.is_some() {
-        return None;
-    }
     state.tmux_session_name.clone().or_else(|| {
         state
             .channel_name
@@ -196,9 +186,6 @@ pub(super) fn restart_report_output_path(
     provider: &ProviderKind,
     state: &inflight::InflightTurnState,
 ) -> Option<String> {
-    if state.routine_presentation.process_thread.is_some() {
-        return None;
-    }
     state
         .output_path
         .clone()
@@ -217,9 +204,6 @@ pub(super) fn recovery_tmux_session_name(
     provider: &ProviderKind,
     state: &inflight::InflightTurnState,
 ) -> Option<String> {
-    if state.routine_presentation.process_thread.is_some() {
-        return None;
-    }
     state
         .tmux_session_name
         .as_deref()

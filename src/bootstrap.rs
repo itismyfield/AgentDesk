@@ -8,7 +8,6 @@ pub(crate) fn initialize() -> Result<BootstrapState> {
     crate::logging::init_tracing()?;
 
     let runtime_root = crate::config::runtime_root();
-    crate::services::legacy_body_census::start();
     if let Some(root) = runtime_root.as_ref() {
         crate::runtime_layout::ensure_runtime_layout(root)
             .map_err(|error| anyhow::anyhow!("Failed to prepare runtime layout: {error}"))?;
@@ -40,13 +39,6 @@ pub(crate) fn initialize() -> Result<BootstrapState> {
         loaded.config
     };
 
-    if let Err(error) = crate::services::mcp_config::sync_codex_mcp_servers(&config) {
-        tracing::warn!("  [mcp] Failed to sync Codex MCP servers: {error}");
-    }
-    if let Err(error) = crate::services::mcp_config::sync_antigravity_mcp_servers(&config) {
-        tracing::warn!("  [mcp] Failed to sync Antigravity MCP servers: {error}");
-    }
-
     // #1699: install the prompt-manifest retention snapshot so write-time
     // truncation in `db::prompt_manifests::save_prompt_manifest_pg` reflects
     // the operator-chosen `agentdesk.yaml` policy. Set-once; restart required
@@ -71,8 +63,104 @@ pub(crate) fn install_boot_snapshots(
     crate::services::provider_hosting::install_provider_hosting_config(config);
     crate::config::session_hosts::install_selected(selection)?;
     crate::services::agy_acp::install(config);
+    #[cfg(unix)]
+    if config.agy_acp.enabled {
+        use crate::services::channel_roles::config_projection::binding_provider;
+        use crate::services::provider::ProviderKind;
+        use crate::services::turn_host::recorded_endpoint;
+
+        let mut missing = std::collections::BTreeSet::new();
+        for agent in &config.agents {
+            for (key, binding) in agent.channels.iter() {
+                if binding_provider(agent, key, binding) == Some(ProviderKind::Antigravity)
+                    && let Some(channel) = binding.target()
+                    && channel
+                        .parse()
+                        .ok()
+                        .and_then(|id| recorded_endpoint(id, id))
+                        .is_none()
+                {
+                    missing.insert(channel);
+                }
+            }
+        }
+        if !missing.is_empty() {
+            tracing::warn!(channels = ?missing, "agy_acp.enabled: no local recording endpoint; falling back to agy --print");
+        }
+    }
     crate::config_live_reload::install(config.clone());
     Ok(())
+}
+
+async fn prepare_remote_mailbox(
+    config: &crate::config::Config,
+    pool: Option<&sqlx::PgPool>,
+) -> Result<bool> {
+    let Some(pool) = pool else {
+        anyhow::ensure!(
+            config.remote_agents.is_empty(),
+            "remote_agents requires PostgreSQL"
+        );
+        return Ok(false);
+    };
+    for binding in &config.remote_agents.bindings {
+        let channel = binding.channel_id;
+        let id = channel.to_string();
+        let local = sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT 1 FROM sessions WHERE channel_id=$1 OR thread_channel_id=$1)
+                 OR EXISTS (SELECT 1 FROM intake_outbox WHERE channel_id=$1 AND status IN ('pending','claimed','accepted','spawned'))
+                 OR EXISTS (SELECT 1 FROM intake_session_owners WHERE raw_channel_id=$1 AND status='active')",
+        )
+        .bind(&id)
+        .fetch_one(pool)
+        .await?;
+        let queued =
+            tokio::task::spawn_blocking(move || remote_channel_queue_files(channel)).await??;
+        anyhow::ensure!(
+            !local && !queued,
+            "remote_agents v1 requires a new channel without local input custody"
+        );
+    }
+    Ok(!config.remote_agents.is_empty()
+        || sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT 1 FROM remote_agent_requests WHERE request_text IS NOT NULL)",
+        )
+        .fetch_one(pool)
+        .await?)
+}
+
+fn remote_channel_queue_files(channel: u64) -> Result<bool> {
+    use std::fs;
+    use std::io::ErrorKind;
+
+    let root = crate::services::discord::runtime_store::discord_pending_queue_root()
+        .ok_or_else(|| anyhow::anyhow!("remote_agents requires a runtime root"))?;
+    let providers = match fs::read_dir(root) {
+        Ok(providers) => providers,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error.into()),
+    };
+    let files = [format!("{channel}.json"), format!("{channel}.dispatch")];
+    for provider in providers {
+        let provider = provider?;
+        if !provider.file_type()?.is_dir() {
+            continue;
+        }
+        for bot in fs::read_dir(provider.path())? {
+            let bot = bot?;
+            if !bot.file_type()?.is_dir() {
+                continue;
+            }
+            for filename in &files {
+                match fs::symlink_metadata(bot.path().join(filename)) {
+                    Ok(_) => return Ok(true),
+                    Err(error) if error.kind() == ErrorKind::NotFound => {}
+                    Err(error) => return Err(error.into()),
+                }
+            }
+        }
+    }
+    Ok(false)
 }
 
 pub(crate) async fn prepare_session_hosts_boot(
@@ -92,23 +180,24 @@ pub(crate) async fn prepare_and_install_boot_snapshots(
     config: &crate::config::Config,
     pool: Option<&sqlx::PgPool>,
 ) -> Result<()> {
-    crate::services::legacy_body_census::ensure_ready_with(config.cluster.instance_id.as_deref())
-        .await;
-    let result = async {
-        crate::config::validate_config(config)?;
-        crate::config::retired_providers::warn_retired_provider_refs(config);
-        let candidate = crate::config::session_hosts::BootSessionHosts::from_config(config)?;
-        let selection = prepare_session_hosts_boot(candidate, pool).await;
-        selection.check_installable()?;
-        crate::services::session_host::policy::boot_grants::prepare(selection.hosts()).await;
-        install_boot_snapshots(config, selection)?;
-        crate::cli::dcserver::decision_boot::initialize_staged()
-            .await
-            .map_err(anyhow::Error::msg)
+    crate::config::validate_config(config)?;
+    crate::config::retired_providers::warn_retired_provider_refs(config);
+    let candidate = crate::config::session_hosts::BootSessionHosts::from_config(config)?;
+    let selection = prepare_session_hosts_boot(candidate, pool).await;
+    selection.check_installable()?;
+    let mailbox_work = prepare_remote_mailbox(config, pool).await?;
+    crate::services::session_host::policy::boot_grants::prepare(selection.hosts()).await;
+    install_boot_snapshots(config, selection)?;
+    if crate::services::mcp_config::sync_codex_mcp_servers(config).is_err() {
+        tracing::warn!("  [mcp] Failed to sync Codex MCP servers");
     }
-    .await;
-    crate::services::legacy_body_census::record_selection(config, result.is_ok()).await;
-    result
+    if crate::services::mcp_config::sync_antigravity_mcp_servers(config).is_err() {
+        tracing::warn!("  [mcp] Failed to sync Antigravity MCP servers");
+    }
+    adk_runtime::services::remote_agent_mailbox::install(config, mailbox_work, pool.is_some());
+    crate::cli::dcserver::decision_boot::initialize_staged()
+        .await
+        .map_err(anyhow::Error::msg)
 }
 
 /// The dcserver preserves its static-validation failure contract before starting HTTP or intake.

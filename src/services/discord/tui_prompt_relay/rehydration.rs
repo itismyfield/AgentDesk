@@ -1355,7 +1355,7 @@ mod tests {
                     for listed in [false, true] {
                         for (n, case) in Case::ALL.into_iter().enumerate() {
                             let at = (p * 2 + usize::from(listed)) * 10 + n;
-                            let channel = 1_479_671_301_387_065_000 + at as u64;
+                            let channel = 1_479_671_300_085_000_000 + at as u64;
                             let name = format!("AgentDesk-{}-p4c1-evict-{at}", provider.as_str());
                             let key =
                                 crate::services::discord::adk_session::build_namespaced_session_key(
@@ -1413,7 +1413,7 @@ mod tests {
                     .into_iter()
                     .enumerate()
                 {
-                    let channel = 1_479_671_301_387_065_800 + n as u64;
+                    let channel = 1_479_671_300_252_000_000 + n as u64;
                     let name = format!("AgentDesk-claude-p4c1-bot-b-{n}");
                     let claude = ProviderKind::Claude;
                     let key = crate::services::discord::adk_session::build_namespaced_session_key(
@@ -1437,7 +1437,7 @@ mod tests {
                 let unread = "AgentDesk-claude-p4c1-evict-unread";
                 let key = crate::services::discord::host_teardown_gate::test_support::channel_key;
                 let legacy = Stored::Legacy;
-                let unread_channel = 1_479_671_301_387_065_900;
+                let unread_channel = 1_479_671_300_336_000_000;
                 Case::Stored(legacy)
                     .seed(&pool, &key(&shared, unread), unread, unread_channel)
                     .await;

@@ -36,14 +36,16 @@ pub fn idle_scan_complete(root: &Path) -> bool {
 }
 
 pub fn idle_clear(root: &Path, channel: u64, execution: Uuid) -> bool {
-    execution_complete(root, channel, execution, false)
+    execution_complete(root, channel, execution, false, || false)
 }
 
-pub(super) fn can_reattach(root: &Path, channel: u64, execution: Uuid, setup_only: bool) -> bool {
-    execution_complete(root, channel, execution, setup_only)
-}
-
-fn execution_complete(root: &Path, channel: u64, execution: Uuid, setup_only: bool) -> bool {
+pub(super) fn execution_complete(
+    root: &Path,
+    channel: u64,
+    execution: Uuid,
+    setup_only: bool,
+    unadmitted: impl FnOnce() -> bool,
+) -> bool {
     if !idle_scan_complete(root) || execution.is_nil() {
         return false;
     }
@@ -58,16 +60,18 @@ fn execution_complete(root: &Path, channel: u64, execution: Uuid, setup_only: bo
         {
             return false;
         }
-        if let Some(live) = &state.live {
-            if live.execution_nonce == execution {
-                if setup_only && state.last_seq != 0 {
-                    return false;
-                }
-                found = true;
+        if state
+            .live
+            .as_ref()
+            .is_some_and(|live| live.execution_nonce == execution)
+        {
+            if setup_only && state.last_seq != 0 {
+                return false;
             }
+            found = true;
         }
     }
-    found
+    found || unadmitted()
 }
 
 pub async fn recover_custody(
@@ -140,19 +144,23 @@ pub async fn recover_custody(
                 }
             }
             if let Some(prompt) = prompt {
-                for card in prompt.output.render_activity() {
-                    activity.queue(card).map_err(|error| {
+                activity
+                    .capture(root, &prompt.output, prompt.terminal.as_ref())
+                    .map_err(|error| {
                         StoreError::Rejected(format!("agy activity capture held: {error:?}"))
                     })?;
-                }
                 if prompt.terminal.is_some() {
                     let members = projection
                         .steering_members(key, execution)
                         .await
                         .map_err(StoreError::Rejected)?;
-                    plan = Some(activity.seal(&prompt, None, &members).map_err(|error| {
-                        StoreError::Rejected(format!("agy source seal held: {error:?}"))
-                    })?);
+                    plan = Some(
+                        activity
+                            .seal(&prompt, None, &members, None)
+                            .map_err(|error| {
+                                StoreError::Rejected(format!("agy source seal held: {error:?}"))
+                            })?,
+                    );
                 }
             } else {
                 let vacant = if !unsent
@@ -206,10 +214,31 @@ async fn snapshot(
     .map_err(Into::into)
 }
 
-pub(super) enum UnboundRecovery {
-    Unreserved,
-    Journaled,
-    Held,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Unfinished {
+    pub lease: TurnLease,
+    pub execution: Uuid,
+    pub sealed: bool,
+}
+
+pub fn unfinished(root: &Path, channel: u64) -> Result<Vec<Unfinished>, StoreError> {
+    Ok(survey(root, channel)?
+        .into_iter()
+        .filter(|state| state.ended != Some(Stage::Complete) || !state.cards_settled())
+        .filter_map(|state| {
+            let execution = state.live.as_ref()?.execution_nonce;
+            Some(Unfinished {
+                lease: state.lease(),
+                execution,
+                sealed: state.sealed(),
+            })
+        })
+        .collect())
+}
+
+pub fn custody_open(channel: u64) -> bool {
+    crate::config::runtime_root()
+        .is_some_and(|root| !unfinished(&root, channel).is_ok_and(|turns| turns.is_empty()))
 }
 
 pub(super) fn seal_unbound(
@@ -218,39 +247,25 @@ pub(super) fn seal_unbound(
     epoch: u64,
     lease: TurnLease,
     execution: Uuid,
-) -> Result<UnboundRecovery, StoreError> {
+) -> Result<(), StoreError> {
     let states = survey(root, lease.key.destination.get())?;
-    let Some(state) = states
-        .iter()
-        .find(|state| state.lease().key.id == lease.key.id)
-    else {
-        return Ok(
-            if states
-                .iter()
-                .all(|state| state.ended == Some(Stage::Complete) && state.cards_settled())
-            {
-                UnboundRecovery::Unreserved
-            } else {
-                UnboundRecovery::Held
-            },
-        );
+    let Some(state) = states.iter().find(|state| state.lease() == lease) else {
+        return Ok(());
     };
     let Some(live) = state
         .live
         .as_ref()
         .filter(|live| live.execution_nonce == execution && live.cards.is_empty())
     else {
-        return Ok(UnboundRecovery::Held);
+        return Ok(());
     };
-    if state.lease() != lease || state.last_seq != 0 {
-        return Ok(UnboundRecovery::Held);
+    if state.last_seq != 0 || state.sealed() {
+        return Ok(());
     }
-    if !state.sealed() {
-        LiveReplay::open_recorded(root, gate, epoch, lease, execution, live.origin.as_ref())
-            .and_then(|mut activity| activity.seal_unsent())
-            .map_err(|error| StoreError::Rejected(format!("agy unbound seal held: {error:?}")))?;
-    }
-    Ok(UnboundRecovery::Journaled)
+    LiveReplay::open_recorded(root, gate, epoch, lease, execution, live.origin.as_ref())
+        .and_then(|mut activity| activity.seal_unsent())
+        .map_err(|error| StoreError::Rejected(format!("agy unbound seal held: {error:?}")))?;
+    Ok(())
 }
 
 pub(super) fn sealed_plans(root: &Path, channel: u64) -> Result<Vec<Plan>, StoreError> {
@@ -268,11 +283,14 @@ pub(super) fn sealed_plans(root: &Path, channel: u64) -> Result<Vec<Plan>, Store
 pub async fn finish_unreserved(
     gate: &OwnershipGate,
     epoch: u64,
-    lease: TurnLease,
+    (lease, execution): (TurnLease, Option<Uuid>),
     projection: &impl Projection,
 ) -> Result<(), String> {
     let finish = async {
-        projection.apply(lease, Effect::ClearInflight).await?;
+        projection.recorded_prompt_ended(lease);
+        projection
+            .apply(lease, Effect::SettleSession(execution))
+            .await?;
         projection.apply(lease, Effect::ReleaseLease).await?;
         projection.wake_queue(lease).await?;
         Ok(())
@@ -293,6 +311,7 @@ pub async fn finish_recorded(
 ) -> Result<bool, StoreError> {
     let replay = Replay::recover_recorded(root, gate, epoch, plan)
         .map_err(|error| StoreError::Rejected(format!("agy replay custody held: {error:?}")))?;
+    projection.recorded_prompt_ended(replay.lease);
     let (progress, mut replay) = LiveReplay::drain_sealed(replay, port, delivery)
         .await
         .map_err(|error| StoreError::Rejected(format!("agy activity drain held: {error:?}")))?;

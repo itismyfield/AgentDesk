@@ -38,12 +38,6 @@ CHECKER_PATHS = {
     "scripts/ci/statecharts_tlc.py", "scripts/ci/StatechartFairness.java",
     ".github/workflows/statecharts-tlc.yml",
 }
-CONFIG_TIMEOUTS = {
-    "campaign-execution/CampaignVerificationClaimKept.cfg": (
-        600.0, "Full claim state space: nine invariants and five liveness properties require "
-        "eight TLC runs plus fairness validation; keep every rule and state."),
-}
-
 JVM_THREAD_CAPS = (
     ("TLC_ACTIVE_PROCESSOR_COUNT", "-XX:ActiveProcessorCount", 1, 1),
     ("TLC_JIT_THREADS", "-XX:CICompilerCount", 2, 2),
@@ -552,10 +546,6 @@ def shard_configs(selected: list[str], index: int, count: int) -> list[str]:
     return sorted(selected)[index::count]
 
 
-def config_timeout(cfg: str, default: float) -> float:
-    return max(default, CONFIG_TIMEOUTS.get(cfg, (default, ""))[0])
-
-
 def coverage_problems(selected: list[str], results: list[dict], pending: list[str] = ()) -> list[str]:
     problems = []
     if Counter([row["cfg"] for row in results] + list(pending)) != Counter(selected):
@@ -694,7 +684,7 @@ def main(argv: list[str] | None = None) -> int:
     selected = shard_configs(all_selected, args.shard_index, args.shard_count)
 
     def write_report(rows: list[dict], pending: list[str], report_problems: list[str]) -> dict:
-        report = {"shard_index": args.shard_index, "shard_count": args.shard_count,
+        report = {"shard_index": args.shard_index, "shard_count": args.shard_count, "jobs": args.jobs,
                   "run_attempt": int(os.environ.get("GITHUB_RUN_ATTEMPT", "1")),
                   "selected": all_selected, "started": wall_started, "seconds": time.monotonic() - started,
                   "results": rows, "pending": pending, "problems": report_problems}
@@ -718,8 +708,6 @@ def main(argv: list[str] | None = None) -> int:
     print(f"Selected {len(selected)} configs ({'changed' if args.base else 'all'}):", flush=True)
     for cfg in selected:
         print(f"  {cfg}", flush=True)
-        if cfg in CONFIG_TIMEOUTS:
-            print(f"CONFIG_LIMIT {cfg}: {config_timeout(cfg, args.timeout):g}s; {CONFIG_TIMEOUTS[cfg][1]}", flush=True)
     if not all_selected:
         return finish_shard([])
     if not selected:
@@ -730,14 +718,14 @@ def main(argv: list[str] | None = None) -> int:
 
     def row(result: Result, cfg_problems: list[str]) -> dict:
         return {"cfg": result.cfg, "status": "fail" if cfg_problems else "pass", "seconds": result.seconds,
-                "runs": result.runs, "limit_seconds": config_timeout(result.cfg, args.timeout)}
+                "runs": result.runs, "limit_seconds": args.timeout}
 
     lock, finished, base_problems = threading.Lock(), [], list(problems)
     write_report([], list(selected), base_problems)
 
     def check(cfg: str) -> tuple[Result, dict, list[str]]:
         module, rules = expected[cfg]
-        result = check_cfg(root, cfg, module, rules, args.java, Path(args.jar).resolve(), config_timeout(cfg, args.timeout))
+        result = check_cfg(root, cfg, module, rules, args.java, Path(args.jar).resolve(), args.timeout)
         cfg_problems = result.problems()
         result_row = row(result, cfg_problems)
         with lock:

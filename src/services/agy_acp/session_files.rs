@@ -20,7 +20,7 @@ const WORKSPACE_URI: u64 = 1;
 const TRAJECTORY_SESSION_ID: u64 = 6;
 const TRAJECTORY_WORKSPACE_URIS: u64 = 7;
 /// Larger metadata blobs are not read.
-pub const MAX_METADATA_BLOB_BYTES: usize = 1024 * 1024;
+const MAX_METADATA_BLOB_BYTES: usize = 1024 * 1024;
 
 const DATABASE_SUFFIXES: [&str; 5] = [".db", ".db-wal", ".db-shm", ".db-journal", ".meta"];
 
@@ -54,7 +54,7 @@ pub(super) fn managed_path(
 }
 
 /// The length-delimited fields of one protobuf message; `None` for a malformed message.
-pub fn proto_fields(bytes: &[u8]) -> Option<Vec<(u64, &[u8])>> {
+fn proto_fields(bytes: &[u8]) -> Option<Vec<(u64, &[u8])>> {
     let mut fields = Vec::new();
     let mut offset = 0usize;
     let varint = |offset: &mut usize| -> Option<u64> {
@@ -92,12 +92,12 @@ pub fn proto_fields(bytes: &[u8]) -> Option<Vec<(u64, &[u8])>> {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Ownership {
-    pub session_id: Option<String>,
-    pub workspace_uris: Vec<String>,
+struct Ownership {
+    session_id: Option<String>,
+    workspace_uris: Vec<String>,
 }
 
-pub fn decode_trajectory_ownership(blob: &[u8]) -> Option<Ownership> {
+fn decode_trajectory_ownership(blob: &[u8]) -> Option<Ownership> {
     let text = |value: &[u8]| std::str::from_utf8(value).ok().map(|s| s.trim().to_owned());
     let mut ownership = Ownership::default();
     for (field, value) in proto_fields(blob)? {
@@ -133,7 +133,7 @@ pub fn decode_trajectory_ownership(blob: &[u8]) -> Option<Ownership> {
 }
 
 /// The workspace paths a session's single metadata row names, if it is this session's.
-pub fn database_workspace_paths(session: &str, blob: &[u8]) -> Option<Vec<PathBuf>> {
+fn database_workspace_paths(session: &str, blob: &[u8]) -> Option<Vec<PathBuf>> {
     if blob.len() > MAX_METADATA_BLOB_BYTES {
         return None;
     }

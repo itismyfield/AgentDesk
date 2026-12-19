@@ -18,15 +18,7 @@ fn unresolved_reads_keep_the_row_as_production_does_pg() {
         ProviderKind::Claude,
         Owner::Legacy,
         |rig| async move {
-            let run = Run::start(
-                &rig,
-                Setup {
-                    provider: ProviderKind::Claude,
-                    channel: NEGATIVE,
-                    routed: true,
-                },
-            )
-            .await;
+            let run = Run::start(&rig, ProviderKind::Claude, NEGATIVE).await;
             let saved = run.row.clone();
             run.relay.set(|pane| pane.screen = Some(BUSY.into()));
             run.pass().await;
@@ -67,15 +59,7 @@ fn a_successor_before_the_retire_keeps_everything_pg() {
         ProviderKind::Claude,
         Owner::Legacy,
         |rig| async move {
-            let run = Run::start(
-                &rig,
-                Setup {
-                    provider: ProviderKind::Claude,
-                    channel: RETIRE_RACE,
-                    routed: true,
-                },
-            )
-            .await;
+            let run = Run::start(&rig, ProviderKind::Claude, RETIRE_RACE).await;
             run.relay.set(|pane| pane.exited = true);
             let mut successor = run.row.clone();
             successor.turn_nonce = Some("successor".into());
@@ -130,15 +114,7 @@ fn a_successor_before_the_clear_keeps_its_row_pg() {
         ProviderKind::Claude,
         Owner::Legacy,
         |rig| async move {
-            let run = Run::start(
-                &rig,
-                Setup {
-                    provider: ProviderKind::Claude,
-                    channel: CLEAR_RACE,
-                    routed: true,
-                },
-            )
-            .await;
+            let run = Run::start(&rig, ProviderKind::Claude, CLEAR_RACE).await;
             append(&run.source, &terminal(&ProviderKind::Claude, &run.row));
             run.relay.set(|pane| pane.screen = Some(READY.into()));
             let mut successor = run.row.clone();
@@ -152,62 +128,6 @@ fn a_successor_before_the_clear_keeps_its_row_pg() {
             let durable = run.durable().expect("the successor's row");
             assert_eq!(durable.turn_nonce.as_deref(), Some("successor"));
             assert!(!run.texts().iter().any(|t| t.contains(ANSWER)));
-            run.close().await;
-        },
-    );
-}
-
-const O_OWNED: u64 = 1_479_671_399_000_111;
-
-/// An O-owned channel whose turn closed with its terminal shows nothing at all: O relayed the turn,
-/// so the row ends without the marker, the recovered body or the saved partial.
-#[test]
-fn an_o_owned_relayed_turn_ends_without_a_notice_pg() {
-    let path = concat!(
-        module_path!(),
-        "::an_o_owned_relayed_turn_ends_without_a_notice_pg"
-    );
-    in_child(
-        path,
-        O_OWNED,
-        ProviderKind::Claude,
-        Owner::O,
-        |rig| async move {
-            let run = Run::start(
-                &rig,
-                Setup {
-                    provider: ProviderKind::Claude,
-                    channel: O_OWNED,
-                    routed: true,
-                },
-            )
-            .await;
-            append(&run.source, &terminal(&ProviderKind::Claude, &run.row));
-            run.relay.set(|pane| pane.screen = Some(READY.into()));
-            let (taken, _reset) = run.sentinel().await;
-            run.pass().await;
-            let ended = wait(Duration::from_secs(30), || run.durable().is_none()).await;
-            assert!(ended, "the row ends: {:?}", run.texts());
-            let marker = interrupted_recovery_message(&run.row, "");
-            let texts = run.texts();
-            assert!(
-                !texts.iter().any(|t| t.contains(&marker)
-                    || t.contains(ANSWER)
-                    || t.contains(PARTIAL)
-                    || t.contains("완료 여부는 확인하지 못했습니다")),
-                "{texts:?}"
-            );
-            assert!(!herdr::held(), "the execution's input hold is released");
-            let once = wait(Duration::from_secs(20), || {
-                !taken.lock().unwrap().is_empty()
-            })
-            .await;
-            assert!(once, "the next input was taken");
-            assert_eq!(
-                *taken.lock().unwrap(),
-                vec![false],
-                "taken once, after the clear"
-            );
             run.close().await;
         },
     );
@@ -229,15 +149,7 @@ fn a_same_second_previous_tail_falls_back_to_the_notice_pg() {
         ProviderKind::Claude,
         Owner::Legacy,
         |rig| async move {
-            let run = Run::start(
-                &rig,
-                Setup {
-                    provider: ProviderKind::Claude,
-                    channel: TAIL,
-                    routed: true,
-                },
-            )
-            .await;
+            let run = Run::start(&rig, ProviderKind::Claude, TAIL).await;
             let tail = json!({"type": "assistant", "timestamp": stamp(&run.row),
             "message": {"content": [{"type": "text", "text": "previous turn"}]}});
             let open = std::fs::read_to_string(&run.source).unwrap();
@@ -287,15 +199,7 @@ fn a_codex_draft_keeps_a_closed_turn_pg() {
                 codex::active_composer_content_in_pane(CODEX_DRAFT),
                 ComposerContent::Empty
             );
-            let run = Run::start(
-                &rig,
-                Setup {
-                    provider: ProviderKind::Codex,
-                    channel: DRAFT,
-                    routed: true,
-                },
-            )
-            .await;
+            let run = Run::start(&rig, ProviderKind::Codex, DRAFT).await;
             append(&run.source, &terminal(&ProviderKind::Codex, &run.row));
             run.relay.set(|pane| pane.screen = Some(CODEX_DRAFT.into()));
             let (taken, _reset) = run.sentinel().await;

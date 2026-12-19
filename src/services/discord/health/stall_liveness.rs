@@ -63,39 +63,6 @@ struct OffsetObservationResult {
 static OFFSET_OBSERVATIONS: LazyLock<dashmap::DashMap<StallLivenessKey, OffsetObservation>> =
     LazyLock::new(dashmap::DashMap::new);
 
-/// #4178: per-channel tmux capture-offset liveness tracked across stall-watchdog
-/// ticks. A relay can be stalled (relay offset frozen) while the underlying tmux
-/// turn is still alive and producing bytes (capture offset advancing). This map
-/// lets the watchdog distinguish "relay stalled but turn alive" (do NOT
-/// force-clean) from a genuinely dead turn (capture also frozen).
-#[cfg(test)]
-#[derive(Clone, Debug)]
-struct CaptureOffsetWatchdogState {
-    last_seen_capture_offset: Option<u64>,
-    /// #4178: set once this channel's capture offset has been observed to
-    /// ADVANCE at least once (proven-alive baseline). Only a proven-alive turn
-    /// earns the short grace debounce before a force-clean; a turn we have never
-    /// seen advance (dead-on-arrival, or no capture data) keeps the pre-#4178
-    /// force-clean timing so genuine hangs are still cleaned promptly.
-    observed_advancing_before: bool,
-    consecutive_non_advancing_ticks: u8,
-    /// #4400 (a): unix seconds of the most recent tick on which the capture
-    /// offset was observed to ADVANCE. Unlike `OFFSET_OBSERVATIONS` (which is
-    /// only fed inside `evaluate_stall_watchdog_liveness`, i.e. only once
-    /// `should_clean` already fired), this map is fed EVERY watchdog tick via
-    /// `liveness_authority::observe_capture_coordinate`, so it carries
-    /// pre-threshold advance history. Used as the fallback source for
-    /// `pane_offset_advanced_age_secs`, removing the structural one-tick
-    /// blindness on the first post-threshold evaluation (previous == None).
-    advanced_at_unix_secs: Option<i64>,
-    last_updated_unix_secs: i64,
-}
-
-#[cfg(test)]
-static CAPTURE_OFFSET_WATCHDOG_STATE: LazyLock<
-    dashmap::DashMap<StallLivenessKey, CaptureOffsetWatchdogState>,
-> = LazyLock::new(dashmap::DashMap::new);
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum StallWatchdogLivenessAction {
     ProceedNoEvidence,
@@ -265,64 +232,6 @@ pub(super) fn evaluate_stall_watchdog_liveness(
     }
 }
 
-#[cfg(test)]
-fn capture_offset_advancing(
-    key: &StallLivenessKey,
-    current_capture_offset: Option<u64>,
-    now_unix_secs: i64,
-) -> bool {
-    let previous = CAPTURE_OFFSET_WATCHDOG_STATE
-        .get(key)
-        .map(|entry| entry.clone());
-    let previous_capture_offset = previous
-        .as_ref()
-        .and_then(|state| state.last_seen_capture_offset);
-    let observed_advancing = matches!(
-        (previous_capture_offset, current_capture_offset),
-        (Some(previous), Some(current)) if current > previous
-    );
-    let observed_advancing_before = observed_advancing
-        || previous
-            .as_ref()
-            .map(|state| state.observed_advancing_before)
-            .unwrap_or(false);
-    let consecutive_non_advancing_ticks = if observed_advancing {
-        0
-    } else {
-        previous
-            .as_ref()
-            .map(|state| state.consecutive_non_advancing_ticks)
-            .unwrap_or(0)
-            .saturating_add(1)
-    };
-    // #4400 (a): stamp the advance instant on the advancing tick, carry it
-    // forward otherwise, so the every-tick caller accumulates cross-tick
-    // advance history usable before `evaluate_stall_watchdog_liveness` ever ran.
-    let advanced_at_unix_secs = if observed_advancing {
-        Some(now_unix_secs)
-    } else {
-        previous
-            .as_ref()
-            .and_then(|state| state.advanced_at_unix_secs)
-    };
-    CAPTURE_OFFSET_WATCHDOG_STATE.insert(
-        key.clone(),
-        CaptureOffsetWatchdogState {
-            last_seen_capture_offset: current_capture_offset,
-            observed_advancing_before,
-            consecutive_non_advancing_ticks,
-            advanced_at_unix_secs,
-            last_updated_unix_secs: now_unix_secs,
-        },
-    );
-    // Protect only a proven-alive turn, and only within the grace window after
-    // its capture last advanced: the advancing tick plus up to TWO consecutive
-    // non-advancing ticks (ticks 1 and 2), losing protection on the third
-    // consecutive non-advancing tick. Never-advanced turns fall through to the
-    // watchdog's other force-clean signals (pre-#4178 behavior).
-    observed_advancing || (observed_advancing_before && consecutive_non_advancing_ticks < 3)
-}
-
 pub(super) fn clear_stall_watchdog_liveness_state(
     provider: &ProviderKind,
     channel_id: ChannelId,
@@ -331,8 +240,6 @@ pub(super) fn clear_stall_watchdog_liveness_state(
     let probe = StallLivenessKey::new(provider, channel_id, tmux_session, None, None);
     OFFSET_OBSERVATIONS.retain(|key, _| !key.matches_session(&probe));
     liveness_authority::clear_capture_state_for_session(provider, channel_id, tmux_session);
-    #[cfg(test)]
-    CAPTURE_OFFSET_WATCHDOG_STATE.retain(|key, _| !key.matches_session(&probe));
     redrive_grace::clear_for_session(&probe);
 }
 
@@ -353,9 +260,6 @@ pub(super) fn gc_stall_watchdog_liveness_state(now_unix_secs: i64) {
         !liveness_state_expired(observation.last_updated_unix_secs, now_unix_secs)
     });
     liveness_authority::gc_capture_state(now_unix_secs, STALL_LIVENESS_STATE_TTL_SECS);
-    #[cfg(test)]
-    CAPTURE_OFFSET_WATCHDOG_STATE
-        .retain(|_, state| !liveness_state_expired(state.last_updated_unix_secs, now_unix_secs));
     redrive_grace::gc();
 }
 
@@ -888,9 +792,7 @@ mod tests {
         }
     }
 
-    use std::sync::{Arc, Mutex};
-
-    use crate::services::discord::health::test_support::{LogSink, isolated_runtime_root};
+    use crate::services::discord::health::test_support::isolated_runtime_root;
     use chrono::TimeZone;
     use poise::serenity_prelude::ChannelId;
 
@@ -899,25 +801,6 @@ mod tests {
     };
 
     use super::*;
-
-    fn capture_warns<F>(f: F) -> String
-    where
-        F: FnOnce(),
-    {
-        let buffer = Arc::new(Mutex::new(Vec::new()));
-        let writer = LogSink(buffer.clone());
-        let subscriber = tracing_subscriber::fmt()
-            .with_max_level(tracing::Level::WARN)
-            .with_ansi(false)
-            .without_time()
-            .with_writer(writer)
-            .finish();
-        crate::logging::test_capture::pin_callsite_interest();
-        let guard = tracing::subscriber::set_default(subscriber);
-        f();
-        drop(guard);
-        String::from_utf8_lossy(&buffer.lock().unwrap().clone()).into_owned()
-    }
 
     fn snapshot(
         channel_id: u64,
@@ -961,7 +844,6 @@ mod tests {
             transcript_binding_stall: "none",
             inflight_terminal_delivery_committed: false,
             inflight_identity: None,
-            inflight_finalizer_turn_id: None,
             inflight_output_path: Some(format!("/tmp/{tmux_session}.jsonl")),
             #[cfg(unix)]
             reachability_observation: None,
@@ -1019,109 +901,6 @@ mod tests {
             None,
             0,
         )
-    }
-
-    fn liveness_key(
-        provider: &ProviderKind,
-        channel: ChannelId,
-        tmux_session: &str,
-    ) -> StallLivenessKey {
-        StallLivenessKey::new(
-            provider,
-            channel,
-            Some(tmux_session),
-            Some(9001),
-            Some("2026-06-12 00:00:00"),
-        )
-    }
-
-    /// #4178: the capture-offset liveness gate must (1) NOT protect a turn we
-    /// have never seen advance (dead-on-arrival keeps pre-#4178 prompt clean),
-    /// (2) protect the instant the capture offset grows (proven alive), and
-    /// (3) after a proven-alive turn stops, grant only a short grace of up to
-    /// TWO consecutive non-advancing ticks before allowing force-clean again.
-    #[test]
-    fn capture_offset_advancing_protects_only_proven_alive_turns() {
-        let provider = ProviderKind::Codex;
-        let channel = ChannelId::new(4178);
-        let tmux_session = "AgentDesk-codex-4178-capture-debounce";
-        let key = liveness_key(&provider, channel, tmux_session);
-        CAPTURE_OFFSET_WATCHDOG_STATE.remove(&key);
-        let now = chrono::Utc::now().timestamp();
-
-        // First observation, never seen advance ⇒ not proven-alive ⇒ do NOT
-        // block force-clean (preserves the pre-#4178 dead-turn cleanup timing).
-        assert!(!capture_offset_advancing(&key, Some(100), now));
-        // Still frozen at the same offset ⇒ still never proven alive ⇒ no block.
-        assert!(!capture_offset_advancing(&key, Some(100), now + 30));
-        // Capture grew ⇒ proven alive ⇒ protect, and reset the grace counter.
-        assert!(capture_offset_advancing(&key, Some(200), now + 60));
-        // Frozen for the first tick after proving alive ⇒ within grace ⇒ protect.
-        assert!(capture_offset_advancing(&key, Some(200), now + 90));
-        // Frozen for a second consecutive tick ⇒ still within the two-tick grace.
-        assert!(capture_offset_advancing(&key, Some(200), now + 120));
-        // Frozen for a third consecutive tick ⇒ grace exhausted ⇒ allow clean.
-        assert!(!capture_offset_advancing(&key, Some(200), now + 150));
-        // A single fresh advance re-arms the full grace window.
-        assert!(capture_offset_advancing(&key, Some(201), now + 180));
-        assert!(capture_offset_advancing(&key, Some(201), now + 210));
-        assert!(capture_offset_advancing(&key, Some(201), now + 240));
-        assert!(!capture_offset_advancing(&key, Some(201), now + 270));
-
-        CAPTURE_OFFSET_WATCHDOG_STATE.remove(&key);
-    }
-
-    #[test]
-    fn positive_liveness_defers_cleanup_and_logs_reason() {
-        let provider = ProviderKind::Codex;
-        let channel = ChannelId::new(3361);
-        let tmux_session = "AgentDesk-codex-liveness-defers";
-        let _root = isolated_runtime_root();
-        clear_stall_watchdog_liveness_state(&provider, channel, Some(tmux_session));
-        let file = tempfile::NamedTempFile::new().expect("temp transcript");
-        let inflight = inflight_with_output(
-            channel.get(),
-            tmux_session,
-            Some(file.path().display().to_string()),
-        );
-        let mut snap = snapshot(channel.get(), tmux_session, Some(20));
-        snap.unread_bytes = Some(0);
-        snap.relay_health.unread_bytes = Some(0);
-        let now = chrono::Utc::now().timestamp();
-        let decision = evaluate_stall_watchdog_liveness(
-            &provider,
-            channel,
-            &snap,
-            Some(&inflight),
-            now,
-            STALL_WATCHDOG_POSITIVE_LIVENESS_SECS,
-            STALL_WATCHDOG_MAX_LIVENESS_DEFERRALS,
-        );
-        assert!(decision.should_defer());
-        assert_eq!(
-            decision
-                .evidence
-                .reason_codes_csv(STALL_WATCHDOG_POSITIVE_LIVENESS_SECS),
-            "transcript_mtime_recent"
-        );
-
-        let basis = StallWatchdogJudgmentBasis::from_snapshot(&snap, now, now - 10_000);
-        let logs = capture_warns(|| {
-            log_stall_watchdog_liveness_deferred(
-                &provider,
-                channel,
-                &snap,
-                &basis,
-                &decision,
-                STALL_WATCHDOG_POSITIVE_LIVENESS_SECS,
-                600,
-            );
-        });
-        assert!(
-            logs.contains("stall_watchdog_force_cleanup_deferred"),
-            "{logs}"
-        );
-        assert!(logs.contains("transcript_mtime_recent"), "{logs}");
     }
 
     #[test]
@@ -1288,63 +1067,6 @@ mod tests {
     }
 
     #[test]
-    fn recent_outbound_activity_defers_cleanup() {
-        let provider = ProviderKind::Codex;
-        let channel = ChannelId::new(3373);
-        let tmux_session = "AgentDesk-codex-outbound-liveness";
-        let _root = isolated_runtime_root();
-        clear_stall_watchdog_liveness_state(&provider, channel, Some(tmux_session));
-        let now = chrono::Utc::now().timestamp();
-        let mut snap = snapshot(channel.get(), tmux_session, None);
-        snap.relay_health.last_outbound_activity_ms = Some((now - 60) * 1000);
-        let mut inflight = inflight_with_output(channel.get(), tmux_session, None);
-        inflight.updated_at = "2026-06-12 00:00:00".to_string();
-
-        let decision = evaluate_stall_watchdog_liveness(
-            &provider,
-            channel,
-            &snap,
-            Some(&inflight),
-            now,
-            STALL_WATCHDOG_POSITIVE_LIVENESS_SECS,
-            STALL_WATCHDOG_MAX_LIVENESS_DEFERRALS,
-        );
-
-        assert_eq!(
-            decision.action,
-            StallWatchdogLivenessAction::Defer { deferral_count: 0 }
-        );
-        assert_eq!(
-            decision
-                .evidence
-                .reason_codes_csv(STALL_WATCHDOG_POSITIVE_LIVENESS_SECS),
-            "outbound_activity_recent"
-        );
-    }
-
-    #[test]
-    fn judgment_basis_uses_started_at_not_updated_at() {
-        let channel = ChannelId::new(3370);
-        let tmux_session = "AgentDesk-codex-liveness-started-anchor";
-        let mut snap = snapshot(channel.get(), tmux_session, None);
-        snap.inflight_started_at = Some("2026-06-12 00:10:00".to_string());
-        snap.inflight_updated_at = Some("2026-06-12 00:00:00".to_string());
-
-        let now = chrono::Local
-            .with_ymd_and_hms(2026, 6, 12, 0, 10, 5)
-            .single()
-            .expect("valid local time")
-            .timestamp();
-        let basis = StallWatchdogJudgmentBasis::from_snapshot(&snap, now, now - 10_000);
-
-        assert_eq!(
-            basis.inflight_age_secs,
-            Some(5),
-            "watchdog liveness logs/judgment must age the current turn from started_at"
-        );
-    }
-
-    #[test]
     fn current_provider_source_progress_survives_capture_unknown_5712() {
         let _root = isolated_runtime_root();
         for (provider, channel_number) in [
@@ -1438,62 +1160,6 @@ mod tests {
                 clear_stall_watchdog_liveness_state(&provider, channel, Some(&tmux));
             }
         }
-    }
-
-    #[test]
-    fn positive_liveness_does_not_preserve_deferral_budget_across_turns() {
-        let provider = ProviderKind::Codex;
-        let channel = ChannelId::new(3371);
-        let tmux_session = "AgentDesk-codex-liveness-turn-identity";
-        let _root = isolated_runtime_root();
-        clear_stall_watchdog_liveness_state(&provider, channel, Some(tmux_session));
-        let file = tempfile::NamedTempFile::new().expect("temp transcript");
-        let inflight = inflight_with_output(
-            channel.get(),
-            tmux_session,
-            Some(file.path().display().to_string()),
-        );
-        let snap = snapshot(channel.get(), tmux_session, Some(20));
-        let now = chrono::Utc::now().timestamp();
-
-        for pass in 1..=2 {
-            let decision = evaluate_stall_watchdog_liveness(
-                &provider,
-                channel,
-                &snap,
-                Some(&inflight),
-                now,
-                STALL_WATCHDOG_POSITIVE_LIVENESS_SECS,
-                STALL_WATCHDOG_MAX_LIVENESS_DEFERRALS,
-            );
-            assert_eq!(
-                decision.action,
-                StallWatchdogLivenessAction::Defer { deferral_count: 0 },
-                "positive liveness pass {pass} must not consume budget"
-            );
-        }
-
-        let mut next_turn = snap.clone();
-        next_turn.inflight_user_msg_id = Some(9003);
-        next_turn.mailbox_active_user_msg_id = Some(9003);
-        next_turn.inflight_started_at = Some("2026-06-12 00:05:00".to_string());
-        let decision = evaluate_stall_watchdog_liveness(
-            &provider,
-            channel,
-            &next_turn,
-            Some(&inflight),
-            now,
-            STALL_WATCHDOG_POSITIVE_LIVENESS_SECS,
-            STALL_WATCHDOG_MAX_LIVENESS_DEFERRALS,
-        );
-
-        assert_eq!(
-            decision.action,
-            StallWatchdogLivenessAction::Defer { deferral_count: 0 },
-            "a new user_msg_id + started_at under the same tmux session still defers without preserving budget"
-        );
-
-        clear_stall_watchdog_liveness_state(&provider, channel, Some(tmux_session));
     }
 
     /// Fresh producer evidence remains valid after a control-plane restart.

@@ -142,27 +142,8 @@ pub(super) async fn parent_owns_message(
     owns
 }
 
-/// Runs after authorization, before the busy queue and attachment branches.
-pub(super) async fn consumes_before_intake(
-    data: &Data,
-    message: &serenity::Message,
-    text: &str,
-) -> bool {
-    if !text.is_empty() {
-        let reply = message
-            .guild_id
-            .is_none()
-            .then(|| crate::logging::intake_stage::Span::start(message.id.get(), "dm_reply"));
-        let consumed = try_handle_pending_dm_reply(data.shared.pg_pool.as_ref(), message).await;
-        if let Some(reply) = reply {
-            reply.finish(if consumed { "consumed" } else { "not_consumed" });
-        }
-        if consumed {
-            return true;
-        }
-    }
-    let channel = message.channel_id.get();
-    let Some(remote) = crate::services::tui_o::cutover::intake_route::remote_writer(
+pub(super) fn left_for_remote_writer(data: &Data, channel: u64) -> bool {
+    let Some(remote) = crate::services::tui_o::cutover::intake_route::unread_writer(
         data.provider.as_str(),
         channel,
     ) else {
@@ -217,16 +198,16 @@ pub(in crate::services::discord) fn turn_message_rejection(
     if Some(message.author.id.get()) == current_bot_id {
         return Some(TurnMessageRejection::SelfAuthored);
     }
-    if message.author.bot || bot_ids.is_known_sender(message.author.id.get()) {
-        return None;
-    }
-    if should_skip_human_slash_message(&message.content, known_slash_commands) {
+    if should_skip_registered_slash_message(&message.content, known_slash_commands) {
         return Some(TurnMessageRejection::RegisteredSlash);
     }
-    // Discord includes the author of a reply target in its mention list.
-    let mut people = message.mentions.iter().filter(|user| {
+    let reply = message.referenced_message.as_ref().map(|m| &m.author);
+    let mut people = message.mentions.iter().chain(reply).filter(|user| {
         let id = user.id.get();
-        !user.bot && Some(id) != current_bot_id && !bot_ids.is_known_target(id)
+        !user.bot
+            && user.id != message.author.id
+            && Some(id) != current_bot_id
+            && !bot_ids.is_known_target(id)
     });
     let first = people.next()?;
     Some(TurnMessageRejection::HumanMention {
@@ -242,14 +223,12 @@ pub(super) fn content_has_explicit_user_mention(content: &str, user_id: serenity
 pub(super) fn should_skip_for_missing_required_mention(
     settings: &DiscordBotSettings,
     effective_channel_id: serenity::ChannelId,
-    is_dm: bool,
     content: &str,
     bot_user_id: serenity::UserId,
 ) -> bool {
-    !is_dm
-        && settings
-            .require_mention_channel_ids
-            .contains(&effective_channel_id.get())
+    settings
+        .require_mention_channel_ids
+        .contains(&effective_channel_id.get())
         && !content_has_explicit_user_mention(content, bot_user_id)
 }
 
@@ -295,30 +274,7 @@ pub(super) fn should_admit_turn_message(
     ) && !crate::services::discord::turn_admission::has_non_turn_provenance(text)
 }
 
-pub(super) fn live_sender_excluded_from_human_preservation(
-    allowed_bot_ids: &[u64],
-    author_id: u64,
-    announce_resolution: crate::services::discord::health::UtilityBotUserIdResolution,
-    notify_resolution: crate::services::discord::health::UtilityBotUserIdResolution,
-) -> bool {
-    use crate::services::discord::health::UtilityBotUserIdResolution;
-
-    let utility_identity_excludes_human = |resolution| match resolution {
-        UtilityBotUserIdResolution::Resolved(utility_bot_id) => utility_bot_id == author_id,
-        UtilityBotUserIdResolution::Unconfigured => false,
-        // A transient lookup failure is not proof that this sender is human.
-        // Fail safe by leaving the source unmarked until utility identity is
-        // determinate, matching catch-up's preservation tri-state.
-        UtilityBotUserIdResolution::Unavailable => true,
-    };
-
-    allowed_bot_ids.contains(&author_id)
-        || utility_identity_excludes_human(announce_resolution)
-        || utility_identity_excludes_human(notify_resolution)
-}
-
-/// Match raw human text against the framework's registered command names.
-fn should_skip_human_slash_message(
+fn should_skip_registered_slash_message(
     content: &str,
     known_slash_commands: Option<&std::collections::HashSet<String>>,
 ) -> bool {
@@ -334,19 +290,12 @@ fn should_skip_human_slash_message(
     known_slash_commands.is_some_and(|set| set.contains(command_name))
 }
 
-pub(super) fn should_merge_consecutive_messages(text: &str, is_allowed_bot: bool) -> bool {
-    !is_allowed_bot
-        && !text.starts_with('!')
-        && !text.starts_with('/')
-        && !text.starts_with("DISPATCH:")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn human_slash_policy_preserves_raw_text_and_bot_boundaries() {
+    fn registered_slash_and_human_mentions_apply_to_every_sender() {
         let commands = std::collections::HashSet::from(["clear".into(), "stop".into()]);
         let mut message = serenity::Message::default();
         message.kind = serenity::model::channel::MessageType::Regular;
@@ -372,26 +321,26 @@ mod tests {
             );
             assert!(turn_message_rejection(&message, None, None, TurnBotIds::default()).is_none());
             message.author.bot = true;
-            assert!(
+            assert_eq!(
                 turn_message_rejection(&message, None, Some(&commands), TurnBotIds::default())
-                    .is_none()
+                    .is_some(),
+                expected
             );
         }
         let mut person = serenity::User::default();
         person.id = serenity::UserId::new(43);
         message.mentions.push(person);
         message.kind = serenity::model::channel::MessageType::InlineReply;
-        assert!(turn_message_rejection(&message, None, None, TurnBotIds::default()).is_none());
+        assert!(matches!(
+            turn_message_rejection(&message, None, None, TurnBotIds::default()),
+            Some(TurnMessageRejection::HumanMention { .. })
+        ));
         assert!(matches!(
             turn_message_rejection(&message, Some(42), None, TurnBotIds::default()),
             Some(TurnMessageRejection::SelfAuthored)
         ));
         message.author.bot = false;
         for bot_ids in [
-            TurnBotIds {
-                announce: Some(42),
-                ..Default::default()
-            },
             TurnBotIds {
                 allowed: &[43],
                 ..Default::default()
@@ -427,6 +376,22 @@ mod tests {
                 single_target: true
             })
         ));
+        let mut referenced = serenity::Message::default();
+        referenced.author = message.mentions.pop().unwrap();
+        message.referenced_message = Some(Box::new(referenced));
+        for bot in [false, true] {
+            message.author.bot = bot;
+            assert!(matches!(
+                turn_message_rejection(&message, None, None, TurnBotIds::default()),
+                Some(TurnMessageRejection::HumanMention {
+                    single_target: true
+                })
+            ));
+        }
+        message.author.bot = false;
+        message.kind = serenity::model::channel::MessageType::InlineReply;
+        message.referenced_message.as_mut().unwrap().author = message.author.clone();
+        assert!(turn_message_rejection(&message, None, None, TurnBotIds::default()).is_none());
         message.kind = serenity::model::channel::MessageType::ThreadCreated;
         assert!(matches!(
             turn_message_rejection(&message, None, None, TurnBotIds::default()),

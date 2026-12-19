@@ -29,6 +29,8 @@ pub use idle_candidates::{
 mod canonical_identity;
 pub mod hosted_cleanup;
 mod listing;
+#[cfg(feature = "dashboard-ts")]
+pub use listing::DispatchedSessionListResponse;
 pub use listing::list_dispatched_sessions_pg;
 pub use listing::{ListDispatchedSessionsQuery, list_dispatched_sessions};
 mod output;
@@ -178,12 +180,6 @@ pub async fn get_claude_session_id<R>(
     Query(params): Query<DeleteSessionQuery>,
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
     if let Some(pool) = state.pg_pool_ref() {
-        let _ = dispatched_sessions_db::disconnect_stale_fixed_session_by_key_pg(
-            pool,
-            &params.session_key,
-        )
-        .await;
-
         let provider = params.provider.as_deref().filter(|s| !s.is_empty());
         return match dispatched_sessions_db::load_provider_session_ids_pg(
             pool,
@@ -200,7 +196,12 @@ pub async fn get_claude_session_id<R>(
                     )
                     .await
                     .map_err(|error| AppError::internal(error).with_code(ErrorCode::Database))?;
-                if fenced.is_some() {
+                if fenced.is_some()
+                    || crate::services::tui_o::cutover::requires_fresh_session(
+                        ids.channel_id.as_deref(),
+                        ids.instance_id.as_deref(),
+                    )
+                {
                     return Ok((
                         StatusCode::OK,
                         Json(json!({
@@ -254,28 +255,6 @@ pub async fn clear_stale_session_id<R>(
     };
     if let Some(pool) = state.pg_pool_ref() {
         return match dispatched_sessions_db::clear_stale_session_id_pg(pool, sid).await {
-            Ok(result) => Ok((StatusCode::OK, Json(json!({"cleared": result})))),
-            Err(error) => {
-                Err(AppError::internal(format!("{error}")).with_code(ErrorCode::Database))
-            }
-        };
-    }
-
-    Err(AppError::internal("postgres pool unavailable").with_code(ErrorCode::Database))
-}
-
-/// POST /api/dispatched-sessions/clear-session-id
-/// Clears claude_session_id for a specific legacy session_key outside the configured channels.
-/// Used when /clear is called so the next turn doesn't resume a dead session.
-pub async fn clear_session_id_by_key<R>(
-    State(state): State<AppState<R>>,
-    Json(body): Json<serde_json::Value>,
-) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
-    let Some(key) = body.get("session_key").and_then(|v| v.as_str()) else {
-        return Err(AppError::bad_request("session_key required"));
-    };
-    if let Some(pool) = state.pg_pool_ref() {
-        return match dispatched_sessions_db::clear_session_id_by_key_pg(pool, key).await {
             Ok(result) => Ok((StatusCode::OK, Json(json!({"cleared": result})))),
             Err(error) => {
                 Err(AppError::internal(format!("{error}")).with_code(ErrorCode::Database))
@@ -654,6 +633,8 @@ mod kill_tmux_resume_tests {
         raw_provider_transcript_growth_proven: bool,
     ) -> ProviderSessionIds {
         ProviderSessionIds {
+            channel_id: None,
+            instance_id: None,
             resolved_session_key: "test-session".to_string(),
             claude_session_id: claude_session_id.map(str::to_string),
             raw_provider_session_id: raw_provider_session_id.map(str::to_string),

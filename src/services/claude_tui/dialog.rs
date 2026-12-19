@@ -11,7 +11,11 @@ pub fn dialog_kind(pane: &str) -> Option<DialogKind> {
     plain_dialog_kind(&strip_ansi_escape_sequences(pane))
 }
 
-pub fn session_dialog_kind(session: &str, transcript: &Path, pane: &str) -> Option<DialogKind> {
+pub(crate) fn session_dialog_kind(
+    session: &str,
+    transcript: &Path,
+    pane: &str,
+) -> Option<DialogKind> {
     let plain = strip_ansi_escape_sequences(pane);
     let kind = plain_dialog_kind(&plain);
     let native = transcript.file_stem().unwrap_or_default().to_string_lossy();

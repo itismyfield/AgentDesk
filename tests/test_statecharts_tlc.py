@@ -896,6 +896,7 @@ class ShardReportTest(unittest.TestCase):
                 self.assertNotIn("TLC_JOBS_CAPPED", out)
                 pool.assert_called_once_with(max_workers=jobs)
                 final = json.loads(report.read_text())
+                self.assertEqual(final["jobs"], pool.call_args.kwargs["max_workers"])
                 self.assertEqual([row["cfg"] for row in final["results"]], selected)
                 self.assertEqual(final["pending"], [])
 
@@ -1036,28 +1037,6 @@ class ShardReportTest(unittest.TestCase):
         rc, out, err = self.aggregate()
         self.assertEqual((rc, out), (1, ""))
         self.assertIn("Expecting property name", err)
-
-    def test_slow_campaign_gets_its_recorded_limit_without_reducing_other_budgets(self) -> None:
-        cfg = "campaign-execution/CampaignVerificationClaimKept.cfg"
-        path = self.root / cfg
-        path.parent.mkdir()
-        path.touch()
-        expected = self.root / "expected/campaign-execution/M.tsv"
-        expected.parent.mkdir()
-        expected.write_text(f"{cfg}\tM\t-\n")
-        limits = {}
-
-        def check(root, name, module, rules, java, jar, timeout):
-            limits[name] = timeout
-            return tlc.Result(name, rules, runs=1)
-
-        rc, _, err = self.run_main("--timeout", "300", checked=check)
-        self.assertEqual((rc, err), (0, ""))
-        self.assertEqual(limits.pop(cfg), 600)
-        self.assertEqual(set(limits.values()), {300})
-        rc, _, err = self.run_main("--timeout", "900", checked=check)
-        self.assertEqual((rc, err), (0, ""))
-        self.assertEqual(set(limits.values()), {900})
 
     def test_summary_contains_elapsed_time_and_global_slowest_ten(self) -> None:
         self.populate(15)

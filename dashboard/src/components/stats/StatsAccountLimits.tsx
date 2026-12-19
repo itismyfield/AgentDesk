@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { useEffect, useState, type CSSProperties } from "react";
 import { ArrowRightLeft, RefreshCw } from "lucide-react";
 import { ApiRequestError, request } from "../../api/httpClient";
@@ -11,18 +12,20 @@ import { autoPauseRule, pauseMeterScale } from "../home/homeModel";
 import { loadRuntimeConfig, usePolled } from "../home/useHomeData";
 import { msg } from "./statsModel";
 
-export interface ClaudeWindow { pct?: number | null; resetsAt?: string | null }
+const usageWindow = z.object({ pct: z.number().nullish(), resetsAt: z.string().nullish() });
+export type ClaudeWindow = z.infer<typeof usageWindow>;
 const BASE_WINDOWS = ["fiveHour", "sevenDay"] as const;
 const MODEL_WINDOWS = ["7d Fable", "7d Opus", "7d Sonnet"] as const;
-type ClaudeWindowKey = (typeof BASE_WINDOWS)[number] | (typeof MODEL_WINDOWS)[number];
-export interface ClaudeAccount {
-  number?: number | null; label: string; active?: boolean; usageStatus?: string | null;
-  usage?: Partial<Record<ClaudeWindowKey, ClaudeWindow | null>> | null;
-}
-export interface ClaudeAccountsResponse {
-  hostname?: string; fetchedAt?: string; usageDataStale?: boolean; staleReason?: string | null;
-  activeAccountNumber?: number | null; accounts?: ClaudeAccount[];
-}
+const account = z.object({
+  number: z.number().nullish(), label: z.string(), active: z.boolean().optional(), usageStatus: z.string().nullish(),
+  usage: z.record(z.string(), usageWindow.nullable()).nullish(),
+});
+const accountsResponse = z.object({
+  hostname: z.string().optional(), fetchedAt: z.string().optional(), usageDataStale: z.boolean().optional(),
+  staleReason: z.string().nullish(), activeAccountNumber: z.number().nullish(), accounts: z.array(account).optional(),
+});
+export type ClaudeAccount = z.infer<typeof account>;
+export type ClaudeAccountsResponse = z.infer<typeof accountsResponse>;
 interface Load { status: "loading" | "ready" | "notInstalled" | "failed"; data: ClaudeAccountsResponse | null; error: string | null; hint: string | null }
 
 const TIMEOUT_MS = 15_000, SWITCH_TIMEOUT_MS = 30_000, STALE_MS = 2 * 60_000;
@@ -103,7 +106,7 @@ export function StatsAccountLimits({ t, locale, allowSwitch = false, className }
       controller = current;
       setBusy(true);
       try {
-        const data = await request<ClaudeAccountsResponse>("/api/claude-accounts", { signal: current.signal, timeoutMs: TIMEOUT_MS, maxRetries: 0, suppressErrorToast: true });
+        const data = await request("/api/claude-accounts", { signal: current.signal, timeoutMs: TIMEOUT_MS, maxRetries: 0, suppressErrorToast: true }, accountsResponse);
         if (!current.signal.aborted) setLoad({ status: "ready", data, error: null, hint: null });
       } catch (error) {
         if (current.signal.aborted) return;
@@ -134,7 +137,7 @@ export function StatsAccountLimits({ t, locale, allowSwitch = false, className }
     if (target.number == null || switching) return;
     setSwitching(true); setSwitchFeedback(null);
     try {
-      await request("/api/claude-accounts/switch", { method: "POST", body: JSON.stringify({ account: String(target.number) }), timeoutMs: SWITCH_TIMEOUT_MS, maxRetries: 0, suppressErrorToast: true });
+      await request("/api/claude-accounts/switch", { method: "POST", body: JSON.stringify({ account: String(target.number) }), timeoutMs: SWITCH_TIMEOUT_MS, maxRetries: 0, suppressErrorToast: true }, z.object({ status: z.literal("ok"), switched: z.boolean() }));
       setConfirmAccount(null);
       setSwitchFeedback({ tone: "ok", message: t(msg(`계정 #${target.number}로 전환했어요.`, `Switched to account #${target.number}.`)) });
       setNonce((v) => v + 1);

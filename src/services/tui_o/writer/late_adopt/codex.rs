@@ -10,9 +10,7 @@ use crate::services::tui_o::shadow::{ShadowProvider, SourceId};
 use crate::services::tui_o::store::{InitOrigin, InitSource, OStore};
 use crate::services::tui_o::writer::activation;
 use crate::services::tui_o::writer::adoption;
-use crate::services::tui_o::writer::binding::{
-    BindingEvent, BindingEvents, BindingRecord, BindingTarget,
-};
+use crate::services::tui_o::writer::binding::{BindingEvent, BindingEvents, bound_source};
 use crate::services::tui_o::writer::host::{Custody, FencedFacts, HostIo, release, until_owned};
 use crate::services::tui_o::writer::renumbered;
 
@@ -553,17 +551,9 @@ pub(in crate::services::tui_o::writer) fn bound_after(
     after: u64,
 ) -> Option<(SourceId, u64)> {
     let (source, _) = adoption::current(events)?;
-    let seq = events.iter().rev().find_map(|event| match &event.record {
-        BindingRecord::Bound {
-            new: BindingTarget::Source(bound),
-            ..
-        }
-        | BindingRecord::Resolved { source: bound, .. }
-            if *bound == source =>
-        {
-            Some(event.seq)
-        }
-        _ => None,
-    })?;
+    let seq = events
+        .iter()
+        .rfind(|event| bound_source(event) == Some(&source))?
+        .seq;
     (seq > after).then_some((source, seq))
 }

@@ -167,7 +167,7 @@ pub(super) struct Bound {
 }
 
 async fn bound_transcript(shared: &SharedData, request: &HumanInputRequest) -> Option<Bound> {
-    let read = crate::services::discord::inflight::load_inflight_state_read_only;
+    let read = crate::services::discord::inflight::legacy_channel_state;
     let row = read(&request.provider, request.channel_id.get());
     let named = channel_name(shared, request.channel_id).await;
     let provider = QueuedProvider::select(&request.provider, request.channel_id.get())?;

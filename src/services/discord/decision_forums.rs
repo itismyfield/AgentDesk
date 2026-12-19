@@ -187,7 +187,7 @@ async fn sees_every_channel(
     }))
 }
 
-fn status(error: &serenity::Error) -> Option<u16> {
+pub(super) fn status(error: &serenity::Error) -> Option<u16> {
     match error {
         serenity::Error::Http(serenity::http::HttpError::UnsuccessfulRequest(response)) => {
             Some(response.status_code.as_u16())

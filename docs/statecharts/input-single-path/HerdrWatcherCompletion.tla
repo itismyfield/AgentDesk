@@ -22,7 +22,7 @@ PersistentFailures == {"Paused", "PausedLive", "Unknown"}
 \* A native-input turn: the watcher terminal defers to native settlement, which never lands.
 NativeDeferred == Scenario \in {"NativeStall", "NativeStallSuccessor", "LateOutput"}
 \* "NativeHold" leaves the stalled lease; "NativeRelease" releases the exact custody actor's lease.
-ReleasesStall == Mode \in {"NativeRelease", "IgnoreActor"}
+ReleasesStall == Mode \in {"NativeRelease", "IgnoreActor", "VerifiedClosed"}
 LateOutput == Scenario = "LateOutput"
 Actors == IF Scenario = "NativeStallSuccessor" THEN {"Same", "Successor"} ELSE {"Same"}
 
@@ -91,6 +91,7 @@ RetryFarDeadline ==
 \* After the native re-offers, the stalled lease is released only for the exact custody actor
 \* and only while the strict recheck still proves the turn Done.
 NativeStallRelease ==
+    /\ Scenario # "ClosedIdleLease"
     /\ ~LateOutput /\ ReleasesStall /\ st.runtime = "Live" /\ st.deadline = "NativeCustody" /\ st.lease
     /\ st.host = "Idle" /\ st.priorPosts = 1
     /\ (Mode = "IgnoreActor" \/ st.actor = "Same")
@@ -171,4 +172,63 @@ ReconcileKeepsLeaseAndRow == st.deadline = "Reconciled" =>
     st.lease /\ st.inflight /\ st.receipt = "None"
 RefusedTurnEventuallyCompletes == st.deadline = "Refused" ~> st.receipt = "Completed"
 DeliveredEventuallyAnswered == st.front = "Delivered" ~> st.front = "Answered"
+
+ClosedInit ==
+    /\ Scenario = "ClosedIdleLease"
+    /\ \E owner \in {"Same", "Successor"}, case \in {"Closed", "Running", "MissingO"},
+          pane \in {"Idle", "Busy"} :
+        st = [runtime |-> "Live", restarted |-> FALSE, actor |-> owner, evidence |-> case,
+              host |-> pane, lease |-> TRUE, controlCustody |-> TRUE, ticketOutcome |-> "None",
+              ackLost |-> FALSE,
+              closedBarrier |-> "None", bootReady |-> FALSE, inflight |-> TRUE,
+              front |-> "Held", wake |-> FALSE, decrements |-> 0, injections |-> 0,
+              deadline |-> "NativeCustody", priorPosts |-> IF case = "MissingO" THEN 0 ELSE 1]
+
+ClosedReady == st.actor = "Same" /\ st.evidence = "Closed" /\ st.host = "Idle"
+CollectClosed ==
+    /\ st.runtime = "Live" /\ ClosedReady /\ Mode # "ClosedBefore"
+    /\ st.lease /\ st.controlCustody /\ st.closedBarrier = "None"
+    /\ st' = [st EXCEPT !.closedBarrier = "Proved"]
+
+CommitClosed ==
+    /\ st.runtime = "Live" /\ ClosedReady /\ st.closedBarrier = "Proved"
+    /\ st.lease /\ st.controlCustody
+    /\ st' = [st EXCEPT !.lease = FALSE, !.controlCustody = (Mode = "NoCustodyRelease"),
+                        !.decrements = @ + 1]
+
+LoseClosedAck ==
+    /\ st.runtime = "Live" /\ st.closedBarrier = "Proved" /\ ~st.lease /\ ~st.ackLost
+    /\ st' = [st EXCEPT !.ackLost = TRUE]
+
+ReconcileClosedProof ==
+    /\ st.runtime = "Live" /\ st.closedBarrier = "Proved" /\ ~st.lease
+    /\ st' = [st EXCEPT !.closedBarrier = "Acked", !.inflight = FALSE, !.bootReady = TRUE,
+                        !.wake = TRUE]
+
+ClosedRestart ==
+    /\ st.runtime = "Live" /\ ~st.restarted
+    /\ st' = [st EXCEPT !.runtime = "Restoring", !.restarted = TRUE, !.bootReady = FALSE]
+
+ClosedRestore ==
+    /\ st.runtime = "Restoring"
+    /\ st' = [st EXCEPT !.runtime = "Live", !.bootReady = (st.closedBarrier = "Acked")]
+
+ClosedInject ==
+    /\ st.runtime = "Live" /\ st.wake /\ st.bootReady /\ ~st.lease /\ st.front = "Held"
+    /\ st' = [st EXCEPT !.front = "Delivered", !.wake = FALSE, !.injections = @ + 1]
+
+ClosedNext == CollectClosed \/ CommitClosed \/ LoseClosedAck \/ ReconcileClosedProof \/ ClosedRestart
+           \/ ClosedRestore \/ ClosedInject \/ NativeStallRelease
+ClosedIdleLease == ClosedInit /\ [][ClosedNext]_vars
+    /\ WF_vars(CollectClosed) /\ WF_vars(CommitClosed) /\ WF_vars(ReconcileClosedProof)
+    /\ WF_vars(ClosedRestore) /\ WF_vars(ClosedInject)
+ClosedOwnsLease == /\ st.lease = st.controlCustody
+                   /\ (~st.lease => ClosedReady /\ st.closedBarrier # "None")
+ClosedNoInterference ==
+    /\ st.ticketOutcome = "None" /\ st.decrements <= 1 /\ st.injections <= 1
+    /\ (st.injections = 1 => ~st.lease /\ ~st.inflight /\ st.closedBarrier = "Acked")
+    /\ (st.bootReady => st.closedBarrier = "Acked")
+    /\ st.deadline = "NativeCustody"
+ClosedEventuallyDelivered == ClosedReady ~> (st.bootReady /\ st.front = "Delivered")
+
 =============================================================================

@@ -10,10 +10,13 @@ use super::{HealthStatus, ProviderEntry, ProviderRuntimeRole};
 use crate::services::tui_o::{channel_policy::BootChannels, cutover};
 use crate::services::turn_orchestrator::{ChannelMailboxSnapshot, MailboxObservationFailure};
 
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Serialize)]
 pub(super) struct ProviderHealthSnapshot {
+    #[cfg_attr(test, ts(skip))]
     gateway_lease: crate::services::discord::shared_state::gateway_lease_diagnostics::Projection,
     name: String,
+    #[cfg_attr(test, ts(skip))]
     runtime_role: ProviderRuntimeRole,
     connected: bool,
     active_turns: usize,
@@ -28,9 +31,11 @@ pub(super) struct ProviderHealthSnapshot {
     /// Boot writer channels this node leaves to the gateway; present only when there are some, since
     /// readiness reads it as proof the restriction is all.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     tui_output_gateway_channels: Option<usize>,
     /// Standby reasons this node's configured role makes normal; they do not move `status`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(test, ts(as = "Option<Vec<String>>", optional))]
     role_expected_reasons: Vec<String>,
 }
 
@@ -95,10 +100,15 @@ pub(super) fn probe_provider(
         .values()
         .filter(|snapshot| snapshot.cancel_token.is_some())
         .count();
-    let queue_depth: usize = mailbox_snapshots
-        .values()
-        .map(|snapshot| snapshot.queue_depth())
-        .sum();
+    let (queue_depth, recovering_channels) = mailbox_snapshots
+        .iter()
+        .filter_map(|(channel, snapshot)| (!e2e_cells.contains(*channel)).then_some(snapshot))
+        .fold((0, 0), |(depth, recovering), snapshot| {
+            (
+                depth + snapshot.queue_depth(),
+                recovering + usize::from(snapshot.recovery_started_at.is_some()),
+            )
+        });
 
     let restart_pending = entry
         .shared
@@ -120,15 +130,6 @@ pub(super) fn probe_provider(
         .deferred_hook_backlog
         .load(std::sync::atomic::Ordering::Relaxed);
     let watcher_count = entry.shared.tmux_watchers.len();
-    let (operational_queue_depth, recovering_channels) = mailbox_snapshots
-        .iter()
-        .filter(|(channel, _)| !e2e_cells.contains(**channel))
-        .fold((0, 0), |(depth, recovering), (_, snapshot)| {
-            (
-                depth + snapshot.queue_depth(),
-                recovering + usize::from(snapshot.recovery_started_at.is_some()),
-            )
-        });
     let reconcile_age = entry.shared.restart.recovery_started_at.elapsed();
     if reconcile_stalled(reconcile_done, reconcile_age) {
         warn_reconcile_stall_once(&entry.name, entry.role, reconcile_age);
@@ -153,14 +154,20 @@ pub(super) fn probe_provider(
             reconcile_done,
             reconcile_age,
             deferred_hooks,
-            queue_depth: operational_queue_depth,
+            queue_depth,
             recovering_channels,
             tui_output_requires_gateway: gateway_channels != Some(0),
             role_expected_standby: super::role_expected::configured_runner(),
         },
     );
 
-    if let Some(reason) = entry.shared.restart.gateway_handback_reason() {
+    if adk_runtime::config::snapshot()
+        .unwrap_or_default()
+        .cluster
+        .gateway_handback_breaker
+        .enabled
+        && let Some(reason) = entry.shared.restart.gateway_handback_reason()
+    {
         classification.degraded_reasons.push(reason);
         classification.status = classification.status.worsen(HealthStatus::Degraded);
     }
@@ -425,6 +432,59 @@ mod tests {
         }
         let _mixed = test_override::force_boot(selected);
         assert_eq!(current(), Some(1));
+    }
+
+    #[tokio::test]
+    async fn provider_pressure_counts_only_operational_mailboxes() {
+        use super::{
+            ChannelMailboxSnapshot, E2eCells, HashMap, ProviderEntry, cutover::test_override,
+            probe_provider,
+        };
+        if !test_override::isolated_binding_case(concat!(
+            module_path!(),
+            "::provider_pressure_counts_only_operational_mailboxes"
+        )) {
+            return;
+        }
+        let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+        let _boot = test_override::force_channels(&[]);
+        let cell = ChannelId::new(9_106_003);
+        crate::config_live_reload::install(
+            serde_json::from_value(serde_json::json!({
+                "server": {}, "agents": [{"id":"cell", "name":"Cell", "channels":{
+                    "claude":{"id":cell.get().to_string(), "e2e_cell":true}
+                }}]
+            }))
+            .unwrap(),
+        );
+        let entry = ProviderEntry {
+            name: "claude".into(),
+            role: ProviderRuntimeRole::Worker,
+            shared: crate::services::discord::make_shared_data_for_tests(),
+        };
+        let recovering = |depth| {
+            Ok(ChannelMailboxSnapshot {
+                v2_queue: Some((depth, true)),
+                recovery_started_at: Some(std::time::Instant::now()),
+                ..Default::default()
+            })
+        };
+        let mut observations = HashMap::from([(cell, recovering(7))]);
+        let isolated = probe_provider(&entry, &observations, &mut E2eCells::new());
+        assert_eq!(isolated.mailbox_snapshots[&cell].queue_depth(), 7);
+        assert_eq!(isolated.queue_depth, 0);
+        assert!(isolated.fully_recovered && isolated.degraded_reasons.is_empty());
+        observations.insert(ChannelId::new(9_106_004), recovering(2));
+        let mixed = probe_provider(&entry, &observations, &mut E2eCells::new());
+        assert_eq!(mixed.queue_depth, 2);
+        assert!(!mixed.fully_recovered);
+        assert_eq!(mixed.status, HealthStatus::Degraded);
+        for reason in [
+            "provider:claude:pending_queue_depth:2",
+            "provider:claude:recovering_channels:1",
+        ] {
+            assert!(mixed.degraded_reasons.iter().any(|r| r == reason));
+        }
     }
 
     #[tokio::test]

@@ -7,7 +7,7 @@ pub(super) fn confirmed_provider(
     provider: &ProviderKind,
     row: &inflight::InflightTurnState,
 ) -> Option<ShadowProvider> {
-    if row.runtime_kind_unknown_on_disk || row.routine_presentation.process_thread.is_some() {
+    if row.runtime_kind_unknown_on_disk {
         return None;
     }
     shadow_for(provider, row.runtime_kind)
@@ -36,7 +36,7 @@ pub(super) fn downtime_provider(
 }
 
 impl inflight::InflightTurnState {
-    pub(in crate::services::discord) fn resumable_downtime(&self, current: u64) -> bool {
+    pub(in crate::services::discord) fn downtime_attempt_before(&self, current: u64) -> bool {
         self.drain_before(current)
             && self.born_generation != 0
             && Some(self.born_generation) <= self.restart_generation
@@ -48,6 +48,10 @@ impl inflight::InflightTurnState {
                 .restart_attempt
                 .as_deref()
                 .is_some_and(|a| !a.is_empty())
+    }
+
+    pub(in crate::services::discord) fn resumable_downtime(&self, current: u64) -> bool {
+        self.downtime_attempt_before(current)
             && self
                 .provider_kind()
                 .and_then(|p| downtime_provider(&p, self))
@@ -62,18 +66,12 @@ pub(super) async fn interrupt(
     channel: ChannelId,
     shadow: ShadowProvider,
     text: &str,
-    owner: Option<&ProviderKind>,
+    owned: bool,
 ) -> RecoveryRelayOutcome {
-    let reserved = schedule(http, shared, row, channel, shadow, text).await;
-    let captured = match owner {
-        None => true,
-        #[cfg(unix)]
-        Some(provider) => {
-            super::super::outbound::completed_turn_ledger::o_pending::capture(provider, row).await
-        }
-        #[cfg(not(unix))]
-        Some(_) => false,
-    };
+    use crate::db::turns::TerminalOutcome::Failed;
+    let reserved = row.terminal_delivery_completed()
+        || schedule(http, shared, row, channel, shadow, text).await;
+    let captured = !owned || completion_delivery::capture_or_record(shared, row, Failed).await;
     if reserved && captured {
         RecoveryRelayOutcome::NoticeOnly
     } else {
@@ -105,8 +103,12 @@ async fn schedule(
     let marker = if text == completion_delivery::RECOVERY_NEUTRAL_NOTICE {
         text.to_owned()
     } else {
-        interrupted_recovery_message(row, "")
+        stale_inflight_message("")
     };
+    tracing::info!(
+        channel_id = channel.get(), ?provider, turn_nonce = row.turn_nonce.as_deref(),
+        ?row.restart_mode, "recovery reserved an undelivered-response notice"
+    );
     let (http, shared) = (http.clone(), shared.clone());
     super::super::task_supervisor::spawn_observed("restart_recovery_notice", async move {
         if let Err(error) = send_terminal_notice_http_once(&http, &shared, channel, &marker).await {
@@ -114,10 +116,6 @@ async fn schedule(
         }
     });
     true
-}
-
-pub(super) fn drains_agy(row: &inflight::InflightTurnState) -> bool {
-    !row.agy_recorded_output && row.agy_drain()
 }
 
 pub(super) async fn settle_agy(
@@ -129,7 +127,7 @@ pub(super) async fn settle_agy(
 ) -> bool {
     use crate::db::turns::TerminalOutcome;
     let current = shared.restart.current_generation;
-    if !drains_agy(row)
+    if !row.agy_drain()
         || !row.restart_generation.is_some_and(|g| g > 0 && g < current)
         || row.born_generation >= current
     {
@@ -184,27 +182,4 @@ pub(super) async fn reserve(intent: Intent) -> Result<bool, ()> {
             Err(())
         }
     }
-}
-
-#[test]
-fn recorded_acp_never_uses_pathless_restart_drain() {
-    let mut row = inflight::InflightTurnState::new(
-        ProviderKind::Antigravity,
-        1,
-        None,
-        2,
-        1_479_833_900_000_000_001,
-        3,
-        "prompt".into(),
-        None,
-        None,
-        None,
-        None,
-        0,
-    );
-    row.headless_process_start = true;
-    row.restart_mode = Some(crate::domain::lifecycle::InflightRestartMode::DrainRestart);
-    assert!(drains_agy(&row));
-    row.agy_recorded_output = true;
-    assert!(!drains_agy(&row));
 }

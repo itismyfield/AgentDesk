@@ -1,5 +1,10 @@
 use poise::serenity_prelude::ChannelId;
 use serde::Serialize;
+use serde_json::{Value, json};
+
+use super::e2e_cells::E2eCells;
+
+mod provider_status;
 
 // #5942 r4: the relay-verdict operand assembly lives in a child module so this
 // file — a registered `shrink` giant (#5447) — does not grow to carry it. The
@@ -32,6 +37,7 @@ use crate::services::provider::ProviderKind;
 #[cfg(unix)]
 use relay_probe::{RelayPolaritySinks, detail_executor_witness, relay_verdict_probe_operands};
 
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum HealthStatus {
@@ -148,9 +154,6 @@ pub struct WatcherStateSnapshot {
     #[serde(skip)]
     pub(in crate::services::discord) inflight_identity:
         Option<discord::inflight::InflightTurnIdentity>,
-    #[cfg(test)]
-    #[serde(skip)]
-    pub(in crate::services::discord) inflight_finalizer_turn_id: Option<u64>,
     #[serde(skip)]
     pub(in crate::services::discord) inflight_output_path: Option<String>,
     /// #5464 T5 S5: fresh, read-only ledger verdict computed with this snapshot.
@@ -179,6 +182,22 @@ impl WatcherStateSnapshot {
     }
 }
 
+pub(super) fn cell_filter() -> impl Fn(u64) -> bool {
+    let cells = std::cell::LazyCell::new(E2eCells::new);
+    move |id| id != 0 && cells.contains(ChannelId::new(id))
+}
+
+pub(super) fn append_cell_alarms(body: &mut Value, alarms: impl Iterator<Item = Value>) {
+    let cells = &mut body["e2e_cells"];
+    if cells.is_null() {
+        *cells = json!(E2eCells::default());
+    }
+    match &mut cells["alarms"] {
+        Value::Array(existing) => existing.extend(alarms),
+        slot => *slot = Value::Array(alarms.collect()),
+    }
+}
+
 impl HealthStatus {
     fn rank(self) -> u8 {
         match self {
@@ -201,12 +220,13 @@ impl HealthStatus {
     }
 }
 
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Serialize)]
 pub struct DiscordHealthSnapshot {
     status: HealthStatus,
-    #[serde(skip)]
-    status_without_missing_providers: Option<HealthStatus>,
     fully_recovered: bool,
+    #[serde(skip)]
+    without_registry: Option<(HealthStatus, bool)>,
     version: &'static str,
     uptime_secs: u64,
     global_active: usize,
@@ -215,9 +235,11 @@ pub struct DiscordHealthSnapshot {
     queue_depth: usize,
     watcher_count: usize,
     recovery_duration: f64,
+    #[cfg_attr(test, ts(skip))]
     bot_token_reload_scopes: BotTokenReloadScopes,
     degraded_reasons: Vec<String>,
     #[serde(skip_serializing_if = "super::e2e_cells::E2eCells::is_empty")]
+    #[cfg_attr(test, ts(skip))]
     e2e_cells: super::e2e_cells::E2eCells,
     /// #5942: channels whose reachability ledger outlived every producer that
     /// could resolve it, and which therefore withdrew from the health polarity
@@ -230,25 +252,19 @@ pub struct DiscordHealthSnapshot {
     idle_unobserved_relays: Vec<String>,
     /// Providers whose latest restart-marking pass left rows unmarked; beside `degraded_reasons`,
     /// never inside it, because marking runs during every deploy.
+    #[cfg_attr(test, ts(skip))]
     restart_marking_short_passes: Vec<discord::inflight::ShortPass>,
     providers: Vec<ProviderHealthSnapshot>,
+    #[cfg_attr(test, ts(skip))]
     mailboxes: Vec<MailboxHealthSnapshot>,
     /// Mailbox reads that did not answer by the deadline; their channels are not in `mailboxes`
     /// as idle.
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(test, ts(skip))]
     mailbox_observation_failures: Vec<health_observation::MailboxReadFailure>,
     #[serde(skip_serializing_if = "PersistedQueues::is_empty")]
+    #[cfg_attr(test, ts(skip))]
     persisted_queues: PersistedQueues,
-}
-
-impl DiscordHealthSnapshot {
-    pub fn status(&self) -> HealthStatus {
-        self.status
-    }
-
-    pub fn status_without_missing_providers(&self) -> Option<HealthStatus> {
-        self.status_without_missing_providers
-    }
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -627,7 +643,7 @@ async fn watcher_state_snapshot_for_shared(
         authoritative_tmux_session.as_deref(),
         bound_output_path.as_deref(),
         bound_session_id.as_deref(),
-        session.attached,
+        super::e2e_cells::E2eCells::is_configured_cell,
         tmux_session_alive,
         transcript_binding_stall::TurnFacts::new(channel.get(), &mailbox_snapshot, &session),
     );
@@ -709,11 +725,6 @@ async fn watcher_state_snapshot_for_shared(
             .inflight
             .as_ref()
             .map(discord::inflight::InflightTurnIdentity::from_state),
-        #[cfg(test)]
-        inflight_finalizer_turn_id: session
-            .inflight
-            .as_ref()
-            .map(|state| state.effective_finalizer_turn_id()),
         inflight_output_path: session
             .inflight
             .as_ref()
@@ -769,7 +780,7 @@ async fn build_health_snapshot_inner(
     #[cfg_attr(not(unix), allow(unused_mut))]
     let (mut expired_relay_ledgers, mut idle_unobserved_relays) = (Vec::new(), Vec::new());
     let mut status = HealthStatus::Healthy;
-    let mut fully_recovered = !providers.is_empty();
+    let mut fully_recovered = true;
     let mut deferred_hooks = 0usize;
     let mut queue_depth = 0usize;
     let mut watcher_count = 0usize;
@@ -786,10 +797,6 @@ async fn build_health_snapshot_inner(
     let observe_channels = include_mailbox_details || composite_governs_polarity;
     #[cfg(not(unix))]
     let observe_channels = include_mailbox_details;
-
-    if providers.is_empty() {
-        degraded_reasons.push("no_providers_registered".to_string());
-    }
 
     let first_reads = health_observation::first_reads(&providers, deadline).await;
     for (entry, observations) in providers.iter().zip(&first_reads) {
@@ -884,21 +891,20 @@ async fn build_health_snapshot_inner(
         status = status.worsen(HealthStatus::Degraded);
         degraded_reasons.push(reason);
     }
-    e2e_cells.collect_alarms(&mut status, &mut degraded_reasons);
+    e2e_cells.collect_alarms(
+        transcript_binding_stall::health_reasons(),
+        &mut status,
+        &mut degraded_reasons,
+    );
     for reason in super::channel_home_seed::health_reasons(registry).await {
         status = status.worsen(HealthStatus::Degraded);
         degraded_reasons.push(reason);
     }
 
-    let status_without_missing_providers = providers.is_empty().then_some(status);
     DiscordHealthSnapshot {
-        status: if status_without_missing_providers.is_some() {
-            status.worsen(HealthStatus::Unhealthy)
-        } else {
-            status
-        },
-        status_without_missing_providers,
+        status,
         fully_recovered,
+        without_registry: None,
         version,
         uptime_secs,
         global_active,
@@ -918,6 +924,7 @@ async fn build_health_snapshot_inner(
         mailbox_observation_failures: read_failures,
         persisted_queues,
     }
+    .require_providers()
 }
 
 fn count_active_turns(provider_probe: &provider_probe::ProviderProbe) -> usize {
@@ -1175,7 +1182,7 @@ mod tests {
         use crate::services::tui_prompt_dedupe::{
             self as dedupe, TuiRuntimeBinding, binding_events as p5,
         };
-        use crate::services::turn_orchestrator::pending_queue_persistence::pending_queue_file_path;
+        use crate::services::turn_orchestrator::pending_queue_file_path;
 
         let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
         let binding_root = BindingRoot::enter(root.path());

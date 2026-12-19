@@ -48,12 +48,22 @@ pub(in crate::services::discord) struct ClearReport {
 }
 
 impl ClearReport {
-    #[cfg(test)]
+    #[cfg(any(unix, test))]
     pub fn from_native(
         progress: &crate::services::turn_orchestrator::native_settlement::ClearProgress,
     ) -> Self {
+        use crate::services::turn_orchestrator::native_settlement::SelectorResult;
+
+        let confirmed = progress.confirmed();
+        let superseded = progress.selector_result() == Some(SelectorResult::Superseded);
+        let reset = confirmed && !superseded;
         Self {
-            native_completion: Some(progress.confirmed()),
+            execution: superseded.then(|| {
+                ExecutionCleanup::Held("현재 세션은 이미 바뀌어 초기화하지 않았어요.".into())
+            }),
+            conversation_reset: reset,
+            turn_removed: reset && progress.fence().episode.is_some(),
+            native_completion: Some(confirmed),
             discarded: progress
                 .discarded()
                 .map(|ids| ids.iter().copied().map(MessageId::new).collect()),
@@ -71,6 +81,7 @@ impl ClearReport {
 
     pub(in crate::services::discord) fn confirmed(&self) -> bool {
         self.native_completion != Some(false)
+            && !self.previous_session_unconfirmed
             && self.failed.is_empty()
             && self.discarded.is_some()
             && !self.transition_busy

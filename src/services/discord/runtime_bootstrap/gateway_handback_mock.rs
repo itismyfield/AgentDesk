@@ -220,6 +220,7 @@ pub(super) async fn observe_deferred_restart(fixture: &Fixture, backup: &Running
     let started = Instant::now();
     backup.shared.restart.legacy_deferred_begin();
     let published = postgres_now(fixture).await;
+    advance_lease_keepalive().await;
     wait_for_keepalive(fixture, pid, published).await;
     eprintln!("cancelled drain observation: {:?}", started.elapsed());
     pid

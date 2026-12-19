@@ -101,8 +101,8 @@ fn a_vanished_row_suppresses_without_ending_stream_lifecycle() {
 fn same_authority_watcher_epoch_advance_keeps_bridge_lifecycle_authority() {
     with_runtime_root(|| {
         let channel = ChannelId::new(4_259_120);
-        let bridge_placeholder_msg_id = 1_534_511_598_012_600_371_u64;
-        let watcher_rollover_msg_id = 1_534_511_625_615_311_000_u64;
+        let bridge_placeholder_msg_id = 1_552_091_866_667_000_000_u64;
+        let watcher_rollover_msg_id = 1_555_110_400_000_000_000_u64;
 
         let mut state = owner_state(channel.get(), 77_010);
         state.current_msg_id = bridge_placeholder_msg_id;
@@ -345,9 +345,9 @@ async fn abandoned_local_rollover_is_deleted_when_the_fence_adopts_a_durable_epo
     let temp = tempfile::TempDir::new().expect("runtime root");
     let _env_reset = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", temp.path());
     let channel = ChannelId::new(4_259_122);
-    let bridge_bound_msg_id = 1_534_511_598_012_600_371_u64;
-    let watcher_rollover_msg_id = 1_534_511_625_615_311_000_u64;
-    let abandoned_bridge_rollover_msg_id = 1_534_511_701_002_003_004_u64;
+    let bridge_bound_msg_id = 1_552_091_866_667_000_000_u64;
+    let watcher_rollover_msg_id = 1_555_110_400_000_000_000_u64;
+    let abandoned_bridge_rollover_msg_id = 1_558_128_933_334_000_000_u64;
 
     let mut state = owner_state(channel.get(), 77_010);
     state.current_msg_id = bridge_bound_msg_id;

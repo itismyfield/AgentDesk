@@ -1,7 +1,8 @@
 //! Human input entry: start a turn when the mailbox is idle, otherwise queue
 //! the input on the channel mailbox with the reason it could not start.
 
-pub(crate) mod decision_target;
+mod decision_ports;
+mod decision_target;
 pub(in crate::services) mod inject;
 #[cfg(all(test, unix))]
 mod inject_codex_tests;
@@ -55,10 +56,22 @@ pub(crate) async fn preflight_human_input(
     provider: &ProviderKind,
     author_id: u64,
 ) -> Result<(), HumanInputError> {
+    if blocks_remote_channel(channel_id) {
+        return Err(HumanInputError::RuntimeUnavailable(
+            crate::config::remote_agents::LOCAL_BLOCKED.into(),
+        ));
+    }
     let shared = resolve_direct_channel_shared(registry, channel_id, provider)
         .await
         .map_err(HumanInputError::RuntimeUnavailable)?;
     authorize_on_shared(&shared, author_id).await
+}
+
+fn blocks_remote_channel(channel: ChannelId) -> bool {
+    crate::config::remote_agents::blocks_local(
+        channel.get(),
+        crate::services::discord::session_runtime::known_thread_parent(channel),
+    )
 }
 
 pub(super) async fn authorize_on_shared(
@@ -119,6 +132,9 @@ enum MailboxHolder {
 /// headless start there could not create its own row and would lose the input.
 /// A prior process's Herdr row holds the channel the same way, whatever source started it.
 pub fn external_turn_holds_channel(provider: &ProviderKind, channel_id: u64) -> bool {
+    if crate::services::tui_o::cutover::owns_output(channel_id) {
+        return false;
+    }
     #[cfg(unix)]
     if crate::services::discord::recovery_engine::herdr_row_end::owner::holds_rest(
         provider, channel_id,
@@ -304,11 +320,7 @@ struct InjectObservation {
 #[cfg(unix)]
 fn agy_turn_recorded(channel: u64) -> bool {
     crate::services::agy_acp::recorded_steering::active(channel).is_some()
-        || crate::services::discord::inflight::load_inflight_state_read_only(
-            &ProviderKind::Antigravity,
-            channel,
-        )
-        .is_some_and(|state| state.agy_recorded_output)
+        || crate::services::tui_o::writer::agy_delivery::custody_open(channel)
 }
 
 #[async_trait]
@@ -414,7 +426,7 @@ impl DeliveryPorts for LivePorts {
 
     async fn owner_takes(&self) -> bool {
         let (provider, channel) = (&self.request.provider, self.request.channel_id);
-        super::super::queue_io::input_ingress::adopt(&self.shared, provider, channel).await
+        super::super::queue_io::input_owner::ingress::adopt(&self.shared, provider, channel).await
             != Ok(false)
     }
 
@@ -477,7 +489,6 @@ impl LivePorts {
             Some(request.source.as_str()),
             metadata,
             request.channel_name_hint.clone(),
-            None,
             None,
             reservation,
         )
@@ -590,6 +601,14 @@ async fn deliver_resolved(
     Result<HumanInputDelivery, HumanInputError>,
     InjectObservation,
 ) {
+    if blocks_remote_channel(request.channel_id) {
+        return (
+            Err(HumanInputError::RuntimeUnavailable(
+                crate::config::remote_agents::LOCAL_BLOCKED.into(),
+            )),
+            Default::default(),
+        );
+    }
     let shared = match resolve_direct_channel_shared(
         registry,
         request.channel_id,

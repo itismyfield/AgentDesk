@@ -1,9 +1,9 @@
 use super::super::queue_reactions;
 use super::super::*;
 use super::intake_queue_transaction::{
-    IntakeQueueAuthorClass, IntakeQueueCommitOptions, IntakeQueueCommitOutcome,
-    IntakeQueueCommitSource, IntakeQueuePendingReactionPolicy, SoftInterventionCommitRequest,
-    SoftInterventionSpec, commit_soft_intervention_transaction,
+    IntakeQueueCommitOptions, IntakeQueueCommitOutcome, IntakeQueueCommitSource,
+    IntakeQueuePendingReactionPolicy, SoftInterventionCommitRequest, SoftInterventionSpec,
+    commit_soft_intervention_transaction,
 };
 use crate::logging::intake_stage::{self, Span};
 
@@ -17,6 +17,7 @@ mod gate;
 #[cfg(all(test, unix))]
 mod live_entry_tests;
 mod queue_effects;
+mod remote_agent;
 mod reply_context;
 pub(super) mod stale_turn;
 
@@ -24,17 +25,15 @@ pub(in crate::services::discord) use gate::{
     TurnBotIds, TurnMessageRejection, turn_message_rejection,
 };
 
+use super::super::session_runtime::scope_intake_reads;
 use gate::{
-    live_sender_excluded_from_human_preservation, should_admit_turn_message,
-    should_merge_consecutive_messages, should_skip_for_missing_required_mention,
+    should_admit_turn_message, should_skip_for_missing_required_mention,
     should_start_attachment_only_turn, strip_leading_bot_mention,
 };
+use queue_effects::IntakeGateQueueEffects;
 pub(in crate::services::discord::router) use queue_effects::should_schedule_post_enqueue_idle_drain;
-use queue_effects::{IntakeGateQueueEffects, render_visible_queued_ack};
 use reply_context::build_reply_context;
-use stale_turn::{
-    mailbox_has_live_active_turn_or_cleanup_stale_proof, thread_guard_release_stale_thread,
-};
+use stale_turn::mailbox_has_live_active_turn_or_cleanup_stale_proof;
 
 async fn report_queue_save_failure(
     ctx: &serenity::Context,
@@ -100,7 +99,6 @@ async fn can_route_unbound_direct_session(
     ctx: &serenity::Context,
     channel_id: serenity::ChannelId,
     effective_channel_id: serenity::ChannelId,
-    is_dm: bool,
 ) -> bool {
     if has_direct_runtime_session(data, channel_id, effective_channel_id).await {
         return true;
@@ -110,9 +108,9 @@ async fn can_route_unbound_direct_session(
     // for unbound channels, but here we have already classified this as the
     // legitimate agentless-direct case and want disk/DB restoration to run so
     // the in-memory session is recreated after a dcserver restart.
-    auto_restore_session_force(&data.shared, channel_id, ctx, Some(is_dm)).await;
+    auto_restore_session_force(&data.shared, channel_id, ctx).await;
     if effective_channel_id != channel_id {
-        auto_restore_session_force(&data.shared, effective_channel_id, ctx, None).await;
+        auto_restore_session_force(&data.shared, effective_channel_id, ctx).await;
     }
 
     has_direct_runtime_session(data, channel_id, effective_channel_id).await
@@ -128,8 +126,11 @@ pub(in crate::services::discord) async fn handle_event(
         intake_stage::mark(new_message.id.get(), "gate_enter", None);
     }
     match event {
-        serenity::FullEvent::InteractionCreate { interaction } => {
-            if let Some(component) = interaction.as_message_component() {
+        serenity::FullEvent::InteractionCreate { interaction } => scope_intake_reads(false, async {
+            if let Some(component) = interaction
+                .as_message_component()
+                .filter(|component| component.guild_id.is_some())
+            {
                 if component_events::handle_component_if_applicable(ctx, component, data).await? {
                     return Ok(());
                 }
@@ -165,8 +166,14 @@ pub(in crate::services::discord) async fn handle_event(
                     .await;
                 }
             }
-        }
-        serenity::FullEvent::Message { new_message } => {
+            Ok(())
+        }).await,
+        serenity::FullEvent::Message { new_message } => scope_intake_reads(true, Box::pin(async {
+            let mut backlog = None;
+            let route = async {
+            if new_message.guild_id.is_none() {
+                return Ok(());
+            }
             #[cfg(unix)]
             if super::super::subagent_card::is_output_thread(new_message.channel_id) {
                 return Ok(());
@@ -199,6 +206,11 @@ pub(in crate::services::discord) async fn handle_event(
             decision.finish(if consumed { "consumed" } else { "ordinary" });
             if consumed {
                 dedup.finish("decision_forum");
+                super::super::decisions::discussion::reply(new_message, data).await?;
+                return Ok(());
+            }
+            if remote_agent::consumes(ctx, data, new_message, forum).await? {
+                dedup.finish("remote_mailbox");
                 return Ok(());
             }
             let original = new_message.id;
@@ -265,7 +277,8 @@ pub(in crate::services::discord) async fn handle_event(
                 announce: announce_bot_id,
                 notify: notify_resolution.user_id(),
             };
-            let is_allowed_bot_sender = bot_ids.is_known_sender(new_message.author.id.get());
+            let user_id = new_message.author.id;
+            let is_allowed_bot_sender = bot_ids.is_known_sender(user_id.get());
             if let Some(reason) = turn_message_rejection(
                 new_message,
                 Some(current_bot_id.get()),
@@ -284,24 +297,17 @@ pub(in crate::services::discord) async fn handle_event(
             policy.finish("accepted");
             intake_stage::mark(message, "intake", None);
 
-            // Ignore bot messages, unless they are allowed bot traffic or the
-            // announce bot used by agent handoffs. Some utility bot deliveries
-            // are identified by explicit author ID even when Discord does not
-            // mark the sender as `bot`, so a second text-level gate runs later
-            // once we have the full message content.
-            if new_message.author.bot && !is_allowed_bot_sender {
+            if !is_allowed_bot_sender && (new_message.author.bot || bot_ids.notify == Some(user_id.get())) {
                 return Ok(());
             }
 
-            let user_id = new_message.author.id;
             let user_name = &new_message.author.name;
             let channel_id = new_message.channel_id;
-            let is_dm = new_message.guild_id.is_none();
             let policy = Span::start(message, "policy_http");
             let observation = session_runtime::observe_intake_channel(&ctx.http, channel_id).await;
             let effective_channel_id = observation.effective_channel_id();
             let allowed = observation
-                .validate_or_read(&ctx.http, &data.provider, &settings_snapshot, Some(is_dm))
+                .validate_or_read(&ctx.http, &data.provider, &settings_snapshot, Some(false))
                 .await
                 .is_ok();
             policy.finish(if allowed { "accepted" } else { "rejected" });
@@ -311,7 +317,6 @@ pub(in crate::services::discord) async fn handle_event(
             if should_skip_for_missing_required_mention(
                 &settings_snapshot,
                 effective_channel_id,
-                is_dm,
                 &new_message.content,
                 ctx.cache.current_user().id,
             ) {
@@ -334,60 +339,57 @@ pub(in crate::services::discord) async fn handle_event(
                 return Ok(());
             }
             let mut deferred_attachment_unbound_check = false;
-            if !is_dm {
-                let binding = Span::start(message, "policy_binding");
-                let status = session_runtime::resolve_intake_channel_binding_status(
-                    &ctx.http,
-                    &data.provider,
-                    &observation,
-                )
-                .await;
-                binding.finish(match status {
-                    RuntimeChannelBindingStatus::Owned => "owned",
-                    RuntimeChannelBindingStatus::Unowned => "unowned",
-                    RuntimeChannelBindingStatus::Unknown => "unknown",
-                });
-                match status {
-                    RuntimeChannelBindingStatus::Owned => {}
-                    RuntimeChannelBindingStatus::Unowned => {
-                        if !new_message.attachments.is_empty() {
-                            deferred_attachment_unbound_check = true;
-                        } else if can_route_unbound_direct_session(
-                            data,
-                            ctx,
-                            channel_id,
-                            effective_channel_id,
-                            is_dm,
-                        )
-                        .await
-                        {
-                            let ts = chrono::Local::now().format("%H:%M:%S");
-                            tracing::info!(
-                                "  [{ts}] ↪ BINDING-GUARD: allowing unbound channel {} (effective {}) because a direct session exists",
-                                channel_id,
-                                effective_channel_id
-                            );
-                        } else {
-                            let ts = chrono::Local::now().format("%H:%M:%S");
-                            tracing::info!(
-                                "  [{ts}] ⏭ BINDING-GUARD: skipping message {} in unbound channel {} (effective {})",
-                                new_message.id,
-                                channel_id,
-                                effective_channel_id
-                            );
-                            return Ok(());
-                        }
-                    }
-                    RuntimeChannelBindingStatus::Unknown => {
+            let binding = Span::start(message, "policy_binding");
+            let status = session_runtime::resolve_intake_channel_binding_status(
+                &ctx.http,
+                &data.provider,
+                &observation,
+            )
+            .await;
+            binding.finish(match status {
+                RuntimeChannelBindingStatus::Owned => "owned",
+                RuntimeChannelBindingStatus::Unowned => "unowned",
+                RuntimeChannelBindingStatus::Unknown => "unknown",
+            });
+            match status {
+                RuntimeChannelBindingStatus::Owned => {}
+                RuntimeChannelBindingStatus::Unowned => {
+                    if !new_message.attachments.is_empty() {
+                        deferred_attachment_unbound_check = true;
+                    } else if can_route_unbound_direct_session(
+                        data,
+                        ctx,
+                        channel_id,
+                        effective_channel_id,
+                    )
+                    .await
+                    {
                         let ts = chrono::Local::now().format("%H:%M:%S");
-                        tracing::warn!(
-                            "  [{ts}] ⏭ BINDING-GUARD: skipping message {} because channel binding lookup failed for {} (effective {})",
+                        tracing::info!(
+                            "  [{ts}] ↪ BINDING-GUARD: allowing unbound channel {} (effective {}) because a direct session exists",
+                            channel_id,
+                            effective_channel_id
+                        );
+                    } else {
+                        let ts = chrono::Local::now().format("%H:%M:%S");
+                        tracing::info!(
+                            "  [{ts}] ⏭ BINDING-GUARD: skipping message {} in unbound channel {} (effective {})",
                             new_message.id,
                             channel_id,
                             effective_channel_id
                         );
                         return Ok(());
                     }
+                }
+                RuntimeChannelBindingStatus::Unknown => {
+                    let ts = chrono::Local::now().format("%H:%M:%S");
+                    tracing::warn!(
+                        "  [{ts}] ⏭ BINDING-GUARD: skipping message {} because channel binding lookup failed for {} (effective {})",
+                        new_message.id,
+                        channel_id,
+                        effective_channel_id
+                    );
+                    return Ok(());
                 }
             }
 
@@ -433,16 +435,8 @@ pub(in crate::services::discord) async fn handle_event(
             if !authorized {
                 return Ok(());
             }
-            let author_excluded_from_cancel_preservation =
-                live_sender_excluded_from_human_preservation(
-                    &settings_snapshot.allowed_bot_ids,
-                    user_id.get(),
-                    announce_resolution,
-                    notify_resolution,
-                );
-            let preserve_on_cancel =
-                !new_message.author.bot && !author_excluded_from_cancel_preservation;
-            if gate::consumes_before_intake(data, new_message, text).await {
+            let preserve_on_cancel = false;
+            if gate::left_for_remote_writer(data, channel_id.get()) {
                 return Ok(());
             }
 
@@ -456,10 +450,7 @@ pub(in crate::services::discord) async fn handle_event(
                 } else {
                     None
                 };
-                let turn_kind = super::message_handler::classify_turn_kind_from_author(
-                    user_id.get(),
-                    notify_resolution.user_id(),
-                );
+                let turn_kind = crate::services::cluster::intake_turn::TurnKind::Foreground;
                 let deps = super::message_handler::IntakeDeps {
                     http: &ctx.http,
                     cache: Some(&ctx.cache),
@@ -484,7 +475,7 @@ pub(in crate::services::discord) async fn handle_event(
                         merge_consecutive: false,
                         reply_context: reply_context.clone(),
                         has_reply_boundary,
-                        dm_hint: Some(is_dm),
+                        dm_hint: Some(false),
                         turn_kind,
                         preserve_on_cancel,
                     },
@@ -520,7 +511,6 @@ pub(in crate::services::discord) async fn handle_event(
                         ctx,
                         channel_id,
                         effective_channel_id,
-                        is_dm,
                     )
                     .await
                 {
@@ -556,7 +546,6 @@ pub(in crate::services::discord) async fn handle_event(
                     permit,
                     channel_id,
                     effective_channel_id,
-                    is_dm,
                     &admitted_attachment_submission
                         .as_ref()
                         .expect("local attachment admission keeps its submission")
@@ -605,14 +594,10 @@ pub(in crate::services::discord) async fn handle_event(
                 .await;
                 upload_records_appended_to_session =
                     append_pending_uploads(&data.shared, channel_id, &upload_records).await;
-                let handled = super::message_handler::handle_text_command(
-                    ctx,
-                    new_message,
-                    &data,
-                    channel_id,
-                    &cmd_text,
-                )
-                .await?;
+                let command = super::message_handler::handle_text_command(
+                    ctx, new_message, data, channel_id, &cmd_text,
+                );
+                let handled = scope_intake_reads(false, command).await?;
                 // An unhandled command, such as a consent retry Herdr does not serve here, is chat.
                 if handled {
                     return Ok(());
@@ -621,13 +606,7 @@ pub(in crate::services::discord) async fn handle_event(
 
             // Auto-restore session (for threads, fall back to parent channel's session)
             let restore = Span::start(message, "restore");
-            auto_restore_session_with_dm_hint(
-                &data.shared,
-                channel_id,
-                ctx,
-                Some(new_message.guild_id.is_none()),
-            )
-            .await;
+            auto_restore_session(&data.shared, channel_id, ctx).await;
             if effective_channel_id != channel_id {
                 // Thread: if no session found for thread, try to bootstrap from parent
                 let needs_parent = {
@@ -658,58 +637,6 @@ pub(in crate::services::discord) async fn handle_event(
 
             restore.finish("checked");
 
-            // ── Intake-level dedup guard ──────────────────────────────────
-            // Prevents the same bot dispatch from starting two parallel turns
-            // when Discord delivers the message twice in rapid succession.
-            if is_allowed_bot {
-                let dedup_key =
-                    if let Some(dispatch_id) = super::super::adk_session::parse_dispatch_id(text) {
-                        // Same dispatch_id = genuine duplicate (Discord retry)
-                        format!("dispatch:{}", dispatch_id)
-                    } else {
-                        // Use Discord message_id as dedup key — each message is unique
-                        // This prevents false-positive dedup of different bot messages
-                        // with similar text content
-                        format!("msg:{}", new_message.id)
-                    };
-
-                const INTAKE_DEDUP_TTL: std::time::Duration = std::time::Duration::from_secs(30);
-                let now = std::time::Instant::now();
-
-                // Lazy cleanup: remove expired bot-specific entries.
-                // Skip mid:* entries — they use a longer TTL and are cleaned
-                // separately in the universal dedup section above.
-                data.shared.dispatch.intake_dedup.retain(|k, v| {
-                    if k.starts_with("mid:") {
-                        true // preserved; cleaned by universal dedup cleanup
-                    } else {
-                        now.duration_since(v.0) < INTAKE_DEDUP_TTL
-                    }
-                });
-
-                // Atomic check+insert via entry() — holds shard lock so two
-                // simultaneous arrivals cannot both see a miss.
-                let is_duplicate = match data.shared.dispatch.intake_dedup.entry(dedup_key.clone())
-                {
-                    dashmap::mapref::entry::Entry::Occupied(e) => {
-                        now.duration_since(e.get().0) < INTAKE_DEDUP_TTL
-                    }
-                    dashmap::mapref::entry::Entry::Vacant(e) => {
-                        e.insert((now, false));
-                        false
-                    }
-                };
-                if is_duplicate {
-                    let ts = chrono::Local::now().format("%H:%M:%S");
-                    tracing::info!(
-                        "  [{ts}] ⏭ DEDUP: skipping duplicate intake in channel {} (key={})",
-                        channel_id,
-                        dedup_key
-                    );
-                    return Ok(());
-                }
-            }
-
             let (has_reply_boundary, reply_context) =
                 if let Some(admitted) = admitted_attachment_submission.as_ref() {
                     (
@@ -725,149 +652,36 @@ pub(in crate::services::discord) async fn handle_event(
                     };
                     (has_reply_boundary, reply_context)
                 };
-            let merge_consecutive = upload_records.is_empty()
-                && should_merge_consecutive_messages(text, is_allowed_bot);
-
-            // ── Dispatch-thread guard ─────────────────────────────────
-            // When a dispatch thread is active for this channel, bot messages
-            // to the parent channel are queued so they don't start a parallel
-            // turn (the thread's cancel_token is keyed by thread_id, leaving
-            // the parent channel "unlocked").
-            if is_allowed_bot {
-                let thread_id_opt = {
-                    data.shared
-                        .dispatch
-                        .thread_parents
-                        .get(&channel_id)
-                        .map(|entry| *entry.value())
-                };
-                if let Some(thread_id) = thread_id_opt {
-                    // Thread still has an active turn?
-                    let thread_active = mailbox_has_active_turn(&data.shared, thread_id).await;
-                    if thread_active {
-                        let released = thread_guard_release_stale_thread(
-                            &data.shared,
-                            &data.provider,
-                            thread_id,
-                        )
-                        .await;
-                        if released {
-                            // Fall through to normal processing below.
-                        } else {
-                            let mut queue_effects = IntakeGateQueueEffects { ctx, data };
-                            let commit = commit_soft_intervention_transaction(
-                                &mut queue_effects,
-                                SoftInterventionCommitRequest {
-                                    source: IntakeQueueCommitSource::ThreadGuard,
-                                    author_class: IntakeQueueAuthorClass::from_flags(
-                                        new_message.author.bot,
-                                        is_allowed_bot,
-                                    ),
-                                    intervention: SoftInterventionSpec {
-                                        channel_id,
-                                        author_id: user_id,
-                                        author_is_bot: new_message.author.bot,
-                                        author_is_allowed_automation:
-                                            author_excluded_from_cancel_preservation,
-                                        message_id: new_message.id,
-                                        text: text.to_string(),
-                                        reply_context: None,
-                                        has_reply_boundary: false,
-                                        merge_consecutive: false,
-                                        pending_uploads: upload_records.clone(),
-                                    },
-                                    options: IntakeQueueCommitOptions::default(),
-                                },
-                            )
-                            .await;
-                            report_queue_save_failure(ctx, data, &commit).await?;
-                            if commit.accepted() {
-                                let ts = chrono::Local::now().format("%H:%M:%S");
-                                tracing::info!(
-                                    "  [{ts}] 🔀 THREAD-GUARD: bot message to parent {} queued (dispatch thread {} active)",
-                                    channel_id,
-                                    thread_id
-                                );
-                            }
-                            return Ok(());
-                        }
-                    } else {
-                        // Thread turn finished — clean up stale mapping
-                        data.shared.dispatch.thread_parents.remove(&channel_id);
-                    }
-                }
-            }
-
-            // ── Dispatch collision guard ────────────────────────────────
-            // When a DISPATCH: message arrives on a channel that already has
-            // an active turn (inflight), queue it as an intervention instead
-            // of starting a parallel turn that would stomp the current
-            // placeholder.
-            if text.starts_with("DISPATCH:") {
-                if mailbox_has_live_active_turn_or_cleanup_stale_proof(
-                    &data.shared,
-                    &data.provider,
-                    channel_id,
-                )
-                .await
-                {
-                    let mut queue_effects = IntakeGateQueueEffects { ctx, data };
-                    let commit = commit_soft_intervention_transaction(
-                        &mut queue_effects,
-                        SoftInterventionCommitRequest {
-                            source: IntakeQueueCommitSource::DispatchGuard,
-                            author_class: IntakeQueueAuthorClass::from_flags(
-                                new_message.author.bot,
-                                is_allowed_bot,
-                            ),
-                            intervention: SoftInterventionSpec {
-                                channel_id,
-                                author_id: user_id,
-                                author_is_bot: new_message.author.bot,
-                                author_is_allowed_automation:
-                                    author_excluded_from_cancel_preservation,
-                                message_id: new_message.id,
-                                text: text.to_string(),
-                                reply_context: None,
-                                has_reply_boundary: false,
-                                merge_consecutive: false,
-                                pending_uploads: upload_records.clone(),
-                            },
-                            options: IntakeQueueCommitOptions::default(),
-                        },
-                    )
-                    .await;
-                    report_queue_save_failure(ctx, data, &commit).await?;
-                    let ts = chrono::Local::now().format("%H:%M:%S");
-                    if commit.accepted() {
-                        tracing::info!(
-                            "  [{ts}] 📬 DISPATCH-GUARD: queued dispatch message in channel {} (active turn in progress)",
-                            channel_id
-                        );
-                    }
-                    return Ok(());
-                }
-                // No active turn — fall through to normal processing below
-            }
-
+            let merge_consecutive = false;
             // A busy Claude TUI pane takes any admitted text before intake queues or starts it.
             let live = busy_inject::LiveText {
                 channel_id,
                 parent,
                 message: new_message,
-                author_is_allowed_automation: author_excluded_from_cancel_preservation,
                 text,
                 reply_context: reply_context.as_deref(),
                 has_reply_boundary,
                 uploads: &upload_records,
                 merge_consecutive,
             };
-            if busy_inject::offered(ctx, data, &live).await {
+            let actor = Span::start(message, "owner_actor");
+            let adoption =
+                queue_io::input_owner::ingress::adopt(&data.shared, &data.provider, channel_id)
+                    .await;
+            actor.finish(match adoption {
+                Ok(true) => "owned",
+                Ok(false) => "not_owned",
+                Err(_) => "unreadable",
+            });
+            let owner_custody = adoption != Ok(false);
+            if busy_inject::offered(ctx, data, &live, owner_custody).await {
                 return Ok(());
             }
 
             // Queue messages while AI is in progress (executed as next turn after current finishes)
-            if mailbox_has_live_active_turn_or_cleanup_stale_proof(
+            let direct = adoption == Ok(true)
+                && crate::services::tui_o::cutover::owns_output(channel_id.get());
+            if !direct && mailbox_has_live_active_turn_or_cleanup_stale_proof(
                 &data.shared,
                 &data.provider,
                 channel_id,
@@ -885,12 +699,8 @@ pub(in crate::services::discord) async fn handle_event(
                         &mut queue_effects,
                         SoftInterventionCommitRequest {
                             source: IntakeQueueCommitSource::BusyActiveTurn,
-                            author_class: IntakeQueueAuthorClass::from_flags(
-                                new_message.author.bot,
-                                is_allowed_bot,
-                            ),
                             intervention: busy_queue::spec(&live),
-                            options: busy_inject::queue_commit_options(data, &live).await,
+                            options: Default::default(),
                         },
                     )
                     .await
@@ -913,19 +723,6 @@ pub(in crate::services::discord) async fn handle_event(
                         .say(&ctx.http, "↪ 같은 메시지가 방금 이미 큐잉되어서 무시했어.")
                         .await;
                     return Ok(());
-                }
-
-                if !is_allowed_bot && super::queue_status_presentation::queue_status_card_enabled()
-                {
-                    render_visible_queued_ack(
-                        ctx,
-                        data,
-                        channel_id,
-                        new_message.id,
-                        text,
-                        commit.merged(),
-                    )
-                    .await;
                 }
 
                 if is_shutting_down && commit.checkpoint_advanced() {
@@ -953,27 +750,16 @@ pub(in crate::services::discord) async fn handle_event(
                 return Ok(());
             }
 
-            // Reconcile gate (#122): until startup recovery is complete, queue messages.
-            if !data
-                .shared
-                .restart
-                .reconcile_done
-                .load(std::sync::atomic::Ordering::Relaxed)
-            {
+            if data.shared.channel_restart_recovery_pending(channel_id) {
                 let mut queue_effects = IntakeGateQueueEffects { ctx, data };
                 let commit = commit_soft_intervention_transaction(
                     &mut queue_effects,
                     SoftInterventionCommitRequest {
                         source: IntakeQueueCommitSource::ReconcileGate,
-                        author_class: IntakeQueueAuthorClass::from_flags(
-                            new_message.author.bot,
-                            is_allowed_bot,
-                        ),
                         intervention: SoftInterventionSpec {
                             channel_id,
                             author_id: user_id,
                             author_is_bot: new_message.author.bot,
-                            author_is_allowed_automation: author_excluded_from_cancel_preservation,
                             message_id: new_message.id,
                             text: text.to_string(),
                             reply_context: reply_context.clone(),
@@ -1013,15 +799,10 @@ pub(in crate::services::discord) async fn handle_event(
                     &mut queue_effects,
                     SoftInterventionCommitRequest {
                         source: IntakeQueueCommitSource::DrainMode,
-                        author_class: IntakeQueueAuthorClass::from_flags(
-                            new_message.author.bot,
-                            is_allowed_bot,
-                        ),
                         intervention: SoftInterventionSpec {
                             channel_id,
                             author_id: user_id,
                             author_is_bot: new_message.author.bot,
-                            author_is_allowed_automation: author_excluded_from_cancel_preservation,
                             message_id: new_message.id,
                             text: text.to_string(),
                             reply_context: reply_context.clone(),
@@ -1034,7 +815,6 @@ pub(in crate::services::discord) async fn handle_event(
                 )
                 .await;
 
-                let ts = chrono::Local::now().format("%H:%M:%S");
                 if !commit.accepted() {
                     super::enqueue_loss::notify_if_lost(
                         &ctx.http,
@@ -1047,8 +827,10 @@ pub(in crate::services::discord) async fn handle_event(
                     return Ok(());
                 }
                 tracing::info!(
-                    "  [{ts}] ⏸ DRAIN: queued message from [{user_name}] in channel {} (restart pending)",
-                    channel_id
+                    channel_id = channel_id.get(),
+                    message_id = new_message.id.get(),
+                    shutting_down = is_shutting_down,
+                    "restart drain retained queued input"
                 );
 
                 if is_shutting_down && commit.checkpoint_advanced() {
@@ -1060,78 +842,28 @@ pub(in crate::services::discord) async fn handle_event(
                         .map(|entry| (entry.key().get(), *entry.value()))
                         .collect();
                     runtime_store::save_all_last_message_ids(data.provider.as_str(), &ids);
-                } else {
-                    rate_limit_wait(&data.shared, channel_id).await;
-                    let _ = channel_id
-                        .say(
-                            &ctx.http,
-                            "⏸ 재시작 대기 중 — 메시지가 큐에 저장되었고, 재시작 후 처리됩니다.",
-                        )
-                        .await;
                 }
                 return Ok(());
             }
 
-            // Idle backlog guard: if older queued messages are still pending on an
-            // otherwise-idle channel, keep FIFO order by queuing this message behind
-            // them and re-triggering idle queue kickoff instead of letting this turn
-            // jump ahead.
-            let queued_behind_idle_backlog = {
-                let has_active_turn = mailbox_has_active_turn(&data.shared, channel_id).await;
-                let has_pending_backlog =
-                    mailbox_has_pending_soft_queue(&data.shared, &data.provider, channel_id)
-                        .await
-                        .has_pending;
-                if has_active_turn || !has_pending_backlog {
-                    None
-                } else {
-                    let mut queue_effects = IntakeGateQueueEffects { ctx, data };
-                    Some(
-                        commit_soft_intervention_transaction(
-                            &mut queue_effects,
-                            SoftInterventionCommitRequest {
-                                source: IntakeQueueCommitSource::IdleBacklog,
-                                author_class: IntakeQueueAuthorClass::from_flags(
-                                    new_message.author.bot,
-                                    is_allowed_bot,
-                                ),
-                                intervention: SoftInterventionSpec {
-                                    channel_id,
-                                    author_id: user_id,
-                                    author_is_bot: new_message.author.bot,
-                                    author_is_allowed_automation:
-                                        author_excluded_from_cancel_preservation,
-                                    message_id: new_message.id,
-                                    text: text.to_string(),
-                                    reply_context: reply_context.clone(),
-                                    has_reply_boundary,
-                                    merge_consecutive,
-                                    pending_uploads: upload_records.clone(),
-                                },
-                                options: IntakeQueueCommitOptions::idle_backlog(),
-                            },
-                        )
-                        .await,
-                    )
-                }
-            };
-            if let Some(commit) = queued_behind_idle_backlog {
-                let ts = chrono::Local::now().format("%H:%M:%S");
-                if commit.accepted() {
-                    tracing::info!(
-                        "  [{ts}] 📬 IDLE-QUEUE: queued message from [{user_name}] in channel {} behind pending backlog",
-                        channel_id
-                    );
-                } else {
-                    super::enqueue_loss::notify_if_lost(
-                        &ctx.http,
-                        &data.shared,
-                        (channel_id, new_message.id),
-                        &commit.mailbox_outcome,
-                        "idle_backlog",
-                    )
-                    .await;
-                }
+            let active = mailbox_has_active_turn(&data.shared, channel_id).await;
+            let pending = mailbox_has_pending_soft_queue(&data.shared, &data.provider, channel_id).await;
+            if !direct && !active && pending.has_pending {
+                backlog = Some(SoftInterventionCommitRequest {
+                    source: IntakeQueueCommitSource::IdleBacklog,
+                    intervention: SoftInterventionSpec {
+                        channel_id,
+                        author_id: user_id,
+                        author_is_bot: new_message.author.bot,
+                        message_id: new_message.id,
+                        text: text.to_string(),
+                        reply_context: reply_context.clone(),
+                        has_reply_boundary,
+                        merge_consecutive,
+                        pending_uploads: upload_records.clone(),
+                    },
+                    options: IntakeQueueCommitOptions::idle_backlog(),
+                });
                 return Ok(());
             }
 
@@ -1158,15 +890,6 @@ pub(in crate::services::discord) async fn handle_event(
             let settle_checkpoint = attachment_local_permit.is_none()
                 && (data.shared.pg_pool.is_some()
                     || super::live_checkpoint_waits(&data.provider, channel_id));
-            let actor = Span::start(message, "owner_actor");
-            let adoption =
-                queue_io::input_ingress::adopt(&data.shared, &data.provider, channel_id).await;
-            actor.finish(match adoption {
-                Ok(true) => "owned",
-                Ok(false) => "not_owned",
-                Err(_) => "unreadable",
-            });
-            let owner_custody = adoption != Ok(false);
             // The O-only adapter classifies once before this checkpoint, so a ready→Hold race
             // cannot move it before a failed custody commit. Other admissions keep their policy.
             let o_selected = gate::o_destination(channel_id);
@@ -1175,22 +898,7 @@ pub(in crate::services::discord) async fn handle_event(
                 checkpoint();
             }
 
-            // #796: classify the originating sender so the race handler in
-            // `handle_text_message` knows whether it's safe to delete the
-            // placeholder when the new turn loses to an in-flight one. Notify-
-            // bot deliveries are background-task notifications whose
-            // placeholder content is the only visible record of the event;
-            // foreground (human) messages keep the legacy delete-on-loss
-            // behavior.
-            let turn_kind = admitted_attachment_submission
-                .as_ref()
-                .map(|submission| submission.request.turn_kind)
-                .unwrap_or_else(|| {
-                    super::message_handler::classify_turn_kind_from_author(
-                        user_id.get(),
-                        notify_resolution.user_id(),
-                    )
-                });
+            let turn_kind = crate::services::cluster::intake_turn::TurnKind::Foreground;
 
             let deps = super::message_handler::IntakeDeps {
                 http: &ctx.http,
@@ -1232,7 +940,7 @@ pub(in crate::services::discord) async fn handle_event(
                         merge_consecutive,
                         reply_context,
                         has_reply_boundary,
-                        dm_hint: Some(is_dm),
+                        dm_hint: Some(false),
                         turn_kind,
                         preserve_on_cancel,
                     },
@@ -1265,8 +973,33 @@ pub(in crate::services::discord) async fn handle_event(
                     .instrument(trace)
                     .await?;
             }
-        }
-        _ => {}
+            Ok::<_, Error>(())
+            };
+            Box::pin(route).await?;
+            if let Some(request) = backlog {
+                let mut effects = IntakeGateQueueEffects { ctx, data };
+                let commit = commit_soft_intervention_transaction(&mut effects, request).await;
+                let channel_id = new_message.channel_id;
+                let user_name = &new_message.author.name;
+                let ts = chrono::Local::now().format("%H:%M:%S");
+                if commit.accepted() {
+                    tracing::info!(
+                        "  [{ts}] 📬 IDLE-QUEUE: queued message from [{user_name}] in channel {} behind pending backlog",
+                        channel_id
+                    );
+                } else {
+                    super::enqueue_loss::notify_if_lost(
+                        &ctx.http,
+                        &data.shared,
+                        (channel_id, new_message.id),
+                        &commit.mailbox_outcome,
+                        "idle_backlog",
+                    )
+                    .await;
+                }
+            }
+            Ok(())
+        })).await,
+        _ => Ok(()),
     }
-    Ok(())
 }

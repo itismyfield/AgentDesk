@@ -237,8 +237,8 @@ lib 시험 identity는 `rust_build`의 nextest list와 소스 인벤토리 대�
 - `ci-nightly.yml`의 `scripts` job은 `Generated tracked-doc drift (warn)` step에서
   `python3 scripts/generate_inventory_docs.py`를 실행하고 inventory docs가 stale이면
   명시적으로 GitHub warning을 내보낸다. 이 step은 `--check`를 사용하지 않는다.
-- PR CI는 생성 문서 최신을 요구하지 않는다. 머지 뒤 재생성은 착지 도구가
-  `scripts/landing/regen_after_merge.py`를 main에서 돌려 재생성 PR을 연다(사용자 결정 regen-docs-token-1212).
+- PR head에서는 생성 문서, cfg 기준선, E2E `scenario_catalog`가 재생성 결과와 달라도 통과한다. cfg 상한 증가, 생성기 실패, 수기 영역 훼손, 병합에서 삭제된 허용 행의 부활은 여전히 실패다.
+  착지 도구는 머지 뒤 main에서 `scripts/landing/regen_after_merge.py`를 실행해 재생성 PR을 연다. `--check` 단독 실행은 모든 산출물의 차이를 보고한다.
 
 ### Script checks Python runtime
 

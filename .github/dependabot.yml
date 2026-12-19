@@ -1,6 +1,13 @@
 version: 2
 updates:
   - package-ecosystem: "github-actions"
-    directory: "/"
+    directories:
+      - "/"
+      - "/.github/actions/pr-nextest-setup"
+      - "/.github/actions/sccache-or-nothing"
+    groups:
+      actions:
+        patterns: ["*"]
+        group-by: dependency-name
     schedule:
       interval: "weekly"

@@ -152,6 +152,34 @@ fn tmux_context(channel: u64, session: &str) -> Option<BindingContext> {
     .then_some(context)
 }
 
+pub(crate) fn reserve_herdr_child(
+    channel: u64,
+    parent: u64,
+    session: &str,
+    reserve: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    use crate::services::tui_o::channel_policy::Adoption;
+    let child = super::test_override::with_channels(|boot| boot?.child(channel)?.ok())
+        .filter(|child| child.parent == parent && child.kind == RuntimeHandoffKind::ClaudeTui)
+        .ok_or("child delivery policy changed")?;
+    let _body_fence = child.candidate.lock_thread_body();
+    let adoption = child.candidate.lock();
+    if !matches!(*adoption, Adoption::Committed)
+        && !(*adoption == Adoption::Deferred && child.candidate.late_adopt_origin())
+    {
+        return Err("child writer unavailable".into());
+    }
+    session_host::with_tmux_source_authority(session, |_| {
+        let (started, finished) = child.candidate.sends();
+        if started != finished
+            || crate::services::tui_prompt_dedupe::terminal_custody::retains_channel(channel)?
+        {
+            return Err("previous child delivery still held".into());
+        }
+        reserve()
+    })
+}
+
 pub async fn accept_held_body(channel: u64) -> bool {
     use crate::services::tui_o::channel_policy::Adoption;
     let Some(child) = super::test_override::with_channels(|boot| boot?.child(channel)?.ok()) else {
@@ -208,17 +236,29 @@ pub(in crate::services::tui_o) fn owns_binding_context(event: &BindingEvent) -> 
         .is_some()
 }
 
+fn matches_marker(event: &BindingEvent) -> bool {
+    match observe_spawn_nonce_marker(&event.tmux_session) {
+        SpawnNonceMarker::Known(current) => current == event.execution_nonce,
+        SpawnNonceMarker::Absent => true,
+        SpawnNonceMarker::Unreadable => false,
+    }
+}
+
+pub(in crate::services::tui_o) fn matches_startup(event: &BindingEvent) -> bool {
+    use crate::services::tui_prompt_dedupe::binding_context::{ContextPresence, context_presence};
+    matches_marker(event)
+        && match context_presence("claude", &event.execution_nonce) {
+            ContextPresence::Absent => true,
+            ContextPresence::Present => owns_binding_context(event),
+            ContextPresence::Unknown => false,
+        }
+}
+
 pub(in crate::services::tui_o) fn matches_prelaunch_source(
     event: &BindingEvent,
     native: &str,
 ) -> bool {
-    !native.is_empty()
-        && owns_binding_context(event)
-        && match observe_spawn_nonce_marker(&event.tmux_session) {
-            SpawnNonceMarker::Known(current) => current == event.execution_nonce,
-            SpawnNonceMarker::Absent => true,
-            SpawnNonceMarker::Unreadable => false,
-        }
+    !native.is_empty() && owns_binding_context(event) && matches_marker(event)
 }
 
 pub(in crate::services::tui_o) fn hook_verified(event: &BindingEvent, source: &SourceId) -> bool {

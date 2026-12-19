@@ -576,18 +576,6 @@ pub(super) async fn reconcile_managed_tmux_runtime_kind_for_config(
     );
 }
 
-#[cfg(test)]
-#[allow(dead_code)] // #3034: test-only runtime-kind mismatch classifier (no live caller).
-pub(super) fn runtime_kind_mismatch_requires_recreate(
-    observed_runtime_kind: Option<RuntimeHandoffKind>,
-    expected_runtime_kind: Option<RuntimeHandoffKind>,
-) -> bool {
-    matches!(
-        (observed_runtime_kind, expected_runtime_kind),
-        (Some(observed), Some(expected)) if observed != expected
-    )
-}
-
 pub(super) fn apply_prelaunch_runtime_kind(
     state: &mut InflightTurnState,
     runtime_kind: Option<RuntimeHandoffKind>,
@@ -775,7 +763,7 @@ pub(super) async fn ensure_provider_worktree_isolation(
         }
     }
     if let Some(mut inflight) =
-        super::super::super::inflight::load_inflight_state(provider, channel_id.get())
+        super::super::super::inflight::legacy_channel_state(provider, channel_id.get())
     {
         inflight.set_worktree_context(
             Some(worktree_path.clone()),
@@ -908,6 +896,13 @@ mod thread_role_inheritance_tests {
     fn thread_inherits_parent_role_workspace_and_memory_scope_by_default() {
         let root = tempfile::tempdir().unwrap();
         let _env = crate::config::set_agentdesk_root_for_test(root.path());
+        let memory_prompt = "prompts/proactive-memory-guidance.md";
+        std::fs::create_dir_all(root.path().join("prompts")).unwrap();
+        std::fs::copy(
+            std::path::Path::new(crate::runtime_layout::REPO_ROOT).join(memory_prompt),
+            root.path().join(memory_prompt),
+        )
+        .unwrap();
         let prompt = root.path().join("parent-role.md");
         let workspace = root.path().join("parent-memory-workspace");
         std::fs::write(&prompt, "PARENT ROLE PROMPT").unwrap();

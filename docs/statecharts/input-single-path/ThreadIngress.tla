@@ -14,9 +14,9 @@ hvars == <<hphase, haccepted, hretained, hdelivered, hreply, hfailure,
 vars == <<phase, accepted, retained, delivered, reply, visibleFailure,
           status, session, usedHost, launches, crashes>>
 \* #8372: cold resume of a Claude thread child whose stored provider session has no verified binding.
-VARIABLES rstored, rbinding, rpane, rfate, rposts, rnotice, rprompt, rshown,
+VARIABLES rstored, rbinding, rpane, rfate, rposts, rnotice, rprompt, rshown, rprevious,
           rfreshPending, rfreshOnBound, rcrashes, rruns, rlaunches
-rvars == <<rstored, rbinding, rpane, rfate, rposts, rnotice, rprompt, rshown,
+rvars == <<rstored, rbinding, rpane, rfate, rposts, rnotice, rprompt, rshown, rprevious,
            rfreshPending, rfreshOnBound, rcrashes, rruns, rlaunches>>
 Authorized == Target \in {"boundThread", "boundChannel"}
 LiveLocalContract == Mutation \in {"liveLocal", "beforeLiveLocal", "skipLiveCheck"}
@@ -53,6 +53,7 @@ RFields ==
     /\ rposts = [k \in RInputs |-> 0]
     /\ rnotice = [k \in RInputs |-> "none"]
     /\ rprompt = [k \in RInputs |-> "none"]
+    /\ rprevious = "none"
     /\ rshown = [k \in RInputs |-> FALSE]
     /\ rfreshPending = FALSE /\ rfreshOnBound = FALSE
     /\ rcrashes = 0 /\ rruns = 0 /\ rlaunches = 0
@@ -322,9 +323,11 @@ RFrame == UNCHANGED vars /\ UNCHANGED hvars
 RFresh(k, bound) ==
     /\ rpane' = "live" /\ rfreshPending' = TRUE /\ rlaunches' = rlaunches + 1
     /\ rfate' = [rfate EXCEPT ![k] = "submitted"]
+    /\ rprevious' = rstored
     /\ rprompt' = [rprompt EXCEPT ![k] =
           IF rstored # "none" /\ Mutation = "resumeFreshNoRecent" THEN @
-          ELSE IF rstored = "none" \/ Mutation # "resumeFreshLate" THEN "withRecent" ELSE "bare"]
+          ELSE IF rstored = "none" THEN "withRecent"
+          ELSE IF Mutation = "resumeFreshLate" THEN "bare" ELSE "withRecentAndPrevious"]
     /\ rnotice' = [rnotice EXCEPT ![k] = IF rstored = "none" THEN "none" ELSE "fresh"]
     /\ rfreshOnBound' = (rfreshOnBound \/ bound)
     /\ UNCHANGED <<rstored, rbinding, rposts, rshown, rcrashes, rruns>>
@@ -333,13 +336,13 @@ RResume(k) ==
     /\ rfate' = [rfate EXCEPT ![k] = "submitted"]
     \* The resumed pane's SessionStart hook records a real verified binding for its tmux.
     /\ rbinding' = "hook"
-    /\ UNCHANGED <<rstored, rposts, rnotice, rprompt, rshown, rfreshPending, rfreshOnBound, rcrashes, rruns>>
+    /\ UNCHANGED <<rprevious, rstored, rposts, rnotice, rprompt, rshown, rfreshPending, rfreshOnBound, rcrashes, rruns>>
 RRefuse(k) ==
     \* `claude_fold.rs:595-601` -> `start_failure.rs:234` -> retained notice (`retained_notice.rs:40`).
     \* Mutant resumeSilentFail ends the input without telling anyone.
     /\ rfate' = [rfate EXCEPT ![k] = IF Mutation = "resumeSilentFail" THEN "failed" ELSE "retained"]
     /\ rnotice' = [rnotice EXCEPT ![k] = IF Mutation = "resumeSilentFail" THEN @ ELSE "resend"]
-    /\ UNCHANGED <<rstored, rbinding, rpane, rposts, rprompt, rshown, rfreshPending, rfreshOnBound,
+    /\ UNCHANGED <<rprevious, rstored, rbinding, rpane, rposts, rprompt, rshown, rfreshPending, rfreshOnBound,
                    rcrashes, rruns, rlaunches>>
 
 RPersonSend(k) ==
@@ -347,7 +350,7 @@ RPersonSend(k) ==
     /\ rfate[k] = "absent"
     /\ IF k = 1 THEN TRUE ELSE rfate[k - 1] \in {"answered", "retained", "failed"}
     /\ rfate' = [rfate EXCEPT ![k] = "queued"]
-    /\ UNCHANGED <<rstored, rbinding, rpane, rposts, rnotice, rprompt, rshown, rfreshPending,
+    /\ UNCHANGED <<rprevious, rstored, rbinding, rpane, rposts, rnotice, rprompt, rshown, rfreshPending,
                    rfreshOnBound, rcrashes, rruns, rlaunches>>
 \* Cold launch of the thread's pane (`claude.rs:1799` -> `tui_session_launch.rs:78-86`).
 RLaunch(k) ==
@@ -361,11 +364,12 @@ RWarm(k) ==
     /\ RFrame
     /\ rfate[k] = "queued" /\ rpane = "live"
     /\ rfate' = [rfate EXCEPT ![k] = "submitted"]
-    /\ UNCHANGED <<rstored, rbinding, rpane, rposts, rnotice, rprompt, rshown, rfreshPending,
+    /\ UNCHANGED <<rprevious, rstored, rbinding, rpane, rposts, rnotice, rprompt, rshown, rfreshPending,
                    rfreshOnBound, rcrashes, rruns, rlaunches>>
 \* Completion posts once and persists the provider session (`completion_postlude.rs:389`).
 RAnswer(k) ==
     /\ RFrame
+    /\ rprevious' = "none"
     /\ rfate[k] = "submitted"
     /\ rfate' = [rfate EXCEPT ![k] = "answered"]
     /\ rposts' = [rposts EXCEPT ![k] = @ + 1]
@@ -379,11 +383,12 @@ RIdleReap ==
     /\ RFrame
     /\ rpane = "live" /\ ~RBusy /\ ~rfreshPending
     /\ rpane' = "cold"
-    /\ UNCHANGED <<rstored, rbinding, rfate, rposts, rnotice, rprompt, rshown, rfreshPending,
+    /\ UNCHANGED <<rprevious, rstored, rbinding, rfate, rposts, rnotice, rprompt, rshown, rfreshPending,
                    rfreshOnBound, rcrashes, rruns, rlaunches>>
 \* /clear or a cleared provider session: the next start is a plain fresh start.
 RClear ==
     /\ RFrame
+    /\ rprevious' = "none"
     /\ ~RBusy /\ rstored # "none" /\ ~rfreshPending
     /\ rstored' = "none" /\ rbinding' = "none" /\ rpane' = "cold"
     /\ UNCHANGED <<rfate, rposts, rnotice, rprompt, rshown, rfreshPending, rfreshOnBound, rcrashes,
@@ -392,6 +397,7 @@ RClear ==
 \* process session (log: tmux=AgentDesk-claude-routine-process-<turn>-...).
 RRoutineNext ==
     /\ RFrame
+    /\ rprevious' = "none"
     /\ ~RNoRoutineRun /\ rruns = 0 /\ ~RBusy /\ ~rfreshPending
     /\ rruns' = 1 /\ rstored' = "process" /\ rpane' = "cold"
     /\ rbinding' = IF RFix \in {"record", "recordLegacy"} THEN "forged" ELSE "none"
@@ -404,14 +410,14 @@ RRestart ==
     /\ CanCrash /\ rcrashes = 0
     /\ rcrashes' = 1 /\ rpane' = "cold" /\ rfreshPending' = FALSE
     /\ rfate' = [k \in RInputs |-> IF rfate[k] = "submitted" THEN "uncertain" ELSE rfate[k]]
-    /\ UNCHANGED <<rstored, rbinding, rposts, rnotice, rprompt, rshown, rfreshOnBound, rruns, rlaunches>>
+    /\ UNCHANGED <<rprevious, rstored, rbinding, rposts, rnotice, rprompt, rshown, rfreshOnBound, rruns, rlaunches>>
 \* The owed failure notice of an uncertain input; mutant resumeFreshSilentRestart posts none.
 RShowFailure(k) ==
     /\ RFrame
     /\ rfate[k] = "uncertain"
     /\ rfate' = [rfate EXCEPT ![k] = "failed"]
     /\ rshown' = [rshown EXCEPT ![k] = Mutation # "resumeFreshSilentRestart"]
-    /\ UNCHANGED <<rstored, rbinding, rpane, rposts, rnotice, rprompt, rfreshPending,
+    /\ UNCHANGED <<rprevious, rstored, rbinding, rpane, rposts, rnotice, rprompt, rfreshPending,
                    rfreshOnBound, rcrashes, rruns, rlaunches>>
 RDone ==
     /\ RFrame
@@ -438,8 +444,14 @@ RAnswerOnce == \A k \in RInputs :
 RVerifiedResumeKept == ~rfreshOnBound
 RVerifiedMeansObserved == rbinding # "forged"
 \* A fresh start that replaces a stored session carries the thread's recent pairs in its first prompt.
-RFreshCarriesRecent == \A k \in RInputs :
-    rprompt[k] # "bare" /\ (rnotice[k] = "fresh" => rprompt[k] = "withRecent")
+RFreshCarriesRecent ==
+    /\ (rprevious # "none" =>
+          /\ rprevious = rstored
+          /\ \E k \in RInputs : rnotice[k] = "fresh" /\ rfate[k] \in {"submitted", "uncertain", "failed"})
+    /\ \A k \in RInputs :
+        /\ rprompt[k] # "bare"
+        /\ (rnotice[k] = "fresh" => rprompt[k] = "withRecentAndPrevious")
+        /\ (rnotice[k] = "fresh" /\ rfate[k] \in {"submitted", "uncertain"} => rprevious # "none")
 RPersonServed == \A k \in RInputs :
     (rfate[k] = "queued") ~> (rfate[k] = "answered" \/ (rfate[k] = "failed" /\ rshown[k]))
 =============================================================================

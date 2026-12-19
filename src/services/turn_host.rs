@@ -1,6 +1,3 @@
-//! Which host runs a provider turn, judged once before spawn. A channel configured for Herdr, or
-//! one whose row still holds a Herdr execution, is never handed to tmux or the process driver.
-
 use sqlx::PgPool;
 
 use crate::config::session_hosts::{self, ChannelEndpoint};
@@ -193,11 +190,15 @@ pub async fn for_key(
     session_key: Option<&str>,
     channel_key: bool,
 ) -> TurnHost {
-    let (host, verified_bound) =
-        resolve(pool, provider, channel_id, session_key, (true, None)).await;
+    let execution = (true, channel_key, None);
+    let (host, verified_bound) = resolve(pool, provider, channel_id, session_key, execution).await;
     if channel_key && *provider != ProviderKind::Antigravity {
         // Synchronous readers of a thread's current execution read this final judgement.
-        thread_host::record_judged(channel_id, recorded_execution(&host, verified_bound));
+        thread_host::record_judged(
+            channel_id,
+            provider,
+            recorded_execution(&host, verified_bound),
+        );
     }
     host
 }
@@ -207,7 +208,7 @@ pub async fn for_key(
 /// a return, forgets.
 fn recorded_execution(host: &TurnHost, verified_bound: bool) -> Option<bool> {
     match host {
-        TurnHost::Herdr(_) => Some(true),
+        TurnHost::Herdr(_) => verified_bound.then_some(true),
         TurnHost::Tmux => Some(false),
         TurnHost::Refused(
             HerdrRefusal::ProviderUnsupported { .. }
@@ -242,9 +243,13 @@ pub async fn for_planned_turn(
     let Some(recorded) = &plan.recorded else {
         return for_turn(pool, provider, channel_id, session_key).await;
     };
-    let execution = (true, Some(recorded));
+    let execution = (true, true, Some(recorded));
     let (host, verified_bound) = resolve(pool, provider, channel_id, session_key, execution).await;
-    thread_host::record_judged(channel_id, recorded_execution(&host, verified_bound));
+    thread_host::record_judged(
+        channel_id,
+        provider,
+        recorded_execution(&host, verified_bound),
+    );
     host
 }
 
@@ -255,7 +260,8 @@ pub async fn for_observation(
     channel_id: u64,
     session_key: Option<&str>,
 ) -> TurnHost {
-    resolve(pool, provider, channel_id, session_key, (false, None))
+    let observation = (false, false, None);
+    resolve(pool, provider, channel_id, session_key, observation)
         .await
         .0
 }
@@ -330,7 +336,7 @@ async fn resolve(
     provider: &ProviderKind,
     channel_id: u64,
     session_key: Option<&str>,
-    (execution, recorded): (bool, Option<&RecordedStdio>),
+    (execution, channel_key, recorded): (bool, bool, Option<&RecordedStdio>),
 ) -> (TurnHost, bool) {
     #[cfg(unix)]
     if let Some(plan) = recorded {
@@ -352,38 +358,40 @@ async fn resolve(
     }
     let facts = ThreadLaunchFacts::new(channel_id, ThreadLaunchQuery::Turn);
     let preflight = facts.preflight(Some(provider));
-    if let Some(ThreadLaunch::Herdr { endpoint, .. }) = preflight {
-        let host = configured_turn(
-            pool,
-            provider,
-            channel_id,
-            session_key,
-            (endpoint, execution),
-            None,
-        )
-        .await;
-        return (host, false);
-    }
-
-    let row = read_row(pool, session_key).await;
-    let unconfigured = preflight.is_some();
-    let launch =
-        preflight.unwrap_or_else(|| facts.with_observation(session_key, &row).judge(provider));
-    match launch {
-        ThreadLaunch::Herdr { endpoint, kind } => {
+    let unconfigured = matches!(preflight, Some(ThreadLaunch::Tmux));
+    let (launch, observed) = match preflight {
+        Some(launch @ ThreadLaunch::Herdr { .. }) => (launch, None),
+        initial => {
+            let row = read_row(pool, session_key).await;
+            let launch = initial
+                .unwrap_or_else(|| facts.with_observation(session_key, &row).judge(provider));
+            (launch, Some(row))
+        }
+    };
+    match (launch, observed) {
+        (ThreadLaunch::Herdr { endpoint, kind }, row) => {
+            if *provider == ProviderKind::Antigravity
+                && (!channel_key
+                    || !cfg!(unix)
+                    || !crate::services::agy_acp::ENABLED
+                        .load(std::sync::atomic::Ordering::Relaxed))
+            {
+                return (TurnHost::Tmux, false);
+            }
+            let verified_bound = row.is_some() && kind == HerdrLaunchKind::Bound;
             let host = configured_turn(
                 pool,
                 provider,
                 channel_id,
                 session_key,
                 (endpoint, execution),
-                Some(row),
+                row,
             )
             .await;
-            (host, kind == HerdrLaunchKind::Bound)
+            (host, verified_bound)
         }
-        ThreadLaunch::Hold(reason) => {
-            let refusal = match herdr_trace(&row) {
+        (ThreadLaunch::Hold(reason), row) => {
+            let refusal = match row.as_ref().and_then(herdr_trace) {
                 Some(state) => HerdrRefusal::HostedHerdrUnconfigured { state },
                 None => {
                     let detail = match reason {
@@ -395,7 +403,7 @@ async fn resolve(
             };
             (TurnHost::Refused(refusal), false)
         }
-        ThreadLaunch::Tmux if unconfigured => {
+        (ThreadLaunch::Tmux, Some(row)) if unconfigured => {
             if let Some(plan) = return_plan(provider, &row) {
                 return (TurnHost::Return(Box::new(plan)), false);
             }
@@ -404,7 +412,7 @@ async fn resolve(
             });
             (host, false)
         }
-        ThreadLaunch::Tmux => (TurnHost::Tmux, false),
+        (ThreadLaunch::Tmux, _) => (TurnHost::Tmux, false),
     }
 }
 
@@ -612,7 +620,8 @@ async fn configured_plan(
         #[cfg(unix)]
         let ready = ready
             || (kind == RuntimeHandoffKind::ClaudeTui
-                && claude_missing_eligible(channel_id, session_key, row.as_ref(), &endpoint));
+                && (claude_missing_eligible(channel_id, session_key, row.as_ref(), &endpoint)
+                    || matches!(thread_host::parent_policy(channel_id), thread_host::PolicyHost::Herdr {via_parent:Some(parent), ..} if crate::services::herdr_launch::ChildLaunchPermit::eligible(channel_id,parent,execution,&Ok(row.clone()),crate::services::tui_o::cutover::claude_thread::launch_policy,o_writer_ready))));
         if ready {
             false
         } else if kind == RuntimeHandoffKind::CodexTui
@@ -684,7 +693,7 @@ async fn recorded_turn(
 }
 
 #[cfg(unix)]
-pub(crate) fn claude_missing_eligible(
+pub fn claude_missing_eligible(
     channel: u64,
     session_key: Option<&str>,
     row: Option<&HostedObservation>,
@@ -754,13 +763,25 @@ pub(crate) fn expected_owner(
     session_key: Option<&str>,
 ) -> Option<HostedOwner> {
     let identity = crate::domain::session_identity::SessionIdentity::parse(session_key?)?;
+    let (owner_node, root) = runtime_owner_scope()?;
     Some(HostedOwner {
         provider: provider.as_str().into(),
         discord_token_hash: identity.token_hash?,
         channel_id: channel.to_string(),
         logical_key: identity.tmux_name,
-        owner_node: session_hosts::local_node()?,
-        runtime_root: crate::config::runtime_root()?.display().to_string(),
+        owner_node,
+        runtime_root: root.display().to_string(),
+    })
+}
+
+fn runtime_owner_scope() -> Option<(String, std::path::PathBuf)> {
+    Some((session_hosts::local_node()?, crate::config::runtime_root()?))
+}
+
+#[cfg(unix)]
+pub(crate) fn owns_recorded_runtime(owner: &HostedOwner) -> bool {
+    runtime_owner_scope().is_some_and(|(node, root)| {
+        owner.owner_node == node && std::path::Path::new(&owner.runtime_root) == root
     })
 }
 
@@ -818,6 +839,22 @@ pub async fn held_look(
 }
 
 /// The launch endpoint a channel's configured Herdr endpoint names.
+pub(crate) fn seed_child(
+    context: &crate::services::tui_prompt_dedupe::binding_context::BindingContext,
+    channel: u64,
+    endpoint: &HerdrLaunchEndpoint,
+) {
+    if context.channel_id == Some(channel)
+        && let Some(provider) = ProviderKind::from_str(&context.provider)
+        && let Some(parent) = context.thread_parent()
+        && matches!(thread_host::parent_policy(channel),thread_host::PolicyHost::Herdr{via_parent:Some(id),..} if id==parent)
+        && let Some(route) = thread_host::reattach_route(channel)
+        && launch_endpoint(route.endpoint.clone()) == *endpoint
+    {
+        thread_host::record_reconnected(channel, &provider, route);
+    }
+}
+
 pub fn launch_endpoint(endpoint: ChannelEndpoint) -> HerdrLaunchEndpoint {
     HerdrLaunchEndpoint {
         execution_node: endpoint.execution_node,
@@ -830,3 +867,20 @@ pub fn launch_endpoint(endpoint: ChannelEndpoint) -> HerdrLaunchEndpoint {
 #[cfg(test)]
 #[path = "turn_host_tests.rs"]
 pub(crate) mod tests;
+
+pub fn permits_cold_dispatch(host: &TurnHost, tmux_missing: bool) -> bool {
+    use crate::db::dispatched_sessions::hosted_execution::{HostedRecord, HostedState};
+    if !tmux_missing {
+        return false;
+    }
+    match host {
+        TurnHost::Herdr(plan) => plan.row.as_ref().is_none_or(|row| match &row.record {
+            HostedRecord::Legacy => true,
+            HostedRecord::Known(record) => record.state == HostedState::Retired,
+            HostedRecord::Unknown(_) => false,
+        }),
+        TurnHost::Tmux => true,
+        TurnHost::Return(plan) => plan.record.state == HostedState::Retired,
+        TurnHost::Refused(_) => false,
+    }
+}

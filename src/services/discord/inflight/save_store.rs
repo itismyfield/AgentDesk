@@ -124,24 +124,6 @@ mod tests {
     use crate::services::discord::inflight::store::population_tests::second_handle_try_lock;
     use crate::services::provider::ProviderKind;
 
-    struct EnvReset(Option<std::ffi::OsString>);
-
-    impl Drop for EnvReset {
-        fn drop(&mut self) {
-            match self.0.take() {
-                Some(value) => unsafe { std::env::set_var("AGENTDESK_ROOT_DIR", value) },
-                None => unsafe { std::env::remove_var("AGENTDESK_ROOT_DIR") },
-            }
-        }
-    }
-
-    fn set_runtime_root() -> (tempfile::TempDir, EnvReset) {
-        let reset = EnvReset(std::env::var_os("AGENTDESK_ROOT_DIR"));
-        let temp = tempfile::TempDir::new().expect("runtime root");
-        unsafe { std::env::set_var("AGENTDESK_ROOT_DIR", temp.path()) };
-        (temp, reset)
-    }
-
     fn id0_offsetless_state(channel_id: u64) -> InflightTurnState {
         let mut state = InflightTurnState::new(
             ProviderKind::Codex,
@@ -224,14 +206,7 @@ mod tests {
 
     #[test]
     fn restart_full_response_patch_strips_api_friction_after_guarded_save_declines() {
-        let _lock = crate::config::shared_test_env_lock()
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        let temp = tempfile::TempDir::new().expect("runtime root");
-        let _env_reset = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-            "AGENTDESK_ROOT_DIR",
-            temp.path(),
-        );
+        let _root = crate::config::TestRuntimeRootGuard::new();
         let (raw, cleaned) = api_friction_response_pair();
         let mut state =
             state_with_full_response(44_085, &raw, "AgentDesk-codex-restart-clean-4185");
@@ -272,14 +247,7 @@ mod tests {
 
     #[test]
     fn restart_full_response_patch_declines_when_cleaning_changes_relayed_prefix() {
-        let _lock = crate::config::shared_test_env_lock()
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        let temp = tempfile::TempDir::new().expect("runtime root");
-        let _env_reset = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-            "AGENTDESK_ROOT_DIR",
-            temp.path(),
-        );
+        let _root = crate::config::TestRuntimeRootGuard::new();
         let (raw, cleaned) = api_friction_response_with_leading_blanks_pair();
         let response_sent_offset = raw.find("Visible answer").expect("visible prefix");
         assert!(response_sent_offset > 0);
@@ -316,10 +284,7 @@ mod tests {
 
     #[test]
     fn id0_offsetless_anchor_row_never_matches_for_reuse_or_bind() {
-        let _lock = crate::config::shared_test_env_lock()
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        let (_temp, _reset) = set_runtime_root();
+        let _root = crate::config::TestRuntimeRootGuard::new();
         let provider = ProviderKind::Codex;
         let state = id0_offsetless_state(44_006);
         let identity = InflightTurnIdentity::from_state(&state);
@@ -569,14 +534,7 @@ mod tests {
 
     #[test]
     fn restart_full_response_patch_saves_when_cleaning_keeps_relayed_prefix() {
-        let _lock = crate::config::shared_test_env_lock()
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        let temp = tempfile::TempDir::new().expect("runtime root");
-        let _env_reset = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-            "AGENTDESK_ROOT_DIR",
-            temp.path(),
-        );
+        let _root = crate::config::TestRuntimeRootGuard::new();
         let (raw, cleaned) = api_friction_response_pair();
         let response_sent_offset = raw.find("API_FRICTION:").expect("marker offset");
         assert!(response_sent_offset > 0);

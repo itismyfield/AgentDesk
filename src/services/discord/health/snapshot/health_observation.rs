@@ -24,7 +24,7 @@ use super::{
 use crate::services::discord::relay_health::FrontierProvenanceReport;
 use crate::services::discord::{self, SharedData};
 use crate::services::provider::ProviderKind;
-use crate::services::turn_orchestrator::pending_queue_persistence::persisted_holds_input;
+use crate::services::turn_orchestrator::persisted_holds_input;
 use crate::services::turn_orchestrator::{ChannelMailboxSnapshot, MailboxObservationFailure};
 
 /// One provider's first mailbox reads, keyed by channel.
@@ -222,15 +222,24 @@ pub(super) async fn channel_entries<'s>(
             unanswered,
         } = second;
         #[cfg(unix)]
-        let finalizer_clear = unanswered.is_empty()
-            && pending_finalizer
-                .as_ref()
-                .is_some_and(|pending| !pending.contains(&channel))
-            && !entry
-                .shared
-                .turn_finalizer
-                .guarded_finish_residues()
-                .contains_key(&channel);
+        let finalizer_clear =
+            unanswered.is_empty()
+                && pending_finalizer
+                    .as_ref()
+                    .is_some_and(|pending| !pending.contains(&channel))
+                && !entry
+                    .shared
+                    .turn_finalizer
+                    .guarded_finish_residues()
+                    .contains_key(&channel)
+                && entry.shared.restart.native_channel_owners.get().is_none_or(
+                    |owners| match owners.opened(channel.get()) {
+                        Some(owner) => owner
+                            .try_lock()
+                            .is_ok_and(|store| !store.settlement().native_retry_pending()),
+                        None => !owners.knows(channel.get()),
+                    },
+                );
         for read in unanswered {
             read_failures.push(MailboxReadFailure::new(&entry.name, channel, read));
         }

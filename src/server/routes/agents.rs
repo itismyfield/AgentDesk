@@ -1,3 +1,4 @@
+use adk_runtime::services::transcript_view::storage::list_transcripts_pg;
 use axum::{
     Json,
     extract::{Path, Query, State},
@@ -14,14 +15,14 @@ use crate::server::dto::agents::{
     AgentTranscriptsResponse,
 };
 use crate::services::agents::query::{
-    AgentQueryLookupError, agent_exists_pg, find_diag_session_pg, list_agent_skills_pg_json,
+    AgentQueryLookupError, agent_exists_pg, find_diag_session_pg, list_agent_skills_pg,
     load_agent_dispatched_sessions_pg_json, load_agent_timeline_pg_json,
     mark_session_disconnected_pg,
 };
 use crate::services::agents::turn::{
     AgentTurnLookupError, collect_turn_tool_events, extract_tmux_name, find_agent_turn_session_pg,
-    inflight_recent_output, list_agent_turn_history_pg_json, load_agent_turn_status_pg,
-    load_inflight_snapshot, loop_suspicion, parse_local_timestamp_to_unix,
+    inflight_recent_output, load_agent_turn_status_pg, load_inflight_snapshot, loop_suspicion,
+    parse_local_timestamp_to_unix,
 };
 use crate::services::observability::session_inventory::{
     derive_visual_status, load_child_inventory_by_parent_key_pg,
@@ -53,9 +54,6 @@ pub struct StartAgentTurnBody {
     #[serde(default)]
     pub source: Option<String>,
     /// Optional provider override: "claude" or "codex".
-    /// When set, the turn runs on that provider's channel binding instead
-    /// of the agent's primary channel — lets external babysitters drive
-    /// either side without going through the command bot.
     #[serde(default)]
     pub provider: Option<String>,
     /// Optional explicit channel override (Discord channel id or alias).
@@ -93,6 +91,8 @@ pub struct AgentHandoffBody {
     /// A delegation reports back to the requester and mints an origin when none is supplied.
     #[serde(default)]
     pub delegation: Option<bool>,
+    #[serde(default)]
+    pub parent_turn_id: Option<String>,
 }
 
 fn pg_required_error() -> AppError {
@@ -339,7 +339,7 @@ fn hook_unclaimed_stop_json(
 pub async fn agent_skills(
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
+) -> AppResult<(StatusCode, Json<AgentSkillsResponse>)> {
     let pool = state.pg_pool_ref().ok_or_else(pg_required_error)?;
     match agent_exists_pg(pool, &id).await {
         Ok(true) => {}
@@ -349,17 +349,17 @@ pub async fn agent_skills(
         }
     }
 
-    list_agent_skills_pg_json(pool, &id)
+    list_agent_skills_pg(pool, &id)
         .await
         .map(|skills| {
             let total_count = skills.len();
             (
                 StatusCode::OK,
-                Json(json!(AgentSkillsResponse {
+                Json(AgentSkillsResponse {
                     skills,
                     shared_skills: Vec::new(),
                     total_count,
-                })),
+                }),
             )
         })
         .map_err(|e| AppError::internal(format!("query: {e}")).with_code(ErrorCode::Database))
@@ -631,7 +631,7 @@ pub async fn agent_transcripts(
         }
     }
 
-    match list_agent_turn_history_pg_json(pool, &id, params.limit.unwrap_or(8)).await {
+    match list_transcripts_pg(pool, &id, params.limit.unwrap_or(8)).await {
         Ok(transcripts) => Ok((
             StatusCode::OK,
             Json(json!(AgentTranscriptsResponse {
@@ -707,6 +707,7 @@ pub async fn agent_handoff(
     let delegation_error =
         |status, error: &str| (status, Json(json!({"ok": false, "error": error})));
     let HandoffOrigin {
+        requester_bindings,
         metadata,
         delegation,
         mut route,
@@ -728,6 +729,14 @@ pub async fn agent_handoff(
         }
     };
 
+    let parent_turn_id = super::agents_turn_target::handoff_parent_turn_id(
+        pool,
+        registry,
+        requester_bindings.as_ref(),
+        &body.from_agent_id,
+        body.parent_turn_id.as_deref(),
+    )
+    .await;
     let started = crate::services::discord::agent_handoff::start_agent_handoff_turn(
         registry,
         pool,
@@ -739,6 +748,7 @@ pub async fn agent_handoff(
         body.expect_reply,
         body.source,
         metadata,
+        parent_turn_id.as_deref(),
         route.as_mut(),
     )
     .await;

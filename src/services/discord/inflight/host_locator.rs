@@ -8,9 +8,7 @@ use super::InflightTurnState;
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::provider::ProviderKind;
 use crate::services::session_host::{HostKind, HostedRuntimeLocator};
-use crate::services::tui_o::cutover::{self, BodyClaim, IdentityError, claude_thread};
-
-use super::super::routine_presentation::{ProcessThread, process_thread_policy_kind};
+use crate::services::tui_o::cutover::{BodyClaim, claude_thread};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum PersistedHostLocator {
@@ -89,13 +87,6 @@ impl<'de> Deserialize<'de> for PersistedHostLocator {
 }
 
 impl InflightTurnState {
-    pub fn has_persisted_tmux_locator(&self) -> bool {
-        matches!(
-            self.host_locator.as_ref(),
-            Some(PersistedHostLocator::Known(locator)) if locator.host_kind == HostKind::Tmux
-        )
-    }
-
     pub fn has_confirmed_tui_runtime(&self) -> bool {
         !self.runtime_kind_unknown_on_disk
             && matches!(
@@ -104,63 +95,8 @@ impl InflightTurnState {
             )
     }
 
-    pub fn pin_process_thread(&mut self, parent: u64) -> Result<(), IdentityError> {
-        let turn_nonce = self
-            .turn_nonce
-            .clone()
-            .ok_or(IdentityError::ChildDeliveryHeld)?;
-        self.runtime_kind = Some(RuntimeHandoffKind::ProcessBackend);
-        self.routine_presentation.process_thread = Some(ProcessThread {
-            parent_channel_id: parent,
-            channel_id: self.channel_id,
-            provider: self.provider.clone(),
-            turn_nonce,
-        });
-        Ok(())
-    }
-
-    fn process_thread_scope(
-        &self,
-        destination: u64,
-    ) -> Option<Result<(u64, RuntimeHandoffKind), IdentityError>> {
-        let thread = self.routine_presentation.process_thread.as_ref()?;
-        let scope = process_thread_policy_kind(&thread.provider).filter(|_| {
-            !self.runtime_kind_unknown_on_disk
-                && self.runtime_kind == Some(RuntimeHandoffKind::ProcessBackend)
-                && self.channel_id == destination
-                && thread.channel_id == destination
-                && thread.provider == self.provider
-                && !thread.turn_nonce.is_empty()
-                && self.turn_nonce.as_deref() == Some(thread.turn_nonce.as_str())
-                && !self.silent_turn
-                && self.host_locator.is_none()
-                && self.tmux_session_name.is_none()
-                && self.input_fifo_path.is_none()
-                && self.output_path.is_none()
-        });
-        Some(
-            scope
-                .map(|kind| (thread.parent_channel_id, kind))
-                .ok_or(IdentityError::ChildDeliveryHeld),
-        )
-    }
-
-    pub(in crate::services::discord) async fn restore_process_thread_scope(
-        &self,
-        destination: u64,
-    ) -> Result<(), IdentityError> {
-        if let Some(scope) = self.process_thread_scope(destination) {
-            let (parent, kind) = scope?;
-            cutover::resolve_process_thread(destination, parent, kind).await?;
-        }
-        Ok(())
-    }
-
     pub fn is_confirmed_claude_or_codex_tui(&self, destination: u64) -> bool {
         use {ProviderKind as P, RuntimeHandoffKind as K};
-        if self.process_thread_scope(destination).is_some() {
-            return false;
-        }
         matches!(
             (
                 self.provider_kind(),
@@ -195,9 +131,6 @@ impl InflightTurnState {
         &self,
         destination: u64,
     ) -> BodyClaim<'static> {
-        if let Some(scope) = self.process_thread_scope(destination) {
-            return BodyClaim::process_thread(destination, scope);
-        }
         if self.channel_id != destination {
             return BodyClaim::new(destination, None);
         }
@@ -212,9 +145,6 @@ impl InflightTurnState {
         &self,
         destination: u64,
     ) -> Option<RuntimeHandoffKind> {
-        if self.process_thread_scope(destination).is_some() {
-            return None;
-        }
         self.body_runtime_kind_for(destination)
     }
 
@@ -249,6 +179,37 @@ mod tests {
         );
         state.runtime_kind = runtime_kind;
         state
+    }
+
+    #[test]
+    fn obsolete_routine_thread_pin_does_not_change_its_rows_runtime_or_survive_a_save() {
+        let kind = RuntimeHandoffKind::from_label("process_backend").unwrap();
+        let mut source = row(Some(kind));
+        source.tmux_session_name = None;
+        source.output_path = None;
+        let mut wire = serde_json::to_value(&source).unwrap();
+        wire["routine_presentation"] = serde_json::json!({"isolation": "per_run", "routine": true});
+        let plain = parse_inflight_state_content(&wire.to_string()).unwrap();
+        wire["routine_presentation"]["process_thread"] = serde_json::json!({
+            "parent_channel_id": CHANNEL - 1,
+            "channel_id": CHANNEL,
+            "provider": source.provider,
+            "turn_nonce": source.turn_nonce.as_deref().unwrap()
+        });
+        let restored = parse_inflight_state_content(&wire.to_string()).unwrap();
+        assert_eq!(plain.own_channel_kind(CHANNEL), Some(kind));
+        assert_eq!(
+            restored.own_channel_kind(CHANNEL),
+            plain.own_channel_kind(CHANNEL)
+        );
+        assert_eq!(restored.tui_body_claim(CHANNEL).runtime_kind(), Some(kind));
+        assert_eq!(restored.own_channel_kind(CHANNEL - 1), None);
+        assert_eq!(restored.tui_body_claim(CHANNEL - 1).runtime_kind(), None);
+        assert!(restored.routine_presentation.out_of_conversation());
+        assert_eq!(
+            serde_json::to_value(restored).unwrap(),
+            serde_json::to_value(plain).unwrap()
+        );
     }
 
     #[test]

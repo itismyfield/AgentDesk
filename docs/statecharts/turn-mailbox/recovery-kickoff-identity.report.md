@@ -40,7 +40,7 @@
 |---|---|
 | `Start` | `src/services/discord/mailbox_ops.rs:162`에서 턴을 받고, `src/services/discord/inflight/model.rs`의 `InflightTurnState::new`에서 행의 턴 식별자를 만든다. |
 | `Restart` | `src/services/discord/runtime_bootstrap/shared_data.rs:114`에서 메일박스 레지스트리를 초기화하고 `src/services/discord/recovery_engine/restore_inflight.rs:98`에서 디스크 행을 읽는다. |
-| `Reattach` | `src/services/discord/recovery_engine/restore_inflight.rs:766`, `:1920` → `src/services/discord/recovery_engine/runtime.rs:325`에서 행의 finalizer 키로 메일박스를 다시 잡는다. |
+| `Reattach` | `src/services/discord/recovery_engine/restore_inflight.rs`의 `restore_inflight_states` → `src/services/discord/recovery_engine/runtime.rs:325`에서 행의 finalizer 키로 메일박스를 다시 잡는다. |
 | `Kickoff` | `src/services/discord/recovery_engine/restore_inflight.rs`의 `restore_inflight_states`가 `reader_kickoff`로 실행을 확인한 뒤 `src/services/discord/queue_io/turn_admission.rs`의 `mailbox_recovery_kickoff`에서 복구 리더의 메일박스를 잡는다. |
 | `Finalize`, `Stale` | `src/services/discord/turn_bridge/post_loop_finalize.rs:649` → `src/services/discord/turn_finalizer/episode.rs:105` 또는 `src/services/discord/turn_finalizer/finalize.rs:182`에서 턴 키가 맞을 때 슬롯을 해제한다. |
 | `RejectUnknown` | `src/services/discord/recovery_engine/restore_inflight.rs:233`–`:237`에서 미상 형식 또는 형식 필드가 없는 미래 버전 행을 거절한다. 공통 WARN은 `src/services/discord/recovery_engine/restore_inflight/runtime_kind_skip.rs:31`에 있다. |

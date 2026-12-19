@@ -17,8 +17,7 @@ use tokio::time::{Instant, timeout_at};
 
 use crate::services::discord::relay_health::{RelayActiveTurn, RelayHealthSnapshot};
 use crate::services::provider::ProviderKind;
-use crate::services::turn_orchestrator::ChannelMailboxSnapshot;
-use crate::services::turn_orchestrator::pending_queue_persistence::channel_has_recovery_work;
+use crate::services::turn_orchestrator::{ChannelMailboxSnapshot, channel_has_recovery_work};
 
 use super::super::e2e_cells::E2eCells;
 use super::super::reachability::composite::{
@@ -133,9 +132,10 @@ impl ChannelRelayVerdict {
             use crate::services::session_host::{HostKind, HostKindMarker, read_host_kind_marker};
 
             session.watcher_attached
-                || session.inflight.as_ref().is_some_and(|state| {
-                    !state.terminal_delivery_completed() && state.has_persisted_tmux_locator()
-                })
+                || session
+                    .inflight
+                    .as_ref()
+                    .is_some_and(crate::services::discord::host_liveness::unfinished_tmux_output)
                 || (!owner_unrecorded
                     && entry
                         .shared
@@ -209,28 +209,21 @@ fn has_legacy_relay_vote(
     owner_unrecorded: bool,
     carries_legacy_output: impl FnOnce() -> bool,
 ) -> bool {
-    use crate::services::agent_protocol::RuntimeHandoffKind::{ClaudeTui, CodexTui};
-    use crate::services::session_host::thread_host::{self, Execution, PolicyHost};
-    use crate::services::tui_o::cutover::peek_o_owns_tui_output_for_channel_quiet;
+    use crate::services::session_host::thread_host::{self, Execution};
 
-    let kind = match provider {
-        Some(ProviderKind::Claude) => Some(ClaudeTui),
-        Some(ProviderKind::Codex) => Some(CodexTui),
-        Some(ProviderKind::Antigravity) => return false,
-        _ => None,
-    };
-    if kind.is_some() && peek_o_owns_tui_output_for_channel_quiet(channel.get(), kind) == Ok(true) {
+    if crate::services::tui_o::cutover::owns_output(channel.get())
+        || matches!(provider, Some(ProviderKind::Antigravity))
+    {
         return false;
     }
-    match thread_host::current_execution_cached(channel.get()) {
+    let Some(provider) = provider else {
+        return true;
+    };
+    match thread_host::execution_for(channel.get(), provider) {
         Execution::Herdr(_) => carries_legacy_output(),
-        Execution::Unknown if owner_unrecorded => !matches!(
-            thread_host::parent_policy(channel.get()),
-            PolicyHost::Herdr {
-                via_parent: Some(_),
-                ..
-            }
-        ),
+        Execution::Unknown if owner_unrecorded => {
+            !matches!(thread_host::herdr_parent(channel.get()), Ok(Some(_)))
+        }
         Execution::Tmux | Execution::Unknown => true,
     }
 }
@@ -313,30 +306,68 @@ mod tests {
     use super::*;
     use crate::services::discord::relay_health::{RelayStallClassifier, RelayStallState};
 
-    #[test]
-    fn nonlegacy_herdr_and_idle_children_do_not_vote_but_legacy_custody_does() {
-        use crate::config::session_hosts::force_for_test;
+    #[tokio::test]
+    async fn nonlegacy_herdr_and_idle_children_do_not_vote_but_legacy_custody_does() {
+        use crate::config::{RelayVerdictSource, session_hosts::force_for_test};
+        use crate::services::discord::health::{
+            build_health_snapshot, reachability::composite::set_relay_verdict_source_for_tests,
+        };
+        use crate::services::discord::host_teardown_gate::test_support::nameless_turn;
         use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
-        use crate::services::session_host::thread_host;
+        use crate::services::session_host::{record_tmux_host_marker, thread_host};
 
-        let parent = 8_959_440_001;
-        let child = 8_959_440_002;
-        let hosts = force_for_test(Some("test-node"), &[(parent, "test-node")]);
-        let relation = force_relation_for_test(child, Relation::Child { parent });
-        let parent = ChannelId::new(parent);
-        let child = ChannelId::new(child);
-        let provider = Some(&ProviderKind::Claude);
+        let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+        let _source = set_relay_verdict_source_for_tests(RelayVerdictSource::Composite);
+        let parent = ChannelId::new(8_959_440_001);
+        let child = ChannelId::new(8_959_440_002);
+        let _hosts = force_for_test(Some("test-node"), &[(parent.get(), "test-node")]);
+        let _relation = force_relation_for_test(
+            child.get(),
+            Relation::Child {
+                parent: parent.get(),
+            },
+        );
+        let registry = HealthRegistry::new();
+        let shared = crate::services::discord::make_shared_data_for_tests();
+        registry.register("claude".into(), shared.clone()).await;
+        shared.mailboxes.handle(parent);
+        shared.mailboxes.handle(child);
+        let votes = |snapshot: &super::super::DiscordHealthSnapshot, channel: ChannelId| {
+            snapshot
+                .mailboxes
+                .iter()
+                .find(|m| m.channel_id == channel.get())
+                .unwrap()
+                .reachability
+                .governs_health_polarity
+        };
+        let idle = build_health_snapshot(&registry).await;
+        assert!(!votes(&idle, parent));
+        assert!(!votes(&idle, child));
 
-        assert!(!has_legacy_relay_vote(parent, provider, true, || false));
-        assert!(has_legacy_relay_vote(parent, provider, false, || true));
-        assert!(!has_legacy_relay_vote(child, provider, true, || false));
-        assert!(has_legacy_relay_vote(child, provider, false, || false));
+        let name = "legacy-parent-8959";
+        record_tmux_host_marker(name);
+        assert!(
+            shared
+                .tmux_watchers
+                .restore_owner_channel_for_tmux_session(name, parent)
+        );
+        nameless_turn(&shared, child).await;
+        let active = build_health_snapshot(&registry).await;
+        assert!(votes(&active, parent));
+        assert!(votes(&active, child));
 
-        thread_host::record_judged(child.get(), Some(false));
-        let explicit_legacy = has_legacy_relay_vote(child, provider, true, || false);
-        thread_host::record_judged(child.get(), None);
-        assert!(explicit_legacy);
-        drop((relation, hosts));
+        thread_host::record_judged(child.get(), &ProviderKind::Claude, Some(false));
+        thread_host::record_judged(child.get(), &ProviderKind::Codex, Some(true));
+        let mixed = build_health_snapshot(&registry).await;
+        thread_host::record_judged(child.get(), &ProviderKind::Claude, None);
+        thread_host::record_judged(child.get(), &ProviderKind::Codex, None);
+        assert!(
+            mixed
+                .degraded_reasons
+                .contains(&format!("relay_verdict_unknown_claude_{child}")),
+            "{mixed:?}"
+        );
     }
 
     /// The 2026-09-18 adk-dash-cc capture: token held, no inflight row, the
@@ -347,7 +378,7 @@ mod tests {
             tmux_alive: Some(true),
             watcher_attached: true,
             mailbox_has_cancel_token: true,
-            mailbox_active_user_msg_id: Some(1_550_401_623_417_950_271),
+            mailbox_active_user_msg_id: Some(1_573_221_600_000_000_000),
             mailbox_turn_started_at_ms: Some(1_000_000),
             mailbox_turn_age_secs: turn_age_secs,
             queue_depth: 3,

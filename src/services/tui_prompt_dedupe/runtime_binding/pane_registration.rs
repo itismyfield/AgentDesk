@@ -367,6 +367,36 @@ pub(super) fn index_launch(
     }
 }
 
+pub(in crate::services) fn claude_source_before_pin(
+    context: &binding_context::BindingContext,
+    channel: u64,
+    native: &str,
+    path: &std::path::Path,
+) -> bool {
+    context.owner_runtime_root == current_tmux_owner_marker()
+        && matches!(binding_context::observe_spawn_nonce_marker(&context.tmux_session),
+            SpawnNonceMarker::Known(nonce) if nonce == context.execution_nonce)
+        && context.provider_root.as_deref().is_some_and(|root| {
+            crate::services::claude_tui::source_verify::is_top_level_transcript(root, path, native)
+        })
+        && runtime_binding_for_tmux_session(&context.tmux_session).is_some_and(|binding| {
+            binding.runtime_kind == RuntimeHandoffKind::ClaudeTui
+                && ((binding.session_id.as_deref() == Some(native)
+                    && std::path::Path::new(binding.relay_output_path()) == path)
+                    || binding_events::claude_history(
+                        channel,
+                        &context.tmux_session,
+                        Some(&context.execution_nonce),
+                    )
+                    .is_ok_and(|(_, history)| {
+                        history.complete
+                            && history
+                                .awaiting
+                                .is_some_and(|visit| visit.session == native)
+                    }))
+        })
+}
+
 fn begin_pane_registration(key: &Pane, binding: &TuiRuntimeBinding) {
     if let Some(launch) = binding
         .session_id

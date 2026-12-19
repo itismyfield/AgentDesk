@@ -3,10 +3,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU64;
 use std::path::PathBuf;
-use std::sync::{Once, OnceLock};
+use std::sync::OnceLock;
 
 use anyhow::{Result, ensure};
-use serde::{Deserialize, Serialize};
 
 use super::Config;
 use crate::services::provider_hosting::{channel_effective_tui_request, tui_binding_ids};
@@ -14,128 +13,25 @@ use crate::services::provider_hosting::{channel_effective_tui_request, tui_bindi
 const CHANNELS_KEY: &str = "session_hosts.herdr.channels";
 const DEFAULT_KEY: &str = "session_hosts.herdr.default_endpoint";
 const TMUX_KEY: &str = "session_hosts.tmux_channels";
-// The removed Claude submit guard list: an old config or env may still name it.
-const RETIRED_GUARD_KEY: &str = "session_hosts.claude_guard_channels";
-const RETIRED_GUARD_ENV: &str = "AGENTDESK_CLAUDE_SUBMIT_GUARD_CHANNEL_IDS";
 
 pub mod approval_store;
+pub(crate) mod boot;
 mod idle_cleanup;
 pub mod migration;
 pub(crate) mod projection;
 mod user_default;
 
+use boot::BOOT;
+#[cfg(any(test, feature = "test-support"))]
+use boot::FORCED;
+pub(crate) use boot::configured_channel_ids;
+#[cfg(unix)]
+pub(crate) use boot::recorded_channel_endpoint;
+pub use boot::{
+    BootSessionHosts, ChannelEndpoint, EndpointConfig, EndpointMode, HerdrSection,
+    SessionHostsConfig, has_herdr_endpoint, herdr_endpoint, local_node, with_boot,
+};
 pub use idle_cleanup::{IdleCleanupThreshold, idle_cleanup_threshold};
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum EndpointMode {
-    #[default]
-    LegacyDedicated,
-    UserDefault,
-}
-
-impl EndpointMode {
-    fn is_legacy(&self) -> bool {
-        *self == Self::LegacyDedicated
-    }
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct SessionHostsConfig {
-    #[serde(default, skip_serializing_if = "HerdrSection::is_empty")]
-    pub herdr: HerdrSection,
-    /// Discord channels that keep tmux when a Herdr default is configured.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub tmux_channels: Vec<String>,
-    /// Accepted only so an old config still boots; its value is never read.
-    #[serde(default, rename = "claude_guard_channels", skip_serializing)]
-    pub(crate) retired_guard: RetiredKey,
-}
-
-impl SessionHostsConfig {
-    pub fn is_empty(&self) -> bool {
-        self.herdr.is_empty() && self.tmux_channels.is_empty()
-    }
-}
-
-/// Whether a retired key was present; any value it held is skipped unread.
-#[derive(Debug, Clone, Copy, Default, Eq)]
-pub(crate) struct RetiredKey(bool);
-
-// Adding or removing an ignored key changes no hosting, so it is never a restart-required edit.
-impl PartialEq for RetiredKey {
-    fn eq(&self, _: &Self) -> bool {
-        true
-    }
-}
-
-impl<'de> Deserialize<'de> for RetiredKey {
-    fn deserialize<D: serde::Deserializer<'de>>(
-        deserializer: D,
-    ) -> std::result::Result<Self, D::Error> {
-        serde::de::IgnoredAny::deserialize(deserializer).map(|_| Self(true))
-    }
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct HerdrSection {
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub endpoints: BTreeMap<String, EndpointConfig>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub default_endpoint: Option<String>,
-    /// Discord channel id to endpoint key.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub channels: BTreeMap<String, String>,
-    /// Idle cleanup threshold in minutes for workspaces and sessions. Defaults to 360.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub idle_workspace_minutes: Option<u64>,
-}
-
-impl HerdrSection {
-    pub fn is_empty(&self) -> bool {
-        self.endpoints.is_empty()
-            && self.default_endpoint.is_none()
-            && self.channels.is_empty()
-            && self.idle_workspace_minutes.is_none()
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct EndpointConfig {
-    #[serde(default, skip_serializing_if = "EndpointMode::is_legacy")]
-    pub mode: EndpointMode,
-    /// The `cluster.instance_id` of the only node that may run this endpoint.
-    pub execution_node: String,
-    #[serde(default)]
-    pub socket_path: PathBuf,
-    #[serde(default)]
-    pub herdr_home: PathBuf,
-    #[serde(default)]
-    pub herdr_session: String,
-}
-
-/// One configured endpoint, named by its config key.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ChannelEndpoint {
-    pub key: String,
-    pub execution_node: String,
-    pub socket_path: PathBuf,
-    pub herdr_home: PathBuf,
-    pub herdr_session: String,
-}
-
-/// The validated section and this node's id, as the process booted with them.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct BootSessionHosts {
-    config: SessionHostsConfig,
-    channels: BTreeMap<u64, ChannelEndpoint>,
-    local_node: Option<String>,
-}
-
-static RETIRED_WARNING: Once = Once::new();
 
 // Config loading validates before install; both stages use this same resolution.
 fn normalized(config: &Config) -> Result<Config> {
@@ -151,41 +47,12 @@ impl BootSessionHosts {
     pub fn from_config(config: &Config) -> Result<Self> {
         let effective = normalized(config)?;
         let channels = validate_effective(&effective)?;
-        let yaml = effective.session_hosts.retired_guard.0;
-        let env = std::env::var_os(RETIRED_GUARD_ENV).is_some();
-        if yaml || env {
-            RETIRED_WARNING.call_once(|| {
-                tracing::warn!(
-                    key = RETIRED_GUARD_KEY,
-                    env_name = RETIRED_GUARD_ENV,
-                    yaml,
-                    env,
-                    "retired Claude submit guard setting ignored; remove it"
-                );
-            });
-        }
         let local_node = effective.cluster.instance_id.as_deref().map(str::trim);
         Ok(Self {
             config: effective.session_hosts.clone(),
             channels,
             local_node: local_node.filter(|id| !id.is_empty()).map(str::to_owned),
         })
-    }
-
-    pub fn herdr_endpoint(&self, channel: u64) -> Option<&ChannelEndpoint> {
-        self.channels.get(&channel)
-    }
-
-    pub fn local_node(&self) -> Option<&str> {
-        self.local_node.as_deref()
-    }
-
-    pub fn channels(&self) -> &BTreeMap<u64, ChannelEndpoint> {
-        &self.channels
-    }
-
-    pub fn config(&self) -> &SessionHostsConfig {
-        &self.config
     }
 
     pub(super) fn retired_endpoints(&self) -> Vec<String> {
@@ -421,7 +288,6 @@ impl BootMigration {
 }
 
 static BOOT_MIGRATION: OnceLock<BootMigration> = OnceLock::new();
-static BOOT: OnceLock<BootSessionHosts> = OnceLock::new();
 
 #[cfg(any(test, feature = "test-support"))]
 pub fn install(config: &Config) -> Result<()> {
@@ -440,15 +306,6 @@ pub fn install_selected(selection: migration::HostsBootSelection) -> Result<()> 
     Ok(())
 }
 
-/// The boot section, or `None` before install, which configures nothing.
-pub fn with_boot<R>(read: impl FnOnce(Option<&BootSessionHosts>) -> R) -> R {
-    #[cfg(any(test, feature = "test-support"))]
-    if let Some(forced) = FORCED.with(|forced| forced.borrow().clone()) {
-        return read(Some(&forced));
-    }
-    read(BOOT.get())
-}
-
 pub fn with_boot_migration<R>(read: impl FnOnce(Option<&BootMigration>) -> R) -> R {
     #[cfg(any(test, feature = "test-support"))]
     if FORCED.with(|forced| forced.borrow().is_some()) {
@@ -457,55 +314,8 @@ pub fn with_boot_migration<R>(read: impl FnOnce(Option<&BootMigration>) -> R) ->
     read(BOOT_MIGRATION.get())
 }
 
-pub fn herdr_endpoint(channel: u64) -> Option<ChannelEndpoint> {
-    with_boot(|boot| boot.and_then(|boot| boot.herdr_endpoint(channel)).cloned())
-}
-
-#[cfg(unix)]
-pub(crate) fn recorded_channel_endpoint(
-    channel: u64,
-    logical_channel: u64,
-) -> Option<ChannelEndpoint> {
-    with_boot(|boot| {
-        let boot = boot?;
-        if boot
-            .config()
-            .tmux_channels
-            .iter()
-            .any(|id| id.parse() == Ok(channel))
-        {
-            return None;
-        }
-        let endpoint = boot.herdr_endpoint(channel).or_else(|| {
-            (logical_channel != channel)
-                .then(|| boot.herdr_endpoint(logical_channel))
-                .flatten()
-        })?;
-        (boot.local_node() == Some(endpoint.execution_node.as_str())).then(|| endpoint.clone())
-    })
-}
-
-/// Whether boot config routes this channel to a Herdr endpoint; callers outside the host-policy owners ask this instead of reading the endpoint.
-pub fn has_herdr_endpoint(channel: u64) -> bool {
-    with_boot(|boot| boot.is_some_and(|boot| boot.herdr_endpoint(channel).is_some()))
-}
-
-/// Every Herdr-configured channel id as text, for SQL that must leave their rows alone.
-pub(crate) fn configured_channel_ids() -> Vec<String> {
-    let ids = |boot: &BootSessionHosts| boot.channels().keys().map(u64::to_string).collect();
-    with_boot(|boot| boot.map_or_else(Vec::new, ids))
-}
-
-pub fn local_node() -> Option<String> {
-    with_boot(|boot| {
-        boot.and_then(BootSessionHosts::local_node)
-            .map(str::to_owned)
-    })
-}
-
 #[cfg(any(test, feature = "test-support"))]
 thread_local! {
-    static FORCED: std::cell::RefCell<Option<BootSessionHosts>> = const { std::cell::RefCell::new(None) };
     static FORCED_MIGRATION: std::cell::RefCell<Option<BootMigration>> = const { std::cell::RefCell::new(None) };
 }
 
@@ -617,7 +427,7 @@ mod tests;
 mod user_default_validator_tests;
 
 pub(crate) mod test_instance_validation {
-    use super::{Config, EndpointMode};
+    use super::Config;
 
     pub(crate) fn validate_session_hosts(config: &Config) -> Result<(), String> {
         let Some(instance) = crate::config::test_instance::current()? else {
@@ -634,7 +444,7 @@ pub(crate) mod test_instance_validation {
         let hosts = &config.session_hosts.herdr;
         if config.cluster.instance_id.as_deref() != Some(instance)
             || hosts.endpoints.iter().any(|(key, endpoint)| {
-                endpoint.mode != EndpointMode::UserDefault
+                endpoint.mode != super::EndpointMode::UserDefault
                     || key != &expected.endpoint_key
                     || endpoint.execution_node != instance
                     || endpoint.socket_path != expected.socket

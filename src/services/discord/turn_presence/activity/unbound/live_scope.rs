@@ -1,24 +1,30 @@
 //! Scope of read-only Unbound observations.
 use super::*;
 
-pub(super) fn checked_claude_child_parent(
+pub(super) fn checked_child_parent(
     provider: &ProviderKind,
     channel: ChannelId,
-    registration: u64,
+    registration: Option<u64>,
 ) -> Option<u64> {
     use crate::services::session_host::surface_policy::{self, Relation};
-    if *provider != ProviderKind::Claude || registration == channel.get() {
+    if !matches!(
+        provider,
+        ProviderKind::Claude | ProviderKind::Codex | ProviderKind::Antigravity
+    ) {
         return None;
     }
     let Relation::Child { parent } = surface_policy::relation(channel.get()) else {
         return None;
     };
-    (parent == registration
-        && crate::services::discord::session_runtime::known_thread_parent(channel) == Some(parent))
+    let known = crate::services::discord::session_runtime::known_thread_parent(channel);
+    (parent != channel.get()
+        && registration.is_none_or(|id| id == parent)
+        && known.is_none_or(|id| id == parent))
     .then_some(parent)
 }
 
 pub(super) fn pristine_child_init(
+    provider: &ProviderKind,
     channel: u64,
     parent: u64,
 ) -> Option<crate::services::tui_o::store::Initialized> {
@@ -31,14 +37,20 @@ pub(super) fn pristine_child_init(
 
     let root = crate::config::runtime_root()?;
     let init = OStore::existing(&root)?.pristine_child_prelaunch(channel, parent)?;
-    (claude_fold::read_thread_resumes(channel).is_ok_and(|resumes| resumes.is_empty())
-        && tui_direct_pending_start::no_pending_channel_start("claude", channel)
+    ((*provider != ProviderKind::Claude
+        || claude_fold::read_thread_resumes(channel).is_ok_and(|resumes| resumes.is_empty()))
+        && tui_direct_pending_start::no_pending_channel_start(provider.as_str(), channel)
         && terminal_delivery_custody::retains_channel(channel) == Ok(false)
-        && o_pending::no_pending(&ProviderKind::Claude, channel))
+        && o_pending::no_pending(provider, channel))
     .then_some(init)
 }
 
 impl Files {
+    pub(super) fn effective_registration(&self, id: ChannelId, raw: Option<u64>) -> u64 {
+        raw.or_else(|| self.pristine_child.as_ref()?.policy_parent)
+            .unwrap_or(id.get())
+    }
+
     pub(super) fn historical_binding_name(&self) -> Option<&str> {
         if !self.binding_only() {
             return None;
@@ -54,8 +66,8 @@ impl Files {
 }
 
 impl Snapshot {
-    fn historical_scope(&self, candidates: &Candidates, absent: Scope) -> Scope {
-        if !registered_tui(&self.config, self.registration, &self.provider) {
+    fn historical_scope(&self, candidates: &Candidates, absent: Scope, registration: u64) -> Scope {
+        if !registered_tui(&self.config, registration, &self.provider) {
             return Scope::Hold("historical_scope_unresolved");
         }
         let prefix = self.provider.build_tmux_session_name("");
@@ -111,6 +123,9 @@ impl Snapshot {
     }
 
     pub fn scope(&self, shared: &SharedData) -> HostScope {
+        let registration = self
+            .files
+            .effective_registration(self.channel, self.registration);
         let candidates = self.files.candidates.as_ref().ok();
         let name = candidates.and_then(|c| c.current.as_deref());
         if self
@@ -140,7 +155,7 @@ impl Snapshot {
                     self.canonical_target.as_ref().is_some_and(|target| {
                         target
                             .as_ref()
-                            .is_ok_and(|target| target.disconnected(row.session_id(), name))
+                            .is_ok_and(|target| target.ended_legacy(row.session_id(), name))
                     })
                 })
                 .map(|name| (name, Scope::HerdrHistorical))
@@ -152,7 +167,7 @@ impl Snapshot {
                 channel: self.channel.get(),
                 provider: self.provider.clone(),
                 name: name.into(),
-                result: self.historical_scope(candidates, absent),
+                result: self.historical_scope(candidates, absent, registration),
             };
         }
         let hold = |reason| HostScope {
@@ -168,18 +183,14 @@ impl Snapshot {
                 });
             let child = self.child_session_free
                 && self.files.pristine_child.is_some()
-                && registered_tui(&self.config, self.registration, &self.provider)
+                && registered_tui(&self.config, registration, &self.provider)
                 && self
                     .ownership
                     .as_ref()
                     .is_some_and(|owners| owners.recovery_reads_valid(std::iter::empty()));
-            let local = registered
-                && local_registration(
-                    &self.config,
-                    self.channel.get(),
-                    self.registration,
-                    &self.provider,
-                );
+            let id = self.channel.get();
+            let local =
+                registered && local_registration(&self.config, id, registration, &self.provider);
             return if (local || child)
                 && candidates.is_some_and(|c| c.names.is_empty() && !c.inflight)
                 && matches!(self.files.row, Ok(None))
@@ -237,7 +248,7 @@ impl Snapshot {
         };
         host_scope(HostReads {
             channel: self.channel.get(),
-            registration: self.registration,
+            registration,
             provider: &self.provider,
             token_hash: &shared.token_hash,
             name,

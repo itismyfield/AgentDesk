@@ -19,8 +19,8 @@ pub(in crate::services::discord) mod i7441_tests;
 use super::{
     CatchUpClassification, CatchUpClassificationDecision, CatchUpDeps, CatchUpDiscordApi,
     CatchUpMessageView, ChannelId, MessageId, ProviderKind, RuntimeChannelBindingStatus,
-    catch_up_intervention_text, catch_up_source_generation, classify_catch_up_message,
-    classify_catch_up_message_with_utility_resolution, run_catch_up_sweep, too_old_is_actionable,
+    catch_up_intervention_text, classify_catch_up_message,
+    classify_catch_up_message_with_utility_resolution, run_catch_up_sweep,
 };
 use crate::services::discord::health::UtilityBotUserIdResolution;
 use crate::services::turn_orchestrator::{
@@ -28,9 +28,9 @@ use crate::services::turn_orchestrator::{
 };
 
 const CURRENT_BOT_ID: u64 = 9_001;
-const INFO_BOT_ID: u64 = 1_481_522_187_197_218_816;
-const ANNOUNCE_BOT_ID: u64 = 1_481_522_187_197_218_817;
-const NOTIFY_BOT_ID: u64 = 1_481_522_187_197_218_818;
+const INFO_BOT_ID: u64 = 1_481_946_848_290_000_000;
+const ANNOUNCE_BOT_ID: u64 = 1_481_946_848_290_000_001;
+const NOTIFY_BOT_ID: u64 = 1_481_946_848_290_000_002;
 const HUMAN_ID: u64 = 9_002;
 const UNAUTHORIZED_HUMAN_ID: u64 = 9_003;
 /// Owner distinct from every author sent here: satisfies the owner requirement
@@ -39,7 +39,7 @@ const OWNER_ID: u64 = 9_006;
 
 fn view(author_id: u64, author_is_bot: bool, age_secs: i64, text: &str) -> CatchUpMessageView {
     CatchUpMessageView {
-        message_id: 1_504_813_049_431_724_053,
+        message_id: 1_509_118_344_830_000_000,
         author_id,
         author_is_bot,
         deferred_human_rejection: Default::default(),
@@ -78,7 +78,7 @@ fn classify_with_resolutions_for_author(
 }
 
 #[test]
-fn false_flag_non_allowlist_announce_dispatch_is_not_cancel_preserved() {
+fn announce_dispatch_is_authorized_even_with_false_bot_flag() {
     let message = view(
         ANNOUNCE_BOT_ID,
         false,
@@ -88,37 +88,6 @@ fn false_flag_non_allowlist_announce_dispatch_is_not_cancel_preserved() {
     assert_eq!(
         classify_with_resolutions(
             &message,
-            UtilityBotUserIdResolution::Resolved(ANNOUNCE_BOT_ID),
-            UtilityBotUserIdResolution::Unconfigured,
-        ),
-        CatchUpClassificationDecision::Determinate(CatchUpClassification::Recover),
-    );
-
-    let source = catch_up_source_generation(
-        MessageId::new(message.message_id),
-        42,
-        message.author_id,
-        message.author_is_bot,
-        &[],
-        UtilityBotUserIdResolution::Resolved(ANNOUNCE_BOT_ID),
-    );
-    assert!(
-        !source.preserve_on_cancel,
-        "resolved announce identity must override a false Discord bot flag without an allowlist fixture"
-    );
-    let mut mentioned = message;
-    mentioned.deferred_human_rejection = super::classification::DeferredHumanRejection::Sender;
-    assert_eq!(
-        classify_with_resolutions(
-            &mentioned,
-            UtilityBotUserIdResolution::Unavailable,
-            UtilityBotUserIdResolution::Unconfigured,
-        ),
-        CatchUpClassificationDecision::UtilityIdentityUnavailable,
-    );
-    assert_eq!(
-        classify_with_resolutions(
-            &mentioned,
             UtilityBotUserIdResolution::Resolved(ANNOUNCE_BOT_ID),
             UtilityBotUserIdResolution::Unconfigured,
         ),
@@ -148,17 +117,6 @@ fn notify_identity_is_terminal_before_age_even_when_discord_bot_flag_is_false() 
             outcome,
             CatchUpClassification::NotAllowed,
             "{label} notify output must never become a recoverable turn or TooOld evidence"
-        );
-        assert!(
-            !too_old_is_actionable(
-                outcome,
-                message.author_id,
-                message.author_is_bot,
-                &[NOTIFY_BOT_ID],
-                Some(NOTIFY_BOT_ID),
-                Some(NOTIFY_BOT_ID),
-            ),
-            "{label} notify output must not enter the human warning gate"
         );
     }
 
@@ -229,14 +187,9 @@ fn catch_up_human_visible_marker_recovers_and_strips_but_bot_marker_is_rejected(
         "a human's visible provenance literal must not discard catch-up input"
     );
     assert_eq!(
-        catch_up_intervention_text(visible_marker, false),
+        catch_up_intervention_text(visible_marker),
         "please resume my work",
         "catch-up must strip the visible provenance literal before enqueueing human text"
-    );
-    assert_eq!(
-        catch_up_intervention_text(visible_marker, true),
-        visible_marker,
-        "bot text must retain its marker until the sender policy rejects it"
     );
     assert_eq!(
         classify_catch_up_message(
@@ -511,7 +464,6 @@ async fn production_two_scan_retries_unavailable_announce_then_recovers() {
     let announce_message_id = message_id_with_age(1, Duration::from_secs(30));
     let initial_checkpoint = announce_message_id.get() - 1;
     write_checkpoint(root.path(), &provider, channel_id, initial_checkpoint);
-    shared.settings.write().await.allowed_bot_ids = vec![ANNOUNCE_BOT_ID];
     let message = discord_message(
         channel_id,
         announce_message_id,
@@ -570,7 +522,6 @@ async fn production_two_scan_retries_unavailable_announce_then_recovers() {
         vec![announce_message_id],
         "the resolved scan must recover the exact markerless announce trigger"
     );
-    assert!(!mailbox.intervention_queue[0].preserve_on_cancel());
     assert_eq!(
         shared.last_message_ids.get(&channel_id).map(|id| *id),
         Some(announce_message_id.get())
@@ -670,7 +621,6 @@ async fn recent_partial_page_failure_preserves_gap_then_recovers_older_human() {
         vec![buried_human_id],
         "the next complete Recent scan must recover the human hidden behind the failed page"
     );
-    assert!(mailbox.intervention_queue[0].preserve_on_cancel());
     assert_eq!(
         shared.last_message_ids.get(&channel_id).map(|id| *id),
         Some(newest_terminal_id.get()),
@@ -818,32 +768,6 @@ async fn queue_membership_alone_does_not_advance_the_phase2_checkpoint() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// #4564 durable completed-turn ledger: an already-answered inbound message must
-// never be re-flagged "restart-gap TooOld", while a genuinely-undelivered one
-// still ages out (no silent loss). The Settled branch is a NEW guard, so each
-// test below fails by ASSERT (not a compile error) under the named mutation.
-// ---------------------------------------------------------------------------
-
-/// Test 2: an aged inbound message WITH a confirmed terminal delivery on the
-/// ledger classifies `Settled`, pre-empting the age gate.
-///
-/// MUTATION: deleting the `settled_ids.contains(..)` branch in
-/// `classify_catch_up_message` makes this return `TooOld` — caught here by the
-/// assert, since the `Settled` variant still exists (used by stats + tests) so
-/// removing the branch is not a compile error.
-#[test]
-fn aged_message_on_the_ledger_is_settled_not_too_old() {
-    let message = view(HUMAN_ID, false, 3600, "아까 그거 다 됐어?");
-    let mut settled = HashSet::new();
-    settled.insert(message.message_id);
-    assert_eq!(
-        classify_catch_up_message(&message, &HashSet::new(), &settled, 300, &[], None, None),
-        CatchUpClassification::Settled,
-        "an aged message on the completed-turn ledger must be Settled, not TooOld"
-    );
-}
-
 /// Test 5 (P1 silent-loss guard — why #4600 was closed): a `DeliveredCommit`
 /// written to the delivery-record frontier must NOT be treated as "settled".
 /// ONLY a completed-turn LEDGER append settles. This simulates a crash after the
@@ -908,54 +832,45 @@ fn delivery_frontier_without_ledger_append_is_not_settled() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn phase1_unauthorized_human_is_not_enqueued() {
-    let root = scoped_runtime_root();
-    let shared = super::super::make_shared_data_for_tests();
-    let provider = ProviderKind::Claude;
-    let channel_id = ChannelId::new(4_604_201);
-    let human_message_id = message_id_with_age(1, Duration::from_secs(30));
-    write_checkpoint(
-        root.path(),
-        &provider,
-        channel_id,
-        human_message_id.get() - 1,
-    );
+    for (channel, author, age) in [
+        (4_604_201, HUMAN_ID, 30),
+        (4_604_205, UNAUTHORIZED_HUMAN_ID, 3_600),
+    ] {
+        let root = scoped_runtime_root();
+        let shared = super::super::make_shared_data_for_tests();
+        let provider = ProviderKind::Claude;
+        let channel_id = ChannelId::new(channel);
+        let message_id = message_id_with_age(1, Duration::from_secs(age));
+        write_checkpoint(root.path(), &provider, channel_id, message_id.get() - 1);
+        let api = TestCatchUpApi::new(vec![discord_message(
+            channel_id,
+            message_id,
+            author,
+            false,
+            "미인가 사용자의 복구 요청",
+        )])
+        .with_utility_bot_ids(Some(ANNOUNCE_BOT_ID), Some(NOTIFY_BOT_ID));
 
-    // Default test settings authorize nobody: `allow_all_users` is false,
-    // `owner_user_id` is None, `allowed_user_ids` is empty.
-    let api = TestCatchUpApi::new(vec![discord_message(
-        channel_id,
-        human_message_id,
-        HUMAN_ID,
-        false,
-        "미인가 사용자의 복구 요청",
-    )]);
-    let api = api.with_utility_bot_ids(Some(ANNOUNCE_BOT_ID), Some(NOTIFY_BOT_ID));
+        run_catch_up_sweep(CatchUpDeps::new(&api, &shared, &provider)).await;
 
-    run_catch_up_sweep(CatchUpDeps::new(&api, &shared, &provider)).await;
-
-    let mailbox = super::super::mailbox_snapshot(&shared, channel_id).await;
-    assert!(
-        !mailbox
-            .intervention_queue
-            .iter()
-            .any(|intervention| intervention.message_id == human_message_id),
-        "an unauthorized author's message must not become recovery work in phase 1"
-    );
-    assert!(
-        mailbox.intervention_queue.is_empty(),
-        "the refused message is the only message in the scan"
-    );
-    // The refusal is terminal, not a deferral: the settled frontier must move
-    // past the message so the next sweep does not rescan it forever.
-    assert_eq!(
-        shared.last_message_ids.get(&channel_id).map(|id| *id),
-        Some(human_message_id.get()),
-        "a terminally refused message must retire on the durable frontier"
-    );
-    assert!(
-        !shared.catch_up_retry_pending.contains_key(&channel_id),
-        "authorization refusal is not an ambiguity and must not arm a retry"
-    );
+        assert!(
+            super::super::mailbox_snapshot(&shared, channel_id)
+                .await
+                .intervention_queue
+                .is_empty(),
+            "unauthorized input at age {age} must not become recovery work"
+        );
+        assert!(
+            api.dead_letters.lock().unwrap().is_empty(),
+            "unauthorized input at age {age} must not enter the dead-letter store"
+        );
+        assert_eq!(
+            shared.last_message_ids.get(&channel_id).map(|id| *id),
+            Some(message_id.get()),
+            "the terminal refusal still moves the frontier"
+        );
+        assert!(!shared.catch_up_retry_pending.contains_key(&channel_id));
+    }
 }
 
 /// #6042 left phase 2 unchanged in behaviour, but the repo pinned that
@@ -1036,6 +951,10 @@ async fn assert_catch_up_human_mentions_are_skipped(phase2: bool) {
     let mut mention = discord_message(channel, mention_id, HUMAN_ID, false, "<@9003> human chat");
     mention.mentions.push(human.clone());
     let plain = discord_message(channel, plain_id, HUMAN_ID, false, "run the normal request");
+    let reply_id = MessageId::new(mention_id.get() + 7);
+    let mut self_reply = discord_message(channel, reply_id, HUMAN_ID, false, "one more detail");
+    self_reply.kind = serenity::model::channel::MessageType::InlineReply;
+    self_reply.referenced_message = Some(Box::new(plain.clone()));
     let targets = [
         (ANNOUNCE_BOT_ID, bot_mention_id),
         (INFO_BOT_ID, allowed_mention_id),
@@ -1110,7 +1029,7 @@ async fn assert_catch_up_human_mentions_are_skipped(phase2: bool) {
         message.kind = serenity::model::channel::MessageType::InlineReply;
         message.mentions.push(human.clone());
     }
-    let mut messages = vec![allowed, announce];
+    let mut messages = vec![self_reply, allowed, announce];
     if !phase2 {
         messages.push(notify_reply.clone());
     }
@@ -1137,31 +1056,27 @@ async fn assert_catch_up_human_mentions_are_skipped(phase2: bool) {
         .flat_map(|item| item.source_message_ids.iter().copied())
         .collect();
     let mut expected = [
+        reply_id,
         plain_id,
         bot_mention_id,
         allowed_mention_id,
         notify_mention_id,
-        announce_id,
-        allowed_id,
     ];
     expected.sort_unstable();
     assert_eq!(queued, expected, "phase2={phase2}");
     assert!(api.dead_letters.lock().unwrap().is_empty());
     assert_eq!(
         shared.last_message_ids.get(&channel).map(|id| *id),
-        Some(allowed_id.get())
+        Some(reply_id.get())
     );
     assert!(!shared.catch_up_retry_pending.contains_key(&channel));
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn catch_up_human_mentions_phase1() {
-    assert_catch_up_human_mentions_are_skipped(false).await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn catch_up_human_mentions_phase2() {
-    assert_catch_up_human_mentions_are_skipped(true).await;
+    for phase2 in [false, true] {
+        assert_catch_up_human_mentions_are_skipped(phase2).await;
+    }
 }
 
 // Without an owner, catch-up refuses allow-all and allow-listed humans like live
@@ -1261,50 +1176,6 @@ async fn assert_phase1_owner_gate(grant: OwnerlessGrant, channel_id: u64) {
 async fn phase1_ownerless_allow_all_human_is_not_enqueued() {
     assert_phase1_owner_gate(OwnerlessGrant::AllowAll, 4_605_901).await;
     assert_phase1_owner_gate(OwnerlessGrant::Listed, 4_605_903).await;
-}
-
-// Unauthorized aged humans must not leave a DLQ record.
-
-#[tokio::test(flavor = "current_thread")]
-async fn phase1_unauthorized_human_too_old_is_not_dead_lettered() {
-    let root = scoped_runtime_root();
-    let shared = super::super::make_shared_data_for_tests();
-    let provider = ProviderKind::Claude;
-    let channel_id = ChannelId::new(4_604_205);
-    let aged_id = message_id_with_age(1, Duration::from_secs(3_600));
-    write_checkpoint(root.path(), &provider, channel_id, aged_id.get() - 1);
-
-    // Default settings authorize nobody.
-    let api = TestCatchUpApi::new(vec![discord_message(
-        channel_id,
-        aged_id,
-        UNAUTHORIZED_HUMAN_ID,
-        false,
-        "미인가 사용자의 오래된 요청",
-    )]);
-    let api = api.with_utility_bot_ids(Some(ANNOUNCE_BOT_ID), Some(NOTIFY_BOT_ID));
-
-    run_catch_up_sweep(CatchUpDeps::new(&api, &shared, &provider)).await;
-
-    assert!(
-        api.dead_letters
-            .lock()
-            .expect("dead-letter capture lock")
-            .is_empty(),
-        "an unauthorized author's content must not be persisted to the DLQ"
-    );
-    assert_eq!(
-        shared.last_message_ids.get(&channel_id).map(|id| *id),
-        Some(aged_id.get()),
-        "the refusal is terminal and still retires on the durable frontier"
-    );
-    assert!(!shared.catch_up_retry_pending.contains_key(&channel_id));
-    assert!(
-        super::super::mailbox_snapshot(&shared, channel_id)
-            .await
-            .intervention_queue
-            .is_empty()
-    );
 }
 
 #[path = "frontier_sweep_tests.rs"]

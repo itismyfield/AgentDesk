@@ -1,4 +1,5 @@
 <!-- doc-path-refs: removed dispatches/thread_reuse.rs src/db/auto_queue/entries.rs src/db/auto_queue/entries/dispatch_failure.rs src/db/auto_queue/phase_gate_verdict.rs src/db/auto_queue/phase_gates.rs -->
+<!-- doc-path-refs: removed src/services/discord/relay_recovery.rs src/services/discord/relay_recovery/apply.rs src/services/discord/relay_recovery/decision.rs src/services/discord/relay_recovery/idle_tmux.rs src/services/discord/relay_recovery_auto_heal_confirm.rs -->
 <!-- doc-path-refs: removed src/db/auto_queue/tests.rs src/db/dispatches/mod.rs src/db/kanban_cards src/dispatch src/dispatch/dispatch_context.rs src/dispatch/dispatch_create.rs src/dispatch/dispatch_status.rs -->
 <!-- doc-path-refs: removed src/engine/intent.rs src/engine/loader.rs src/engine/mod.rs src/engine/ops src/engine/ops/db_ops.rs src/kanban src/kanban/state_machine.rs src/phase_gate.rs src/pipeline.rs -->
 <!-- doc-path-refs: removed src/reconcile.rs src/server/routes/auto_queue.rs src/server/routes/escalation.rs src/server/routes/kanban.rs src/server/routes/review_verdict/decision_route.rs src/server/routes/tests -->
@@ -389,14 +390,12 @@ test or turning it `#[ignore]` needs an exact ID and kind row in
   giant-file threshold but remains a migration-sensitive intent surface; keep
   changes scoped to the typed-facade contract.
 - active_callsite_coverage: n/a (no canonical replacement yet).
-- invariants: typed-facade contract from
-  [`docs/policy-typed-facade.md`](../policy-typed-facade.md); engine never
-  mutates DB rows directly outside `engine::ops::db_ops`.
+- invariants: engine never mutates DB rows directly outside `engine::ops::db_ops`.
 - allowed_changes: fixes and clarification within the typed-facade contract;
   review a split for independent responsibilities.
 - tests: see `engine/` per-module `#[cfg(test)] mod tests` and
   `src/high_risk_recovery.rs`.
-- related_issues: #735 (`docs/policy-tick-bottleneck-735.md`).
+- related_issues: #735.
 
 ### `dispatch`
 
@@ -982,7 +981,7 @@ test or turning it `#[ignore]` needs an exact ID and kind row in
     `RelaySlotGuard` emission-slot RAII guard, and the ACK delivery wait); split
     into two files only to keep each within the `tmux_watcher/**` 700-line
     namespace cap, with the session-bound ACK tests in sibling
-    `session_bound_ack_tests.rs`. The giant ratchet baseline was lowered
+    `session_bound_ack_tests.rs` (removed). The giant ratchet baseline was lowered
     8223 -> 7485 to lock in the shrink (zero logic change). #3479 Phase-1 rank-2
     then lowered the live root 7485 -> 7241 (-244) by extracting two more cohesive
     PURE clusters verbatim (pure move, zero logic change) into `tmux_watcher/`
@@ -998,13 +997,13 @@ test or turning it `#[ignore]` needs an exact ID and kind row in
     reconciler); the async, `shared`-touching `commit_watcher_direct_terminal_session_idle`
     that sits BETWEEN the two readiness clusters deliberately STAYS in the root.
     Moved unit tests live in sibling `utf8_chunk_decoder_tests.rs` /
-    `terminal_readiness_tests.rs`; both child modules sit under the
+    `terminal_readiness_tests.rs` (removed); both child modules sit under the
     `tmux_watcher/**` 700-line namespace cap.
   - `src/services/discord/tui_prompt_relay.rs` (no longer a registered giant as
     of #3833; external-input ownership, synthetic-start, and Claude idle
     tail/runtime/bridge glue moved into `tui_prompt_relay/` child modules while
     the #4018 compact-resume stale-mailbox follow-up stayed in those child
-    modules: `tui_prompt_relay/claude_idle_bridge.rs` (662 prod LoC),
+    modules: `tui_prompt_relay/claude_idle_bridge.rs` (removed) (662 prod LoC),
     `tui_prompt_relay/synthetic_start.rs` (1039 prod LoC; crossed the giant
     threshold in #4019 R2 to route idle-tail synthetic release through the
     finalizer, add session-key guarded cleanup, and preserve the global_active
@@ -1178,7 +1177,7 @@ test or turning it `#[ignore]` needs an exact ID and kind row in
     +54 from #3282: the deferred pending-start worker's terminal backstop ABORT
     (`backstop_abort_foreign_inflight_live`) now runs the injected
     `pending_start_abort_cleanup_fn` — resolved from the SAME
-    `shared.serenity_http_or_token_fallback()` provider/command-bot identity that
+    `shared.serenity_http_or_token_fallback()` provider bot identity that
     added the anchor `⏳` (#3164 add≡remove invariant) — removing the stranded
     `⏳` and marking `⚠` on the anchor message (precedent: the watcher's
     auth-expired `⏳ → ⚠` swap), because no claim ever drives the normal
@@ -1319,7 +1318,7 @@ test or turning it `#[ignore]` needs an exact ID and kind row in
     byte-identical call sites, while the module-internal
     `parse_claude_tui_launch_script_content` + `shell_words_from_line` stay private;
     below the giant-file threshold).
-  - `src/services/discord/tui_prompt_relay/idle_offset_resolution.rs` (100 prod
+  - `src/services/discord/tui_prompt_relay/idle_offset_resolution.rs` (removed) (100 prod
     lines; #3479: the idle-tail transcript start-offset resolution helpers — the
     #3154 timestamp-anchor choke point `resolve_idle_tail_start_offset`, the
     `claude_idle_response_start_offset_after_timestamp` timestamp scan, the
@@ -2050,11 +2049,9 @@ test or turning it `#[ignore]` needs an exact ID and kind row in
   persistence, and GitHub sync must keep their existing owner-specific
   contracts; split work needs a dedicated extraction issue before new feature
   logic lands here.
-- allowed_changes: `bugfix` only; `src/kanban/` extraction is scoped by
-  `docs/agent-maintenance/kanban-extraction-plan.md`; new feature logic must
-  land in smaller owner-specific modules or a scoped extraction branch.
-- tests: owner-specific tests, with `src/kanban/state_machine.rs` inline tests moving per
-  `docs/agent-maintenance/kanban-extraction-plan.md`.
+- allowed_changes: `bugfix` only; new feature logic must land in smaller
+  owner-specific modules or a scoped extraction branch.
+- tests: owner-specific tests.
 - related_issues: #1786, #1787, #1818-#1825 for `src/kanban/`; other runtime
   giant-file split issues TBD.
 
@@ -2254,9 +2251,9 @@ need not match ordinary LoC churn.
 - `src/services/settings.rs` (giant review surface) — settings domain service extracted from
   the route layer in #1519. Keep follow-up changes bugfix-only unless the file
   is split further.
-- `src/services/routines/{store.rs (1377), migrated.rs (1286),
+- `src/services/routines/{store.rs (1377),
   discord_log.rs (1344), agent_executor.rs (1044)}` — durable routine storage,
-  migrated launchd validation, Discord notification plumbing, and agent
+  Discord notification plumbing, and agent
   execution are the canonical scheduled JS routine surfaces. Split focused
   helper modules before growing these files again.
 - `src/services/platform/binary_resolver.rs` (giant review surface) — provider CLI resolver
@@ -2434,6 +2431,9 @@ reintroducing bespoke clamp expressions.
 - Newly crossing `1000` production lines produces a warning with file and raw
   delta. Owner, keep reason, deadline and decomposition issue remain advisory;
   no registration or split is required to pass CI.
+- For tracked Shell and Python files under `scripts/`, the giant-script guard
+  enforces the raw line caps in `scripts/giant_file_registry.toml`. A script
+  at 1,000 lines or more needs a cap, and growth past that cap fails CI.
 
 
 
@@ -2452,20 +2452,23 @@ Measured giant paths (planning metadata remains manual):
 - `src/cli/init.rs`
 - `src/cli/provider_cli/mod.rs`
 - `src/config/test_instance/environment.rs`
+- `src/db/campaigns.rs`
+- `src/db/dispatched_sessions/hosted_execution.rs`
 - `src/db/postgres.rs`
-- `src/domain/campaign/verification_run.rs`
 - `src/receipt.rs`
 - `src/services/claude.rs`
 - `src/services/claude/herdr_turn.rs`
+- `src/services/claude/herdr_turn/handoff.rs`
 - `src/services/claude_tui/hook_relay/ordered_queue.rs`
 - `src/services/codex.rs`
+- `src/services/codex/herdr_turn.rs`
 - `src/services/codex_tmux_wrapper.rs`
 - `src/services/codex_tui/input.rs`
 - `src/services/discord/commands/control.rs`
 - `src/services/discord/commands/restart/herdr.rs`
-- `src/services/discord/health/relay_state/lease.rs`
 - `src/services/discord/health/snapshot.rs`
 - `src/services/discord/herdr_terminate.rs`
+- `src/services/discord/previous_provider_session.rs`
 - `src/services/discord/recovery_engine/restore_inflight.rs`
 - `src/services/discord/router/intake_gate.rs`
 - `src/services/discord/router/message_handler/headless_turn.rs`
@@ -2475,17 +2478,19 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/discord/task_notification_delivery/store/response_fence.rs`
 - `src/services/discord/tmux_watcher.rs`
 - `src/services/discord/tui_prompt_relay/rehydration.rs`
-- `src/services/discord/turn_bridge/completion_postlude.rs`
-- `src/services/discord/turn_bridge/terminal_controller_cutover.rs`
 - `src/services/discord/turn_bridge/terminal_outcome_delivery.rs`
+- `src/services/discord/turn_finalizer/native_effects.rs`
 - `src/services/discord/turn_presence/activity.rs`
-- `src/services/discord/turn_presence/supervisor.rs`
+- `src/services/discord/turn_presence/activity/unbound/live.rs`
+- `src/services/discord/turn_stop/codex_stop_delivery.rs`
 - `src/services/herdr_launch.rs`
 - `src/services/onboarding/mod.rs`
 - `src/services/platform/binary_resolver.rs`
-- `src/services/routines/agent_executor.rs`
 - `src/services/session_host/herdr_gate.rs`
 - `src/services/tmux_common.rs`
+- `src/services/tui_o/writer/host.rs`
+- `src/services/tui_o/writer/pieces.rs`
+- `src/services/tui_o/writer/rotation/owe.rs`
 - `src/services/tui_prompt_dedupe/binding_events.rs`
 - `src/services/tui_prompt_dedupe/runtime_binding/codex_cursor.rs`
 - `src/services/turn_orchestrator.rs`

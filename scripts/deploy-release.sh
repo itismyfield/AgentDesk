@@ -54,19 +54,12 @@ if [[ "$(uname)" == "Darwin" \
 fi
 
 # ENV (operator-overridable; defaults preserve current behavior):
-#   AGENTDESK_BUNDLE_ID         codesign --identifier value (default: com.itismyfield.agentdesk)
 #   AGENTDESK_DCSERVER_LABEL    release launchd plist Label / file basename.
 #                               Read by the Rust dcserver as well — use this to keep
 #                               launchd label and plist filename in sync across both sides.
 #                               (default: com.agentdesk.release)
 #   AGENTDESK_PLIST_REL         Deprecated alias for AGENTDESK_DCSERVER_LABEL; honored as
 #                               fallback when AGENTDESK_DCSERVER_LABEL is unset.
-#   OBSIDIAN_VAULT_ROOT         Obsidian vault root used for agent prompt staging
-#                               (default: $HOME/ObsidianVault; full source path is
-#                               $OBSIDIAN_VAULT_ROOT/RemoteVault/adk-config/agents)
-#   AGENTDESK_OBSIDIAN_AGENTS_SRC
-#                               Full override for the agent prompt source directory.
-#                               Takes precedence over OBSIDIAN_VAULT_ROOT when set.
 # Additional AGENTDESK_* env vars (codesign, lock, peers, freshness, …) are
 # defined inline below — search for "${AGENTDESK_" to enumerate them.
 # Source safety overrides:
@@ -122,39 +115,11 @@ fi
 #                                          escape hatch — proceed past a failed
 #                                          resource pre-flight (findings are still
 #                                          printed, downgraded to warnings).
-# Post-deploy functional smoke (#4262 — always fail-open after DEPLOY_OK):
-#   AGENTDESK_POST_DEPLOY_SMOKE_RELAY_CELL  configured TUI E2E cell for the
-#                                          single E-1 relay round-trip
-#                                          (default: claude-tui). A Claude
-#                                          cell here also runs E-50.
-#   AGENTDESK_POST_DEPLOY_SMOKE_CODEX_CELL  Codex E2E cell for E-51 (default:
-#                                          codex-tui; unconfigured = skipped).
-#   AGENTDESK_POST_DEPLOY_SMOKE_CODEX_TURNS_DEADLINE_S
-#                                          hard cap for the E-51 turn + !clear
-#                                          run (default: 150 s). E-50 is capped
-#                                          at 60 s per scenario prompt turn.
-#   AGENTDESK_POST_DEPLOY_SMOKE_RECOVERY_GATE_S
-#                                          bounded wait for startup recovery to
-#                                          report fully_recovered before wedge
-#                                          evaluation and relay injection
-#                                          (default: 600 seconds; a
-#                                          timeout records a not-evaluated
-#                                          coverage note, never a FAIL).
-#   AGENTDESK_POST_DEPLOY_SMOKE_LOG_LINES   recent dcserver log sample size
-#                                          (default: 500 lines).
-#   AGENTDESK_POST_DEPLOY_SMOKE_WARN_LIMIT  fail-closed WARN count considered
-#                                          abnormal (default: 5 in the bounded
-#                                          sample; one WARN never flags).
-#   AGENTDESK_POST_DEPLOY_SMOKE_CREATE_ISSUE
-#                                          default: off. Set to literal
-#                                          "confirmed" only when an operator
-#                                          accepts live issue creation for a
-#                                          confirmed regression. Failures always
-#                                          write a local draft regardless.
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=_defaults.sh
 . "$SCRIPT_DIR/_defaults.sh"
+. "$SCRIPT_DIR/e2e/post_deploy_smoke.sh"
 ADK_REL="${AGENTDESK_ROOT_DIR:-$HOME/.adk/release}"
 POST_DEPLOY_SMOKE_SCOPE="${AGENTDESK_POST_DEPLOY_SMOKE_SCOPE:-full}"
 case "$POST_DEPLOY_SMOKE_SCOPE" in
@@ -168,7 +133,7 @@ POST_DEPLOY_SMOKE_CODEX_TURNS_CELL="${AGENTDESK_POST_DEPLOY_SMOKE_CODEX_CELL:-co
 # The Rust dcserver reads AGENTDESK_DCSERVER_LABEL for the plist Label; honor it first
 # so launchd Label and plist filename never diverge when the operator overrides one side.
 PLIST_REL="${AGENTDESK_DCSERVER_LABEL:-${AGENTDESK_PLIST_REL:-com.agentdesk.release}}"
-BUNDLE_ID="${AGENTDESK_BUNDLE_ID:-com.itismyfield.agentdesk}"
+BUNDLE_ID="${AGENTDESK_BUNDLE_ID:-}"
 REL_LAUNCHD_ENV_FILE="$ADK_REL/config/launchd.env"
 REPO="${AGENTDESK_REPO_DIR:-}"
 if [ -z "$REPO" ]; then
@@ -190,7 +155,7 @@ DEPLOY_HEALTH_DELAY_SECS="${AGENTDESK_DEPLOY_HEALTH_DELAY_SECS:-2}"
 DEPLOY_LOCK_FILE="${AGENTDESK_DEPLOY_LOCK_FILE:-$ADK_REL/runtime/deploy-release.lock}"
 DEPLOY_LOCK_TIMEOUT_SECS="$(python3 "$SCRIPT_DIR/build_token.py" --validate-deploy-lock-timeout "${AGENTDESK_DEPLOY_LOCK_TIMEOUT_SECS:-1800}")"
 DEPLOY_MKDIR_LOCK_DIR=""
-CODESIGN_IDENTITY="${AGENTDESK_CODESIGN_IDENTITY:-Developer ID Application: Wonchang Oh (A7LJY7HNGA)}"
+CODESIGN_IDENTITY="${AGENTDESK_CODESIGN_IDENTITY:-}"
 ALLOW_ADHOC_RELEASE_SIGN="${AGENTDESK_ALLOW_ADHOC_RELEASE_SIGN:-0}"
 CODESIGN_KEYCHAIN_OP_REF="${AGENTDESK_CODESIGN_KEYCHAIN_OP_REF:-}"
 CODESIGN_KEYCHAIN_NAME="${AGENTDESK_CODESIGN_KEYCHAIN_NAME:-$HOME/Library/Keychains/login.keychain-db}"
@@ -198,8 +163,6 @@ RESOLVED_RELEASE_SIGNING_MODE=""
 DASHBOARD_SOURCE=""
 STAGED_BINARY=""
 SOURCE_RECORD=""
-CENSUS_DOWNLOAD_DIR=""
-LAUNCHD_MIGRATED_STAGED=""
 RELEASE_ROOT_SCRIPTS_STAGED=""
 PG_TUNNEL_PREFLIGHT_PID=""
 PG_TUNNEL_PREFLIGHT_CONNINFO_DIR=""
@@ -244,7 +207,6 @@ elif [ -n "$DEPLOY_TARGET_SHA" ] && [ -n "${AGENTDESK_DEPLOY_BINARY:-}" ]; then
     exit 2
 fi
 # #4348 Defect 3: bound the peer SSH connection phase so an unreachable mDNS
-# alias (e.g. mac-book.local not resolving) fails fast instead of hanging the
 # whole cluster deploy. Only the connect is bounded; a reachable peer's long
 # remote build is unaffected.
 DEPLOY_SSH_CONNECT_TIMEOUT="${AGENTDESK_DEPLOY_SSH_CONNECT_TIMEOUT:-10}"
@@ -337,11 +299,68 @@ _unlock_codesign_keychain_if_configured() {
     fi
 }
 
+_check_release_signing_identifier() {
+    local installed="$1" details installed_id installed_signer
+    BUNDLE_ID="${AGENTDESK_BUNDLE_ID:-}"
+    CODESIGN_IDENTITY="${AGENTDESK_CODESIGN_IDENTITY:-}"
+    if [ -f "$installed" ]; then
+        if [ -z "$BUNDLE_ID" ]; then
+            echo "✗ Set AGENTDESK_BUNDLE_ID to the existing signing identifier before upgrading" >&2
+            return 1
+        fi
+        if [ -z "$CODESIGN_IDENTITY" ]; then
+            echo "✗ Set AGENTDESK_CODESIGN_IDENTITY explicitly before upgrading" >&2
+            return 1
+        fi
+        if ! codesign -v --strict "$installed" 2>/dev/null || ! details=$(codesign -dvv "$installed" 2>&1); then
+            echo "✗ Cannot verify the installed binary's signing identity" >&2
+            return 1
+        fi
+        installed_id=$(printf '%s\n' "$details" | sed -n 's/^Identifier=//p')
+        installed_signer=$(printf '%s\n' "$details" | sed -n 's/^Authority=//p' | head -1)
+        if [ "$BUNDLE_ID" != "$installed_id" ]; then
+            echo "✗ AGENTDESK_BUNDLE_ID does not match the installed binary" >&2
+            return 1
+        fi
+        if [ -n "$installed_signer" ]; then
+            if [ "$CODESIGN_IDENTITY" != "$installed_signer" ]; then
+                echo "✗ Set AGENTDESK_CODESIGN_IDENTITY to the installed signing identity" >&2
+                return 1
+            fi
+            ALLOW_ADHOC_RELEASE_SIGN=0
+        elif ! printf '%s\n' "$details" | grep -qxF 'Signature=adhoc'; then
+            echo "✗ Cannot classify the installed binary's signature" >&2
+            return 1
+        fi
+    else
+        BUNDLE_ID="${BUNDLE_ID:-org.agentdesk.cli}"
+    fi
+    if ! [[ "$BUNDLE_ID" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ ]]; then
+        echo "✗ Invalid AGENTDESK_BUNDLE_ID" >&2
+        return 1
+    fi
+}
+
+verify_release_developer_signature() {
+    local target="$1" details="$2"
+    printf '%s\n' "$details" | grep -Eq 'flags=0x[[:xdigit:]]+\(([^)]*,)?runtime[,)]' &&
+        codesign -v --strict -R "=identifier \"$BUNDLE_ID\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists" "$target" 2>/dev/null
+}
+
 sign_binary_with_fallback() {
     local target="$1"
-    local identity="${CODESIGN_IDENTITY:--}"
-    local signature_details=""
-    local current_authority=""
+    local identity="$CODESIGN_IDENTITY" signature_details current_authority current_identifier
+    signature_details=$(codesign -dvv "$target" 2>&1) || signature_details=""
+    current_authority=$(printf '%s\n' "$signature_details" | sed -n 's/^Authority=//p' | head -1)
+    current_identifier=$(printf '%s\n' "$signature_details" | sed -n 's/^Identifier=//p')
+    if [ "$current_identifier" = "$BUNDLE_ID" ] &&
+        [[ "$current_authority" == "Developer ID Application: "* ]] &&
+        { [ -z "$identity" ] || [ "$identity" = "$current_authority" ]; } &&
+        verify_release_developer_signature "$target" "$signature_details"; then
+        RESOLVED_RELEASE_SIGNING_MODE="developer-id"
+        echo "✓ Already signed with matching identity and identifier — skipping re-sign (TCC preserved)"
+        return 0
+    fi
 
     if [ -z "$identity" ]; then
         if [ "$ALLOW_ADHOC_RELEASE_SIGN" = "1" ]; then
@@ -351,72 +370,49 @@ sign_binary_with_fallback() {
             echo "✗ No release signing identity configured"
             echo "  Set AGENTDESK_CODESIGN_IDENTITY to a valid Developer ID Application certificate"
             echo "  or set AGENTDESK_ALLOW_ADHOC_RELEASE_SIGN=1 for an explicit local override"
-            exit 1
-        fi
-    fi
-
-    if [ "$identity" = "-" ] && [ "$ALLOW_ADHOC_RELEASE_SIGN" != "1" ]; then
-        echo "✗ Refusing ad-hoc release signing without AGENTDESK_ALLOW_ADHOC_RELEASE_SIGN=1"
-        exit 1
-    fi
-
-    if [ -n "$identity" ] && [ "$identity" != "-" ] && command -v security >/dev/null 2>&1; then
-        if ! security find-identity -v -p codesigning 2>/dev/null | grep -Fq "$identity"; then
-            if [ "$ALLOW_ADHOC_RELEASE_SIGN" = "1" ]; then
-                echo "⚠ Signing identity not found locally; using explicit ad-hoc release signature override"
-                identity="-"
-            else
-                echo "✗ Signing identity not found locally: $identity"
-                echo "  Refusing release promotion without a valid Developer ID Application certificate"
-                echo "  Set AGENTDESK_ALLOW_ADHOC_RELEASE_SIGN=1 only for an explicit local override"
-                exit 1
-            fi
-        fi
-    fi
-
-    # Only preserve TCC when the staged binary already carries the exact Developer ID
-    # signature. Ad-hoc signatures must always be replaced before release.
-    if [ "$identity" != "-" ] && codesign -v "$target" 2>/dev/null; then
-        signature_details=$(codesign -dvv "$target" 2>&1 || true)
-        if printf '%s\n' "$signature_details" | grep -Eq '(^Signature=adhoc$|flags=.*\badhoc\b)'; then
-            echo "▸ Existing ad-hoc signature detected — re-signing with Developer ID"
-        else
-            current_authority=$(printf '%s\n' "$signature_details" | grep "^Authority=" | head -1 || true)
-            current_identifier=$(printf '%s\n' "$signature_details" | grep "^Identifier=" | head -1 || true)
-            identifier_matches=0
-            if [ -n "$current_identifier" ] && printf '%s\n' "$current_identifier" | grep -qF "=$BUNDLE_ID" 2>/dev/null; then
-                identifier_matches=1
-            fi
-            if printf '%s\n' "$current_authority" | grep -qF "$identity" 2>/dev/null && [ "$identifier_matches" = "1" ]; then
-                RESOLVED_RELEASE_SIGNING_MODE="developer-id"
-                echo "✓ Already signed with matching identity and identifier — skipping re-sign (TCC preserved)"
-                return 0
-            fi
+            return 1
         fi
     fi
 
     if [ "$identity" = "-" ]; then
-        RESOLVED_RELEASE_SIGNING_MODE="adhoc"
-        codesign -f -s "$identity" --identifier "$BUNDLE_ID" "$target"
-    else
-        RESOLVED_RELEASE_SIGNING_MODE="developer-id"
-        _unlock_codesign_keychain_if_configured
-        codesign -f -s "$identity" --options runtime --identifier "$BUNDLE_ID" "$target"
-    fi
-
-    if ! codesign -v "$target" 2>/dev/null; then
-        echo "✗ Codesign verification failed — aborting"
-        exit 1
-    fi
-
-    if [ "$identity" != "-" ]; then
-        signature_details=$(codesign -dvv "$target" 2>&1 || true)
-        current_authority=$(printf '%s\n' "$signature_details" | grep "^Authority=" | head -1 || true)
-        if ! printf '%s\n' "$current_authority" | grep -qF "$identity" 2>/dev/null; then
-            echo "✗ Developer ID signature missing after codesign"
-            printf '%s\n' "$signature_details" | grep -E '^(Authority=|Signature=|flags=)' || true
-            exit 1
+        if [ "$ALLOW_ADHOC_RELEASE_SIGN" != "1" ] || [ -n "$current_authority" ]; then
+            echo "✗ Refusing ad-hoc release signing without an explicit override or over a certificate signature" >&2
+            return 1
         fi
+        codesign -f -s - --identifier "$BUNDLE_ID" "$target" || return 1
+    else
+        if ! [[ "$identity" == "Developer ID Application: "* ]]; then
+            echo "✗ Set AGENTDESK_CODESIGN_IDENTITY to the exact Developer ID Application identity" >&2
+            return 1
+        fi
+        _unlock_codesign_keychain_if_configured
+        if ! codesign -f -s "$identity" --options runtime --identifier "$BUNDLE_ID" "$target"; then
+            echo "✗ Configured Developer ID signing failed; existing release not replaced" >&2
+            return 1
+        fi
+    fi
+
+    signature_details=$(codesign -dvv "$target" 2>&1) || return 1
+    current_identifier=$(printf '%s\n' "$signature_details" | sed -n 's/^Identifier=//p')
+    current_authority=$(printf '%s\n' "$signature_details" | sed -n 's/^Authority=//p' | head -1)
+    if [ "$current_identifier" != "$BUNDLE_ID" ]; then
+        echo "✗ New signature identifier does not match AGENTDESK_BUNDLE_ID" >&2
+        return 1
+    fi
+    if [ "$identity" = "-" ]; then
+        if [ -n "$current_authority" ] || ! printf '%s\n' "$signature_details" | grep -qxF 'Signature=adhoc' ||
+            ! codesign -v --strict "$target" 2>/dev/null; then
+            echo "✗ Ad-hoc signature verification failed" >&2
+            return 1
+        fi
+        RESOLVED_RELEASE_SIGNING_MODE="adhoc"
+    else
+        if [ "$current_authority" != "$identity" ] ||
+            ! verify_release_developer_signature "$target" "$signature_details"; then
+            echo "✗ Developer ID signature verification failed" >&2
+            return 1
+        fi
+        RESOLVED_RELEASE_SIGNING_MODE="developer-id"
     fi
 }
 
@@ -433,7 +429,6 @@ _staged_deploy_binary_path() {
 }
 
 # #4727: pure-shell fallback for `server.port` when python3 lacks PyYAML.
-# Non-interactive SSH (peer/mac-mini deploy) may resolve a system python3 without
 # PyYAML on PATH even though the interactive shell's homebrew python3 has it.
 # Parses the simple top-level `server:` mapping agentdesk.yaml uses:
 #   server:
@@ -536,7 +531,7 @@ _notify_channel() {
     [ -n "$REPORT_CHANNEL_ID" ] || return 0
 
     local payload
-    payload=$(printf '%s' "$content" | jq -Rs --arg source "project-agentdesk" --arg target "channel:$REPORT_CHANNEL_ID" '{target:$target, content: ., source:$source, bot:"notify"}')
+    payload=$(printf '%s' "$content" | jq -Rs --arg source "${AGENTDESK_DEPLOY_REPORT_SOURCE:-release-deploy}" --arg target "channel:$REPORT_CHANNEL_ID" '{target:$target, content: ., source:$source, bot:"notify"}')
 
     local rel_port
     rel_port="${REL_PORT:-$(_resolve_release_server_port)}"
@@ -623,6 +618,22 @@ _sha256_file() {
     fi
 }
 
+_prepare_release_source_provenance() {
+    local source_id="${STAGED_SOURCE_ID:-}"
+    RELEASE_SOURCE_PROVENANCE="$(python3 -B - "$SCRIPT_DIR" "$REPO" "${source_id%% *}" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+sys.path.insert(0, sys.argv[1])
+from package_release import ci_main_run, source_provenance
+
+root, source = Path(sys.argv[2]), sys.argv[3]
+print(json.dumps({"repo_head": source, **source_provenance(root, source, ci_main_run(root, source))}))
+PY
+)" || RELEASE_SOURCE_PROVENANCE=""
+}
+
 _write_release_source_manifest() {
     mkdir -p "$ADK_REL/runtime"
 
@@ -666,18 +677,16 @@ _write_release_source_manifest() {
     AGENTDESK_MANIFEST_SIGNING_MODE="${RESOLVED_RELEASE_SIGNING_MODE:-unknown}" \
     AGENTDESK_MANIFEST_CODESIGN_IDENTITY="$CODESIGN_IDENTITY" \
     AGENTDESK_MANIFEST_ALLOW_ADHOC_RELEASE_SIGN="$ALLOW_ADHOC_RELEASE_SIGN" \
-    AGENTDESK_MANIFEST_SKIP_TURN_DRAIN="${AGENTDESK_SKIP_TURN_DRAIN:-1}" \
     AGENTDESK_MANIFEST_SKIP_FRESHNESS="${AGENTDESK_DEPLOY_SKIP_FRESHNESS:-0}" \
     AGENTDESK_MANIFEST_SKIP_REMOTE_FRESHNESS="${AGENTDESK_DEPLOY_SKIP_REMOTE_FRESHNESS:-0}" \
     AGENTDESK_MANIFEST_O_TUI_WRITER="$(_binary_build_flag "${REL_BINARY:-}" o_tui_writer)" \
     AGENTDESK_MANIFEST_O_LEDGER_OPERATOR_RESUME="$(_binary_build_flag "${REL_BINARY:-}" o_ledger_operator_resume)" \
     AGENTDESK_MANIFEST_O_LEDGER_INPUT_NOTICE="$(_binary_build_flag "${REL_BINARY:-}" o_ledger_input_notice)" \
     AGENTDESK_MANIFEST_O_LEDGER_SCHEDULED_INPUT_NOTICE="$(_binary_build_flag "${REL_BINARY:-}" o_ledger_scheduled_input_notice)" \
-    python3 -B - "$manifest_tmp" "$REL_BINARY" "$SCRIPT_DIR" "${STAGED_SOURCE_ID:-}" \
-        "${RELEASE_SOURCE_ROLLBACK_RECORD:-}" <<'PY'
+    AGENTDESK_MANIFEST_SOURCE_PROVENANCE="${RELEASE_SOURCE_PROVENANCE:-}" \
+    python3 -B - "$manifest_tmp" <<'PY'
 import json
 import os
-from pathlib import Path
 import sys
 
 path = sys.argv[1]
@@ -696,7 +705,6 @@ payload = {
     "signing_mode": os.environ.get("AGENTDESK_MANIFEST_SIGNING_MODE", ""),
     "codesign_identity": os.environ.get("AGENTDESK_MANIFEST_CODESIGN_IDENTITY", ""),
     "allow_adhoc_release_sign": os.environ.get("AGENTDESK_MANIFEST_ALLOW_ADHOC_RELEASE_SIGN", ""),
-    "skip_turn_drain": os.environ.get("AGENTDESK_MANIFEST_SKIP_TURN_DRAIN", "1"),
     "skip_freshness": os.environ.get("AGENTDESK_MANIFEST_SKIP_FRESHNESS", "0"),
     "skip_remote_freshness": os.environ.get("AGENTDESK_MANIFEST_SKIP_REMOTE_FRESHNESS", "0"),
     "o_tui_writer": os.environ.get("AGENTDESK_MANIFEST_O_TUI_WRITER", "unknown"),
@@ -704,21 +712,10 @@ payload = {
     "o_ledger_input_notice": os.environ.get("AGENTDESK_MANIFEST_O_LEDGER_INPUT_NOTICE") == "true",
     "o_ledger_scheduled_input_notice": os.environ.get("AGENTDESK_MANIFEST_O_LEDGER_SCHEDULED_INPUT_NOTICE") == "true",
 }
-if os.environ.get("AGENTDESK_CENSUS_EVIDENCE_DIR"):
-    source_sha = sys.argv[4].partition(" ")[0]
-    rollback_record = sys.argv[5]
-    if not source_sha or source_sha != payload["repo_head"]:
-        print("▸ Census attestation skipped: installed binary source is unknown or differs from checkout HEAD",
-              file=sys.stderr)
-    else:
-        sys.path.insert(0, sys.argv[3])
-        from package_release import census_bundle
-
-        bundle = census_bundle(Path(payload["repo_path"]), Path(path).parent.parent, source_sha,
-                               payload["repo_dirty"] != "false", Path(sys.argv[2]), log_unavailable=True,
-                               rollback_manifest=Path(rollback_record) if rollback_record else None)
-        if bundle["available"]:
-            payload["legacy_body_census"] = bundle
+provenance = json.loads(os.environ.get("AGENTDESK_MANIFEST_SOURCE_PROVENANCE") or "{}")
+if provenance.get("repo_head") != payload["repo_head"] or payload["repo_dirty"] != "false":
+    provenance = {}
+payload.update({key: provenance.get(key) for key in ("ci_run_id", "ci_run_attempt", "cargo_lock_sha256")})
 with open(path, "w", encoding="utf-8") as handle:
     json.dump(payload, handle, ensure_ascii=False, indent=2, sort_keys=True)
     handle.write("\n")
@@ -764,10 +761,9 @@ _verify_deploy_target_sha() {
 }
 
 _verify_deploy_target_ci_green() {
-    # Refuse a pinned target without a successful CI Main run; the status filter avoids the run-list page cap.
     local conclusions
     if ! conclusions="$(cd "$REPO" && gh run list --workflow ci-main.yml --commit "$DEPLOY_TARGET_SHA" \
-        --status success --limit 1 --json conclusion --jq '.[].conclusion' 2>&1)"; then
+        --limit 20 --json conclusion --jq '.[].conclusion' 2>&1)"; then
         echo "✗ Refusing release deploy: could not query CI Main for ${DEPLOY_TARGET_SHA}: ${conclusions}"
         exit 1
     fi
@@ -1373,11 +1369,6 @@ _rollback_release_binary() {
         fi
         # The release-source record follows the binary back; with no paired copy the new record would lie.
         if [ -f "${RELEASE_SOURCE_ROLLBACK_RECORD:-}" ]; then
-            local evidence_backup
-            for evidence_backup in "$ADK_REL"/runtime/legacy_body_census-test-{evidence,identity}.json.prev; do
-                [ ! -f "$evidence_backup" ] || mv -f "$evidence_backup" "${evidence_backup%.prev}" \
-                    || echo "⚠ Rollback could not restore census evidence ${evidence_backup##*/}" >&2
-            done
             mv -f "$RELEASE_SOURCE_ROLLBACK_RECORD" "$ADK_REL/runtime/release-source.json" || record_failed=1
         elif [ "${RELEASE_SOURCE_WRITTEN:-0}" = 1 ]; then
             rm -f "$ADK_REL/runtime/release-source.json" || record_failed=1
@@ -1691,12 +1682,6 @@ _cleanup_on_exit() {
         rm -f "$STAGED_BINARY" "$STAGED_BINARY.source.json" 2>/dev/null || true
     fi
     [ -z "${SOURCE_RECORD:-}" ] || rm -f "$SOURCE_RECORD" 2>/dev/null || true
-    if [ -n "${CENSUS_DOWNLOAD_DIR:-}" ]; then
-        python3 -c 'import shutil, sys; shutil.rmtree(sys.argv[1], ignore_errors=True)' "$CENSUS_DOWNLOAD_DIR" || true
-    fi
-    if [ -n "${LAUNCHD_MIGRATED_STAGED:-}" ] && [ -d "$LAUNCHD_MIGRATED_STAGED" ]; then
-        rm -rf "$LAUNCHD_MIGRATED_STAGED" 2>/dev/null || true
-    fi
     if [ -n "${RELEASE_ROOT_SCRIPTS_STAGED:-}" ] && [ -d "$RELEASE_ROOT_SCRIPTS_STAGED" ]; then
         rm -rf "$RELEASE_ROOT_SCRIPTS_STAGED" 2>/dev/null || true
     fi
@@ -1783,14 +1768,12 @@ _deploy_peer_env_prelude() {
         AGENTDESK_REL_PORT \
         AGENTDESK_REPORT_CHANNEL_ID \
         AGENTDESK_REPORT_PROVIDER \
-        AGENTDESK_SKIP_TURN_DRAIN \
         AGENTDESK_POST_DEPLOY_SMOKE_SCOPE \
         AGENTDESK_DEPLOY_LOCK_TIMEOUT_SECS \
         AGENTDESK_BUNDLE_ID \
         AGENTDESK_DCSERVER_LABEL \
         AGENTDESK_PLIST_REL \
-        OBSIDIAN_VAULT_ROOT \
-        AGENTDESK_OBSIDIAN_AGENTS_SRC
+        AGENTDESK_DEPLOY_REPORT_SOURCE
     do
         value="${!name:-}"
         [ -n "$value" ] || continue
@@ -2154,7 +2137,7 @@ _deploy_to_all_peers() {
         echo "▸ --all-nodes set but no peers resolved; skipping cluster deploy."
         echo "  configure peers via:"
         echo "    - $DEPLOY_PEERS_FILE  (one SSH alias per line, '#' comments allowed)"
-        echo "    - AGENTDESK_DEPLOY_PEERS=mac-book,other-node  (comma-separated env)"
+        echo "    - AGENTDESK_DEPLOY_PEERS=worker-a,worker-b  (comma-separated env)"
         echo "    - --peer <ssh-alias>  (repeatable flag)"
         return 0
     fi
@@ -2418,7 +2401,6 @@ export AGENTDESK_DEPLOY_DETACHED_CHILD=1
 export AGENTDESK_CAMPAIGN_LEDGER_ID=$(printf '%q' "${CAMPAIGN_LEDGER_SELECTED_ID:-}")
 export AGENTDESK_DEPLOY_LOG_PATH=$(printf '%q' "$log_path")
 export AGENTDESK_DEPLOY_TEST_MODE=$(printf '%q' "$DEPLOY_TEST_MODE")
-export AGENTDESK_SKIP_TURN_DRAIN=$(printf '%q' "${AGENTDESK_SKIP_TURN_DRAIN:-1}")
 export AGENTDESK_RESTART_PERSISTENCE_NOT_REQUIRED=$(printf '%q' "${AGENTDESK_RESTART_PERSISTENCE_NOT_REQUIRED:-0}")
 export AGENTDESK_POST_DEPLOY_SMOKE_SCOPE=$(printf '%q' "$POST_DEPLOY_SMOKE_SCOPE")
 export AGENTDESK_CODESIGN_IDENTITY=$(printf '%q' "${AGENTDESK_CODESIGN_IDENTITY:-}")
@@ -2453,11 +2435,11 @@ export AGENTDESK_DEPLOY_ALL_NODES=$(printf '%q' "${DEPLOY_ALL_NODES:-0}")
 export AGENTDESK_DEPLOY_PEERS=$(printf '%q' "${AGENTDESK_DEPLOY_PEERS:-}")
 export AGENTDESK_DEPLOY_PEERS_FILE=$(printf '%q' "${AGENTDESK_DEPLOY_PEERS_FILE:-}")
 export AGENTDESK_DEPLOY_PEER_INVOCATION=$(printf '%q' "${AGENTDESK_DEPLOY_PEER_INVOCATION:-0}")
-export AGENTDESK_BUNDLE_ID=$(printf '%q' "$BUNDLE_ID")
+export AGENTDESK_BUNDLE_ID=$(printf '%q' "${AGENTDESK_BUNDLE_ID:-}")
 export AGENTDESK_DCSERVER_LABEL=$(printf '%q' "$PLIST_REL")
 export AGENTDESK_PLIST_REL=$(printf '%q' "${AGENTDESK_PLIST_REL:-}")
-export OBSIDIAN_VAULT_ROOT=$(printf '%q' "${OBSIDIAN_VAULT_ROOT:-}")
-export AGENTDESK_OBSIDIAN_AGENTS_SRC=$(printf '%q' "${AGENTDESK_OBSIDIAN_AGENTS_SRC:-}")
+export AGENTDESK_DEPLOY_REPORT_SOURCE=$(printf '%q' "${AGENTDESK_DEPLOY_REPORT_SOURCE:-}")
+$(if [ "${AGENTDESK_OBSIDIAN_AGENTS_SRC+x}" = x ]; then printf 'export AGENTDESK_OBSIDIAN_AGENTS_SRC=%q' "$AGENTDESK_OBSIDIAN_AGENTS_SRC"; else printf 'unset AGENTDESK_OBSIDIAN_AGENTS_SRC'; fi)
 unset AGENTDESK_DEPLOY_LOCK_HELD
 cd $(printf '%q' "$REPO")
 exec $(printf '%q' "$SCRIPT_DIR/deploy-release.sh")${quoted_args}
@@ -2553,6 +2535,14 @@ campaign_ledger_peer_witness() {
             CAMPAIGN_LEDGER_PEER_ROWS+="${witness#"$prefix"}"$'\n'
             ;;
         *) return 1 ;;
+    esac
+}
+
+campaign_ledger_record_smoke() {
+    case "$1" in
+        log) CAMPAIGN_LEDGER_LOG_VERDICT="$2" ;;
+        relay) CAMPAIGN_LEDGER_RELAY_VERDICT="$2" ;;
+        boot) CAMPAIGN_LEDGER_SMOKE_BOOT="$2" ;;
     esac
 }
 
@@ -2756,12 +2746,11 @@ fi
 
 # Stage agent prompt files atomically (source-of-truth: Obsidian vault, private).
 # See docs/source-of-truth.md.
-OBSIDIAN_DEFAULT_VAULT_ROOT="$HOME/ObsidianVault"
-if [ -d "$ADK_REL/ObsidianVault" ]; then
-    OBSIDIAN_DEFAULT_VAULT_ROOT="$ADK_REL/ObsidianVault"
+if [ -f "$REL_LAUNCHD_ENV_FILE" ] && [ "${AGENTDESK_OBSIDIAN_AGENTS_SRC+x}" != x ]; then
+    _apply_launchd_env_file_to_shell "$REL_LAUNCHD_ENV_FILE" --only AGENTDESK_OBSIDIAN_AGENTS_SRC
 fi
-OBSIDIAN_AGENTS_SRC="${AGENTDESK_OBSIDIAN_AGENTS_SRC:-${OBSIDIAN_VAULT_ROOT:-$OBSIDIAN_DEFAULT_VAULT_ROOT}/RemoteVault/adk-config/agents}"
-if [ -d "$OBSIDIAN_AGENTS_SRC" ]; then
+OBSIDIAN_AGENTS_SRC="${AGENTDESK_OBSIDIAN_AGENTS_SRC:-}"
+if [ -n "$OBSIDIAN_AGENTS_SRC" ] && [ -d "$OBSIDIAN_AGENTS_SRC" ]; then
     echo "▸ Staging agent prompts from Obsidian vault..."
     PROMPTS_STAGED="$ADK_REL/config/agents.new"
     rm -rf "$PROMPTS_STAGED"
@@ -2781,10 +2770,10 @@ if [ -d "$OBSIDIAN_AGENTS_SRC" ]; then
     fi
 else
     if [ -n "${AGENTDESK_OBSIDIAN_AGENTS_SRC:-}" ]; then
-        echo "⚠ Optional connector obsidian_agent_prompts invalid: $OBSIDIAN_AGENTS_SRC"
+        echo "⚠ Optional connector obsidian_agent_prompts has an invalid configured source"
         echo "  state=missing_path reason=missing_path; core release deploy will continue."
     else
-        echo "ℹ Optional connector obsidian_agent_prompts skipped: $OBSIDIAN_AGENTS_SRC"
+        echo "ℹ Optional connector obsidian_agent_prompts skipped"
         echo "  state=missing_config reason=missing_config; core release deploy will continue."
     fi
     echo "  Existing $ADK_REL/config/agents/ will be retained."
@@ -2801,39 +2790,12 @@ rsync -a --delete "$REPO/skills/" "$SKILLS_STAGED/"
 . "$SCRIPT_DIR/lib/deploy_routines.sh"
 ROUTINES_STAGED="$(_stage_release_routines "$REPO" "$ADK_REL")"
 
-# Stage launchd-migrated shell entrypoints before stopping release so routines
-# can invoke the same release-owned path on whichever node holds leadership.
-if [ -d "$REPO/scripts/launchd-migrated" ]; then
-    echo "▸ Staging launchd-migrated entrypoints..."
-    LAUNCHD_MIGRATED_STAGED="$ADK_REL/scripts/launchd-migrated.new"
-    rm -rf "$LAUNCHD_MIGRATED_STAGED"
-    mkdir -p "$LAUNCHD_MIGRATED_STAGED"
-    rsync -a --delete "$REPO/scripts/launchd-migrated/" "$LAUNCHD_MIGRATED_STAGED/"
-else
-    echo "⚠ Launchd-migrated entrypoint source missing: $REPO/scripts/launchd-migrated"
-    echo "  Skipping launchd-migrated entrypoint staging — existing $ADK_REL/scripts/launchd-migrated/ will be retained."
-fi
-
 if [ -f "$REPO/scripts/_defaults.sh" ]; then
     echo "▸ Staging release root script entrypoints..."
     RELEASE_ROOT_SCRIPTS_STAGED="$ADK_REL/scripts.root.new"
     rm -rf "$RELEASE_ROOT_SCRIPTS_STAGED"
     mkdir -p "$RELEASE_ROOT_SCRIPTS_STAGED"
     cp "$REPO/scripts/_defaults.sh" "$RELEASE_ROOT_SCRIPTS_STAGED/_defaults.sh"
-fi
-
-# Wait for active turns to finish before stopping the server.
-# dcserver SIGTERM preserves turn state (#43e3cacc): tmux sessions stay alive
-# and the watcher silent-reattaches after restart. What the drain gate guards
-# against is mid-stream output truncation to Discord during the SIGTERM window.
-# #899: the default is now AGENTDESK_SKIP_TURN_DRAIN=1 (bypass) — in practice
-# every self-hosted promotion carries a live turn (the operator agent's own
-# turn), so blocking on drain is a near-permanent false-negative; the brief
-# stream hiccup is acceptable and #826/#896 already guarantee recovery via
-# watcher silent-reattach + inflight rebind. Set AGENTDESK_SKIP_TURN_DRAIN=0
-# to force the classic drain-wait when a clean restart is genuinely required.
-if ! wait_for_live_turns_to_drain_or_fail "release" "$PLIST_REL" "$REL_PORT" 120 2; then
-    exit 1
 fi
 
 # Source binary pre-flight — validate BEFORE bootout so a stale or missing
@@ -2872,7 +2834,7 @@ _assert_release_binary_runtime_surface
 
 if [ -f "$REL_LAUNCHD_ENV_FILE" ]; then
     echo "▸ Applying release launchd env for doctor preflight..."
-    _apply_launchd_env_file_to_shell "$REL_LAUNCHD_ENV_FILE"
+    _apply_launchd_env_file_to_shell "$REL_LAUNCHD_ENV_FILE" --except AGENTDESK_OBSIDIAN_AGENTS_SRC
 fi
 
 _doctor_postgres_preflight() {
@@ -2948,6 +2910,7 @@ if [ "${PEER_BINARY_ACCEPTED:-0}" = 1 ]; then
 elif [ -n "$SOURCE_RECORD" ]; then
     STAGED_SOURCE_ID="$(python3 "$SCRIPT_DIR/release_source.py" inspect "$SOURCE_RECORD" "$STAGED_BINARY")"
 fi
+_check_release_signing_identifier "$ADK_REL/bin/agentdesk"
 sign_binary_with_fallback "$STAGED_BINARY"
 if [ -n "$STAGED_SOURCE_ID" ]; then
     python3 "$SCRIPT_DIR/release_source.py" seal "$STAGED_BINARY" \
@@ -2961,15 +2924,7 @@ _clean_release_build_cache_after_staging
 _prepare_release_runtime_guide || exit 1
 
 # Fetch optional evidence while the previous runtime is still serving.
-if [ -z "${AGENTDESK_CENSUS_EVIDENCE_DIR:-}" ]; then
-    if ! CENSUS_DOWNLOAD_DIR="$(mktemp -d "${TMPDIR:-/tmp}/agentdesk-census.XXXXXX" 2>/dev/null)"; then
-        echo "▸ Census attestation skipped: could not create evidence download directory" >&2
-    elif census_run="$(python3 -B "$SCRIPT_DIR/package_release.py" download-census "$REPO" "$CENSUS_DOWNLOAD_DIR")"; then
-        export AGENTDESK_CENSUS_EVIDENCE_DIR="$CENSUS_DOWNLOAD_DIR"
-        export AGENTDESK_CENSUS_CI_RUN_ID="${census_run% *}"
-        export AGENTDESK_CENSUS_CI_RUN_ATTEMPT="${census_run#* }"
-    fi
-fi
+_prepare_release_source_provenance
 
 # ── Fail-closed PostgreSQL tunnel migration (#4378) ───────────────────────────
 # Prove the new remote Unix-socket route on an alternate local port, then replace
@@ -3410,7 +3365,7 @@ _prepare_release_migrations "$@" || exit 1
 if _migration_floor_may_advance; then
     MIGRATION_FLOOR_ARMED=1
 fi
-echo "▸ Applying release PostgreSQL migrations before restart drain..."
+echo "▸ Applying release PostgreSQL migrations before the restart handoff..."
 if ! "$STAGED_BINARY" release-migrate-postgres; then
     echo "✗ Release PostgreSQL migration failed before restart was requested; the existing runtime remains active."
     exit 1
@@ -3424,11 +3379,7 @@ fi
 # delivery frontier before launchd is allowed to stop it. The runtime consumes
 # restart_pending only after queue/checkpoint state and DrainRestart markers are
 # durable; the replacement watcher then resumes from those committed offsets.
-# Read once before restart drain can make the old runtime exit; keep the same
-# local snapshot for promotion and rollback, so later reader alarms still block.
 _capture_deploy_preexisting_reader_alarms
-AGENTDESK_RESTART_ALLOW_FOREIGN_TURNS=1
-export AGENTDESK_RESTART_ALLOW_FOREIGN_TURNS
 # A peer runtime restarted while this leg built (another node's restart can hand
 # it the gateway) acknowledges restart_pending only after it boots.
 if [ "$DEPLOY_PEER_INVOCATION" = "1" ]; then
@@ -3439,18 +3390,18 @@ if [ "$DEPLOY_PEER_INVOCATION" = "1" ]; then
 fi
 wait_for_desktop_handoffs_to_close "$REL_PORT"
 # `$ADK_REL` is the sole canonical restart-marker root; `$ADK_REL/runtime` is not one.
-if ! request_restart_drain_mode_or_fail \
+if ! request_restart_handoff_or_fail \
     "release" "$PLIST_REL" "$REL_PORT" "$ADK_REL" "deploy-release"; then
     exit 1
 fi
 RESTART_REQUEST_NONCE="${AGENTDESK_RESTART_REQUEST_NONCE:-}"
 # >>> BEGIN restart-durability gate (#5254)
 if [ "${AGENTDESK_RESTART_PERSISTENCE_NOT_REQUIRED:-0}" = "1" ]; then
-    echo "⚠ [gate] release restart durability gate skipped by operator override AGENTDESK_RESTART_PERSISTENCE_NOT_REQUIRED=1 (drain: ${AGENTDESK_RESTART_DRAIN_VERDICT})"
+    echo "⚠ [gate] release restart durability gate skipped by operator override AGENTDESK_RESTART_PERSISTENCE_NOT_REQUIRED=1 (handoff: ${AGENTDESK_RESTART_DRAIN_VERDICT})"
 elif [ "${AGENTDESK_RESTART_DRAIN_PERSISTENCE_NOT_REQUIRED:-0}" != "1" ]; then
     if [ -z "$RESTART_REQUEST_NONCE" ]; then
         echo "✗ [gate] release restart request nonce missing" >&2
-        clear_restart_drain_mode "$ADK_REL" || true
+        clear_restart_handoff "$ADK_REL" || true
         exit 1
     fi
     if _release_runtime_is_serving "${REL_PORT:-}"; then
@@ -3479,93 +3430,7 @@ if ! launchctl bootout "$LAUNCHD_DOMAIN/$PLIST_REL"; then
 fi
 _wait_release_stopped "$LAUNCHD_DOMAIN/$PLIST_REL" "$OLD_PID" 1 || exit 1
 
-_post_deploy_smoke_log_identity_and_size() {
-    local log_path="$1"
-    if [ "$(uname -s)" = "Darwin" ]; then
-        stat -f '%i %z' "$log_path"
-    else
-        stat -c '%i %s' "$log_path"
-    fi
-}
-
-_post_deploy_smoke_log_head_fingerprint() {
-    local log_path="$1"
-    local byte_count="$2"
-    case "$byte_count" in
-        ''|*[!0-9]*) return 1 ;;
-    esac
-    if [ "$byte_count" -eq 0 ]; then
-        if command -v shasum >/dev/null 2>&1; then
-            shasum -a 256 < /dev/null \
-                | awk 'NF { print "sha256:" $1; found = 1 } END { if (!found) exit 1 }'
-        elif command -v sha256sum >/dev/null 2>&1; then
-            sha256sum < /dev/null \
-                | awk 'NF { print "sha256:" $1; found = 1 } END { if (!found) exit 1 }'
-        elif command -v cksum >/dev/null 2>&1; then
-            cksum < /dev/null \
-                | awk 'NF >= 2 { print "cksum:" $1 ":" $2; found = 1 } END { if (!found) exit 1 }'
-        else
-            return 1
-        fi
-        return
-    fi
-    if command -v shasum >/dev/null 2>&1; then
-        head -c "$byte_count" "$log_path" \
-            | shasum -a 256 \
-            | awk 'NF { print "sha256:" $1; found = 1 } END { if (!found) exit 1 }'
-    elif command -v sha256sum >/dev/null 2>&1; then
-        head -c "$byte_count" "$log_path" \
-            | sha256sum \
-            | awk 'NF { print "sha256:" $1; found = 1 } END { if (!found) exit 1 }'
-    elif command -v cksum >/dev/null 2>&1; then
-        head -c "$byte_count" "$log_path" \
-            | cksum \
-            | awk 'NF >= 2 { print "cksum:" $1 ":" $2; found = 1 } END { if (!found) exit 1 }'
-    else
-        return 1
-    fi
-}
-
-# Watermark the stdout log only after the old dcserver has exited. The sampler
-# uses the byte offset while inode, size, and the bounded head fingerprint still
-# prove append-only growth. Rotation, shrink, or a rewritten head selects the
-# entire current file (#4511).
-POST_DEPLOY_SMOKE_LOG_PATH="$ADK_REL/logs/dcserver.stdout.log"
-POST_DEPLOY_SMOKE_LOG_FINGERPRINT_CAP=4096
-POST_DEPLOY_SMOKE_LOG_OFFSET=""
-POST_DEPLOY_SMOKE_LOG_INODE=""
-POST_DEPLOY_SMOKE_LOG_FINGERPRINT=""
-if [ ! -e "$POST_DEPLOY_SMOKE_LOG_PATH" ]; then
-    POST_DEPLOY_SMOKE_LOG_OFFSET=0
-    POST_DEPLOY_SMOKE_LOG_INODE=0
-elif POST_DEPLOY_SMOKE_LOG_STAT=$(
-    _post_deploy_smoke_log_identity_and_size "$POST_DEPLOY_SMOKE_LOG_PATH" 2>/dev/null
-); then
-    read -r POST_DEPLOY_SMOKE_LOG_INODE POST_DEPLOY_SMOKE_LOG_OFFSET \
-        <<< "$POST_DEPLOY_SMOKE_LOG_STAT"
-fi
-case "$POST_DEPLOY_SMOKE_LOG_OFFSET" in
-    ''|*[!0-9]*) ;;
-    *)
-        POST_DEPLOY_SMOKE_LOG_FINGERPRINT_BYTES="$POST_DEPLOY_SMOKE_LOG_OFFSET"
-        if [ "$POST_DEPLOY_SMOKE_LOG_FINGERPRINT_BYTES" -gt "$POST_DEPLOY_SMOKE_LOG_FINGERPRINT_CAP" ]; then
-            POST_DEPLOY_SMOKE_LOG_FINGERPRINT_BYTES="$POST_DEPLOY_SMOKE_LOG_FINGERPRINT_CAP"
-        fi
-        POST_DEPLOY_SMOKE_LOG_FINGERPRINT_PATH="$POST_DEPLOY_SMOKE_LOG_PATH"
-        if [ ! -e "$POST_DEPLOY_SMOKE_LOG_FINGERPRINT_PATH" ]; then
-            POST_DEPLOY_SMOKE_LOG_FINGERPRINT_PATH=/dev/null
-        fi
-        if ! POST_DEPLOY_SMOKE_LOG_FINGERPRINT=$(
-            _post_deploy_smoke_log_head_fingerprint \
-                "$POST_DEPLOY_SMOKE_LOG_FINGERPRINT_PATH" \
-                "$POST_DEPLOY_SMOKE_LOG_FINGERPRINT_BYTES"
-        ); then
-            POST_DEPLOY_SMOKE_LOG_FINGERPRINT=""
-        fi
-        ;;
-esac
-unset POST_DEPLOY_SMOKE_LOG_STAT
-unset POST_DEPLOY_SMOKE_LOG_FINGERPRINT_BYTES POST_DEPLOY_SMOKE_LOG_FINGERPRINT_PATH
+post_deploy_smoke_snapshot_log
 
 # Promote the already signed staged binary atomically. In-place codesign can
 # corrupt the OS signing cache if it fails mid-write.
@@ -3605,8 +3470,7 @@ elif [ -f "$REL_BINARY" ]; then
     # .prev.tmp, which the `[ -f "$REL_BINARY_BACKUP" ]` guard never consumes.
     echo "▸ Backing up current release binary for rollback..."
     cp -p "$REL_BINARY" "$REL_BINARY_BACKUP.tmp"
-    rm -f "$REL_BINARY_BACKUP.source.json" "$ADK_REL/runtime/release-source.json.prev" \
-        "$ADK_REL"/runtime/legacy_body_census-test-{evidence,identity}.json.prev
+    rm -f "$REL_BINARY_BACKUP.source.json" "$ADK_REL/runtime/release-source.json.prev"
     mv -f "$REL_BINARY_BACKUP.tmp" "$REL_BINARY_BACKUP"
     REL_BINARY_BACKUP_FRESH=1
     if [ -f "$REL_BINARY.source.json" ] \
@@ -3687,15 +3551,6 @@ if [ -n "${ROUTINES_STAGED:-}" ] && [ -d "$ROUTINES_STAGED" ]; then
     mv "$ROUTINES_STAGED" "$ADK_REL/routines"
     ROUTINES_STAGED=""
     rm -rf "$ADK_REL/routines.old"
-fi
-
-if [ -n "${LAUNCHD_MIGRATED_STAGED:-}" ] && [ -d "$LAUNCHD_MIGRATED_STAGED" ]; then
-    mkdir -p "$ADK_REL/scripts"
-    rm -rf "$ADK_REL/scripts/launchd-migrated.old"
-    [ -d "$ADK_REL/scripts/launchd-migrated" ] && mv "$ADK_REL/scripts/launchd-migrated" "$ADK_REL/scripts/launchd-migrated.old"
-    mv "$LAUNCHD_MIGRATED_STAGED" "$ADK_REL/scripts/launchd-migrated"
-    LAUNCHD_MIGRATED_STAGED=""
-    rm -rf "$ADK_REL/scripts/launchd-migrated.old"
 fi
 
 if [ -n "${RELEASE_ROOT_SCRIPTS_STAGED:-}" ] && [ -d "$RELEASE_ROOT_SCRIPTS_STAGED" ]; then
@@ -3840,8 +3695,7 @@ chflags uchg "$REL_BINARY" 2>/dev/null || true
 chflags nouchg "$REL_BINARY_BACKUP" 2>/dev/null || true
 rm -f "$REL_BINARY_BACKUP" 2>/dev/null || true
 if [ ! -e "$REL_BINARY_BACKUP" ]; then
-    rm -f "$REL_BINARY_BACKUP.source.json" "$RELEASE_SOURCE_ROLLBACK_RECORD" \
-        "$ADK_REL"/runtime/legacy_body_census-test-{evidence,identity}.json.prev 2>/dev/null || true
+    rm -f "$REL_BINARY_BACKUP.source.json" "$RELEASE_SOURCE_ROLLBACK_RECORD" 2>/dev/null || true
 fi
 rm -f "$REL_BINARY_BACKUP.tmp" 2>/dev/null || true
 
@@ -3859,1040 +3713,6 @@ elif _health_json_reconcile_only "${WAIT_FOR_HTTP_SERVICE_LAST_HEALTH_JSON:-}"; 
 else
     echo "✓ Release is healthy on :${REL_PORT}"
 fi
-
-# ── Post-deploy functional smoke (#4262) ─────────────────────────────────────
-# Named and intentionally local to this stage so the dashboard API contract is
-# easy to edit. Every path is a confirmed GET route under src/server/routes/;
-# /api/claude-accounts is the functional surface whose 502 exposed #4126.
-POST_DEPLOY_SMOKE_CORE_API_ENDPOINTS=(
-    "/api/health"
-    "/api/health/detail"
-    "/api/agents"
-    "/api/sessions"
-    "/api/claude-accounts"
-    "/api/docs"
-)
-# Paths served only by the admin routers (agents, integrations, ops) that
-# compose_api_router skips when modules.admin_api=false, as on a runner.
-POST_DEPLOY_SMOKE_ADMIN_API_ENDPOINTS=(
-    "/api/agents"
-    "/api/claude-accounts"
-    "/api/docs"
-)
-POST_DEPLOY_SMOKE_LOG_LINES="${AGENTDESK_POST_DEPLOY_SMOKE_LOG_LINES:-500}"
-POST_DEPLOY_SMOKE_WARN_LIMIT="${AGENTDESK_POST_DEPLOY_SMOKE_WARN_LIMIT:-5}"
-POST_DEPLOY_SMOKE_RECOVERY_GATE_S="${AGENTDESK_POST_DEPLOY_SMOKE_RECOVERY_GATE_S:-600}"
-# Upper bound on waiting for a connected gateway and a timely Discord read before the first
-# scenario message; the wait ends as soon as both hold.
-POST_DEPLOY_SMOKE_GATEWAY_READY_S="${AGENTDESK_POST_DEPLOY_SMOKE_GATEWAY_READY_S:-120}"
-# The E-35 phase from lease acquisition through scenario execution is capped,
-# including its live safety gate, setup/send/fetch HTTP, response wait, record
-# poll, refetch, idle check, and teardown. The component timeouts total 1,422
-# seconds; 900 seconds is an operational cutoff, not that component sum.
-# Reset costs zero because E-35 forbids reset/force-cancel.
-POST_DEPLOY_SMOKE_E35_DEADLINE_S="${AGENTDESK_POST_DEPLOY_SMOKE_E35_DEADLINE_S:-900}"
-POST_DEPLOY_SMOKE_CODEX_TURNS_DEADLINE_S="${AGENTDESK_POST_DEPLOY_SMOKE_CODEX_TURNS_DEADLINE_S:-150}"
-POST_DEPLOY_SMOKE_CREATE_ISSUE="${AGENTDESK_POST_DEPLOY_SMOKE_CREATE_ISSUE:-off}"
-POST_DEPLOY_SMOKE_TMP_DIR=""
-POST_DEPLOY_SMOKE_HEALTH_BODY=""
-POST_DEPLOY_SMOKE_HEALTH_DETAIL_BODY=""
-POST_DEPLOY_SMOKE_SESSIONS_BODY=""
-POST_DEPLOY_SMOKE_FAILURES=()
-POST_DEPLOY_SMOKE_RELAY_CHANNEL_ID=""
-POST_DEPLOY_SMOKE_RELAY_PATH=""
-POST_DEPLOY_SMOKE_DURABLE_COVERAGE="unevaluable: E-35 did not run"
-POST_DEPLOY_SMOKE_DURABLE_CLEAN_COVERAGE="evaluated"
-POST_DEPLOY_SMOKE_TURN_COVERAGE="not run: turn scenarios did not execute"
-
-# >>> BEGIN wedge-check region (#5244) — coverage is report-only and point-in-time
-POST_DEPLOY_SMOKE_WEDGE_MARKER_COVERAGE='evaluated: %s stall-state marker(s) observed (point-in-time)'; POST_DEPLOY_SMOKE_WEDGE_CLEAN_COVERAGE="${POST_DEPLOY_SMOKE_WEDGE_MARKER_COVERAGE/\%s/0}"
-_post_deploy_smoke_note() {
-    local message="$1"
-    printf '%s\n' "$message"
-    printf '%s\n' "$message" >> "$POST_DEPLOY_SMOKE_EVIDENCE" || return 1
-}
-
-_post_deploy_smoke_fail() {
-    local finding="$1"
-    POST_DEPLOY_SMOKE_FAILURES+=("$finding")
-    _post_deploy_smoke_note "FAIL: $finding" || return 1
-    return 1
-}
-
-_post_deploy_smoke_optional_accounts_absent() {
-    # Account discovery deliberately returns 503/not_installed on nodes that
-    # do not have Claude. Only accept that diagnostic when runtime health
-    # proves no Claude provider was configured; preserve the #4126 failure gate.
-    [ "$1" = "/api/claude-accounts" ] && [ "$2" = "503" ] || return 1
-    [ -n "${POST_DEPLOY_SMOKE_HEALTH_DETAIL_BODY:-}" ] || return 1
-    jq -e '.code == "not_installed"' "$3" >/dev/null 2>&1 || return 1
-    jq -e '.providers | (type == "array") and all(.[];
-        (type == "object") and (.name | type == "string")
-        and (.name | ascii_downcase != "claude"))' \
-        "$POST_DEPLOY_SMOKE_HEALTH_DETAIL_BODY" >/dev/null 2>&1
-}
-
-# Echo /api/health `modules.<name>` as true/false, read as a value (not `jq -e`).
-# Non-zero when the body, `modules` object or boolean field is missing, so callers keep full checks.
-_post_deploy_smoke_resolve_health_module() {
-    local health_body="$1" module="$2" value
-    if [ -z "$health_body" ] || [ ! -s "$health_body" ]; then
-        return 1
-    fi
-    if ! value=$(jq -r --arg module "$module" '
-        if (type == "object") and ((.modules | type) == "object")
-            and ((.modules[$module] | type) == "boolean") then
-            .modules[$module]
-        else
-            error("modules.\($module) is not boolean")
-        end
-    ' "$health_body"); then
-        return 1
-    fi
-    case "$value" in
-        true | false) printf '%s\n' "$value" ;;
-        *) return 1 ;;
-    esac
-}
-
-# An admin-router path answering 404 is an unmounted router only when this run's
-# /api/health says modules.admin_api=false; any other status or health shape still fails.
-_post_deploy_smoke_profile_unmounted() {
-    local endpoint="$1" http_code="$2" admin_path admin_api
-    [ "$http_code" = "404" ] || return 1
-    for admin_path in "${POST_DEPLOY_SMOKE_ADMIN_API_ENDPOINTS[@]}"; do
-        [ "$admin_path" = "$endpoint" ] || continue
-        admin_api=$(_post_deploy_smoke_resolve_health_module \
-            "${POST_DEPLOY_SMOKE_HEALTH_BODY:-}" admin_api 2>> "$POST_DEPLOY_SMOKE_EVIDENCE") || return 1
-        [ "$admin_api" = "false" ]
-        return
-    done
-    return 1
-}
-
-_post_deploy_smoke_probe_apis() {
-    local endpoint body_path http_code
-    local failed=0
-    POST_DEPLOY_SMOKE_HEALTH_BODY=""
-    POST_DEPLOY_SMOKE_HEALTH_DETAIL_BODY=""
-    POST_DEPLOY_SMOKE_SESSIONS_BODY=""
-
-    for endpoint in "${POST_DEPLOY_SMOKE_CORE_API_ENDPOINTS[@]}"; do
-        body_path="$POST_DEPLOY_SMOKE_TMP_DIR/${endpoint//\//_}.json"
-        if http_code=$(curl -sS --connect-timeout 2 --max-time 15 \
-            -H "Origin: http://${ADK_DEFAULT_LOOPBACK}:${REL_PORT}" \
-            -o "$body_path" -w '%{http_code}' \
-            "http://${ADK_DEFAULT_LOOPBACK}:${REL_PORT}${endpoint}"); then
-            _post_deploy_smoke_note "api endpoint=${endpoint} status=${http_code}" || return 1
-        else
-            _post_deploy_smoke_fail "core API ${endpoint}: curl failed" || true
-            failed=1
-            continue
-        fi
-        if [ "$http_code" != "200" ]; then
-            if _post_deploy_smoke_optional_accounts_absent "$endpoint" "$http_code" "$body_path"; then
-                _post_deploy_smoke_note "api endpoint=${endpoint} optional=not_installed; no Claude runtime configured" || return 1
-                continue
-            fi
-            if _post_deploy_smoke_profile_unmounted "$endpoint" "$http_code"; then
-                _post_deploy_smoke_note "api endpoint=${endpoint} skipped=profile(admin_api=false)" || return 1
-                continue
-            fi
-            _post_deploy_smoke_fail "core API ${endpoint}: expected HTTP 200, got ${http_code}" || true
-            failed=1
-        elif [ ! -s "$body_path" ]; then
-            _post_deploy_smoke_fail "core API ${endpoint}: HTTP 200 body was empty" || true
-            failed=1
-        else
-            if [ "$endpoint" = "/api/health" ]; then
-                POST_DEPLOY_SMOKE_HEALTH_BODY="$body_path"
-            elif [ "$endpoint" = "/api/health/detail" ]; then
-                POST_DEPLOY_SMOKE_HEALTH_DETAIL_BODY="$body_path"
-            elif [ "$endpoint" = "/api/sessions" ]; then
-                POST_DEPLOY_SMOKE_SESSIONS_BODY="$body_path"
-            fi
-        fi
-    done
-
-    [ "$failed" -eq 0 ]
-}
-
-_post_deploy_smoke_wedge_scan_from_file() {
-    local health_detail_path="$1"
-    # Sole wedge-coverage parser; E-1 parses independently. Scan failures are broad; jq absence is separate.
-    jq -r '
-        def die($message): error("wedge-schema: " + $message);
-        if (type != "object") then die("root is not an object")
-        elif ((.fully_recovered | type) != "boolean") then die("fully_recovered is not boolean")
-        elif ((.mailboxes | type) != "array") then die(".mailboxes is not an array")
-        else
-          ([ .mailboxes[]
-             | if (type != "object") then die("mailbox entry is not an object")
-               elif ((.relay_stall_state | type) != "string") then die("mailbox relay_stall_state is not a string")
-               else { ch: ((.channel_id // "?") | tostring),
-                      pv: ((.provider // "?") | tostring),
-                      s: (.relay_stall_state | ascii_downcase) }
-               end ]) as $mailboxes
-          | ([ $mailboxes[]
-               | select(.s == "tmux_alive_relay_dead"
-                       or .s == "stale_thread_proof"
-                       or .s == "orphan_pending_token")
-               | "marker=stall-state provider=\(.pv) channel=\(.ch) state=\(.s)" ]) as $markers
-          | ([ $mailboxes[] | select(.s == "queue_blocked")
-               | "obs=queue_blocked provider=\(.pv) channel=\(.ch)" ]) as $queue_observations
-          | ([ $mailboxes[] | select(.s == "unpaired_active_token")
-               | "obs=unpaired_active_token provider=\(.pv) channel=\(.ch)" ]) as $unpaired_active_token_observations
-          | ([ $mailboxes[]
-               | select(.s | IN("healthy", "active_foreground_stream", "explicit_background_work",
-                               "queue_blocked", "tmux_alive_relay_dead", "stale_thread_proof",
-                               "orphan_pending_token", "unpaired_active_token") | not)
-               | "obs=unknown_stall_state provider=\(.pv) channel=\(.ch) stall=\(.s)" ]) as $unknown_observations
-          | ([ "recovered=\(.fully_recovered)",
-               "count=\($markers | length)" ] + $markers
-             + $queue_observations + $unpaired_active_token_observations + $unknown_observations)
-          | .[]
-        end
-    ' "$health_detail_path" 2>> "$POST_DEPLOY_SMOKE_EVIDENCE"
-}
-
-_post_deploy_smoke_wedge_unevaluable() {
-    POST_DEPLOY_SMOKE_WEDGE_COVERAGE="unevaluable: $1"
-    _post_deploy_smoke_fail "relay wedge check ${POST_DEPLOY_SMOKE_WEDGE_COVERAGE}" || true
-    return 1
-}
-
-_post_deploy_smoke_wedge_reset() {
-    POST_DEPLOY_SMOKE_WEDGE_COVERAGE="not run: wedge check did not execute"
-}
-
-_post_deploy_smoke_wedge_not_ready() {
-    POST_DEPLOY_SMOKE_WEDGE_COVERAGE="not evaluated: $1"
-    _post_deploy_smoke_note "relay wedge=${POST_DEPLOY_SMOKE_WEDGE_COVERAGE}"
-}
-
-_post_deploy_smoke_check_wedges() {
-    local scan_out recovered marker_count markers line
-    if [ -z "$POST_DEPLOY_SMOKE_HEALTH_DETAIL_BODY" ] \
-      || [ ! -s "$POST_DEPLOY_SMOKE_HEALTH_DETAIL_BODY" ]; then
-        _post_deploy_smoke_wedge_unevaluable "/api/health/detail body unavailable"
-        return 1
-    fi
-    if ! command -v jq >/dev/null 2>&1; then
-        _post_deploy_smoke_wedge_unevaluable "jq unavailable"
-        return 1
-    fi
-    if ! scan_out=$(_post_deploy_smoke_wedge_scan_from_file \
-        "$POST_DEPLOY_SMOKE_HEALTH_DETAIL_BODY"); then
-        _post_deploy_smoke_wedge_unevaluable "health/detail scan failed"
-        return 1
-    fi
-    while IFS= read -r line; do
-        case "$line" in
-            recovered=*|count=*|marker=*|obs=*) : ;;
-            '') : ;;
-            *)
-                _post_deploy_smoke_wedge_unevaluable "wedge scan output contract violated"
-                return 1
-                ;;
-        esac
-    done <<< "$scan_out"
-    recovered=$(printf '%s\n' "$scan_out" | sed -n 's/^recovered=//p')
-    marker_count=$(printf '%s\n' "$scan_out" | sed -n 's/^count=//p')
-    markers=$(printf '%s\n' "$scan_out" | grep '^marker=' || true)
-    case "$recovered" in
-        true|false) : ;;
-        *)
-            _post_deploy_smoke_wedge_unevaluable "wedge scan output contract violated"
-            return 1
-            ;;
-    esac
-    case "$marker_count" in
-        0) : ;;
-        ''|*[!0-9]*|0*)
-            _post_deploy_smoke_wedge_unevaluable "wedge scan output contract violated"
-            return 1
-            ;;
-        *) : ;;
-    esac
-    if { [ "$marker_count" = "0" ] && [ -n "$markers" ]; } \
-      || { [ "$marker_count" != "0" ] && [ -z "$markers" ]; }; then
-        _post_deploy_smoke_wedge_unevaluable "wedge scan output contract violated"
-        return 1
-    fi
-    case "$recovered:$marker_count" in
-        false:*) POST_DEPLOY_SMOKE_WEDGE_COVERAGE="not evaluated: startup recovery in progress" ;;
-        true:0) POST_DEPLOY_SMOKE_WEDGE_COVERAGE="$POST_DEPLOY_SMOKE_WEDGE_CLEAN_COVERAGE" ;;
-        *) POST_DEPLOY_SMOKE_WEDGE_COVERAGE="${POST_DEPLOY_SMOKE_WEDGE_MARKER_COVERAGE/\%s/$marker_count}" ;;
-    esac
-    while IFS= read -r line; do
-        case "$line" in
-            obs=*) _post_deploy_smoke_note "relay wedge observation: ${line#obs=}" || return 1 ;;
-            marker=*) [ "$recovered" = "false" ] && { _post_deploy_smoke_note "relay wedge observation: ${line#marker=}" || return 1; } ;;
-        esac
-    done <<< "$scan_out"
-    if [ "$recovered" = "false" ]; then
-        _post_deploy_smoke_note "relay wedge=${POST_DEPLOY_SMOKE_WEDGE_COVERAGE}" || return 1
-        return 0
-    fi
-    POST_DEPLOY_SMOKE_READY=true
-    if [ "$marker_count" = "0" ]; then
-        _post_deploy_smoke_note "relay wedge=${POST_DEPLOY_SMOKE_WEDGE_COVERAGE}" || return 1
-        return 0
-    fi
-    _post_deploy_smoke_fail \
-        "relay stall-state marker(s) observed (point-in-time): ${markers//$'\n'/; }" \
-        || true
-    return 1
-}
-
-# <<< END wedge-check region (#5244)
-
-_post_deploy_smoke_check_fail_closed_warn_rate() {
-    local log_path="$POST_DEPLOY_SMOKE_LOG_PATH"
-    local sample_path="$POST_DEPLOY_SMOKE_TMP_DIR/recent-dcserver.log"
-    local current_log_stat current_inode current_size current_head_fingerprint
-    local fingerprint_bytes sample_start_byte
-    local sampled_lines warn_lines fail_closed_warns
-    local campaign_log_bound=0
-    case "$POST_DEPLOY_SMOKE_LOG_LINES" in
-        ''|*[!0-9]*)
-            _post_deploy_smoke_fail "fail-closed WARN sample: invalid line count ${POST_DEPLOY_SMOKE_LOG_LINES}" || true
-            return 1
-            ;;
-    esac
-    case "$POST_DEPLOY_SMOKE_WARN_LIMIT" in
-        ''|*[!0-9]*)
-            _post_deploy_smoke_fail "fail-closed WARN sample: invalid threshold ${POST_DEPLOY_SMOKE_WARN_LIMIT}" || true
-            return 1
-            ;;
-    esac
-    if [ "$POST_DEPLOY_SMOKE_LOG_LINES" -eq 0 ] || [ "$POST_DEPLOY_SMOKE_WARN_LIMIT" -lt 2 ]; then
-        _post_deploy_smoke_fail "fail-closed WARN sample: require lines > 0 and threshold >= 2" || true
-        return 1
-    fi
-    if [ ! -r "$log_path" ]; then
-        _post_deploy_smoke_fail "fail-closed WARN sample: unreadable log ${log_path}" || true
-        return 1
-    fi
-    case "$POST_DEPLOY_SMOKE_LOG_OFFSET" in
-        ''|*[!0-9]*)
-            _post_deploy_smoke_fail "fail-closed WARN sample: restart log watermark unavailable" || true
-            return 1
-            ;;
-    esac
-    case "$POST_DEPLOY_SMOKE_LOG_INODE" in
-        ''|*[!0-9]*)
-            _post_deploy_smoke_fail "fail-closed WARN sample: restart log identity unavailable" || true
-            return 1
-            ;;
-    esac
-    if [ -z "$POST_DEPLOY_SMOKE_LOG_FINGERPRINT" ]; then
-        _post_deploy_smoke_fail "fail-closed WARN sample: restart log fingerprint unavailable" || true
-        return 1
-    fi
-    if ! current_log_stat=$(
-        _post_deploy_smoke_log_identity_and_size "$log_path" 2>/dev/null
-    ); then
-        _post_deploy_smoke_fail "fail-closed WARN sample: could not stat current log ${log_path}" || true
-        return 1
-    fi
-    read -r current_inode current_size <<< "$current_log_stat"
-    case "$current_inode:$current_size" in
-        *[!0-9:]*|:*|*:)
-            _post_deploy_smoke_fail "fail-closed WARN sample: invalid current log identity or size" || true
-            return 1
-            ;;
-    esac
-    fingerprint_bytes="$POST_DEPLOY_SMOKE_LOG_OFFSET"
-    if [ "$fingerprint_bytes" -gt "$POST_DEPLOY_SMOKE_LOG_FINGERPRINT_CAP" ]; then
-        fingerprint_bytes="$POST_DEPLOY_SMOKE_LOG_FINGERPRINT_CAP"
-    fi
-    if ! current_head_fingerprint=$(
-        _post_deploy_smoke_log_head_fingerprint "$log_path" "$fingerprint_bytes"
-    ); then
-        _post_deploy_smoke_fail "fail-closed WARN sample: could not fingerprint current log ${log_path}" || true
-        return 1
-    fi
-    if [ "$current_inode" != "$POST_DEPLOY_SMOKE_LOG_INODE" ] \
-      || [ "$current_size" -lt "$POST_DEPLOY_SMOKE_LOG_OFFSET" ] \
-      || [ "$current_head_fingerprint" != "$POST_DEPLOY_SMOKE_LOG_FINGERPRINT" ]; then
-        sample_start_byte=1
-    else
-        sample_start_byte=$((POST_DEPLOY_SMOKE_LOG_OFFSET + 1))
-        campaign_log_bound=1
-    fi
-    if ! tail -c "+${sample_start_byte}" "$log_path" \
-      | tail -n "$POST_DEPLOY_SMOKE_LOG_LINES" > "$sample_path"; then
-        _post_deploy_smoke_fail "fail-closed WARN sample: could not read post-restart log lines" || true
-        return 1
-    fi
-    sampled_lines=$(wc -l < "$sample_path" | tr -d ' ') || return 1
-    warn_lines=$(awk 'tolower($0) ~ /warn/ { count++ } END { print count + 0 }' "$sample_path") || return 1
-    fail_closed_warns=$(awk '
-        {
-            line = tolower($0)
-            if (line ~ /warn/ && line ~ /fail[-_ ]closed/) count++
-        }
-        END { print count + 0 }
-    ' "$sample_path") || return 1
-    _post_deploy_smoke_note \
-        "fail-closed WARN sample=${sampled_lines} warn_lines=${warn_lines} fail_closed_warns=${fail_closed_warns} threshold=${POST_DEPLOY_SMOKE_WARN_LIMIT}" \
-        || return 1
-    # A count threshold over a bounded recent window is the density guard:
-    # default 5 / 500 lines (1%). It intentionally does not block on one WARN.
-    if [ -n "${CAMPAIGN_LEDGER_OLD_BOOT:-}" ] && [ "$campaign_log_bound" = 1 ] && [ "$sampled_lines" -gt 0 ]; then
-        CAMPAIGN_LEDGER_LOG_VERDICT=passed
-        if [ "$fail_closed_warns" -ge "$POST_DEPLOY_SMOKE_WARN_LIMIT" ]; then
-            CAMPAIGN_LEDGER_LOG_VERDICT=failed
-        fi
-    fi
-    if [ "$fail_closed_warns" -ge "$POST_DEPLOY_SMOKE_WARN_LIMIT" ]; then
-        _post_deploy_smoke_fail \
-            "fail-closed WARN spike: ${fail_closed_warns} in last ${sampled_lines} post-restart log lines (threshold ${POST_DEPLOY_SMOKE_WARN_LIMIT})" \
-            || true
-        return 1
-    fi
-}
-
-# #5026: resolve the `cluster_standby` flag as a *value*, never through `jq -e`.
-#
-# `jq -e` sets exit status 1 whenever the last output value is `false` or
-# `null`, and `false` is exactly the healthy non-standby value. The previous
-# `-e` spelling therefore reported "could not prove non-standby" on every
-# normal node even though it had extracted the flag correctly. Combined with
-# the deliberate skip on `cluster_standby=true`, no input value could ever
-# reach the round-trip below — the relay check was unreachable on every
-# deploy, which is why it never caught a relay regression.
-#
-# Echoes `true`/`false` on stdout and returns non-zero only when the flag is
-# genuinely unreadable (missing body, malformed JSON, non-boolean field).
-# jq stderr is left to the caller's redirect so evidence capture is unchanged.
-_post_deploy_smoke_resolve_cluster_standby() {
-    local health_body="$1" value
-    if [ -z "$health_body" ] || [ ! -s "$health_body" ]; then
-        return 1
-    fi
-    if ! value=$(jq -r '
-        if (.cluster_standby | type) == "boolean" then
-            .cluster_standby
-        else
-            error("cluster_standby is not boolean")
-        end
-    ' "$health_body"); then
-        return 1
-    fi
-    case "$value" in
-        true | false)
-            printf '%s\n' "$value"
-            ;;
-        *)
-            return 1
-            ;;
-    esac
-}
-
-# Wait before snapshots or injection while recovery restores inflight identity (#5462).
-# Racing recovery can clear relay ownership; non-arrival is a coverage gap, not a finding.
-_post_deploy_smoke_wait_for_startup_recovery() {
-    local budget="$POST_DEPLOY_SMOKE_RECOVERY_GATE_S"
-    local body="$POST_DEPLOY_SMOKE_TMP_DIR/recovery-health-detail.json"
-    local interval=5 attempts attempt=0 started="$SECONDS" observation recovered remaining request_budget http_code
-    case "$budget" in
-        ''|*[!0-9]*|0)
-            printf 'startup recovery wait budget is invalid: %s\n' "${budget:-<empty>}"
-            return 1
-            ;;
-    esac
-    if ! command -v jq >/dev/null 2>&1; then
-        printf 'startup recovery state unreadable: jq unavailable\n'
-        return 1
-    fi
-    # Two independent bounds: the elapsed-time deadline is the contract, and the
-    # attempt cap keeps the loop finite if the clock behind $SECONDS jumps.
-    attempts=$((budget / interval + 1))
-    observation="no /api/health/detail read"
-    while [ "$attempt" -lt "$attempts" ]; do
-        remaining=$((budget - (SECONDS - started)))
-        [ "$remaining" -gt 0 ] || break
-        attempt=$((attempt + 1))
-        request_budget="$remaining"
-        [ "$request_budget" -le 15 ] || request_budget=15
-        if http_code=$(curl -sS --connect-timeout "$request_budget" --max-time "$request_budget" \
-            -H "Origin: http://${ADK_DEFAULT_LOOPBACK}:${REL_PORT}" \
-            -o "$body" -w '%{http_code}' \
-            "http://${ADK_DEFAULT_LOOPBACK}:${REL_PORT}/api/health/detail" \
-            2>> "$POST_DEPLOY_SMOKE_EVIDENCE") && [ "$http_code" = "200" ]; then
-            recovered=$(jq -r '
-                if (.fully_recovered | type) == "boolean" then .fully_recovered
-                else "unreadable" end
-            ' "$body" 2>> "$POST_DEPLOY_SMOKE_EVIDENCE")
-            case "$recovered" in
-                true)
-                    observation="fully_recovered=true arrived after recovery deadline"
-                    [ "$((SECONDS - started))" -lt "$budget" ] || break
-                    return 0
-                    ;;
-                false) observation="recovery still in progress" ;;
-                *) observation="fully_recovered missing or non-boolean" ;;
-            esac
-        else
-            observation="/api/health/detail request failed"
-        fi
-        remaining=$((budget - (SECONDS - started)))
-        [ "$remaining" -gt 0 ] || break
-        [ "$remaining" -le "$interval" ] || remaining="$interval"
-        sleep "$remaining"
-    done
-    printf 'startup recovery did not finish within %ss (%s)\n' "$budget" "$observation"
-    return 1
-}
-
-_post_deploy_smoke_check_relay_round_trip() {
-    local cluster_standby gateway channel_id relay_output relay_log
-    local resolve_rc cell_busy cell_guard_rc rc=0
-    local run_id
-    local config_path
-    if [ -z "$POST_DEPLOY_SMOKE_HEALTH_BODY" ] || [ ! -s "$POST_DEPLOY_SMOKE_HEALTH_BODY" ]; then
-        _post_deploy_smoke_fail "relay E-1 NOT VERIFIED: /api/health body unavailable for standby gate; round-trip did not run (smoke coverage gap, not a relay failure)" || true
-        return 1
-    fi
-    if ! cluster_standby=$(_post_deploy_smoke_resolve_cluster_standby \
-        "$POST_DEPLOY_SMOKE_HEALTH_BODY" 2>> "$POST_DEPLOY_SMOKE_EVIDENCE"); then
-        _post_deploy_smoke_fail "relay E-1 NOT VERIFIED: cluster_standby missing or non-boolean in /api/health; round-trip did not run (smoke coverage gap, not a relay failure)" || true
-        return 1
-    fi
-    if [ "$cluster_standby" = "true" ]; then
-        _post_deploy_smoke_note "relay E-1=skipped cluster_standby=true (no standby injection)" || return 1
-        return 0
-    fi
-    # A runner (modules.gateway=false) owns no relay; skip before any config read.
-    # An unreadable gateway flag falls through to the round-trip.
-    if gateway=$(_post_deploy_smoke_resolve_health_module \
-        "$POST_DEPLOY_SMOKE_HEALTH_BODY" gateway 2>> "$POST_DEPLOY_SMOKE_EVIDENCE") \
-        && [ "$gateway" = "false" ]; then
-        _post_deploy_smoke_note "relay E-1=skipped modules.gateway=false (runner: relay belongs to the gateway)" || return 1
-        return 0
-    fi
-    # Positive breadcrumb (#5026): the standby gate passed and the round-trip is
-    # actually executing. Absence of this line in a deploy log means the relay
-    # check did not run, which is what silently held for every prior deploy.
-    _post_deploy_smoke_note "relay E-1=round-trip proceeding cluster_standby=false" || return 1
-
-    # The runner owns the single wait and validates the fresh snapshot.
-    if [ "${POST_DEPLOY_SMOKE_READY:-false}" != "true" ]; then
-        _post_deploy_smoke_note "relay E-1=not evaluated: startup recovery unconfirmed for this smoke run" || return 1
-        return 0
-    fi
-
-    config_path="$(_release_config_path)" || return 1
-    # Resolve machine-local channel ids through the existing E2E config resolver.
-    if channel_id=$(python3 - "$REPO" "$config_path" "$POST_DEPLOY_SMOKE_RELAY_CELL" \
-        2>> "$POST_DEPLOY_SMOKE_EVIDENCE" <<'PY'
-import sys
-from pathlib import Path
-
-repo, config, cell = sys.argv[1:]
-sys.path.insert(0, str(Path(repo) / "scripts" / "e2e"))
-from post_deploy_relay_continuity import SmokeConfigError, load_channel_id_from_config
-
-try:
-    channel_id = load_channel_id_from_config(Path(config), cell)
-except (FileNotFoundError, SmokeConfigError) as error:
-    print(error, file=sys.stderr)
-    raise SystemExit(2) from error
-except Exception as error:
-    print(f"unexpected E2E cell config error: {type(error).__name__}: {error}", file=sys.stderr)
-    raise SystemExit(1) from error
-print(channel_id)
-PY
-    ); then
-        :
-    else
-        resolve_rc=$?
-        if [ "$resolve_rc" -eq 2 ]; then
-            _post_deploy_smoke_note "relay E-1=skipped: no E2E cell configured" || return 1
-            return 0
-        fi
-        _post_deploy_smoke_fail \
-            "relay E-1: could not resolve ${POST_DEPLOY_SMOKE_RELAY_CELL} channel from ${config_path}" \
-            || true
-        return 1
-    fi
-
-    if ! POST_DEPLOY_SMOKE_RELAY_PATH=$(python3 "$REPO/scripts/e2e/post_deploy_turn_smoke.py" cell-path --config "$config_path" --cell "$POST_DEPLOY_SMOKE_RELAY_CELL" --channel-id "$channel_id" 2>> "$POST_DEPLOY_SMOKE_EVIDENCE"); then
-        POST_DEPLOY_SMOKE_RELAY_PATH=""
-        _post_deploy_smoke_fail "relay E-1: could not read the session host of ${POST_DEPLOY_SMOKE_RELAY_CELL} channel ${channel_id} from ${config_path}" || true
-        return 1
-    fi
-    _post_deploy_smoke_note "relay cell=${POST_DEPLOY_SMOKE_RELAY_CELL} channel=${channel_id} path=${POST_DEPLOY_SMOKE_RELAY_PATH}" || return 1
-    # Right after a restart Discord reads can hang although recovery reports done. Start the
-    # scenario clocks only once the gateway is connected and a channel read answers in time.
-    if ! python3 "$REPO/scripts/e2e/post_deploy_turn_smoke.py" gateway-ready --base-url "http://${ADK_DEFAULT_LOOPBACK}:${REL_PORT}" --cell "$POST_DEPLOY_SMOKE_RELAY_CELL" --channel-id "$channel_id" --deadline-s "$POST_DEPLOY_SMOKE_GATEWAY_READY_S" >> "$POST_DEPLOY_SMOKE_EVIDENCE" 2>&1; then
-        _post_deploy_smoke_fail "relay gateway not ready within ${POST_DEPLOY_SMOKE_GATEWAY_READY_S}s; E-1/E-35/E-50/E-51 not run (see gateway-ready lines)" || true
-        return 1
-    fi
-
-    POST_DEPLOY_SMOKE_RELAY_CHANNEL_ID="$channel_id"
-    python3 "$REPO/scripts/e2e/post_deploy_turn_smoke.py" cell-reset --base-url "http://${ADK_DEFAULT_LOOPBACK}:${REL_PORT}" --config "$config_path" --cell "$POST_DEPLOY_SMOKE_RELAY_CELL" --cell "$POST_DEPLOY_SMOKE_CODEX_TURNS_CELL" --queue-runtime-root "$ADK_REL/runtime" --state-output "$POST_DEPLOY_SMOKE_TMP_DIR/cell-reset.json" --health-detail-output "$POST_DEPLOY_SMOKE_HEALTH_DETAIL_BODY" --sessions-output "$POST_DEPLOY_SMOKE_SESSIONS_BODY" >> "$POST_DEPLOY_SMOKE_EVIDENCE" 2>&1 || { rc=$?; if [ "$rc" -eq 3 ]; then _post_deploy_smoke_note "relay E-1=skipped: foreign active turn on cell" || return 1; return 0; fi; _post_deploy_smoke_fail "relay E-1: cell-reset refused (see smoke evidence)" || true; return 1; }
-
-    # Reuse the E2E driver's mailbox/session busy predicates before sending E-1.
-    # An unreadable snapshot skips injection; existing API findings remain the smoke result.
-    if cell_busy=$(python3 "$REPO/scripts/e2e/post_deploy_turn_smoke.py" cell-guard --health-detail "$POST_DEPLOY_SMOKE_HEALTH_DETAIL_BODY" --sessions "$POST_DEPLOY_SMOKE_SESSIONS_BODY" --cell "$POST_DEPLOY_SMOKE_RELAY_CELL" --channel-id "$channel_id" 2>> "$POST_DEPLOY_SMOKE_EVIDENCE"); then
-        _post_deploy_smoke_note "relay E-1=skipped: foreign active turn on cell" || return 1
-        _post_deploy_smoke_note "relay E-1 cell-busy evidence=${cell_busy}" || return 1
-        return 0
-    else
-        cell_guard_rc=$?
-        if [ "$cell_guard_rc" -ne 1 ]; then
-            _post_deploy_smoke_note "relay E-1=skipped: could not verify E2E cell is idle" || return 1
-            return 0
-        fi
-    fi
-    if [ "$POST_DEPLOY_SMOKE_RELAY_PATH" = herdr ]; then
-        _post_deploy_smoke_note "relay E-1=not applicable path=herdr: headless turn/start never runs a Herdr-configured channel (executor_not_wired); the cell is idle and its Discord intake is judged by the turn scenarios" || return 1
-        return 0
-    fi
-
-    run_id="${POST_DEPLOY_SMOKE_STAMP}-E-1-${POST_DEPLOY_SMOKE_RELAY_CELL}"
-    relay_output="$ADK_REL/logs/post-deploy-smoke-relay-${POST_DEPLOY_SMOKE_STAMP}"
-    relay_log="$POST_DEPLOY_SMOKE_TMP_DIR/relay-e1.log"
-    _post_deploy_smoke_note \
-        "relay E-1 cell=${POST_DEPLOY_SMOKE_RELAY_CELL} channel=${channel_id} output=${relay_output}" \
-        || return 1
-    (
-        cd "$REPO" || exit 1
-        python3 scripts/e2e/run_tui_relay.py \
-            --base-url "http://${ADK_DEFAULT_LOOPBACK}:${REL_PORT}" \
-            --cell "$POST_DEPLOY_SMOKE_RELAY_CELL" \
-            --channel-id "$channel_id" \
-            --scenarios "$REPO/tests/e2e/tui_relay/scenarios" \
-            --filter E-1 --run-id "$run_id" \
-            --output "$relay_output" \
-            --queue-runtime-root "$ADK_REL/runtime" \
-            --required-agent-mode real_live \
-            --required-coverage-class live
-    ) > "$relay_log" 2>&1 || rc=$?
-    if [ -n "${CAMPAIGN_LEDGER_OLD_BOOT:-}" ]; then
-        CAMPAIGN_LEDGER_RELAY_VERDICT="$(jq -er --arg run "$run_id" '
-            select(.run_id == $run and (.scenarios | length) == 1)
-            | .scenarios[0] | select(.id == "E-1" and .real_provider_contacted == true
-                and .agent_mode_actual == "real_live" and .coverage_class_actual == "live")
-            | if .status == "pass" then "passed"
-              elif .status == "fail" and .failure_attribution.source == "assertion" then "failed"
-              else empty end
-        ' "$relay_output/report.$POST_DEPLOY_SMOKE_RELAY_CELL.json" 2>/dev/null)" || CAMPAIGN_LEDGER_RELAY_VERDICT=""
-    fi
-    if [ "$rc" -ne 0 ]; then
-        tail -n 40 "$relay_log" >> "$POST_DEPLOY_SMOKE_EVIDENCE" 2>/dev/null || true
-        _post_deploy_smoke_fail "relay E-1 round-trip failed (evidence: ${relay_output})" || true
-        return 1
-    fi
-    tail -n 20 "$relay_log" >> "$POST_DEPLOY_SMOKE_EVIDENCE" 2>/dev/null || true
-    _post_deploy_smoke_note "relay E-1 round-trip=pass" || return 1
-}
-
-_post_deploy_smoke_check_durable_record() {
-    local output log report status rc=0
-    # #5264 is a hard prerequisite only for default claude-tui live acceptance.
-    # claude-pipe is partial coverage and is not S8 TUI-surface evidence.
-    if [ -z "$POST_DEPLOY_SMOKE_RELAY_CHANNEL_ID" ]; then
-        _post_deploy_smoke_note "durable_record_probe=unevaluable: E-35 channel unavailable; probe did not run" || return 1
-        return 0
-    fi
-    # E-35 declares its durable receipt/frontier proof not applicable on Herdr, and the probe's
-    # legacy mailbox gate never finds a Herdr channel ("target mailbox unavailable").
-    if [ "$POST_DEPLOY_SMOKE_RELAY_PATH" = herdr ]; then
-        POST_DEPLOY_SMOKE_DURABLE_COVERAGE="not applicable: ${POST_DEPLOY_SMOKE_RELAY_CELL} channel is Herdr-configured; Herdr has no durable receipt/frontier proof"
-        _post_deploy_smoke_note "durable_record_probe=${POST_DEPLOY_SMOKE_DURABLE_COVERAGE}" || return 1
-        return 0
-    fi
-    python3 "$REPO/scripts/e2e/post_deploy_turn_smoke.py" reset-status --reset-state "$POST_DEPLOY_SMOKE_TMP_DIR/cell-reset.json" --cell "$POST_DEPLOY_SMOKE_RELAY_CELL" --channel-id "$POST_DEPLOY_SMOKE_RELAY_CHANNEL_ID" >> "$POST_DEPLOY_SMOKE_EVIDENCE" 2>&1 || { POST_DEPLOY_SMOKE_DURABLE_COVERAGE="unevaluable: cell-reset blocked E-35"; _post_deploy_smoke_note "durable_record_probe=skipped: cell-reset blocked E-35" || return 1; return 0; }
-    output="$ADK_REL/logs/post-deploy-smoke-durable-${POST_DEPLOY_SMOKE_STAMP}"
-    log="$POST_DEPLOY_SMOKE_TMP_DIR/relay-e35.log"
-    (
-        cd "$REPO" || exit 1
-        python3 scripts/e2e/run_tui_relay.py \
-            --base-url "http://${ADK_DEFAULT_LOOPBACK}:${REL_PORT}" \
-            --cell "$POST_DEPLOY_SMOKE_RELAY_CELL" \
-            --channel-id "$POST_DEPLOY_SMOKE_RELAY_CHANNEL_ID" \
-            --scenarios "$REPO/tests/e2e/tui_relay/scenarios" \
-            --filter E-35 --no-reset-before-each \
-            --phase-deadline-s "$POST_DEPLOY_SMOKE_E35_DEADLINE_S" \
-            --output "$output" --queue-runtime-root "$ADK_REL/runtime" \
-            --required-agent-mode real_live --required-coverage-class live
-    ) > "$log" 2>&1 || rc=$?
-    tail -n 40 "$log" >> "$POST_DEPLOY_SMOKE_EVIDENCE" 2>/dev/null || true
-    report="$output/report.${POST_DEPLOY_SMOKE_RELAY_CELL}.json"
-    status=$(python3 - "$report" 2>> "$POST_DEPLOY_SMOKE_EVIDENCE" <<'PY' || printf 'unevaluable'
-import json, sys
-try:
-    report = json.load(open(sys.argv[1], encoding="utf-8"))
-    probes = [s.get("durable_record_probe", {}) for s in report.get("scenarios", []) if s.get("id") == "E-35"]
-    print(probes[-1].get("status", "unevaluable") if probes else "unevaluable")
-except Exception:
-    print("unevaluable")
-PY
-    )
-    POST_DEPLOY_SMOKE_DURABLE_COVERAGE="$status"
-    if [ "$rc" -eq 0 ] && [ "$status" = "evaluated" ]; then
-        _post_deploy_smoke_note "durable_record_probe=evaluated: exact durable receipt and covering frontier observed" || return 1
-        return 0
-    fi
-    _post_deploy_smoke_fail "durable_record_probe=${status}: E-35 rc=${rc}; no cleanup attempted; dirty/active residue may remain (evidence: ${output})" || true
-    return 1
-}
-
-_post_deploy_smoke_run_turn_scenario() {
-    local scenario="$1" cell="$2" channel_id="$3" deadline_flag="$4" deadline_s="$5"
-    local output="$ADK_REL/logs/post-deploy-smoke-turns-${POST_DEPLOY_SMOKE_STAMP}"
-    local relay_log="$POST_DEPLOY_SMOKE_TMP_DIR/relay-${scenario}.log"
-    local excerpt="$POST_DEPLOY_SMOKE_TMP_DIR/dcserver-${scenario}.log"
-    local idle start_stat start_size="" head_bytes=0 start_head=""
-    local verdict rc=0 judge_rc=0 streak quota
-    local run_id="${POST_DEPLOY_SMOKE_STAMP}-${scenario}-${cell}"
-    # Consecutive deploys that skipped this cell as not proven idle; PASS/FAIL resets it.
-    local streak_cmd=(python3 "$REPO/scripts/e2e/post_deploy_skip_streak.py" --state "$ADK_REL/runtime/post-deploy-smoke-idle-skips.json" --scenario "$scenario" --cell "$cell")
-    if quota=$(cd "$REPO" && python3 scripts/e2e/post_deploy_turn_smoke.py quota \
-        --base-url "http://${ADK_DEFAULT_LOOPBACK}:${REL_PORT}" --cell "$cell" --channel-id "$channel_id" 2>> "$POST_DEPLOY_SMOKE_EVIDENCE"); then
-        _post_deploy_smoke_note "relay ${scenario}=skipped: provider quota exhausted (${quota})" || return 1
-        POST_DEPLOY_SMOKE_TURN_COVERAGE+=" ${scenario}=skipped"
-        return 0
-    fi
-    # Same idle proof as E-1, read fresh: an earlier phase may have left the cell busy.
-    if idle=$(cd "$REPO" && python3 scripts/e2e/post_deploy_turn_smoke.py preflight \
-        --base-url "http://${ADK_DEFAULT_LOOPBACK}:${REL_PORT}" --cell "$cell" \
-        --channel-id "$channel_id" --queue-runtime-root "$ADK_REL/runtime" --reset-state "$POST_DEPLOY_SMOKE_TMP_DIR/cell-reset.json" "${@:6}" 2>&1); then :; else
-        rc=$?; if [ "$rc" -eq 4 ]; then "${streak_cmd[@]}" evaluated >/dev/null 2>> "$POST_DEPLOY_SMOKE_EVIDENCE" || true; _post_deploy_smoke_fail "relay ${scenario} cell=${cell} result=FAIL ${idle}" || true; POST_DEPLOY_SMOKE_TURN_COVERAGE+=" ${scenario}=FAIL"; return 1; fi
-        if [[ "$idle" == "skipped: blocked by E-1 FAIL"* ]]; then
-            _post_deploy_smoke_note "relay ${scenario}=${idle}" || return 1
-        else
-            streak=$("${streak_cmd[@]}" skipped 2>> "$POST_DEPLOY_SMOKE_EVIDENCE") || streak=unknown
-            _post_deploy_smoke_note "relay ${scenario}=skipped: ${cell} not proven idle (${idle}) consecutive=${streak}" || return 1
-            # Alert only; the deploy outcome stays as before.
-            if [[ "$streak" =~ ^[0-9]+$ ]] && [ "$streak" -ge 2 ]; then
-                _notify_channel "⚠ 배포 스모크 ${scenario}: ${cell} 셀(채널 ${channel_id})이 배포 ${streak}회 연속 idle 미증명으로 건너뛰어졌습니다. 셀 점검이 필요합니다. 마지막 사유: ${idle//$'\n'/ }"
-            fi
-        fi
-        POST_DEPLOY_SMOKE_TURN_COVERAGE+=" ${scenario}=skipped"
-        return 0
-    fi
-    "${streak_cmd[@]}" evaluated >/dev/null 2>> "$POST_DEPLOY_SMOKE_EVIDENCE" || true
-    start_stat=$(_post_deploy_smoke_log_identity_and_size "$POST_DEPLOY_SMOKE_LOG_PATH" 2>/dev/null) || start_stat=""
-    read -r _ start_size <<< "$start_stat" || true
-    case "${start_size:-x}" in
-        *[!0-9]*|x) ;;
-        *)
-            head_bytes="$start_size"
-            [ "$head_bytes" -le "$POST_DEPLOY_SMOKE_LOG_FINGERPRINT_CAP" ] || head_bytes="$POST_DEPLOY_SMOKE_LOG_FINGERPRINT_CAP"
-            start_head=$(_post_deploy_smoke_log_head_fingerprint "$POST_DEPLOY_SMOKE_LOG_PATH" "$head_bytes" 2>/dev/null) || start_head=""
-            ;;
-    esac
-    _post_deploy_smoke_note \
-        "relay ${scenario} cell=${cell} channel=${channel_id} ${deadline_flag#--}=${deadline_s} output=${output}" \
-        || return 1
-    (
-        cd "$REPO" || exit 1
-        python3 scripts/e2e/run_tui_relay.py \
-            --base-url "http://${ADK_DEFAULT_LOOPBACK}:${REL_PORT}" \
-            --cell "$cell" --channel-id "$channel_id" \
-            --scenarios "$REPO/tests/e2e/tui_relay/scenarios" \
-            --filter "$scenario" --run-id "$run_id" --no-reset-before-each \
-            "$deadline_flag" "$deadline_s" \
-            --output "$output" --queue-runtime-root "$ADK_REL/runtime" \
-            --required-agent-mode real_live --required-coverage-class live
-    ) > "$relay_log" 2>&1 || rc=$?
-    tail -n 20 "$relay_log" >> "$POST_DEPLOY_SMOKE_EVIDENCE" 2>/dev/null || true
-    # Judge only bytes appended since the run started. Rotation can reuse the inode
-    # (ext4 does), so the start head fingerprint decides; a mismatch leaves no excerpt (FAIL).
-    if [ -z "$start_head" ] \
-        || [ "$(_post_deploy_smoke_log_head_fingerprint "$POST_DEPLOY_SMOKE_LOG_PATH" "$head_bytes" 2>/dev/null)" != "$start_head" ] \
-        || ! tail -c "+$((start_size + 1))" "$POST_DEPLOY_SMOKE_LOG_PATH" > "$excerpt"; then
-        excerpt=""
-    fi
-    local config_path
-    config_path="$(_release_config_path)" || return 1
-    verdict=$(cd "$REPO" && python3 scripts/e2e/post_deploy_turn_smoke.py judge --config "$config_path" --run-id "$run_id" \
-        --report "$output/report.${cell}.json" \
-        --scenarios "$REPO/tests/e2e/tui_relay/scenarios" \
-        --scenario "$scenario" --cell "$cell" --channel-id "$channel_id" \
-        --log-excerpt "$excerpt" --driver-rc "$rc" 2>> "$POST_DEPLOY_SMOKE_EVIDENCE") || judge_rc=$?
-    if [ "$judge_rc" -eq 0 ] && [ -n "$verdict" ]; then
-        _post_deploy_smoke_note "$verdict" || return 1
-        POST_DEPLOY_SMOKE_TURN_COVERAGE+=" ${scenario}=pass"
-        return 0
-    fi
-    [ -n "$verdict" ] || verdict="relay ${scenario} cell=${cell} result=FAIL judge produced no verdict (rc=${judge_rc})"
-    _post_deploy_smoke_fail "${verdict} (evidence: ${output})" || true
-    POST_DEPLOY_SMOKE_TURN_COVERAGE+=" ${scenario}=FAIL"
-    return 1
-}
-
-_post_deploy_smoke_check_turn_scenarios() {
-    local failed=0 codex_channel resolve_rc
-    local config_path
-    POST_DEPLOY_SMOKE_TURN_COVERAGE=""
-    # Ride E-1's gates: an empty channel means standby, unconfigured or unproven.
-    if [ -z "$POST_DEPLOY_SMOKE_RELAY_CHANNEL_ID" ]; then
-        POST_DEPLOY_SMOKE_TURN_COVERAGE="E-50=skipped E-51=skipped"
-        _post_deploy_smoke_note "relay E-50/E-51=skipped: E-1 resolved no relay channel" || return 1
-        return 0
-    fi
-    case "$POST_DEPLOY_SMOKE_RELAY_CELL" in
-        claude-*)
-            _post_deploy_smoke_run_turn_scenario E-50 "$POST_DEPLOY_SMOKE_RELAY_CELL" \
-                "$POST_DEPLOY_SMOKE_RELAY_CHANNEL_ID" --phase-deadline-per-turn-s 60 --require-writer-ready \
-                || failed=1
-            ;;
-        *)
-            POST_DEPLOY_SMOKE_TURN_COVERAGE+=" E-50=skipped"
-            _post_deploy_smoke_note "relay E-50=skipped: relay cell ${POST_DEPLOY_SMOKE_RELAY_CELL} is not a Claude cell" || return 1
-            ;;
-    esac
-    config_path="$(_release_config_path)" || return 1
-    # Same machine-local resolver as E-1: channel ids are never hard-coded.
-    if codex_channel=$(python3 - "$REPO" "$config_path" "$POST_DEPLOY_SMOKE_CODEX_TURNS_CELL" \
-        2>> "$POST_DEPLOY_SMOKE_EVIDENCE" <<'PY'
-import sys
-from pathlib import Path
-
-repo, config, cell = sys.argv[1:]
-sys.path.insert(0, str(Path(repo) / "scripts" / "e2e"))
-from post_deploy_relay_continuity import SmokeConfigError, load_channel_id_from_config
-
-try:
-    print(load_channel_id_from_config(Path(config), cell))
-except (FileNotFoundError, SmokeConfigError) as error:
-    print(error, file=sys.stderr)
-    raise SystemExit(2) from error
-PY
-    ); then
-        _post_deploy_smoke_run_turn_scenario E-51 "$POST_DEPLOY_SMOKE_CODEX_TURNS_CELL" \
-            "$codex_channel" --phase-deadline-s "$POST_DEPLOY_SMOKE_CODEX_TURNS_DEADLINE_S" || failed=1
-    else
-        resolve_rc=$?
-        if [ "$resolve_rc" -eq 2 ]; then
-            POST_DEPLOY_SMOKE_TURN_COVERAGE+=" E-51=skipped"
-            _post_deploy_smoke_note "relay E-51=skipped: no ${POST_DEPLOY_SMOKE_CODEX_TURNS_CELL} E2E cell configured" || return 1
-        else
-            POST_DEPLOY_SMOKE_TURN_COVERAGE+=" E-51=FAIL"
-            _post_deploy_smoke_fail \
-                "relay E-51: could not resolve ${POST_DEPLOY_SMOKE_CODEX_TURNS_CELL} channel from ${config_path}" \
-                || true
-            failed=1
-        fi
-    fi
-    POST_DEPLOY_SMOKE_TURN_COVERAGE="${POST_DEPLOY_SMOKE_TURN_COVERAGE# }"
-    [ "$failed" -eq 0 ]
-}
-
-_run_post_deploy_functional_smoke() {
-    local failed=0 recovery_gap recovery_confirmed=false
-    local peer_deploy_failed="${1:-0}"
-    _post_deploy_smoke_wedge_reset
-    POST_DEPLOY_SMOKE_READY=false
-    POST_DEPLOY_SMOKE_FAILURES=()
-    POST_DEPLOY_SMOKE_RELAY_CHANNEL_ID=""
-    POST_DEPLOY_SMOKE_RELAY_PATH=""
-    POST_DEPLOY_SMOKE_DURABLE_COVERAGE="unevaluable: E-35 did not run"
-    POST_DEPLOY_SMOKE_TURN_COVERAGE="not run: turn scenarios did not execute"
-    if [ "$peer_deploy_failed" = 1 ]; then
-        POST_DEPLOY_SMOKE_DURABLE_COVERAGE="unevaluable: E-35 skipped because peer deployment failed"
-        POST_DEPLOY_SMOKE_TURN_COVERAGE="E-1=skipped E-35=skipped E-50=skipped E-51=skipped: peer deployment failed"
-    fi
-    mkdir -p "$ADK_REL/logs" || return 1
-    : > "$POST_DEPLOY_SMOKE_EVIDENCE" || return 1
-    POST_DEPLOY_SMOKE_TMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/agentdesk-post-deploy-smoke.XXXXXX") || return 1
-    _post_deploy_smoke_note "post-deploy functional smoke start stamp=${POST_DEPLOY_SMOKE_STAMP} port=${REL_PORT}" || return 1
-
-    if recovery_gap=$(_post_deploy_smoke_wait_for_startup_recovery); then
-        recovery_confirmed=true
-    fi
-    if ! _post_deploy_smoke_probe_apis; then
-        failed=1
-    fi
-    if [ -n "${CAMPAIGN_LEDGER_OLD_BOOT:-}" ]; then
-        CAMPAIGN_LEDGER_SMOKE_BOOT="$(jq -er '.boot_incarnation | strings' "${POST_DEPLOY_SMOKE_HEALTH_DETAIL_BODY:-}" 2>/dev/null)" || CAMPAIGN_LEDGER_SMOKE_BOOT=""
-    fi
-    if [ "$recovery_confirmed" = "true" ]; then
-        if ! _post_deploy_smoke_check_wedges; then
-            failed=1
-        fi
-    else
-        _post_deploy_smoke_wedge_not_ready "$recovery_gap" || failed=1
-    fi
-    if ! _post_deploy_smoke_check_fail_closed_warn_rate; then
-        failed=1
-    fi
-    if [ "$peer_deploy_failed" = 1 ]; then
-        _post_deploy_smoke_note "relay ${POST_DEPLOY_SMOKE_TURN_COVERAGE}" || failed=1
-    elif [ "${POST_DEPLOY_SMOKE_SCOPE:-full}" = "api" ]; then
-        POST_DEPLOY_SMOKE_DURABLE_COVERAGE="not evaluated: operator selected API smoke scope"
-        POST_DEPLOY_SMOKE_TURN_COVERAGE="not evaluated: operator selected API smoke scope"
-        _post_deploy_smoke_note "relay E-1/E-35/E-50/E-51=not evaluated: API smoke scope; no provider turns or Discord test messages" || failed=1
-    elif [ "$POST_DEPLOY_SMOKE_READY" = "true" ]; then
-        if ! _post_deploy_smoke_check_relay_round_trip; then
-            failed=1
-        fi
-        if ! _post_deploy_smoke_check_durable_record; then
-            failed=1
-        fi
-        if ! _post_deploy_smoke_check_turn_scenarios; then
-            failed=1
-        fi
-    else
-        _post_deploy_smoke_note "relay E-1/E-35/E-50/E-51=not evaluated: startup recovery unconfirmed for this smoke run" || failed=1
-    fi
-    rm -rf "$POST_DEPLOY_SMOKE_TMP_DIR" 2>/dev/null || true
-    POST_DEPLOY_SMOKE_TMP_DIR=""
-    [ "$failed" -eq 0 ]
-}
-
-_report_post_deploy_smoke_failure() {
-    local draft_path="$ADK_REL/logs/post-deploy-smoke-issue-draft-${POST_DEPLOY_SMOKE_STAMP}.md"
-    local commit_sha node_name issue_url finding alert_text
-    local issue_stderr tmp_issue_stdout tmp_issue_stderr rc issue_capture_limit=4096 LC_ALL=C
-    commit_sha=$(git -C "$REPO" rev-parse HEAD 2>/dev/null || printf 'unknown')
-    node_name=$(hostname 2>/dev/null || printf 'unknown')
-
-    if ! {
-        printf '# Post-deploy functional smoke regression\n\n'
-        printf -- '- Detected: `%s`\n' "$POST_DEPLOY_SMOKE_STAMP"
-        printf -- '- Node: `%s`\n' "$node_name"
-        printf -- '- Commit: `%s`\n' "$commit_sha"
-        printf -- '- Port: `%s`\n' "$REL_PORT"
-        printf -- '- Evidence: `%s`\n\n' "$POST_DEPLOY_SMOKE_EVIDENCE"
-        printf -- '- Relay wedge coverage: `%s`\n\n' "${POST_DEPLOY_SMOKE_WEDGE_COVERAGE:-not run: wedge check did not execute}"
-        printf -- "- Durable record coverage: \`%s\`\n\n" "${POST_DEPLOY_SMOKE_DURABLE_COVERAGE:-unevaluable: E-35 did not run}"
-        printf -- "- Turn scenarios: \`%s\`\n\n" "${POST_DEPLOY_SMOKE_TURN_COVERAGE:-not run: turn scenarios did not execute}"
-        printf '## Findings\n\n'
-        for finding in "${POST_DEPLOY_SMOKE_FAILURES[@]}"; do
-            printf -- '- %s\n' "$finding"
-        done
-        printf '\n## Deploy disposition\n\n'
-        printf 'Fail-open: the health-confirmed release was not rolled back and peer propagation/source-manifest work continued.\n'
-    } > "$draft_path"; then
-        echo "⚠ Post-deploy smoke issue draft write FAILED: $draft_path"
-        draft_path="unavailable"
-    fi
-
-    alert_text="⚠ post-deploy functional smoke FAILED (fail-open; release remains serving)
-node: ${node_name}
-commit: ${commit_sha}
-draft: ${draft_path}
-evidence: ${POST_DEPLOY_SMOKE_EVIDENCE}"
-    alert_text="${alert_text}
-relay wedge coverage: ${POST_DEPLOY_SMOKE_WEDGE_COVERAGE:-not run: wedge check did not execute}"
-    alert_text="${alert_text}
-durable record coverage: ${POST_DEPLOY_SMOKE_DURABLE_COVERAGE:-unevaluable: E-35 did not run}"
-    alert_text="${alert_text}
-turn scenarios: ${POST_DEPLOY_SMOKE_TURN_COVERAGE:-not run: turn scenarios did not execute}"
-    for finding in "${POST_DEPLOY_SMOKE_FAILURES[@]}"; do
-        alert_text="${alert_text}
-- ${finding}"
-    done
-    _notify_channel "$alert_text"
-
-    # Default OFF; only literal `confirmed` (a real regression, not relay/API flake) may file.
-    # Byte-count guarantees cover NUL-free text only; command substitution drops NULs and can undercount.
-    if [ "$POST_DEPLOY_SMOKE_CREATE_ISSUE" = "confirmed" ] && [ -f "$draft_path" ]; then
-        if command -v gh >/dev/null 2>&1; then
-            if tmp_issue_stdout=$(mktemp "${TMPDIR:-/tmp}/agentdesk-issue-stdout.XXXXXX") \
-                && tmp_issue_stderr=$(mktemp "${TMPDIR:-/tmp}/agentdesk-issue-stderr.XXXXXX"); then
-                if python3 "$SCRIPT_DIR/ci-timeout.py" 10 gh issue create \
-                    --repo itismyfield/AgentDesk \
-                    --title "ops: post-deploy functional smoke regression (${node_name})" \
-                    --body-file "$draft_path" > "$tmp_issue_stdout" 2> "$tmp_issue_stderr"; then
-                    rc=0
-                else
-                    rc=$?
-                fi
-                issue_stderr=$(head -c "$((issue_capture_limit + 1))" "$tmp_issue_stderr" 2>/dev/null; printf x); issue_stderr=${issue_stderr%x}
-                printf '%s' "${issue_stderr:0:issue_capture_limit}" >> "$POST_DEPLOY_SMOKE_EVIDENCE"
-                [ "${#issue_stderr}" -le "$issue_capture_limit" ] || printf '\n[gh stderr truncated at %s bytes]\n' "$issue_capture_limit" >> "$POST_DEPLOY_SMOKE_EVIDENCE"
-                if [ "$rc" -eq 0 ]; then
-                    issue_url=$(head -c "$((issue_capture_limit + 1))" "$tmp_issue_stdout" 2>/dev/null; printf x)
-                    issue_url=${issue_url%x}
-                    if [ "${#issue_url}" -gt "$issue_capture_limit" ]; then
-                        echo "⚠ Post-deploy smoke issue creation returned truncated stdout; draft retained: $draft_path"
-                    elif issue_url=${issue_url%$'\n'}; [ -z "$issue_url" ]; then
-                        echo "⚠ Post-deploy smoke issue creation returned empty stdout; draft retained: $draft_path"
-                    elif [[ "$issue_url" =~ ^https://github\.com/itismyfield/AgentDesk/issues/[0-9]+$ ]]; then
-                        echo "⚠ Post-deploy smoke issue created (confirmed mode): $issue_url"
-                    else
-                        echo "⚠ Post-deploy smoke issue creation returned invalid stdout; draft retained: $draft_path"
-                    fi
-                else
-                    echo "⚠ Post-deploy smoke issue creation FAILED; draft retained: $draft_path"
-                fi
-                rm -f "$tmp_issue_stdout" "$tmp_issue_stderr"
-            else
-                rm -f "${tmp_issue_stdout:-}" "${tmp_issue_stderr:-}"
-                echo "⚠ Post-deploy smoke issue creation FAILED: could not allocate output files; draft retained: $draft_path"
-            fi
-        else
-            echo "⚠ Post-deploy smoke issue creation requested but gh is unavailable; draft retained: $draft_path"
-        fi
-    elif [ "$POST_DEPLOY_SMOKE_CREATE_ISSUE" != "off" ]; then
-        echo "⚠ Ignoring AGENTDESK_POST_DEPLOY_SMOKE_CREATE_ISSUE=${POST_DEPLOY_SMOKE_CREATE_ISSUE}; use literal 'confirmed' or 'off'"
-    fi
-    return 0
-}
-
-_run_post_deploy_smoke_stage() {
-    local smoke_peer_failed="$1" smoke_phase_started="$SECONDS"
-    POST_DEPLOY_SMOKE_STAMP="$(date -u '+%Y%m%dT%H%M%SZ' 2>/dev/null || printf 'unknown')-$$"
-    POST_DEPLOY_SMOKE_EVIDENCE="$ADK_REL/logs/post-deploy-smoke-${POST_DEPLOY_SMOKE_STAMP}.log"
-# >>> BEGIN smoke-disposition region (#5244)
-    echo "▸ Running post-deploy functional smoke (#4262)..."
-    # INVARIANT: the ENTIRE smoke block is fail-open. We are past DEPLOY_OK, so a
-    # functional failure must degrade to a loud warning + channel alert + local
-    # issue draft and let the script continue. It must NEVER roll back, exit 1,
-    # poison the healthy deploy's exit code, or skip watchdog/PG-tunnel install
-    # or peer verdict handling.
-    #
-    # The smoke function runs from an `if` guard, suspending `set -e` within it;
-    # each fallible step is nevertheless explicitly guarded or carries `|| return`.
-    if _run_post_deploy_functional_smoke "${smoke_peer_failed:-0}"; then
-        if case "$POST_DEPLOY_SMOKE_WEDGE_COVERAGE:$POST_DEPLOY_SMOKE_DURABLE_COVERAGE" in
-            "$POST_DEPLOY_SMOKE_WEDGE_CLEAN_COVERAGE:$POST_DEPLOY_SMOKE_DURABLE_CLEAN_COVERAGE") true ;;
-            *) false ;;
-        esac
-        then
-            case "$POST_DEPLOY_SMOKE_WEDGE_COVERAGE" in
-                "$POST_DEPLOY_SMOKE_WEDGE_CLEAN_COVERAGE")
-                    echo "✓ Post-deploy functional smoke passed (relay wedge coverage: ${POST_DEPLOY_SMOKE_WEDGE_COVERAGE}; evidence: $POST_DEPLOY_SMOKE_EVIDENCE)"
-                    ;;
-                *)
-                    echo "△ Post-deploy functional smoke completed with coverage gap (relay wedge coverage: ${POST_DEPLOY_SMOKE_WEDGE_COVERAGE}; evidence: $POST_DEPLOY_SMOKE_EVIDENCE)"
-                    ;;
-            esac
-            echo "  durable record coverage: ${POST_DEPLOY_SMOKE_DURABLE_COVERAGE}"
-            echo "  turn scenarios: ${POST_DEPLOY_SMOKE_TURN_COVERAGE:-not run: turn scenarios did not execute}"
-        else
-            echo "△ Post-deploy functional smoke completed with coverage gap (relay wedge coverage: ${POST_DEPLOY_SMOKE_WEDGE_COVERAGE}; durable record coverage: ${POST_DEPLOY_SMOKE_DURABLE_COVERAGE}; evidence: $POST_DEPLOY_SMOKE_EVIDENCE)"
-            echo "  turn scenarios: ${POST_DEPLOY_SMOKE_TURN_COVERAGE:-not run: turn scenarios did not execute}"
-        fi
-    else
-        echo "⚠ POST-DEPLOY FUNCTIONAL SMOKE FAILED — deploy remains healthy (fail-open)"
-        echo "  relay wedge coverage: ${POST_DEPLOY_SMOKE_WEDGE_COVERAGE}"
-        echo "  turn scenarios: ${POST_DEPLOY_SMOKE_TURN_COVERAGE:-not run: turn scenarios did not execute}"
-        echo "  evidence: $POST_DEPLOY_SMOKE_EVIDENCE"
-        if [ -n "$POST_DEPLOY_SMOKE_TMP_DIR" ]; then
-            rm -rf "$POST_DEPLOY_SMOKE_TMP_DIR" 2>/dev/null || true
-            POST_DEPLOY_SMOKE_TMP_DIR=""
-        fi
-        if [ "${#POST_DEPLOY_SMOKE_FAILURES[@]}" -eq 0 ]; then
-            POST_DEPLOY_SMOKE_FAILURES+=("smoke harness failed before recording a functional finding")
-        fi
-        _report_post_deploy_smoke_failure || true
-    fi
-# <<< END smoke-disposition region (#5244)
-    echo "▸ [timing] phase=smoke seconds=$((SECONDS - smoke_phase_started))"
-
-    # Continuous E2E companion: dormant without its machine-local config, and never a deploy failure.
-    bash "$SCRIPT_DIR/e2e/continuous/after_deploy.sh" "$REPO" "$(git -C "$REPO" rev-parse HEAD 2>/dev/null)" \
-        "$POST_DEPLOY_SMOKE_STAMP" || true
-}
 
 . "$SCRIPT_DIR/lib/deploy_smoke_order.sh"
 if ! _post_deploy_smoke_waits_for_peers; then

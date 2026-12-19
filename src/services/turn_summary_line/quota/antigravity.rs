@@ -22,6 +22,7 @@ impl Sample {
             five_hour: bucket_window(buckets, five, fetched),
             seven_day: bucket_window(buckets, seven, fetched),
             fable_seven_day: None,
+            codex_blocked_until: None,
             as_of: fetched,
         };
         Some(Self {

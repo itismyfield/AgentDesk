@@ -644,15 +644,6 @@ pub(super) fn reset_drift_state_for_tests() {
     map.clear();
 }
 
-#[cfg(any(test, feature = "test-support"))]
-pub fn repair_attempt_recorded_for_tests(tmux_session_name: &str) -> bool {
-    let map = DRIFT_STATE
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
-    map.get(tmux_session_name)
-        .is_some_and(|state| state.last_repair_attempt_at.is_some())
-}
-
 /// Serializes the tests that touch the process-global `DRIFT_STATE`.
 #[cfg(any(test, feature = "test-support"))]
 pub static DRIFT_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());

@@ -262,18 +262,10 @@ fn outer_failure(alias: bool, header: bool) {
 
 #[test]
 fn f4_alias_outer_pass_refuses_until_binding_and_alias_are_ready() {
-    outer_failure(true, false);
+    for (alias, header) in [(true, false), (false, false), (true, true)] {
+        outer_failure(alias, header);
+    }
 }
-#[test]
-fn f4_launch_outer_pass_refuses_until_binding_and_alias_are_ready() {
-    outer_failure(false, false);
-}
-
-#[test]
-fn f4_alias_binding_envelope_uses_the_failed_incarnation() {
-    outer_failure(true, true);
-}
-
 struct RegistrationRace {
     tmux: String,
     channel: u64,
@@ -561,12 +553,9 @@ fn registration_nonce_replacement(independent_failure: bool) {
 
 #[test]
 fn registration_nonce_replacement_retires_old_failure() {
-    registration_nonce_replacement(false);
-}
-
-#[test]
-fn registration_nonce_replacement_preserves_new_failure() {
-    registration_nonce_replacement(true);
+    for independent_failure in [false, true] {
+        registration_nonce_replacement(independent_failure);
+    }
 }
 
 #[test]
@@ -739,12 +728,9 @@ fn ingress_transcript_dir(race: &RegistrationRace) -> PathBuf {
 
 #[test]
 fn a_stale_snapshot_never_re_registers_over_a_hook_adoption() {
-    stale_snapshot_keeps_the_adoption(false);
-}
-
-#[test]
-fn a_stale_snapshot_never_lets_the_launch_script_replace_a_hook_adoption() {
-    stale_snapshot_keeps_the_adoption(true);
+    for launch in [false, true] {
+        stale_snapshot_keeps_the_adoption(launch);
+    }
 }
 
 const NEIGHBOUR_CHILD: &str = "ADK_T3BB_NEIGHBOUR_CHILD";

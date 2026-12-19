@@ -12,7 +12,7 @@ subcommand starts the server.
 Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this file drifts.
 
 - Top-level commands: 40
-- Commands including nested subcommands: 77
+- Commands including nested subcommands: 78
 
 ## Global options
 
@@ -31,18 +31,17 @@ Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this 
 | [`agentdesk dev-instance state-measure`](#agentdesk-dev-instance-state-measure) |  | `#[cfg(unix)]` |
 | [`agentdesk dev-instance credential-write`](#agentdesk-dev-instance-credential-write) |  |  |
 | [`agentdesk init`](#agentdesk-init) | Run the initial setup wizard |  |
+| [`agentdesk cluster`](#agentdesk-cluster) | Configure a runner on an existing cluster |  |
+| [`agentdesk cluster join`](#agentdesk-cluster-join) | Prepare a new runner and start its registry heartbeat |  |
 | [`agentdesk reconfigure`](#agentdesk-reconfigure) | Re-run the configuration wizard |  |
 | [`agentdesk emit-launchd-plist`](#agentdesk-emit-launchd-plist) | Emit a launchd plist using the canonical Rust renderer |  |
 | [`agentdesk restart-dcserver`](#agentdesk-restart-dcserver) | Restart Discord bot server(s) |  |
 | [`agentdesk discord-sendfile`](#agentdesk-discord-sendfile) | Deprecated: send a file to a Discord channel | deprecated |
 | [`agentdesk discord-sendmessage`](#agentdesk-discord-sendmessage) | Deprecated: send a message to a Discord channel | deprecated |
-| [`agentdesk discord-senddm`](#agentdesk-discord-senddm) | Deprecated: send a direct message to a Discord user | deprecated |
 | [`agentdesk send`](#agentdesk-send) | Send a routed Discord message through the loopback Full server |  |
-| [`agentdesk send-to-agent`](#agentdesk-send-to-agent) | Send a trigger-capable agent handoff through the announce bot |  |
-| [`agentdesk docs`](#agentdesk-docs) | Read API documentation without HTTP server dependency |  |
-| [`agentdesk turn-lease`](#agentdesk-turn-lease) | Inspect or explicitly release one turn lease while preserving its session |  |
-| [`agentdesk turn-lease inspect`](#agentdesk-turn-lease-inspect) | Read the exact active mailbox lease (JSON, no mutation) |  |
-| [`agentdesk turn-lease release`](#agentdesk-turn-lease-release) | Release that lease without stopping or restarting the provider session |  |
+| [`agentdesk send-to-agent`](#agentdesk-send-to-agent) | Send an agent message or start a turn through the loopback Full server |  |
+| [`agentdesk docs`](#agentdesk-docs) | Read the bundled API documentation locally |  |
+| [`agentdesk guide`](#agentdesk-guide) | Read the offline AgentDesk operations and API guide |  |
 | [`agentdesk force-kill`](#agentdesk-force-kill) | Force-kill a session through the loopback Full server |  |
 | [`agentdesk monitoring`](#agentdesk-monitoring) | Monitor status commands for Discord channels |  |
 | [`agentdesk monitoring start`](#agentdesk-monitoring-start) | Register or refresh a monitor status entry |  |
@@ -53,7 +52,7 @@ Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this 
 | [`agentdesk intake-outbox spawned-settle`](#agentdesk-intake-outbox-spawned-settle) | Settle a spawned handoff as unknown without creating a retry child that could redeliver an already delivered turn. |  |
 | [`agentdesk intake-outbox status`](#agentdesk-intake-outbox-status) | Show recent intake_outbox rows (newest first). |  |
 | [`agentdesk intake-outbox force-fail`](#agentdesk-intake-outbox-force-fail) | Force-fail a stuck row and re-enqueue a fresh attempt. Implements transition 12 from the design doc. |  |
-| [`agentdesk discord`](#agentdesk-discord) | Discord utility commands without HTTP server dependency |  |
+| [`agentdesk discord`](#agentdesk-discord) | Run standalone Discord utilities |  |
 | [`agentdesk discord read`](#agentdesk-discord-read) | Read channel messages |  |
 | [`agentdesk discord category-create`](#agentdesk-discord-category-create) | Create a guild category. Idempotent (list-then-create): returns the existing category when one with the same name is already present. Not safe under concurrent invocations against the same guild. |  |
 | [`agentdesk discord channel-create`](#agentdesk-discord-channel-create) | Create a text channel (list-then-create, not concurrency safe) or, with `--kind forum`, the category's Decision forum once under a PG lock. |  |
@@ -91,7 +90,7 @@ Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this 
 | [`agentdesk provider-cli run`](#agentdesk-provider-cli-run) | Run full migration orchestration up to CanaryActive |  |
 | [`agentdesk provider-cli resume`](#agentdesk-provider-cli-resume) | Resume migration from the current persisted state |  |
 | [`agentdesk health`](#agentdesk-health) | Show consolidated health snapshot of the current node (server status, dcserver pid, last deploy time, queue lag, Discord/disk/outbox). |  |
-| [`agentdesk machine-compare`](#agentdesk-machine-compare) | Compare release/main/dev state across every registered worker node (`mac-mini`, `mac-book`, …). Renders a side-by-side table with dcserver pid, last deploy, queue lag, and a `diff` column. |  |
+| [`agentdesk machine-compare`](#agentdesk-machine-compare) | Compare release/main/dev state across every registered worker node |  |
 | [`agentdesk activity`](#agentdesk-activity) | Time-windowed activity report: commits / closed issues / merged PRs / deploys / incidents in a single table. Uses gh + git + AgentDesk API. |  |
 | [`agentdesk herdr`](#agentdesk-herdr) | Herdr-hosted executions on this node: read-only status, and retire of an ended one |  |
 | [`agentdesk herdr status`](#agentdesk-herdr-status) | Each local Herdr row, its pane as read now and the held inputs; changes nothing |  |
@@ -99,8 +98,10 @@ Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this 
 | [`agentdesk herdr terminate`](#agentdesk-herdr-terminate) | Ask the local server to close one execution's pane and retire it; needs the live switch |  |
 | [`agentdesk herdr probe-user-default`](#agentdesk-herdr-probe-user-default) | Check the execution user's own herdr server once; reads no AgentDesk config or database |  |
 | [`agentdesk decision`](#agentdesk-decision) | Ask the operator to decide, and read a Decision request |  |
-| [`agentdesk decision ask`](#agentdesk-decision-ask) | Store a Decision request from a JSON body; nothing is posted until publication is wired |  |
+| [`agentdesk decision ask`](#agentdesk-decision-ask) | Post a Decision request from a JSON body in its category's Decision forum |  |
 | [`agentdesk decision get`](#agentdesk-decision-get) | Read one Decision request |  |
+| [`agentdesk decision reply`](#agentdesk-decision-reply) | Post a follow-up that mentions the operator under the request |  |
+| [`agentdesk decision close`](#agentdesk-decision-close) | Close the request with its conclusion |  |
 | [`agentdesk o`](#agentdesk-o) | Read-only checks of the O writer against local transcripts |  |
 | [`agentdesk o replay`](#agentdesk-o-replay) | Re-derive recent transcripts through the writer's parser, seals and block rules |  |
 
@@ -147,6 +148,32 @@ Usage: `agentdesk dev-instance credential-write [OPTIONS]`
 Run the initial setup wizard
 
 Usage: `agentdesk init`
+
+## `agentdesk cluster`
+
+Configure a runner on an existing cluster
+
+Usage: `agentdesk cluster <COMMAND>`
+
+Subcommands:
+
+- `join` — Prepare a new runner and start its registry heartbeat
+
+### `agentdesk cluster join`
+
+Prepare a new runner and start its registry heartbeat
+
+Usage: `agentdesk cluster join [OPTIONS]`
+
+| Argument | Value | Default | Description |
+|---|---|---|---|
+| `--hub-id <HUB_ID>` (required) | `String` |  | Registered hub instance ID |
+| `--hub-origin <HUB_ORIGIN>` (required) | `String` |  | Approved Tailnet origin of the hub |
+| `--runner-id <RUNNER_ID>` (required) | `String` |  | Unused instance ID for the new runner |
+| `--runner-origin <RUNNER_ORIGIN>` (required) | `String` |  | The runner's own Tailnet HTTPS origin |
+| `--pg-host <PG_HOST>` (required) | `String` |  | Shared PostgreSQL host |
+| `--pg-port <PG_PORT>` (required) | `u16` |  | Shared PostgreSQL port |
+| `--pg-database <PG_DATABASE>` (required) | `String` |  | Shared PostgreSQL database name |
 
 ## `agentdesk reconfigure`
 
@@ -213,22 +240,6 @@ Usage: `agentdesk discord-sendmessage [OPTIONS]`
 
 > Deprecated compatibility command. With `--key`, this command selects that one configured bot token; without `--key`, it tries configured bot tokens sequentially until one succeeds. For a role-mapped channel with a configured bot runtime, migrate to `agentdesk send --target channel:<id> --content <TEXT>`. Routed `send` instead requires role-map authorization and selects one `--bot` runtime (default: announce), so it does not preserve this command's token selection or sequential fallback. Keep using this compatibility command when those routing requirements do not match the current delivery.
 
-## `agentdesk discord-senddm`
-
-Deprecated: send a direct message to a Discord user
-
-Notes: deprecated.
-
-Usage: `agentdesk discord-senddm [OPTIONS]`
-
-| Argument | Value | Default | Description |
-|---|---|---|---|
-| `--user <USER>` (required) | `u64` |  | Discord user ID |
-| `--message <MESSAGE>` (required) | `String` |  | Message text |
-| `--key <KEY>` | `String` |  | Authentication key hash (optional; without it, configured bot tokens are tried sequentially until one succeeds) |
-
-> Deprecated compatibility command. With `--key`, this command selects that one configured bot token; without `--key`, it tries configured bot tokens sequentially until one succeeds. Routed `send` instead requires a role-map-authorized channel or agent target and selects one configured `--bot` runtime (default: announce); it does not preserve this token fallback, target a Discord user, or create a DM. Keep using this command until a supported replacement is available.
-
 ## `agentdesk send`
 
 Send a routed Discord message through the loopback Full server
@@ -247,7 +258,7 @@ Usage: `agentdesk send [OPTIONS]`
 
 ## `agentdesk send-to-agent`
 
-Send a trigger-capable agent handoff through the announce bot
+Send an agent message or start a turn through the loopback Full server
 
 Usage: `agentdesk send-to-agent [OPTIONS]`
 
@@ -260,10 +271,11 @@ Usage: `agentdesk send-to-agent [OPTIONS]`
 | `--no-prefix` | flag |  | Send the body without the automatic handoff prefix |
 | `--expect-reply <EXPECT_REPLY>` (required) | `true`, `false` |  | Required: `true` → 회신 필수, `false` → 회신 불필요. |
 | `--start-turn` | flag |  | #3556 — reserve a headless turn on the target mailbox instead of posting an announce message. Authoritative wake-up: exits non-zero on 409 (mailbox busy). Mutually exclusive with the default announce-post behavior. |
+| `--delivery-id <DELIVERY_ID>` | `String` |  | Operation ID to reuse only when retrying the same announce message (not with --start-turn) (conflicts with `start_turn`) |
 
 ## `agentdesk docs`
 
-Read API documentation without HTTP server dependency
+Read the bundled API documentation locally
 
 Usage: `agentdesk docs [OPTIONS] [CATEGORY]`
 
@@ -272,38 +284,15 @@ Usage: `agentdesk docs [OPTIONS] [CATEGORY]`
 | `[CATEGORY]` | `String` |  | Optional docs category |
 | `--flat` | flag |  | Emit flat endpoint list |
 
-## `agentdesk turn-lease`
+## `agentdesk guide`
 
-Inspect or explicitly release one turn lease while preserving its session
+Read the offline AgentDesk operations and API guide
 
-Usage: `agentdesk turn-lease <COMMAND>`
-
-Subcommands:
-
-- `inspect` — Read the exact active mailbox lease (JSON, no mutation)
-- `release` — Release that lease without stopping or restarting the provider session
-
-### `agentdesk turn-lease inspect`
-
-Read the exact active mailbox lease (JSON, no mutation)
-
-Usage: `agentdesk turn-lease inspect [OPTIONS]`
+Usage: `agentdesk guide [TOPIC]`
 
 | Argument | Value | Default | Description |
 |---|---|---|---|
-| `--provider <PROVIDER>` (required) | `String` |  |  |
-| `--channel-id <CHANNEL_ID>` (required) | `std::num::NonZeroU64` |  |  |
-
-### `agentdesk turn-lease release`
-
-Release that lease without stopping or restarting the provider session
-
-Usage: `agentdesk turn-lease release [OPTIONS]`
-
-| Argument | Value | Default | Description |
-|---|---|---|---|
-| `--expected <EXPECTED>` (required) | `String` |  | Exact JSON object returned by inspect; never resolved from current age |
-| `--reason <REASON>` (required) | `String` |  | Operator's explanation of why this turn may be released |
+| `[TOPIC]` | `String` |  | Guide topic (omit to list topics) |
 
 ## `agentdesk force-kill`
 
@@ -415,7 +404,7 @@ Usage: `agentdesk intake-outbox force-fail [OPTIONS]`
 
 ## `agentdesk discord`
 
-Discord utility commands without HTTP server dependency
+Run standalone Discord utilities
 
 Usage: `agentdesk discord <COMMAND>`
 
@@ -841,7 +830,7 @@ Usage: `agentdesk health`
 
 ## `agentdesk machine-compare`
 
-Compare release/main/dev state across every registered worker node (`mac-mini`, `mac-book`, …). Renders a side-by-side table with dcserver pid, last deploy, queue lag, and a `diff` column.
+Compare release/main/dev state across every registered worker node
 
 Usage: `agentdesk machine-compare`
 
@@ -918,12 +907,14 @@ Usage: `agentdesk decision <COMMAND>`
 
 Subcommands:
 
-- `ask` — Store a Decision request from a JSON body; nothing is posted until publication is wired
+- `ask` — Post a Decision request from a JSON body in its category's Decision forum
 - `get` — Read one Decision request
+- `reply` — Post a follow-up that mentions the operator under the request
+- `close` — Close the request with its conclusion
 
 ### `agentdesk decision ask`
 
-Store a Decision request from a JSON body; nothing is posted until publication is wired
+Post a Decision request from a JSON body in its category's Decision forum
 
 Usage: `agentdesk decision ask [OPTIONS]`
 
@@ -935,11 +926,34 @@ Usage: `agentdesk decision ask [OPTIONS]`
 
 Read one Decision request
 
-Usage: `agentdesk decision get <ID>`
+Usage: `agentdesk decision get <REQUEST>`
 
 | Argument | Value | Default | Description |
 |---|---|---|---|
-| `<ID>` | `String` |  | Request id the ask answered |
+| `<REQUEST>` | `String` |  | The request's ref, or the id the ask answered |
+
+### `agentdesk decision reply`
+
+Post a follow-up that mentions the operator under the request
+
+Usage: `agentdesk decision reply [OPTIONS] <REQUEST> <BODY>`
+
+| Argument | Value | Default | Description |
+|---|---|---|---|
+| `<REQUEST>` | `String` |  | The request's ref, or the id the ask answered |
+| `<BODY>` | `String` |  |  |
+| `--key <KEY>` | `String` |  | Names this reply when the same text is meant twice |
+
+### `agentdesk decision close`
+
+Close the request with its conclusion
+
+Usage: `agentdesk decision close <REQUEST> <CONCLUSION>`
+
+| Argument | Value | Default | Description |
+|---|---|---|---|
+| `<REQUEST>` | `String` |  | The request's ref, or the id the ask answered |
+| `<CONCLUSION>` | `String` |  |  |
 
 ## `agentdesk o`
 

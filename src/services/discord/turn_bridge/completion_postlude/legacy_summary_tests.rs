@@ -91,6 +91,7 @@ async fn bridge(
         is_external_input_tui_direct: false,
         context_window_tokens: 1000,
         context_compact_percent: 80,
+        selector_generation: None,
         clear_fence: fence.into_inner().unwrap(),
         turn_start: std::time::Instant::now(),
     };

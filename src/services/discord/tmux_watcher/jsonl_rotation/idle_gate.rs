@@ -253,7 +253,7 @@ mod rotation_idle_gate_tests {
         let elsewhere = Path::new(&relay).with_extension("other.jsonl");
         std::fs::write(&elsewhere, b"{\"type\":\"assistant\"}\n").expect("write sibling");
 
-        let channel_id = ChannelId::new(1_479_662_682_909_966_492);
+        let channel_id = ChannelId::new(1_479_235_289_540_000_002);
         let context = RotationIdleContext {
             shared: crate::services::discord::make_shared_data_for_tests(),
             provider: ProviderKind::Claude,
