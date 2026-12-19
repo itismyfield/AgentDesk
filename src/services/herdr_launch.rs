@@ -561,14 +561,14 @@ pub async fn launch_herdr_session_as(
     prepare: impl FnOnce(&PreparedIncarnation) -> Result<HerdrLaunchCommand, String>,
     host: Arc<dyn HerdrLaunchHost>,
 ) -> Result<HerdrLaunchOutcome, HerdrLaunchError> {
-    launch_as(
+    Box::pin(launch_as(
         pool,
         launch,
         authority,
         |incarnation, _| prepare(incarnation),
         host,
         None,
-    )
+    ))
     .await
 }
 
