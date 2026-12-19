@@ -1,31 +1,61 @@
-use crate::services::claude_tui::input::compact::{Outcome, Target};
+use crate::services::claude_tui::host_input::{
+    InputRun, PROMPT_INPUT_BEFORE_ENTER_SETTLE, Protocol, StopCause, execute,
+};
+use crate::services::claude_tui::input::compact::{CurrentPane, Outcome};
+use crate::services::session_host::{AuthorizedHostTarget, HerdrTarget};
 
-use super::{composer_content, composer_status, strip_ansi_escape_sequences};
-use crate::services::claude_tui::host_input::PROMPT_INPUT_BEFORE_ENTER_SETTLE;
-use crate::services::session_host::{HerdrMutation, HerdrTarget, HostError, HostKey, HostMutation};
+use super::{TuiInputAction, composer_content, composer_status, strip_ansi_escape_sequences};
 
 const COMMAND: &str = "/compact";
 const UNREADY: &str = "현재 Codex 입력창이 비어 있고 안전한지 확인하지 못했습니다";
 const CHANGED: &str = "채널의 현재 Codex 실행을 확인하지 못했습니다";
 const PARTIAL: &str = "Codex /compact 입력 상태를 확인하지 못해 추가 입력을 중단했습니다";
 
-pub fn send(target: &Target, logical: &str, channel: u64, current: &dyn Fn() -> bool) -> Outcome {
+pub fn send(pane: &HerdrTarget, logical: &str, current: &dyn Fn() -> bool) -> Outcome {
     if !current() {
-        return refused(CHANGED);
+        return Outcome::Refused(CHANGED.into());
     }
-    super::try_with_composer_mutation_lock(logical, || match target {
-        Target::Herdr(pane) => send_herdr(pane, current),
-        Target::Tmux { pin, nonce } => tmux::send(logical, channel, pin, nonce, current),
+    let shows = |entered| {
+        pane.capture_ansi(-80)
+            .is_some_and(|screen| composer_matches(&screen, entered))
+    };
+    super::try_with_composer_mutation_lock(logical, || {
+        if !shows(false) {
+            return Outcome::Refused(UNREADY.into());
+        }
+        let staged = |_: &TuiInputAction, next: Option<&TuiInputAction>, confirmed| {
+            if next.is_none() {
+                return Ok(());
+            }
+            std::thread::sleep(PROMPT_INPUT_BEFORE_ENTER_SETTLE);
+            if shows(true) {
+                Ok(())
+            } else {
+                Err(InputRun::Indeterminate {
+                    confirmed,
+                    cause: StopCause::Send(PARTIAL.into()),
+                })
+            }
+        };
+        let run = execute(
+            pane.pane_id(),
+            &CurrentPane { pane, current },
+            AuthorizedHostTarget::herdr(pane),
+            &[
+                TuiInputAction::PasteBuffer(COMMAND.into()),
+                TuiInputAction::Enter,
+            ],
+            None,
+            Protocol::GuardedCodex,
+            staged,
+        );
+        match run.run {
+            InputRun::Applied => Outcome::Sent,
+            run if run.unsent() => Outcome::Refused(CHANGED.into()),
+            _ => Outcome::Indeterminate(PARTIAL.into()),
+        }
     })
-    .unwrap_or_else(|| refused(UNREADY))
-}
-
-fn refused(detail: &str) -> Outcome {
-    Outcome::Refused(detail.into())
-}
-
-fn partial() -> Outcome {
-    Outcome::Indeterminate(PARTIAL.into())
+    .unwrap_or_else(|| Outcome::Refused(UNREADY.into()))
 }
 
 fn composer_matches(screen: &str, entered: bool) -> bool {
@@ -138,146 +168,4 @@ fn selected_compact(rows: &[&str], draft: usize) -> bool {
             .chain(wrapped.iter().copied())
             .flat_map(str::split_whitespace)
             .eq("summarize conversation to prevent hitting the context limit".split_whitespace())
-}
-
-fn send_herdr(pane: &HerdrTarget, current: &dyn Fn() -> bool) -> Outcome {
-    if !pane
-        .capture_ansi(-80)
-        .is_some_and(|screen| composer_matches(&screen, false))
-    {
-        return refused(UNREADY);
-    }
-    if !current() || pane.pin(HerdrMutation::Input).is_err() {
-        return refused(CHANGED);
-    }
-    let writes = pane.writes_sent() + 1;
-    if !current() {
-        pane.discard_pin();
-        return refused(CHANGED);
-    }
-    match pane.send_paste(COMMAND) {
-        Ok(HostMutation::Confirmed) => {}
-        Ok(HostMutation::Refused(_)) | Err(HostError::Transport(_)) => {
-            return refused(CHANGED);
-        }
-        _ => return partial(),
-    }
-    std::thread::sleep(PROMPT_INPUT_BEFORE_ENTER_SETTLE);
-    if !pane
-        .capture_ansi(-80)
-        .is_some_and(|screen| composer_matches(&screen, true))
-        || !current()
-        || pane.pin_after_write(writes).is_err()
-    {
-        return partial();
-    }
-    if !current() {
-        pane.discard_pin();
-        return partial();
-    }
-    match pane.send_keys(&[HostKey::Enter]) {
-        Ok(HostMutation::Confirmed) => Outcome::Sent,
-        _ => partial(),
-    }
-}
-
-mod tmux {
-    use super::*;
-    use crate::services::platform::tmux::session_identity::require_managed;
-    use crate::services::session_host::{
-        AuthorizedHostTarget, InteractiveSessionHost, KeyOutcome, PinnedInput, SubmitPayload,
-        TmuxHost,
-    };
-    use crate::services::tui_input::submission_tmux::{SubmissionTmux, guarded::PaneIdentity};
-    use crate::services::tui_input::writer_lease;
-    use crate::services::tui_prompt_dedupe::binding_context::{
-        SpawnNonceMarker, execution_context, observe_spawn_nonce_marker, stable_host_identity,
-    };
-
-    pub(super) fn send(
-        logical: &str,
-        channel: u64,
-        pin: &PaneIdentity,
-        nonce: &SpawnNonceMarker,
-        current: &dyn Fn() -> bool,
-    ) -> Outcome {
-        let SpawnNonceMarker::Known(id) = nonce else {
-            return refused(CHANGED);
-        };
-        let admits = || {
-            execution_context("codex", id).is_ok_and(|ctx| {
-                ctx.channel_id == Some(channel)
-                    && ctx.tmux_session == logical
-                    && ctx.owner_runtime_root
-                        == crate::services::session_host::current_tmux_owner_marker()
-                    && ctx.host.is_some()
-                    && ctx.host == stable_host_identity()
-            }) && observe_spawn_nonce_marker(logical) == *nonce
-                && require_managed(logical).is_ok()
-                && writer_lease::admits("tmux", logical).is_ok()
-                && current()
-        };
-        if !admits() {
-            return refused(CHANGED);
-        }
-        let Ok(pane) = SubmissionTmux.pin_guarded(logical) else {
-            return refused(UNREADY);
-        };
-        if pane.identity() != *pin {
-            return refused(CHANGED);
-        }
-        let buffer = format!("agentdesk-codex-compact-{}", uuid::Uuid::new_v4());
-        let scratch = Scratch(&buffer);
-        let loaded = AuthorizedHostTarget::submission(logical)
-            .submit_plan(SubmitPayload::LoadText {
-                buffer: scratch.0,
-                text: COMMAND,
-            })
-            .is_ok_and(|out| out.status.success() && out.stderr.is_empty());
-        if !loaded {
-            return refused(UNREADY);
-        }
-        if !pane
-            .capture_draft()
-            .is_some_and(|screen| composer_matches(&screen, false))
-        {
-            return refused(UNREADY);
-        }
-        let write = |input| {
-            TmuxHost
-                .submit(
-                    AuthorizedHostTarget::submission(logical),
-                    SubmitPayload::PinnedControl { input, pin },
-                )
-                .into_key()
-        };
-        if !admits() {
-            return refused(CHANGED);
-        }
-        match write(PinnedInput::Paste { buffer: scratch.0 }) {
-            KeyOutcome::Applied => {}
-            KeyOutcome::Held => return refused(CHANGED),
-            KeyOutcome::Failed => return partial(),
-        }
-        std::thread::sleep(PROMPT_INPUT_BEFORE_ENTER_SETTLE);
-        if !pane
-            .capture_draft()
-            .is_some_and(|screen| composer_matches(&screen, true))
-            || !admits()
-        {
-            return partial();
-        }
-        match write(PinnedInput::Enter) {
-            KeyOutcome::Applied => Outcome::Sent,
-            _ => partial(),
-        }
-    }
-
-    struct Scratch<'a>(&'a str);
-
-    impl Drop for Scratch<'_> {
-        fn drop(&mut self) {
-            let _ = TmuxHost.run_submission(&["delete-buffer", "-b", self.0]);
-        }
-    }
 }

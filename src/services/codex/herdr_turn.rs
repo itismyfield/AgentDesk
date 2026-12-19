@@ -871,24 +871,26 @@ fn followup_write(
     };
     let mut denied = false;
     let run = observed_input(cancel, nonce, start, || {
-        let _permit = match checked
-            .as_ref()
-            .map(|checked| checked.begin_effect())
-            .transpose()
-        {
-            Ok(permit) => permit,
-            Err(_) => {
-                denied = true;
-                return PlanRun {
-                    run: InputRun::Refused(
-                        crate::services::codex_tui::host_input::InputRefusal::Conflict,
-                    ),
-                    composer_mutated: false,
-                    enter_attempted: false,
-                };
-            }
-        };
-        run_herdr(target, plan, cancel)
+        crate::services::codex_tui::input::with_composer_mutation_lock(logical, || {
+            let _permit = match checked
+                .as_ref()
+                .map(|checked| checked.begin_effect())
+                .transpose()
+            {
+                Ok(permit) => permit,
+                Err(_) => {
+                    denied = true;
+                    return PlanRun {
+                        run: InputRun::Refused(
+                            crate::services::codex_tui::host_input::InputRefusal::Conflict,
+                        ),
+                        composer_mutated: false,
+                        enter_attempted: false,
+                    };
+                }
+            };
+            run_herdr(target, plan, cancel)
+        })
     });
     if let Some(scope) = epoch_scope {
         scope.finish_start();

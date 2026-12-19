@@ -94,8 +94,7 @@ pub(super) async fn target_at(
         .map(|b| b.role_id)
         .or(shared.settings.read().await.agent.clone());
     let metadata: (Option<String>, Option<String>, Option<String>) = sqlx::query_as(
-        "SELECT cwd, agent_id, CASE provider WHEN 'claude' THEN claude_session_id WHEN 'codex' THEN raw_provider_session_id END
-         FROM sessions WHERE id = $1 AND hosted_execution = $2 AND provider = $3",
+        "SELECT cwd, agent_id, claude_session_id FROM sessions WHERE id = $1 AND hosted_execution = $2 AND provider = $3",
     )
     .bind(found.session_id())
     .bind(serde_json::to_value(record).map_err(|e| e.to_string())?)

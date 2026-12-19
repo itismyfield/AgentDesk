@@ -656,10 +656,9 @@ mod host_guard_tests {
             let key = crate::services::discord::adk_session::build_namespaced_session_key(
                 &shared.token_hash, &provider, &logical,
             );
-            sqlx::query("INSERT INTO sessions (session_key,provider,status,identity_kind,discord_token_hash,channel_id,cwd,claude_session_id,hosted_execution,instance_id,raw_provider_session_id) VALUES ($1,$2,'idle','discord_channel',$3,$4,'/work',$5,$6,$7,$8)")
+            sqlx::query("INSERT INTO sessions (session_key,provider,status,identity_kind,discord_token_hash,channel_id,cwd,claude_session_id,hosted_execution,instance_id) VALUES ($1,$2,'idle','discord_channel',$3,$4,'/work',$5,$6,$7)")
                 .bind(&key).bind(provider.as_str()).bind(&shared.token_hash).bind(thread.to_string())
-                .bind((!codex).then_some(native.as_str())).bind(serde_json::to_value(&record).unwrap()).bind(NODE)
-                .bind(codex.then_some(native.as_str()))
+                .bind(&native).bind(serde_json::to_value(&record).unwrap()).bind(NODE)
                 .execute(&pool).await.unwrap();
             std::fs::write(
                 crate::services::session_host::session_temp_path(&logical, "host_kind"),
@@ -767,68 +766,10 @@ mod host_guard_tests {
                 let name = "compact-codex-tmux";
                 map_channel(&shared, tmux_channel, name).await;
                 let tmux_logical = provider.build_tmux_session_name(name);
-                let tmux_native = uuid::Uuid::new_v4().to_string();
-                {
-                    let mut core = shared.core.lock().await;
-                    let session = core.sessions.get_mut(&tmux_channel).unwrap();
-                    session.session_id = Some(tmux_native.clone());
-                    session.current_path = Some("/work".into());
-                }
-                let tmux_key = crate::services::discord::adk_session::build_namespaced_session_key(
-                    &shared.token_hash, &provider, &tmux_logical,
-                );
-                sqlx::query("INSERT INTO sessions (session_key,provider,status,identity_kind,discord_token_hash,channel_id,cwd,raw_provider_session_id,instance_id) VALUES ($1,'codex','idle','discord_channel',$2,$3,'/work',$4,$5)")
-                    .bind(&tmux_key).bind(&shared.token_hash).bind(tmux_channel.to_string())
-                    .bind(&tmux_native).bind(NODE).execute(&pool).await.unwrap();
-                let nonce_path = crate::services::session_host::session_temp_path(
-                    &tmux_logical, "spawn_nonce",
-                );
-                let bind_pane = |owner: ChannelId| {
-                    use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
-                    let prepared = PreparedIncarnation::prepare(
-                        "codex", &tmux_logical, Some(owner.get()), Some(tmux_native.as_str()), true,
-                    ).unwrap();
-                    std::fs::write(&nonce_path, &prepared.context.execution_nonce).unwrap();
-                };
-                tmux.enable_guarded_input();
-                let tmux_ready = concat!(
-                    "\n› \x1b[2mAsk Codex to do anything\x1b[0m\n\n\n\n\n\n\n\n",
-                    "  ? for shortcuts                   100% context left  ",
-                );
-                let tmux_staged = concat!(
-                    "› /compact        summarize conversation to prevent hitting\n",
-                    "                  the context limit",
-                    "\n\n› /compact\n\n\n\n\n\n\n  100% context left  ",
-                );
-                let root = tmux.directory();
-                std::fs::write(
-                    root.join("staged"),
-                    tmux_staged,
-                ).unwrap();
-                std::fs::write(
-                    root.join("on_key"),
-                    "if [ \"$1\" = paste ]; then d=$(dirname \"$0\"); cp \"$d/staged\" \"$d/screen\"; fi\n",
-                ).unwrap();
                 let command = ClaudeSlashPassthrough::Compact;
-                tmux.show(tmux_ready);
-                bind_pane(parent);
-                let refusal = compact::notice(&shared, &provider, tmux_channel, &tmux_logical, command).await;
-                assert!(refusal.starts_with("/compact를 전달하지 않았어요"), "{refusal}");
-                assert!(tmux.sends().is_empty(), "another channel owns the same named pane");
-                bind_pane(tmux_channel);
-                tmux.show("› my unsent draft\n\n  gpt-5.4 · Fast off · Context 100% left");
-                let refusal = compact::notice(&shared, &provider, tmux_channel, &tmux_logical, command).await;
-                assert!(refusal.starts_with("/compact를 전달하지 않았어요"), "{refusal}");
-                assert!(
-                    tmux.sends().iter().all(|key| key == "load"),
-                    "draft must receive neither paste nor Enter",
-                );
-                tmux.clear();
-                tmux.show(tmux_ready);
                 let notice = compact::notice(&shared, &provider, tmux_channel, &tmux_logical, command).await;
-                assert!(notice.contains("전달했습니다"), "{notice}");
-                assert_eq!(tmux.body(), "/compact");
-                assert_eq!(tmux.sends(), ["load", "paste", "Enter"]);
+                assert!(notice.contains(&unsupported_notice(&provider, command)), "{notice}");
+                assert!(tmux.sends().is_empty());
                 assert_eq!(rig.sends(), sends);
             } else {
                 let source = Rig::new();

@@ -47,6 +47,12 @@ pub(super) async fn prepare(
             })
         }
         HostDecision::Tmux => {
+            if CompactAdapter::for_provider(provider) != Some(CompactAdapter::Claude) {
+                return Err(super::unsupported_notice(
+                    provider,
+                    ClaudeSlashPassthrough::Compact,
+                ));
+            }
             if let Some(reason) = passthrough_block(
                 shared,
                 provider,
@@ -90,15 +96,12 @@ impl Approved {
                     .block_on(prepare(&shared, &self.provider, channel, &self.logical))
                     .is_ok_and(|target| target == self)
             };
-            match CompactAdapter::for_provider(&self.provider) {
-                Some(CompactAdapter::Claude) => self.target.send(&self.logical, &current),
-                Some(CompactAdapter::Codex) => crate::services::codex_tui::input::compact::send(
-                    &self.target,
-                    &self.logical,
-                    channel.get(),
-                    &current,
-                ),
-                None => Outcome::Refused(super::unsupported_notice(
+            match (CompactAdapter::for_provider(&self.provider), &self.target) {
+                (Some(CompactAdapter::Claude), target) => target.send(&self.logical, &current),
+                (Some(CompactAdapter::Codex), Target::Herdr(pane)) => {
+                    crate::services::codex_tui::input::compact::send(pane, &self.logical, &current)
+                }
+                _ => Outcome::Refused(super::unsupported_notice(
                     &self.provider,
                     ClaudeSlashPassthrough::Compact,
                 )),
