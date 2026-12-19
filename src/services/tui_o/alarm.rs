@@ -8,10 +8,9 @@ use std::time::{Duration, Instant};
 use sqlx::PgPool;
 
 use super::shadow::tap::TuiOConfig;
-use super::store::agy_delivery::TurnKey;
 #[cfg(test)]
 use super::writer::AlarmSink;
-use super::writer::{WriterAlarm, agy_delivery::UnconfirmedPost};
+use super::writer::WriterAlarm;
 
 mod sink;
 
@@ -250,8 +249,12 @@ fn alarm_kind(alarm: &WriterAlarm) -> Option<&'static str> {
 
 const AGY_POST: &str = "agy_delivery_unconfirmed_post";
 
-pub(crate) fn clear_agy_post(key: TurnKey) {
-    AlarmRouter::for_process(None, None).clear_agy_post(key, None);
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct UnconfirmedPost {
+    pub(crate) serial: u64,
+    pub(crate) is_card: bool,
+    pub(crate) ambiguous: bool,
+    pub(crate) reason: &'static str,
 }
 
 const NOT_FOUND_FREQUENT: &str = "not_found_frequent";
@@ -285,79 +288,6 @@ impl AlarmRouter {
         let notifier = pool.map(|pool| Arc::new(OutboxNotifier { pool }) as Arc<dyn AlarmNotifier>);
         let alert_channel = config.and_then(|config| config.alert_channel_id);
         Self::new(alert_channel, notifier, PROCESS_HEALTH.clone())
-    }
-
-    pub(crate) fn agy_post(&self, key: TurnKey, post: &UnconfirmedPost) {
-        let channel = key.destination.get();
-        let turn_id = crate::db::turns::discord_turn_id(channel, key.id.get());
-        let incident = format!("agy:{turn_id}:{}", post.serial);
-        locked(&self.health.agy_posts)
-            .entry((channel, key.nonce))
-            .or_default()
-            .insert(post.serial);
-        let alarm = if post.ambiguous {
-            WriterAlarm::Ambiguous {
-                serial: post.serial,
-            }
-        } else {
-            WriterAlarm::Unresolved {
-                serial: post.serial,
-                reason: post.reason.into(),
-            }
-        };
-        if self.health.latch(&incident) {
-            tracing::warn!(channel, %incident, is_card = post.is_card, ?alarm, "agy output POST held");
-            crate::services::observability::emit_agent_quality_event(
-                crate::services::observability::AgentQualityEvent {
-                    source_event_id: Some(turn_id),
-                    correlation_id: Some(incident.clone()),
-                    agent_id: None,
-                    provider: Some("antigravity".into()),
-                    channel_id: Some(channel.to_string()),
-                    card_id: None,
-                    dispatch_id: None,
-                    event_type: AGY_POST.into(),
-                    payload: serde_json::json!({
-                        "serial": post.serial, "is_card": post.is_card,
-                        "ambiguous": post.ambiguous, "reason": post.reason,
-                    }),
-                },
-            );
-        }
-        let (Some(alert_channel), Some(notifier)) = (self.alert_channel, &self.notifier) else {
-            return;
-        };
-        if alert_channel == channel {
-            return;
-        }
-        if let Some(attempt) = NotificationAttempt::begin(self.health.clone(), incident.clone()) {
-            let kind = if post.is_card {
-                "tool card"
-            } else {
-                "body/footer"
-            };
-            notifier.notify(alert_channel, AlarmNotification {
-                channel,
-                kind: AGY_POST,
-                incident: Some(incident.clone()),
-                text: format!("[tui_o] agy {kind} delivery on channel {channel} needs operator confirmation ({incident}, {}): {alarm:?}. The original POST will not be resent.", post.reason),
-            }, attempt);
-        }
-    }
-
-    pub(crate) fn clear_agy_post(&self, key: TurnKey, serial: Option<u64>) {
-        let mut posts = locked(&self.health.agy_posts);
-        let identity = (key.destination.get(), key.nonce);
-        if let Some(serial) = serial {
-            if let Some(active) = posts.get_mut(&identity) {
-                active.remove(&serial);
-                if active.is_empty() {
-                    posts.remove(&identity);
-                }
-            }
-        } else {
-            posts.remove(&identity);
-        }
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -541,6 +471,7 @@ async fn enqueue_with_retry<F, Fut, E>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::services::tui_o::store::agy_delivery::TurnKey;
 
     const ALERT: u64 = 900;
     const FAILING: u64 = 42;
@@ -959,6 +890,7 @@ mod tests {
 #[cfg(test)]
 mod postgres_tests {
     use super::*;
+    use crate::services::tui_o::store::agy_delivery::TurnKey;
 
     async fn row_count(pool: &PgPool) -> i64 {
         sqlx::query_scalar("SELECT COUNT(*) FROM message_outbox WHERE source = $1")

@@ -511,6 +511,7 @@ pub async fn prepare_recorded(
 }
 
 pub struct ApprovedTurn<'a> {
+    pub heartbeat_interval: std::time::Duration,
     pub handoff: Option<tokio::sync::oneshot::Sender<()>>,
     pub placement: Placement,
     pub request: &'a ProviderTurnRequest,
@@ -697,6 +698,7 @@ async fn launch_and_prompt(
         return Err("agy recorded execution binding changed".into());
     }
     let mut observer = Writer {
+        heartbeat_interval: turn.heartbeat_interval,
         root: turn.root,
         handoff: turn.handoff,
         live,
@@ -747,6 +749,7 @@ fn problem(error: impl std::fmt::Debug) -> String {
 }
 
 struct Writer<'a, 'b, P, L> {
+    heartbeat_interval: std::time::Duration,
     root: &'a Path,
     handoff: Option<tokio::sync::oneshot::Sender<()>>,
     live: &'a mut LiveReplay<'b>,
@@ -778,11 +781,6 @@ pub async fn footer_quota(
         model,
         now,
     )
-}
-
-#[cfg(test)]
-tokio::task_local! {
-    pub(super) static AGY_TEST_HEARTBEAT_INTERVAL: std::time::Duration;
 }
 
 impl<P: LiveTransport, L: DeliveryLease> RecordedObserver for Writer<'_, '_, P, L> {
@@ -844,11 +842,8 @@ impl<P: LiveTransport, L: DeliveryLease> RecordedObserver for Writer<'_, '_, P, 
         Ok(())
     }
 
-    #[cfg(test)]
     fn heartbeat_interval(&self) -> std::time::Duration {
-        AGY_TEST_HEARTBEAT_INTERVAL
-            .try_with(|interval| *interval)
-            .unwrap_or(std::time::Duration::from_secs(30))
+        self.heartbeat_interval
     }
 
     async fn heartbeat(&mut self) -> Result<(), String> {

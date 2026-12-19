@@ -2796,6 +2796,11 @@ IFS= read -r stop
             };
             Box::pin(produce_recorded(
                 ApprovedTurn {
+                    heartbeat_interval: if case == 9 {
+                        Duration::from_millis(150)
+                    } else {
+                        Duration::from_secs(30)
+                    },
                     handoff: None,
                     placement,
                     request: &request,
@@ -2853,12 +2858,12 @@ IFS= read -r stop
                 drop(tool);
             };
             let (result, ()) = await_within(
-                producer::AGY_TEST_HEARTBEAT_INTERVAL.scope(Duration::from_millis(150), async {
+                async {
                     tokio::join!(
                         deliver(launch.clone(), first, None, false, budget),
                         progress
                     )
-                }),
+                },
                 WAIT_CAP,
             )
             .await;

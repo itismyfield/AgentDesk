@@ -30,6 +30,7 @@ use std::task::Poll;
 
 pub use plan::{DONE_FOOTER, Piece, Plan, hash, hash_echo};
 
+use crate::services::tui_o::alarm::UnconfirmedPost;
 use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::store::agy_delivery::{
     Attempt, HistoryFloor, Journal, Receipt, Stage, State,
@@ -43,14 +44,6 @@ pub(crate) enum Progress {
     Complete,
     Held(String),
     UnconfirmedPost(UnconfirmedPost),
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) struct UnconfirmedPost {
-    pub(crate) serial: u64,
-    pub(crate) is_card: bool,
-    pub(crate) ambiguous: bool,
-    pub(crate) reason: &'static str,
 }
 
 fn post_held(

@@ -437,6 +437,7 @@ impl Handoff {
         let attempted = std::time::Instant::now();
         let plan = produce_recorded(
             ApprovedTurn {
+                heartbeat_interval: Duration::from_secs(30),
                 handoff: match &mut entry {
                     Start::Discord => None,
                     Start::Headless(tx) => tx.take(),
@@ -782,10 +783,10 @@ mod tests {
         if let Some(id) = bot {
             let _seat = steering_tests::seat(&mut controller, &relay_dir, &header, turn, gateway).await;
             Box::pin(payload_tests::steer_bot(&shared, channel, id)).await;
-            use crate::services::discord::health::turn_deliver::offer_recorded_human_steering;
+            use crate::services::discord::health::HealthRegistry;
             use crate::services::imsg_reply::{agy_input::{ADMITTED_DELIVERY, Admitted, WriterSelection}, ReplyObligation};
             use crate::services::tui_o::store::agy_spool::ImessageSource;
-            assert!(offer_recorded_human_steering(&shared, &steering_person).await.is_none());
+            assert!(HealthRegistry::offer_recorded_human_steering(&shared, &steering_person).await.is_none());
             let admitted = Admitted::new(
                 WriterSelection {
                     root: root.path().to_owned(),
@@ -800,7 +801,7 @@ mod tests {
             );
             ADMITTED_DELIVERY.scope(admitted, async {
                 for _ in 0..2 {
-                    assert!(matches!(offer_recorded_human_steering(&shared, &steering_person).await,
+                    assert!(matches!(HealthRegistry::offer_recorded_human_steering(&shared, &steering_person).await,
                         Some(crate::domain::human_input::HumanInputDelivery::Injected { turn_id: Some(id) })
                             if id == crate::db::turns::discord_turn_id(channel.get(), person_message)));
                 }

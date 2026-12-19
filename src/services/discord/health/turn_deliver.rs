@@ -452,57 +452,6 @@ impl DeliveryPorts for LivePorts {
     }
 }
 
-#[cfg(unix)]
-pub(in crate::services::discord) async fn offer_recorded_human_steering(
-    shared: &SharedData,
-    request: &HumanInputRequest,
-) -> Option<HumanInputDelivery> {
-    use crate::services::agy_acp::recorded_steering::{SteeringOffer, active};
-    use crate::services::discord::queue_io::input_owner::origin::InputOrigin;
-    use std::sync::atomic::Ordering;
-
-    if request.provider != ProviderKind::Antigravity
-        || request.text.trim().is_empty()
-        || crate::services::discord::catch_up::handled_command::is_text_command(&request.text)
-        || !shared.restart.reconcile_done.load(Ordering::Acquire)
-        || shared.restart.restart_pending.load(Ordering::Acquire)
-        || shared.restart.shutting_down.load(Ordering::Acquire)
-    {
-        return None;
-    }
-    let channel = request.channel_id.get();
-    let seat = active(channel)?;
-    let pool = shared.pg_pool.as_ref()?;
-    let (message, _) =
-        InputOrigin::imessage_identity(channel, Some(&request.source), request.metadata.as_ref())?;
-    let original = ADMITTED_DELIVERY
-        .try_with(|input| input.for_message(message))
-        .ok()?;
-    if original.selection.destination != channel
-        || original.author != request.author_id
-        || request
-            .metadata
-            .as_ref()?
-            .pointer("/human_input/origin_id")?
-            .as_str()?
-            != original.guid.as_str()
-    {
-        return None;
-    }
-    let turn_id = Some(crate::db::turns::discord_turn_id(channel, message));
-    match seat
-        .offer(pool, &shared.token_hash, message, request.text.clone())
-        .await
-    {
-        SteeringOffer::Joined => Some(HumanInputDelivery::Injected { turn_id }),
-        SteeringOffer::Held => Some(HumanInputDelivery::Unconfirmed {
-            turn_id,
-            detail: "agy_steering_custody_unconfirmed".into(),
-        }),
-        SteeringOffer::Queue => None,
-    }
-}
-
 impl LivePorts {
     async fn start_reserved(&self, reservation: router::HeadlessTurnReservation) -> StartAttempt {
         let request = &self.request;

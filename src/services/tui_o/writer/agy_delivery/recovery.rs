@@ -263,7 +263,8 @@ pub(super) fn close_turn(
         (current == epoch).then(|| {
             let closed = Journal::close_cleared(root, turn.lease, turn.execution, only_unsealed)?;
             if closed {
-                crate::services::tui_o::alarm::clear_agy_post(turn.lease.key);
+                crate::services::tui_o::alarm::AlarmRouter::for_process(None, None)
+                    .clear_agy_post(turn.lease.key, None);
             }
             Ok(closed)
         })
