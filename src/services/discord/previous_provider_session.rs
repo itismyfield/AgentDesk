@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use poise::serenity_prelude::{ChannelId, MessageId};
 
-use super::{SharedData, session_locator};
+use super::{SharedData, session_identity::SessionIdentity, session_locator};
 use crate::db::dispatched_sessions::{ProviderSessionIds, load_provider_session_ids_pg};
 use crate::db::session_transcripts::{
     PreviousProviderSession, RecentContextBoundary, RecentContextBoundaryKind,
@@ -143,20 +143,13 @@ async fn resolve_for_channel(
         .as_ref()
         .map(|ids| ids.resolved_session_key.as_str())
         .or(key.as_deref())
-        .and_then(super::session_identity::SessionIdentity::parse);
+        .and_then(SessionIdentity::parse);
     if ids
         .as_ref()
         .and_then(|ids| ids.channel_id.as_deref())
         .is_some_and(|stored| stored != channel.get().to_string())
         || identity.as_ref().is_some_and(|owner| {
-            owner
-                .token_hash
-                .as_deref()
-                .is_some_and(|hash| hash != shared.token_hash)
-                || owner
-                    .provider_from_key
-                    .as_deref()
-                    .is_some_and(|name| name != provider.as_str())
+            !session_locator::matches_namespace(owner, &shared.token_hash, provider)
         })
     {
         return Err("previous session selector belongs to another owner".into());
@@ -425,25 +418,18 @@ pub async fn expire_before_resume(
         }
         _ => None,
     };
-    if let Some(ids) = &stored
-        && (ids
-            .channel_id
+    let stored = stored.filter(|ids| {
+        ids.channel_id
             .as_deref()
-            .is_some_and(|owner| owner != channel.get().to_string())
-            || super::session_identity::SessionIdentity::parse(&ids.resolved_session_key)
-                .is_some_and(|owner| {
-                    owner
-                        .token_hash
-                        .as_deref()
-                        .is_some_and(|token| token != shared.token_hash)
-                        || owner
-                            .provider_from_key
-                            .as_deref()
-                            .is_some_and(|name| name != provider.as_str())
-                }))
-    {
-        return Err("expired_session_owner_changed");
-    }
+            .is_none_or(|owner| owner == channel.get().to_string())
+            && ids
+                .discord_token_hash
+                .as_deref()
+                .is_none_or(|token| token == shared.token_hash)
+            && SessionIdentity::parse(&ids.resolved_session_key).is_none_or(|owner| {
+                session_locator::matches_namespace(&owner, &shared.token_hash, provider)
+            })
+    });
     let stored_id = stored
         .as_ref()
         .and_then(|ids| selected_provider_session(Some(provider.as_str()), ids, None));

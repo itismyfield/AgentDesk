@@ -242,7 +242,7 @@ async fn expiry_ignores_foreign_rows_but_rejects_a_replaced_selector_pg() -> any
     let dir = claude_project_dir_for_cwd(&cwd, Some(host.claude_home.path()))
         .map_err(anyhow::Error::msg)?;
     std::fs::create_dir_all(&dir)?;
-    let [old, fresh] = [8, 2].map(|days| {
+    let [old, fresh, other_old] = [8, 2, 8].map(|days| {
         let id = uuid::Uuid::new_v4().to_string();
         let file = std::fs::File::create(dir.join(format!("{id}.jsonl"))).unwrap();
         file.set_modified(SystemTime::now() - Duration::from_secs(days * 86_400))
@@ -272,7 +272,7 @@ async fn expiry_ignores_foreign_rows_but_rejects_a_replaced_selector_pg() -> any
     .bind(&old)
     .fetch_one(&pool)
     .await?;
-    let expire = async |channel, mut session: Option<String>| {
+    let expire = async |channel, key: &str, mut session: Option<String>| {
         let transition = shared
             .session_transition_locks
             .acquire(channel)
@@ -285,7 +285,7 @@ async fn expiry_ignores_foreign_rows_but_rejects_a_replaced_selector_pg() -> any
             channel,
             ExpiryTarget {
                 cwd,
-                key: Some(&key),
+                key: Some(key),
                 logical: Some(&logical),
                 transition: &transition,
                 current: None,
@@ -296,16 +296,31 @@ async fn expiry_ignores_foreign_rows_but_rejects_a_replaced_selector_pg() -> any
         .await;
         (result, session, memento, reason)
     };
-    let empty = expire(other, None).await;
-    let active = expire(other, Some(fresh.clone())).await;
-    let expired = expire(owner, Some(old.clone())).await;
+    let empty = expire(other, &key, None).await;
+    let active = expire(other, &key, Some(fresh.clone())).await;
+    let memory_only = expire(other, &key, Some(other_old)).await;
+    let expired = expire(owner, &key, Some(old.clone())).await;
     rebind_session_provider_by_id_pg(&pool, row, cwd, &fresh, true)
         .await
         .map_err(anyhow::Error::msg)?;
-    let replaced = expire(owner, Some(old.clone())).await;
+    let replaced = expire(owner, &key, Some(old.clone())).await;
+    let legacy_key = adk_session::build_legacy_session_key(&logical);
+    sqlx::query(
+        "INSERT INTO sessions (session_key, provider, status, channel_id, discord_token_hash, cwd, claude_session_id)
+         VALUES ($1, 'claude', 'idle', $2, 'other-bot', $3, $4)",
+    )
+    .bind(&legacy_key)
+    .bind(owner.to_string())
+    .bind(cwd)
+    .bind(&old)
+    .execute(&pool)
+    .await?;
+    let foreign_bot = expire(owner, &legacy_key, None).await;
     pool.close().await;
     db.drop().await;
     assert_eq!(expired, (Ok(true), None, false, EXPIRED));
+    assert_eq!(memory_only, (Ok(true), None, false, EXPIRED));
+    assert_eq!(foreign_bot, (Ok(false), None, true, "resume"));
     assert_eq!(
         replaced,
         (

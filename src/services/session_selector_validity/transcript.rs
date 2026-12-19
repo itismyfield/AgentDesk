@@ -2,6 +2,7 @@ use super::SelectorFileActivity;
 use crate::db::dispatched_sessions::ProviderSessionIds;
 use crate::services::tui_input::human_frame::history::v2::transcript_evidence;
 use std::{
+    collections::BTreeSet,
     fs, io,
     path::{Path, PathBuf},
     time::SystemTime,
@@ -277,26 +278,25 @@ impl Probe {
         match self.provider {
             ExpiryProvider::Claude => {
                 use crate::services::claude_tui::transcript_tail::claude_transcript_path_candidates;
+                let mut paths = BTreeSet::new();
                 for cwd in self.cwds() {
-                    let paths =
+                    paths.extend(
                         claude_transcript_path_candidates(cwd, &self.id, self.home.as_deref())
-                            .map_err(|_| ())?;
-                    let mut found = None;
-                    for path in paths {
-                        if let Some((metadata, modified, expired)) =
-                            transcript_evidence::inspect(&path, now).map_err(|_| ())?
-                        {
-                            if !expired || found.is_some() {
-                                return Err(());
-                            }
-                            found = Some(stamped(path, metadata, modified).ok_or(())?);
+                            .map_err(|_| ())?,
+                    );
+                }
+                let mut found = None;
+                for path in paths {
+                    if let Some((metadata, modified, expired)) =
+                        transcript_evidence::inspect(&path, now).map_err(|_| ())?
+                    {
+                        if !expired || found.is_some() {
+                            return Err(());
                         }
-                    }
-                    if found.is_some() {
-                        return Ok(found);
+                        found = Some(stamped(path, metadata, modified).ok_or(())?);
                     }
                 }
-                Ok(None)
+                Ok(found)
             }
             ExpiryProvider::Codex => self.codex(now),
         }
