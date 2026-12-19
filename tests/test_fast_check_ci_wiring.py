@@ -81,8 +81,8 @@ PR_SCRIPT_TOOLS_SETUP = (
     "if ! command -v shellcheck >/dev/null || ! command -v zsh >/dev/null; "
     'then sources=(); if [[ "$RUNNER_ENVIRONMENT" == github-hosted ]]; then '
     'sources=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-); fi; '
-    'script_apt() { sudo apt-get "${sources[@]}" "$@"; }; '
-    '(script_apt update || script_apt update) && script_apt install -y shellcheck zsh; fi'
+    '(sudo apt-get update "${sources[@]}" || sudo apt-get update "${sources[@]}") && '
+    'sudo apt-get install "${sources[@]}" -y shellcheck zsh; fi'
 )
 PR_NEXTEST_WIRING = "scripts/ci/pr_nextest_wiring.rb"
 PR_NEXTEST_WORKER = "scripts/ci/nextest-pr-worker.sh"
