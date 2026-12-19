@@ -154,26 +154,6 @@ set delta. Compiler-backed reachability is follow-up slice work.
   repaired, because changing a landed gate's counting rule is not this slice's
   to do -- it is recorded so the next slice can.
 
-#5071 T1 S7 MOVED FIVE COUNTS, AND THIS IS THE PARAGRAPH THIS GATE EXISTS FOR.
-The recovery path stopped bypassing the funnel, so:
-
-  write_delivered_frontier                 recovery_engine/...  1 -> 0
-  write_proven_gone_equal_range_frontier   recovery_engine/...  1 -> 0  (now {})
-  append_completed_turn                    recovery_engine/...  1 -> 0
-  shadow_mirror_delivered_frontier_inner   delivery_record.rs   2 -> 3
-  record_recovery_terminal_delivery        recovery_engine/...  0 -> 1  (new pin)
-
-Net -1 (42 -> 41) over one more pinned symbol (23 -> 24). Every one of those
-five is the SAME move seen from a different symbol: three raw calls left the
-recovery file and one funnel call took their place.
-
-WHAT THIS GATE DOES NOT SAY ABOUT THAT MOVE, measured in the same slice. It
-counts spellings, so it cannot tell that the funnel call reaches the same bytes
-the raw calls did. `shadow_mirror_delivered_frontier_inner` going 2 -> 3 says a
-third caller exists, not that it is the recovery one; that binding is held by
-`EXPECTED_CALL_SITES["record_recovery_terminal_delivery"]` naming the recovery
-file and by the Rust tests in delivery_record.rs.
-
 TO CHANGE A COUNT. Edit `EXPECTED_CALL_SITES` in the same commit as the code
 move, and say in the commit message which call site moved and why. That edit is
 the reviewable artefact this gate exists to force.
@@ -225,11 +205,8 @@ EXPECTED_CALL_SITES: dict[str, dict[str, int]] = {
         "src/services/discord/outbound/delivery_record.rs": 2,
         "src/services/discord/turn_bridge/terminal_controller_cutover.rs": 1,
     },
-    # 2 -> 3 in #5071 T1 S7: `record_recovery_terminal_delivery` joins
-    # `shadow_mirror_delivered_frontier` and `record_watcher_terminal_delivery`
-    # as the funnel's third private caller.
     "shadow_mirror_delivered_frontier_inner": {
-        "src/services/discord/outbound/delivery_record.rs": 3,
+        "src/services/discord/outbound/delivery_record.rs": 2,
     },
     "record_delivered_frontier_with_body": {
         "src/services/discord/turn_bridge/terminal_delivery.rs": 1,
@@ -242,15 +219,7 @@ EXPECTED_CALL_SITES: dict[str, dict[str, int]] = {
     "record_watcher_terminal_delivery": {
         "src/services/discord/tmux_watcher/terminal_long_chunks.rs": 2,
     },
-    # #5071 T1 S7. The recovery family's single durable-frontier entry point,
-    # and the replacement for the three raw calls this slice removed from
-    # `recovery_engine/terminal_text_idempotency.rs`
-    # (`write_delivered_frontier`, `write_proven_gone_equal_range_frontier` and
-    # the `append_completed_turn` above them). Pinned at exactly one production
-    # caller: a second one would mean a second recovery write path.
-    "record_recovery_terminal_delivery": {
-        "src/services/discord/recovery_engine/terminal_text_idempotency.rs": 1,
-    },
+    "record_recovery_terminal_delivery": {},
     # -- store 1: write APIs with no production caller, pinned at zero -------
     # Each is `pub(in crate::services::discord)` and compiles, so the compiler
     # does not hold this boundary; only this map does. Reached only from
