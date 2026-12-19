@@ -40,7 +40,6 @@ fn live<'a>(message: &'a serenity::Message, uploads: &'a [Upload]) -> LiveText<'
         channel_id: message.channel_id,
         parent: None,
         message,
-        author_is_allowed_automation: false,
         text: &message.content,
         reply_context: None,
         has_reply_boundary: false,
@@ -135,15 +134,14 @@ pub(in crate::services::discord::router) async fn steer_bot(
     let mut bot = message(channel.get(), "bot update", 0);
     bot.id = MessageId::new(id);
     bot.author.bot = true;
-    let mut input = live(&bot, &[]);
-    input.author_is_allowed_automation = true;
+    let input = live(&bot, &[]);
     let data = Data {
         shared: shared.clone(),
         token: String::new(),
         provider: ProviderKind::Antigravity,
     };
     for _ in 0..2 {
-        assert!(offered(&ctx, &data, &input).await);
+        assert!(offered(&ctx, &data, &input, false).await);
     }
     let snapshot = shared.mailbox(channel).snapshot().await;
     assert!(snapshot.intervention_queue.is_empty());

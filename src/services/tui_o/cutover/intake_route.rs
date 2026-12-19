@@ -290,12 +290,6 @@ fn judge_with(
             "O channel {channel} is {kind:?}, not provider {provider}"
         ));
     }
-    // A Codex takeover turn keeps Legacy's identity, so new input waits for turn mode.
-    if super::codex_turn_awaited(channel).is_some() {
-        return IntakeRoute::Hold(format!(
-            "O channel {channel} waits for its Codex turn confirmation"
-        ));
-    }
     accept(channel)
 }
 
@@ -341,7 +335,6 @@ pub fn startup_failed(provider: &str, channel: u64) -> bool {
     crate::services::tui_o::writer::host::channel_startup_failure(channel).is_some()
         && provider_kind(provider).is_some_and(|kind| super::owned_kind(channel) == Some(kind))
         && remote_writer(provider, channel).is_none()
-        && super::codex_turn_awaited(channel).is_none()
 }
 
 /// The saved local permit is still evidence for custody while its execution gate is uncertain.

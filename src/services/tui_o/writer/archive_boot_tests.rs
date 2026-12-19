@@ -282,16 +282,16 @@ mod retired_native {
 
     type Reply<'a, T> = std::pin::Pin<Box<dyn Future<Output = Result<T, String>> + Send + 'a>>;
 
-    struct Debt(Registry, u64);
+    struct Debt(Registry);
 
     impl EvidencePort for Debt {
         fn snapshot(&self, origin: NoticeOrigin) -> Reply<'_, Snapshot> {
             Box::pin(async move {
                 let mut snapshot = Unregistered::default().snapshot(origin).await?;
-                let view = self.0.native_classification_for_channel(self.1)?;
-                snapshot.registrations = view.registrations;
-                snapshot.registry_revisions = vec![view.revision];
-                snapshot.has_open_barrier = view.has_open_barrier;
+                let registrations = self.0.native_classification_registrations()?;
+                snapshot.has_open_barrier = registrations.iter().any(|r| r.barrier.is_some());
+                snapshot.registrations = registrations;
+                snapshot.registry_revisions = vec![1];
                 Ok(snapshot)
             })
         }
@@ -373,7 +373,7 @@ mod retired_native {
                 })
                 .await;
             let port = NativePort {
-                inner: Arc::new(Debt(f.history.clone(), channel)),
+                inner: Arc::new(Debt(f.history.clone())),
             };
             let outcome = || {
                 f.history

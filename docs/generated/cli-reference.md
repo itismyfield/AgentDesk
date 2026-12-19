@@ -11,8 +11,8 @@ subcommand starts the server.
 
 Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this file drifts.
 
-- Top-level commands: 41
-- Commands including nested subcommands: 81
+- Top-level commands: 40
+- Commands including nested subcommands: 78
 
 ## Global options
 
@@ -42,9 +42,6 @@ Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this 
 | [`agentdesk send-to-agent`](#agentdesk-send-to-agent) | Send an agent message or start a turn through the loopback Full server |  |
 | [`agentdesk docs`](#agentdesk-docs) | Read the bundled API documentation locally |  |
 | [`agentdesk guide`](#agentdesk-guide) | Read the offline AgentDesk operations and API guide |  |
-| [`agentdesk turn-lease`](#agentdesk-turn-lease) | Inspect or explicitly release one turn lease while preserving its session |  |
-| [`agentdesk turn-lease inspect`](#agentdesk-turn-lease-inspect) | Read the exact active mailbox lease (JSON, no mutation) |  |
-| [`agentdesk turn-lease release`](#agentdesk-turn-lease-release) | Release that lease without stopping or restarting the provider session |  |
 | [`agentdesk force-kill`](#agentdesk-force-kill) | Force-kill a session through the loopback Full server |  |
 | [`agentdesk monitoring`](#agentdesk-monitoring) | Monitor status commands for Discord channels |  |
 | [`agentdesk monitoring start`](#agentdesk-monitoring-start) | Register or refresh a monitor status entry |  |
@@ -296,39 +293,6 @@ Usage: `agentdesk guide [TOPIC]`
 | Argument | Value | Default | Description |
 |---|---|---|---|
 | `[TOPIC]` | `String` |  | Guide topic (omit to list topics) |
-
-## `agentdesk turn-lease`
-
-Inspect or explicitly release one turn lease while preserving its session
-
-Usage: `agentdesk turn-lease <COMMAND>`
-
-Subcommands:
-
-- `inspect` — Read the exact active mailbox lease (JSON, no mutation)
-- `release` — Release that lease without stopping or restarting the provider session
-
-### `agentdesk turn-lease inspect`
-
-Read the exact active mailbox lease (JSON, no mutation)
-
-Usage: `agentdesk turn-lease inspect [OPTIONS]`
-
-| Argument | Value | Default | Description |
-|---|---|---|---|
-| `--provider <PROVIDER>` (required) | `String` |  |  |
-| `--channel-id <CHANNEL_ID>` (required) | `std::num::NonZeroU64` |  |  |
-
-### `agentdesk turn-lease release`
-
-Release that lease without stopping or restarting the provider session
-
-Usage: `agentdesk turn-lease release [OPTIONS]`
-
-| Argument | Value | Default | Description |
-|---|---|---|---|
-| `--expected <EXPECTED>` (required) | `String` |  | Exact JSON object returned by inspect; never resolved from current age |
-| `--reason <REASON>` (required) | `String` |  | Operator's explanation of why this turn may be released |
 
 ## `agentdesk force-kill`
 

@@ -238,8 +238,8 @@
         "--lib",
         "services::discord::session_relay_sink"
       ],
-      "minimum": 95,
-      "derivation": "On fb951e68494a36bee5741ed14529900df3889d79, GCP ran cargo test --lib services::discord::session_relay_sink -- --list and listed 100 tests; landing CI run 48510768789 counted 98 runnable with nextest after #7651 removed tests for the legacy orphan reclaim path. #8705 L1①a then moved the DeliveryJournal and its two unit tests to services::discord::delivery_journal, leaving 96 runnable here; lane t1-delivery-journal selects the two moved journal tests, so the two lanes together keep the 98 runnable floor. The single-writer contract stays: delivery_journal/pg_store.rs exposes the raw append entry point only within the journal module, check_delivery_journal_raw_writer.py enforces its exact allowlist, and ci-script-checks.sh runs that gate."
+      "minimum": 93,
+      "derivation": "On fb951e68494a36bee5741ed14529900df3889d79, GCP ran cargo test --lib services::discord::session_relay_sink -- --list and listed 100 tests; landing CI run 48510768789 counted 98 runnable with nextest after #7651 removed tests for the legacy orphan reclaim path. #8705 L1①a then moved the DeliveryJournal and its two unit tests to services::discord::delivery_journal, leaving 96 runnable here; lane t1-delivery-journal selects the two moved journal tests, so the two lanes together keep the 98 runnable floor. The single-writer contract stays: delivery_journal/pg_store.rs exposes the raw append entry point only within the journal module, check_delivery_journal_raw_writer.py enforces its exact allowlist, and ci-script-checks.sh runs that gate. #8705 T1a hub read cut then removed the row-custody adoption path and its two tests (retained_terminal_custody_blocks_adoption_until_exact_recovery, codex_late_eof_waits_for_a_held_answer_then_adopts_without_reposting; see test-removal-justifications.txt); landing CI run on 32923f9ea3 selected 93 against the 95 main floor, so 93 runnable remain here."
     },
     {
       "name": "t1-delivery-journal",

@@ -12,8 +12,6 @@ struct Kept {
     head: Option<journal::Head>,
     present: bool,
     state: Snapshot,
-    #[cfg(all(unix, any(test, feature = "test-support")))]
-    revision: u64,
     /// The read descriptor's stamp, kept only once both of its times had settled.
     stamp: Option<Fingerprint>,
 }
@@ -22,16 +20,11 @@ struct Kept {
 pub(super) struct Cache {
     kept: Option<Kept>,
     editing: bool,
-    /// Native evidence results and channel revisions, kept across writes to other channels.
-    #[cfg(unix)]
-    views: super::channel_views::Views,
     gauge: Gauge<{ cache::READ_STAMP }>,
     snapshot: Gauge<{ cache::SNAPSHOT }>,
     /// History reads and registration results computed through this cache, for the cost tests.
     #[cfg(test)]
     pub(super) reads: usize,
-    #[cfg(test)]
-    pub(super) derived: usize,
 }
 
 impl Cache {
@@ -54,12 +47,8 @@ impl Cache {
             head: None,
             present: true,
             state: decoded.into_snapshot(),
-            #[cfg(all(unix, any(test, feature = "test-support")))]
-            revision: next_revision(),
             stamp: None,
         });
-        #[cfg(unix)]
-        self.views.invalidate();
     }
 
     fn install_journal(
@@ -78,10 +67,6 @@ impl Cache {
             kept.head = Some(head);
             kept.digest = digest;
             kept.stamp = None;
-            #[cfg(all(unix, any(test, feature = "test-support")))]
-            {
-                kept.revision = next_revision();
-            }
             self.kept = Some(kept);
         } else {
             self.kept = Some(Kept {
@@ -90,11 +75,7 @@ impl Cache {
                 digest,
                 stamp: None,
                 present: true,
-                #[cfg(all(unix, any(test, feature = "test-support")))]
-                revision: next_revision(),
             });
-            #[cfg(unix)]
-            self.views.invalidate();
         }
         Ok(())
     }
@@ -102,12 +83,14 @@ impl Cache {
     pub(super) fn clear(&mut self) {
         self.kept = None;
         self.editing = false;
-        #[cfg(unix)]
-        self.views.invalidate();
         self.measure();
     }
 
     pub(super) fn reap_orphans(&self, path: &Path) {
+        #[cfg(unix)]
+        if !publication_flushed(path) {
+            return;
+        }
         if let Some(head) = self.kept.as_ref().and_then(|kept| kept.head.as_ref()) {
             head.reap_orphans(path);
         }
@@ -126,12 +109,7 @@ impl Cache {
     }
 
     fn measure_read_stamp(&self) {
-        #[cfg(unix)]
-        let (views, view_bytes) = self.views.usage();
-        #[cfg(not(unix))]
-        let (views, view_bytes) = (0, 0);
-        self.gauge
-            .set(usize::from(self.kept.is_some()) + views, view_bytes);
+        self.gauge.set(usize::from(self.kept.is_some()), 0);
     }
 
     fn measure_snapshot(&self) {
@@ -155,10 +133,6 @@ impl Cache {
         kept.stamp = None;
         kept.present = true;
         self.editing = false;
-        #[cfg(all(unix, any(test, feature = "test-support")))]
-        {
-            kept.revision = next_revision();
-        }
         self.measure();
         Ok(())
     }
@@ -197,8 +171,6 @@ impl Cache {
         {
             self.reads += 1;
         }
-        #[cfg(all(any(test, feature = "test-support"), unix))]
-        super::native_support::note_read(path);
         let (raw, stamp, present) = match read(path, now, stat) {
             Ok((raw, stamp)) => (raw, stamp, true),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound && missing_is_empty => {
@@ -222,6 +194,15 @@ impl Cache {
         }
         Ok(present)
     }
+}
+
+fn publication_flushed(path: &Path) -> bool {
+    use crate::services::discord::runtime_store::{
+        AtomicWriteContext,
+        durable_publish::{FlushStatus, retry_published_status},
+    };
+    retry_published_status(path, AtomicWriteContext::new("injected_frames_v2"))
+        == FlushStatus::Flushed
 }
 
 impl Registry {
@@ -291,8 +272,6 @@ impl Registry {
             cache.published(stage.head, candidate)?;
             #[cfg(not(windows))]
             if published == Ok(FlushStatus::Flushed) {
-                #[cfg(unix)]
-                self.note_confirmed();
                 journal::retire_files(stage.retired);
             }
             #[cfg(windows)]
@@ -317,15 +296,10 @@ impl Registry {
         pending: &mut PendingPublication,
         unconfirmed: &str,
     ) -> Result<bool, String> {
-        use crate::services::discord::runtime_store::{
-            AtomicWriteContext,
-            durable_publish::{FlushStatus, retry_published_status},
-        };
         cache.load(&self.path, SystemTime::now(), fstat, true, |digest| {
             if let Some((old, candidate)) = pending.as_ref() {
                 if digest == candidate {
-                    let context = AtomicWriteContext::new("injected_frames_v2");
-                    if retry_published_status(&self.path, context) != FlushStatus::Flushed {
+                    if !publication_flushed(&self.path) {
                         return Err(unconfirmed.into());
                     }
                 } else if digest != old {
@@ -338,13 +312,6 @@ impl Registry {
             Ok(())
         })
     }
-}
-
-#[cfg(unix)]
-pub(super) fn next_revision() -> u64 {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static NEXT: AtomicU64 = AtomicU64::new(1);
-    NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
 /// The stamp of an open history file.
@@ -380,65 +347,6 @@ fn settled(stamp: &Fingerprint, now: SystemTime) -> bool {
             at.and_then(|at| at.checked_add(SETTLED))
                 .is_some_and(|at| at <= now)
         })
-}
-
-#[cfg(unix)]
-impl Cache {
-    #[cfg(any(test, feature = "test-support"))]
-    pub(super) fn revision(&self) -> Result<u64, String> {
-        self.kept
-            .as_ref()
-            .map(|kept| kept.revision)
-            .ok_or("history cache missing".into())
-    }
-
-    /// The revision of `channel`'s classification, unchanged by writes to other channels.
-    pub(super) fn channel_revision(&mut self, channel: u64) -> Result<u64, String> {
-        self.with_views(|views, state| views.revision(state, channel))
-    }
-
-    pub(super) fn quiet_channel_revision(&mut self, channel: u64) -> Result<Option<u64>, String> {
-        self.with_views(|views, state| views.quiet_revision(state, channel))
-    }
-
-    pub(super) fn has_open_barrier(&mut self, channel: u64) -> Result<bool, String> {
-        self.with_views(|views, state| views.has_open_barrier(state, channel))
-    }
-
-    pub(super) fn evidence(
-        &mut self,
-        classify: bool,
-        channel: Option<u64>,
-    ) -> Result<Vec<native::Shared>, String> {
-        let kept = self.kept.as_mut().ok_or("history cache missing")?;
-        let rebuild = !self.views.is_indexed();
-        let result = self.views.evidence(&mut kept.state, classify, channel, || {
-            #[cfg(test)]
-            {
-                self.derived += 1;
-            }
-        });
-        self.measure_views(rebuild);
-        result
-    }
-
-    fn with_views<T>(
-        &mut self,
-        apply: impl FnOnce(&mut super::channel_views::Views, &mut Snapshot) -> Result<T, String>,
-    ) -> Result<T, String> {
-        let kept = self.kept.as_mut().ok_or("history cache missing")?;
-        let rebuild = !self.views.is_indexed();
-        let result = apply(&mut self.views, &mut kept.state);
-        self.measure_views(rebuild);
-        result
-    }
-
-    fn measure_views(&self, rebuild: bool) {
-        self.measure_read_stamp();
-        if rebuild {
-            self.measure_snapshot();
-        }
-    }
 }
 
 #[cfg(all(test, unix))]

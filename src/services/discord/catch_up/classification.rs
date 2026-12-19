@@ -25,12 +25,6 @@ pub(super) fn catch_up_turn_rejection(
         }) if notify == UtilityBotUserIdResolution::Unavailable => {
             (None, DeferredHumanRejection::Mention)
         }
-        // An unresolved announce bot may carry a false Discord bot flag.
-        Some(TurnMessageRejection::HumanMention { .. } | TurnMessageRejection::RegisteredSlash)
-            if announce == UtilityBotUserIdResolution::Unavailable =>
-        {
-            (None, DeferredHumanRejection::Sender)
-        }
         _ => (rejection, DeferredHumanRejection::None),
     }
 }
@@ -54,11 +48,9 @@ pub(super) fn noticed_messages(
         .collect()
 }
 
-// Both phases ignore historical bot notices; humans quoting the marker can recover.
-pub(super) fn is_restart_gap_notice(author_is_bot: bool, text: &str) -> bool {
-    author_is_bot && text.starts_with(super::CATCH_UP_TOO_OLD_NOTICE_PREFIX)
+pub(super) fn is_restart_gap_notice(text: &str) -> bool {
+    text.starts_with(super::CATCH_UP_TOO_OLD_NOTICE_PREFIX)
 }
-
 /// Eligible/rejection buckets for catch-up scans. These are logged separately so
 /// "no recovery" is distinguishable from filter, dedupe, and age-window skips.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -131,7 +123,6 @@ pub(in crate::services::discord) struct CatchUpMessageView {
 pub(in crate::services::discord) enum DeferredHumanRejection {
     #[default]
     None,
-    Sender,
     Mention,
 }
 
@@ -162,7 +153,7 @@ pub(in crate::services::discord) fn classify_catch_up_message(
     if existing_ids.contains(&msg.message_id) {
         return CatchUpClassification::Duplicate;
     }
-    if is_restart_gap_notice(msg.author_is_bot, &msg.trimmed_text) {
+    if is_restart_gap_notice(&msg.trimmed_text) {
         return CatchUpClassification::SelfAuthored;
     }
     if msg.trimmed_text.is_empty() {
@@ -196,21 +187,6 @@ pub(in crate::services::discord) fn classify_catch_up_message(
     CatchUpClassification::Recover
 }
 
-pub(super) fn too_old_is_actionable(
-    outcome: CatchUpClassification,
-    author_id: u64,
-    author_is_bot: bool,
-    allowed_bot_ids: &[u64],
-    announce_bot_id: Option<u64>,
-    notify_bot_id: Option<u64>,
-) -> bool {
-    outcome == CatchUpClassification::TooOld
-        && !author_is_bot
-        && !allowed_bot_ids.contains(&author_id)
-        && announce_bot_id != Some(author_id)
-        && notify_bot_id != Some(author_id)
-}
-
 #[allow(clippy::too_many_arguments)]
 fn disposition_for_utility_ids(
     msg: &CatchUpMessageView,
@@ -228,12 +204,6 @@ fn disposition_for_utility_ids(
         notify: notify_bot_id,
     }
     .is_known_sender(msg.author_id);
-    if msg.deferred_human_rejection == DeferredHumanRejection::Sender && !is_allowed_automation {
-        return CatchUpDisposition {
-            outcome: CatchUpClassification::NotAllowed,
-            actionable_too_old: false,
-        };
-    }
     let mut outcome = classify_catch_up_message(
         msg,
         existing_ids,
@@ -254,14 +224,7 @@ fn disposition_for_utility_ids(
     }
     CatchUpDisposition {
         outcome,
-        actionable_too_old: too_old_is_actionable(
-            outcome,
-            msg.author_id,
-            msg.author_is_bot,
-            allowed_bot_ids,
-            announce_bot_id,
-            notify_bot_id,
-        ),
+        actionable_too_old: outcome == CatchUpClassification::TooOld,
     }
 }
 

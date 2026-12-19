@@ -2,6 +2,7 @@
 import argparse
 from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
+import http.client
 import importlib
 import json
 import math
@@ -15,8 +16,9 @@ import uuid
 
 from . import discord_rest
 from .agy_acp_evidence import delivery_terminal, pending, steering_prefix, turn_state
+from .config import provider_home
 from .driver_admission import IdentityRefused, admit
-from .files import InstanceError, safe_absolute, _open_parent
+from .files import InstanceError, safe_absolute, _open_parent, read_regular_text
 from .identity import request_json
 from .manifest import child_environment
 from .manifest import read_json
@@ -36,6 +38,9 @@ def load_assertions(bots):
 
 
 def admission_witness(root, provider, parent, thread, message, author):
+    sources = {'claude': ('projects', '*/{}.jsonl'), 'codex': ('sessions', '**/rollout-*-{}.jsonl')}
+    if provider not in sources:
+        return None
     try:
         row = read_json(root/'runtime/discord_inflight'/provider/(thread+'.json'))
         if (row.get('provider') != provider or row.get('channel_id') != int(thread)
@@ -44,12 +49,17 @@ def admission_witness(root, provider, parent, thread, message, author):
                 or type(row.get('user_msg_id')) is not int or row['user_msg_id'] != int(message)
                 or type(row.get('source_message_ids')) is not list
                 or row['source_message_ids'] not in ([],[int(message)])
-                or not all(type(row.get(key)) is str and row[key] for key in ('turn_nonce','session_id','output_path'))
-                or not safe_absolute(row['output_path']).is_relative_to(root)):
+                or not isinstance(row.get('turn_nonce'), str) or not row['turn_nonce']
+                or not re.fullmatch(r'[A-Za-z0-9_-]+', row.get('session_id', ''))):
             return None
-        return {'lineage':'direct_message' if not row['source_message_ids'] else 'source_lineage',
+        directory, pattern = sources[provider]
+        home = safe_absolute(provider_home(root, provider) / directory)
+        transcript, = home.glob(pattern.format(row['session_id']))
+        if not safe_absolute(transcript).is_relative_to(root) or not transcript.is_file():
+            return None
+        return {'output_path':str(transcript), 'lineage':'direct_message' if not row['source_message_ids'] else 'source_lineage',
                 **{key:row[key] for key in ('provider','channel_id','logical_channel_id','thread_id','request_owner_user_id',
-                                        'user_msg_id','source_message_ids','turn_nonce','session_id','output_path')}}
+                                        'user_msg_id','source_message_ids','turn_nonce','session_id')}}
     except (InstanceError,OSError,ValueError,TypeError):
         return None
 
@@ -59,7 +69,7 @@ def observation_seconds(manifest, provider='claude'):
 
 
 @contextmanager
-def instance_log(root):
+def open_instance_log(root):
     parent, name = _open_parent(root, 'logs/dcserver.stdout.log', private=True)
     try:
         descriptor = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
@@ -72,16 +82,21 @@ def instance_log(root):
         os.close(parent)
 
 
+def instance_log(manifest):
+    limit = 8*1024*1024
+    with open_instance_log(Path(manifest['root'])) as source:
+        data = source.read(limit+1)
+    if len(data) > limit:
+        raise InstanceError('instance diagnostic snapshot exceeds its bound')
+    return data
+
+
 def preserve_instance_log(manifest, provider='claude'):
     if provider not in ('claude', 'codex') or f'{provider}_login' not in manifest:
         return None
     child_environment(manifest, {})
     root, limit = Path(manifest['root']), 8*1024*1024
-    with instance_log(root) as source:
-        data = source.read(limit+1)
-    if len(data) > limit:
-        raise InstanceError('instance diagnostic snapshot exceeds its bound')
-    # Keep the initial admission evidence; filter before writing any retained copy.
+    data = instance_log(manifest)
     content = re.sub(r'\x1b\[[0-?]*[ -/]*[@-~]', '', data.decode('utf-8', errors='replace'))
     content = re.sub(r'https?://[^\s\"<>]+|[\w.!#$%&*+/=?^`{|}~-]+@[\w.-]+[.][A-Za-z]{2,}', '<redacted>', content)
     content = re.sub(r'(?<![A-Za-z0-9_-])(?:mfa[.][A-Za-z0-9_-]{80,100}|[A-Za-z0-9_-]{23,28}[.][A-Za-z0-9_-]{6}[.][A-Za-z0-9_-]{27,45}|[A-Za-z0-9_-]{40,})(?![A-Za-z0-9_-])', '<redacted>', content)
@@ -96,6 +111,67 @@ def preserve_instance_log(manifest, provider='claude'):
     finally:
         os.close(parent)
     return {'status': 'SAVED', 'path': relative, 'source_bytes': len(data), 'limit_bytes': limit, 'redacted': True}
+
+
+def active_request(witness, marker):
+    records = read_regular_text(witness['output_path']).splitlines()
+    active = False
+    for line in records:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            return False
+        if witness['provider'] == 'claude':
+            if row.get('sessionId') != witness['session_id']:
+                continue
+            if row.get('type') == 'user' and marker in line:
+                active = True
+            if isinstance(row.get("message"), dict) and row["message"].get("stop_reason") in ('end_turn', 'stop_sequence'):
+                active = False
+        else:
+            event = row.get('payload', {})
+            if event.get('type') == 'user_message' and marker in line:
+                active = True
+            if event.get('type') in ('task_complete', 'turn_aborted', 'task_started'):
+                active = False
+    return active
+
+
+def inject_wake(manifest, provider, thread, marker, deadline):
+    body = json.dumps(dict(channel_id=thread, provider=provider, source='wake-watch',
+                           origin_id=marker, prompt='Reply with exactly '+marker))
+    conn = http.client.HTTPConnection('127.0.0.1', manifest['api']['port'], timeout=max(0, deadline-time.monotonic()))
+    try:
+        conn.request('POST', f'/api/agents/{provider}/turn/start', body, {'Content-Type':'application/json'})
+        reply = conn.getresponse()
+        if reply.status != 200:
+            raise InstanceError('wake-watch refused')
+        result = json.loads(reply.read(8192))
+        match = re.fullmatch(r'discord:(\d+):(\d+)', result.get('turn_id', ''))
+        if not result.get('ok') or not match or match[1] != str(thread):
+            raise InstanceError('unverified wake-watch target')
+        return match[2]
+    finally:
+        conn.close()
+
+
+def handoffs(manifest, thread, ids):
+    log = re.sub(r'\x1b\[[0-?]*[ -/]*[@-~]', '', instance_log(manifest).decode(errors='replace'))
+    observed = {}
+    for line in log.splitlines():
+        if not re.search(rf'\bchannel_id={thread}\b', line):
+            continue
+        if 'owner front held' in line:
+            raise InstanceError('owner held input')
+        if 'owner front handoff' not in line:
+            continue
+        fields = dict(re.findall(r'(\w+)=(\w+)', line))
+        mid = fields.get('message_id')
+        if mid in ids:
+            if mid in observed or fields.get('held') != 'false' or fields.get('delivered') != 'true':
+                raise InstanceError('owner did not deliver directly')
+            observed[mid] = int(fields['at_ms'])
+    return observed
 
 
 def acp_receipt_ids(state, bot):
@@ -115,7 +191,7 @@ def run_agy(admitted, deadline, client_factory, summary):
     base = manifest["api"]["self_url"]
     summary.update(status="UNEVALUABLE(precondition)", input_source="human_api")
     author = profile.get("human_user")
-    if (not author or scenario.local_json(f"{base}/api/turn-lease/antigravity/{channel}", deadline) is not None
+    if (not author
             or not scenario.acp_writer_ready(scenario.local_json(base + "/api/health/detail", deadline), channel)
             or time.monotonic() >= deadline):
         return summary
@@ -213,11 +289,12 @@ def response_ids(assertions, rows, bot, target, message, marker):
         and int(response_id := snowflake(row.get('id'))) > int(message)))
 
 
-def run(base, instance_id, provider, timeout, *, input_target=None, identity_request=None, rest_factory=None):
+def run(base, instance_id, provider, timeout, *, input_target=None, identity_request=None, rest_factory=None, busy_wake=False):
     if input_target is None:
         input_target = 'channel' if provider == 'agy' else 'thread'
     refused = {'status':'UNEVALUABLE(identity)','transmissions':0,'input_target':input_target}
     if (provider not in ('claude','codex','agy') or input_target not in ('thread', 'channel', 'both')
+            or (busy_wake and input_target != 'thread')
             or (provider == 'agy' and input_target != 'channel') or type(timeout) not in (int,float)
             or not math.isfinite(timeout) or not 0<timeout<=600):
         return refused
@@ -247,7 +324,7 @@ def run(base, instance_id, provider, timeout, *, input_target=None, identity_req
 
     def observe(target):
         return observe_input(admitted, provider, min(deadline, time.monotonic()+window),
-                             rest_factory or discord_rest.Client, target)
+                             rest_factory or discord_rest.Client, target, busy_wake, identity_request)
 
     if input_target == 'both':
         channel = observe('channel')
@@ -267,14 +344,14 @@ def run(base, instance_id, provider, timeout, *, input_target=None, identity_req
     return summary
 
 
-def observe_input(admitted, provider, deadline, client_factory, input_target):
+def observe_input(admitted, provider, deadline, client_factory, input_target, busy_wake, identity_request):
     manifest, instance_id = admitted.manifest, admitted.run['instance_id']
     summary = {'status':'UNEVALUABLE(admission)', 'transmissions':0, 'transmission_attempts':0}
     root, bots = Path(manifest['root']), manifest['profile']['bots']
     direct = input_target == 'channel'
     require_launch = direct and provider == 'claude' and manifest['profile']['features'].get('herdr_claude')
     try:
-        with load_assertions(bots) as assertions, (instance_log(root) if require_launch else nullcontext()) as log:
+        with load_assertions(bots) as assertions, (open_instance_log(root) if require_launch else nullcontext()) as log:
             client = client_factory(admitted, deadline)
             parent = manifest['profile']['channels'][('claude','codex').index(provider)]
             if direct:
@@ -285,41 +362,66 @@ def observe_input(admitted, provider, deadline, client_factory, input_target):
                 target = client.create_thread(parent, 'adk-test-'+instance_id)
                 summary.update(thread_id=target, transmissions=1)
             marker = 'ADK_INSTANCE_'+uuid.uuid4().hex
+            prompt = f'Reply with exactly: {marker}'
+            if busy_wake:
+                prompt = f'Post {marker} as a progress update, then run a 20 second timer with a tool before finishing.'
+                second = 'ADK_WAKE_'+uuid.uuid4().hex
             offset = log.seek(0, os.SEEK_END) if log else None
             start = datetime.now(timezone.utc)
             summary['transmission_attempts'] += 1
-            message = client.send_prompt(target, f'DISPATCH:{instance_id}\nReply with exactly: {marker}')
+            message = client.send_prompt(target, f'DISPATCH:{instance_id}\n{prompt}')
             summary.update(message_id=message, transmissions=summary['transmission_attempts'])
-            witness = turn = None
+            witness = turn = wake = None
             window = assertions.Window(setup_marker_id=message)
             while time.monotonic()<deadline:
                 if not direct and not witness:
                     witness = admission_witness(root, provider, parent, target, message, bots['driver'])
                 rows = client.messages(target, message)
-                if provider == 'claude':
+                if provider == 'claude' or busy_wake:
                     for row in rows:window.add(row)
                     rows = window.messages
                 responses = response_ids(assertions, rows, bots[provider], target, message, marker)
-                try:
-                    if not turn and (direct or (witness and responses)):
-                        turn = transcript_witness(manifest, provider, target, message, marker, deadline)
-                    if direct and turn:
-                        summary.update(transcript_persisted=True, admission={'turn_id':turn['turn_id'], 'channel_id':target, 'provider':provider})
-                        if log:
-                            summary['herdr_launch_log'] = herdr_launch_log(root, log, offset, start, target, turn['session_key'])
-                        summary['status'] = 'UNEVALUABLE(herdr_launch)' if log and not summary['herdr_launch_log'] else 'UNEVALUABLE(response)'
-                    if (turn and (direct or witness) and responses and (not log or summary['herdr_launch_log'])
-                            and (provider != 'codex' or completion_check_mark(client.message(target, message)))
-                            and time.monotonic() < deadline):
-                        if witness:summary['admission'] = witness
-                        if provider == 'codex':summary['completion_mark'] = '✅'
-                        summary.update(status='OBSERVED', transcript_persisted=True, response_ids=responses)
-                        return summary
-                except (InstanceError, OSError, ValueError, TypeError, AttributeError, RecursionError):
-                    pass
+                if busy_wake:
+                    if witness and responses:
+                        if wake is None:
+                            current = admit(root.parent, instance_id, deadline, request=identity_request)
+                            if current.run != admitted.run or not active_request(witness, marker):
+                                return summary
+                            summary.update(transmission_attempts=3, api_started_ms=time.time_ns()//1000000)
+                            wake = inject_wake(manifest, provider, target, second, deadline)
+                            summary.update(transmissions=3, api_input_id=wake)
+                        times = handoffs(manifest, target, {str(message), wake})
+                        if 'handoffs_ms' not in summary:
+                            if not active_request(witness, marker):
+                                return summary
+                            if len(times) == 2:
+                                if times[wake] < summary['api_started_ms']:
+                                    return summary
+                                summary.update(handoffs_ms=times, owner_front_held=0)
+                        if 'handoffs_ms' in summary and response_ids(assertions, rows, bots[provider], target, message, second):
+                            summary.update(status='OBSERVED', admission=witness, response_ids=responses)
+                            return summary
+                else:
+                    try:
+                        if not turn and (direct or (witness and responses)):
+                            turn = transcript_witness(manifest, provider, target, message, marker, deadline)
+                        if direct and turn:
+                            summary.update(transcript_persisted=True, admission={'turn_id':turn['turn_id'], 'channel_id':target, 'provider':provider})
+                            if log:
+                                summary['herdr_launch_log'] = herdr_launch_log(root, log, offset, start, target, turn['session_key'])
+                            summary['status'] = 'UNEVALUABLE(herdr_launch)' if log and not summary['herdr_launch_log'] else 'UNEVALUABLE(response)'
+                        if (turn and (direct or witness) and responses and (not log or summary['herdr_launch_log'])
+                                and (provider != 'codex' or completion_check_mark(client.message(target, message)))
+                                and time.monotonic() < deadline):
+                            if witness:summary['admission'] = witness
+                            if provider == 'codex':summary['completion_mark'] = '✅'
+                            summary.update(status='OBSERVED', transcript_persisted=True, response_ids=responses)
+                            return summary
+                    except (InstanceError, OSError, ValueError, TypeError, AttributeError, RecursionError):
+                        pass
                 time.sleep(min(1.0,max(0,deadline-time.monotonic())))
-    except (InstanceError,OSError,ValueError,TypeError,KeyError,AttributeError):
-        summary.update(status='UNEVALUABLE(observation)',transmissions=None)
+    except (InstanceError,OSError,ValueError,TypeError,KeyError,AttributeError,http.client.HTTPException) as error:
+        summary.update(status='UNEVALUABLE(observation)', transmissions=None, observation_error=repr(type(error)))
     return summary
 
 
@@ -420,13 +522,15 @@ class Parser(argparse.ArgumentParser):
 
 def main(argv=None):
     parser = Parser(description='Observe isolated instance Discord turns')
+    parser.add_argument('--busy-wake',action='store_true')
     parser.add_argument('--instance',required=True)
     parser.add_argument('--provider',choices=('claude','codex','agy'),required=True)
     parser.add_argument('--input-target', choices=('thread', 'channel', 'both'))
     parser.add_argument('--timeout',type=float,default=MAX_OBSERVE_SECONDS)
     try:
         args = parser.parse_args(argv)
-        result=run(safe_absolute(Path.home()/'.adk/dev/instances'),args.instance,args.provider,args.timeout,input_target=args.input_target)
+        result=run(safe_absolute(Path.home()/'.adk/dev/instances'),args.instance,args.provider,args.timeout,
+                   input_target=args.input_target,busy_wake=args.busy_wake)
     except (InstanceError,OSError,ValueError):result={'status':'UNEVALUABLE(identity)','transmissions':0}
     print(json.dumps(result,sort_keys=True))
     return 0 if result['status']=='OBSERVED' else 3

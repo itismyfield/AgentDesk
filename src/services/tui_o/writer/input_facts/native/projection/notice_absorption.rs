@@ -11,6 +11,12 @@ pub(super) struct Removal {
     hashes: Vec<String>,
 }
 
+impl Removal {
+    pub(super) fn matches_exact_frame(&self, frame: &str) -> bool {
+        self.hashes.iter().any(|hash| hash == frame)
+    }
+}
+
 pub(super) fn removal(value: &Value, line: &[u8]) -> Option<Box<Removal>> {
     if value["type"] != "queue-operation"
         || value["operation"] != "remove"

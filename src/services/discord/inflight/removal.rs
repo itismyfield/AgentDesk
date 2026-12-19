@@ -5,8 +5,6 @@ use super::store::InflightStateFileLock;
 use super::*;
 use std::collections::HashMap;
 use std::path::Path;
-#[cfg(test)]
-mod restart_marker_lifetime_tests;
 mod restore_failure;
 use restore_failure::RestoreFailure;
 
@@ -748,7 +746,7 @@ fn load_inflight_probe_with_scope(
             .file_stem()
             .and_then(|stem| stem.to_str())
             .and_then(|stem| stem.parse::<u64>().ok())
-            && exclude_channel(channel)
+            && (exclude_channel(channel) || crate::services::tui_o::cutover::owns_output(channel))
         {
             continue;
         }
@@ -816,12 +814,10 @@ fn load_inflight_probe_with_scope(
 pub mod boot_custody;
 use boot_custody::inflight_age_secs_for_path;
 pub use boot_custody::inflight_runtime_root;
+#[cfg(unix)]
+pub(in crate::services::discord) use boot_custody::native_activation_custody;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub(in crate::services::discord) use boot_custody::persist_native_boot_record;
-#[cfg(unix)]
-pub(in crate::services::discord) use boot_custody::{
-    native_boot_records_held, persist_native_boot_record_off_worker, preserve_native_before_discard,
-};
 pub(in crate::services::discord) mod boot_reaper;
 pub mod custody_notice;
 pub use boot_reaper::reap_inflight_rows_at_boot_blocking;
@@ -990,6 +986,3 @@ pub(super) mod nondestructive_loader_tests {
         assert_eq!((second.already_ran, second.kept), (true, 7));
     }
 }
-
-#[cfg(all(test, unix))]
-mod native_input_tests;
