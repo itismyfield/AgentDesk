@@ -5,7 +5,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
     self, HostedExecution, HostedLookup, HostedLookupKey, HostedObservation, HostedRecord,
     HostedState,
 };
-use crate::services::discord::{ChannelId, SharedData};
+use crate::services::discord::ChannelId;
 use crate::services::provider::ProviderKind;
 use adk_runtime::services::session_host::herdr_endpoints;
 use sqlx::PgPool;
@@ -16,7 +16,7 @@ thread_local! {
 }
 
 pub fn local(
-    shared: &SharedData,
+    token_hash: &str,
     record: &HostedExecution,
 ) -> Result<(ProviderKind, ChannelId), String> {
     let owner = &record.owner;
@@ -36,7 +36,7 @@ pub fn local(
     let PolicyHost::Herdr { endpoint, .. } = parent_policy(channel) else {
         return Err("endpoint unavailable".into());
     };
-    if owner.discord_token_hash != shared.token_hash
+    if owner.discord_token_hash != token_hash
         || owner.owner_node != node
         || owner.runtime_root != root.display().to_string()
         || record.location.as_ref().is_none_or(|at| {
@@ -54,7 +54,7 @@ pub fn local(
     Ok((provider, ChannelId::new(channel)))
 }
 pub async fn check_child_clear(
-    shared: &SharedData,
+    token_hash: &str,
     pool: &PgPool,
     row: &HostedObservation,
     parent: u64,
@@ -63,7 +63,7 @@ pub async fn check_child_clear(
     let HostedRecord::Known(record) = &row.record else {
         return Err("child execution unknown".into());
     };
-    local(shared, record)?;
+    local(token_hash, record)?;
     let identity = row
         .session_key()
         .and_then(crate::domain::session_identity::SessionIdentity::parse)

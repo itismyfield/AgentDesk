@@ -231,7 +231,13 @@ pub fn result_for_test(row: &HostedObservation) -> Option<Recovery> {
 }
 #[cfg(any(test, feature = "test-support"))]
 pub use super::authority::CURRENT_READS;
-pub use super::authority::{check_child_clear, current, local};
+pub use super::authority::{check_child_clear, current};
+pub fn local(
+    shared: &SharedData,
+    record: &HostedExecution,
+) -> Result<(ProviderKind, ChannelId), String> {
+    super::authority::local(&shared.token_hash, record)
+}
 
 async fn quiet(
     shared: &SharedData,

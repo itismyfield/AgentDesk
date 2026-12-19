@@ -2,9 +2,8 @@
 //! Durable Pending and user-default grants precede create; retries only probe.
 
 mod child_permit;
-#[cfg(unix)]
-pub(crate) use child_permit::UnsentChild;
-pub use child_permit::{ChildLaunchPermit, ChildLaunchPlan};
+pub use child_permit::ChildLaunchPermit;
+use child_permit::{Ready, WriterPolicy, writer_kind};
 pub mod clear_epoch;
 #[cfg(unix)]
 mod codex_resume;
@@ -16,7 +15,7 @@ pub use crate::services::tui_prompt_dedupe::binding_context::herdr_resume::opera
 mod owner_port;
 mod placement;
 pub mod policy;
-use placement::{pane_location, source_ref};
+
 pub use policy::HerdrLaunchEndpoint;
 pub use policy::HerdrPlacement;
 mod prepared;
@@ -1122,7 +1121,7 @@ pub async fn parent_execution(
     endpoint: &HerdrLaunchEndpoint,
     parent: u64,
 ) -> Result<HostedExecution, String> {
-    placement::verify_parent(owner, endpoint, parent)?;
+    verify_parent(owner, endpoint, parent)?;
     let mut expected = owner.clone();
     expected.channel_id = parent.to_string();
     let row = load_row(pool, &expected, CHANNEL_OWNER)
@@ -1240,4 +1239,192 @@ async fn for_launch(
             parent,
         )),
     ))
+}
+
+fn pane_location(endpoint: &HerdrLaunchEndpoint, pane_id: String) -> HostedLocation {
+    HostedLocation {
+        host: HostKind::Herdr.as_str().to_string(),
+        execution_node: endpoint.execution_node.clone(),
+        endpoint_config_key: endpoint.config_key.clone(),
+        socket_addr: endpoint.socket_addr.clone(),
+        named_session: endpoint.herdr_session.clone(),
+        pane_id,
+    }
+}
+
+fn source_ref(owner: &HostedOwner, nonce: &str) -> SourceRef {
+    SourceRef {
+        runtime_root: owner.runtime_root.clone(),
+        channel: owner.channel_id.clone(),
+        provider: owner.provider.clone(),
+        logical_key: owner.logical_key.clone(),
+        execution_nonce: nonce.to_string(),
+        initial_source: None,
+        baseline_event_seq: None,
+    }
+}
+
+fn verify_parent(
+    owner: &HostedOwner,
+    endpoint: &HerdrLaunchEndpoint,
+    parent: u64,
+) -> Result<(), String> {
+    let channel = owner.channel_id.parse::<u64>().map_err(|e| e.to_string())?;
+    if (owner.provider != "claude" && owner.provider != "codex")
+        || endpoint.execution_node != owner.owner_node
+        || runtime_root().as_deref() != Some(Path::new(&owner.runtime_root))
+    {
+        return Err("child execution owner changed".into());
+    }
+    placement::verify_parent(channel, endpoint, parent)
+}
+
+pub(crate) struct UnsentChild {
+    record: HostedExecution,
+}
+
+#[cfg(unix)]
+impl UnsentChild {
+    pub(crate) fn from_unplaced(record: &HostedExecution, parent: u64) -> Result<Self, String> {
+        let nonce = &record.execution_nonce;
+        let context = execution_context("claude", nonce)?;
+        if record.state != HostedState::Retired
+            || record.location.is_some()
+            || record.expected.is_some()
+            || context.claude_thread_writer_parent() != Some(parent)
+            || context.tmux_session != record.owner.logical_key
+            || context
+                .channel_id
+                .map(|channel| channel.to_string())
+                .as_ref()
+                != Some(&record.owner.channel_id)
+            || context.owner_runtime_root != session_host::current_tmux_owner_marker()
+            || context.expected_native_session_id.is_none()
+        {
+            return Err("no proof of an unsent child".into());
+        }
+        Ok(Self {
+            record: record.clone(),
+        })
+    }
+}
+
+pub struct ChildLaunchPlan {
+    writer_policy: WriterPolicy,
+    ready: Ready,
+    owner: HostedOwner,
+    endpoint: HerdrLaunchEndpoint,
+    parent: u64,
+    permit: Option<ChildLaunchPermit>,
+    prior: HostedRecord,
+}
+
+impl ChildLaunchPermit {
+    #[cfg(unix)]
+    pub(crate) fn eligible(
+        channel: u64,
+        parent: u64,
+        execution: bool,
+        read: &Result<Option<HostedObservation>, String>,
+        writer_policy: WriterPolicy,
+        ready: Ready,
+    ) -> bool {
+        let fresh = match read {
+            Ok(None) => true,
+            Ok(Some(row)) => row.record == HostedRecord::Legacy,
+            Err(_) => false,
+        };
+        execution && fresh && Self::late(channel, parent, writer_policy, ready).is_some()
+    }
+
+    #[cfg(unix)]
+    fn late(channel: u64, parent: u64, writer_policy: WriterPolicy, ready: Ready) -> Option<Self> {
+        Self::fresh(
+            channel,
+            parent,
+            writer_policy,
+            ready,
+            BindingContext::claude_thread_writer_policy(parent),
+        )
+    }
+}
+
+impl ChildLaunchPlan {
+    #[cfg(unix)]
+    pub(crate) fn issue(
+        owner: &HostedOwner,
+        endpoint: &HerdrLaunchEndpoint,
+        parent: u64,
+        read: &Result<Option<HostedObservation>, String>,
+        unsent: Option<UnsentChild>,
+        writer_policy: WriterPolicy,
+        ready: Ready,
+    ) -> Result<Self, String> {
+        verify_parent(owner, endpoint, parent)?;
+        let channel = owner.channel_id.parse::<u64>().map_err(|e| e.to_string())?;
+        let prior = match read {
+            Ok(None) => HostedRecord::Legacy,
+            Ok(Some(row)) => row.record.clone(),
+            Err(error) => return Err(error.clone()),
+        };
+        match &prior {
+            HostedRecord::Legacy if unsent.is_none() => {}
+            HostedRecord::Known(record)
+                if record.state == HostedState::Retired
+                    && record.owner == *owner
+                    && unsent.as_ref().is_none_or(|proof| &proof.record == record) => {}
+            _ => return Err("child predecessor is not eligible".into()),
+        }
+        let permit = if ready(channel, writer_kind(&owner.provider)) {
+            None
+        } else {
+            let eligible =
+                owner.provider == "claude" && (prior == HostedRecord::Legacy || unsent.is_some());
+            Some(
+                eligible
+                    .then(|| ChildLaunchPermit::late(channel, parent, writer_policy, ready))
+                    .flatten()
+                    .ok_or("child writer is neither ready nor eligible for first launch")?,
+            )
+        };
+        Ok(Self {
+            writer_policy,
+            ready,
+            owner: owner.clone(),
+            endpoint: endpoint.clone(),
+            parent,
+            permit,
+            prior,
+        })
+    }
+
+    pub(crate) fn admits(&self, record: &HostedRecord) -> bool {
+        &self.prior == record
+    }
+
+    pub(crate) fn check(
+        &self,
+        owner: &HostedOwner,
+        endpoint: &HerdrLaunchEndpoint,
+    ) -> Result<u64, String> {
+        if self.owner != *owner || self.endpoint != *endpoint {
+            return Err("child launch identity changed".into());
+        }
+        verify_parent(owner, endpoint, self.parent)?;
+        let channel = owner.channel_id.parse::<u64>().map_err(|e| e.to_string())?;
+        let authorized = match &self.permit {
+            None => (self.ready)(channel, writer_kind(&owner.provider)),
+            #[cfg(unix)]
+            Some(fresh) => {
+                fresh.parent() == self.parent
+                    && ChildLaunchPermit::late(channel, self.parent, self.writer_policy, self.ready)
+                        .is_some()
+            }
+            #[cfg(not(unix))]
+            Some(_) => false,
+        };
+        authorized
+            .then_some(self.parent)
+            .ok_or_else(|| "child writer admission changed".into())
+    }
 }

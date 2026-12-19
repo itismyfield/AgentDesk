@@ -307,7 +307,7 @@ async fn resolve(
                 != Some(&owner.channel_id)
                 || context.tmux_session != owner.logical_key
                 || context.owner_runtime_root != owner.runtime_root
-                || super::placement::verify_parent(owner, target.endpoint, parent).is_err()
+                || super::verify_parent(owner, target.endpoint, parent).is_err()
             {
                 return Resolution::Held("child launch context changed".into());
             }
@@ -338,9 +338,8 @@ async fn resolve(
             Some(Err(why)) => return Resolution::Held(why),
             None => return Resolution::Held("pane read panicked".into()),
         };
-        if child.is_some_and(|parent| {
-            super::placement::verify_parent(owner, target.endpoint, parent).is_err()
-        }) {
+        if child.is_some_and(|parent| super::verify_parent(owner, target.endpoint, parent).is_err())
+        {
             return Resolution::Held("child endpoint changed during recovery".into());
         }
         if let (Some(parent), [pane]) = (child, panes.as_slice()) {

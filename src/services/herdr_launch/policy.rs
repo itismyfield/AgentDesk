@@ -11,30 +11,28 @@ mod endpoint {
         pub socket_addr: String,
         pub herdr_session: String,
     }
-}
-pub use endpoint::HerdrLaunchEndpoint;
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct ParentExecutionIdentity {
+        pub pane: String,
+        pub provider: String,
+        pub nonce: String,
+        pub root: (u32, String),
+        pub process: (u32, String),
+    }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ParentExecutionIdentity {
-    pub pane: String,
-    pub provider: String,
-    pub nonce: String,
-    pub root: (u32, String),
-    pub process: (u32, String),
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub enum HerdrPlacement {
+        Workspace,
+        ParentTab {
+            workspace_id: String,
+            parent: ParentExecutionIdentity,
+        },
+    }
 }
-
 use crate::services::session_host::policy::permit::{CreatePermit, LaunchAdmissionGrant};
+pub use endpoint::{HerdrLaunchEndpoint, HerdrPlacement, ParentExecutionIdentity};
 
 pub type PermitFuture<'a> = Pin<Box<dyn Future<Output = Result<CreatePermit, String>> + Send + 'a>>;
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum HerdrPlacement {
-    Workspace,
-    ParentTab {
-        workspace_id: String,
-        parent: ParentExecutionIdentity,
-    },
-}
 
 pub struct UserDefaultCreateRequest {
     pub placement: HerdrPlacement,

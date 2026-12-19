@@ -220,10 +220,12 @@ impl HostIo for GatewayHost {
         }
     }
 
-    fn hosted_scope(&self) -> Option<(&sqlx::PgPool, &str)> {
+    #[cfg(unix)]
+    fn hosted_scope(&self) -> Option<(&sqlx::PgPool, &str, host::MissingEligibility)> {
         (self.shared.provider == ProviderKind::Claude).then_some((
             self.shared.pg_pool.as_ref()?,
             self.shared.token_hash.as_str(),
+            crate::services::turn_host::claude_missing_eligible,
         ))
     }
 

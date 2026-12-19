@@ -693,7 +693,7 @@ async fn recorded_turn(
 }
 
 #[cfg(unix)]
-pub(crate) fn claude_missing_eligible(
+pub fn claude_missing_eligible(
     channel: u64,
     session_key: Option<&str>,
     row: Option<&HostedObservation>,

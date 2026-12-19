@@ -22,6 +22,14 @@ pub(super) enum ClaudeEvidence {
     Successor(SourceId),
 }
 
+#[cfg(unix)]
+pub type MissingEligibility = fn(
+    u64,
+    Option<&str>,
+    Option<&crate::db::dispatched_sessions::hosted_execution::HostedObservation>,
+    &crate::config::session_hosts::ChannelEndpoint,
+) -> bool;
+
 pub(super) struct ClaudeMissing {
     source: SourceId,
     pinned: SourceId,
@@ -30,7 +38,7 @@ pub(super) struct ClaudeMissing {
     floor: u64,
     applied: usize,
     #[cfg(unix)]
-    scope: Option<(sqlx::PgPool, String)>,
+    scope: Option<(sqlx::PgPool, String, MissingEligibility)>,
 }
 
 impl ClaudeMissing {
@@ -62,7 +70,7 @@ impl ClaudeMissing {
             scope: host
                 .io
                 .hosted_scope()
-                .map(|(pool, token)| (pool.clone(), token.to_owned())),
+                .map(|(pool, token, eligible)| (pool.clone(), token.to_owned(), eligible)),
         })
     }
 
@@ -75,7 +83,9 @@ impl ClaudeMissing {
         use crate::db::dispatched_sessions::hosted_execution::{
             HostedLookup, HostedLookupKey, load_hosted_execution_pg,
         };
-        let (Some((pool, token)), Some(endpoint)) = (&self.scope, configured_herdr(channel)) else {
+        let (Some((pool, token, eligible)), Some(endpoint)) =
+            (&self.scope, configured_herdr(channel))
+        else {
             return false;
         };
         if session_hosts::local_node().as_deref() != Some(endpoint.execution_node.as_str())
@@ -99,12 +109,7 @@ impl ClaudeMissing {
         else {
             return false;
         };
-        crate::services::turn_host::claude_missing_eligible(
-            channel,
-            row.session_key(),
-            Some(&row),
-            &endpoint,
-        )
+        eligible(channel, row.session_key(), Some(&row), &endpoint)
     }
 
     #[cfg(unix)]

@@ -651,7 +651,7 @@ async fn terminate_with_scope(
         ..
     } = crate::services::session_host::thread_host::parent_policy(channel.get())
     {
-        authority::check_child_clear(&shared, pool, &row, parent)
+        authority::check_child_clear(&shared.token_hash, pool, &row, parent)
             .await
             .map_err(Refused)?;
     }
