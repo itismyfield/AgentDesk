@@ -130,6 +130,44 @@ t_s,load1,system_runnable,jvms,java_threads,java_runnable,completed_cfg
 
 </details>
 
+### Foreground compilation at eight jobs (#8701)
+
+From runner commit `81975c1a9b61f513410c306ca8b987323f9a4432`, both the fairness precheck and TLC receive
+`-XX:-BackgroundCompilation` at `--jobs 8` or higher. The CI setting of two jobs keeps the previous JVM flags.
+
+Run the changed checker from the repository root with the original model tree in a fresh directory.
+The checked input contains 2,624 sorted configs. Shard 0 contains 328 entries from `selected[0::8]`,
+including `input-single-path/I7651RestartBlindRetry.cfg` at zero-based index 102 (816 overall).
+The SHA-256 of the shard's root-relative paths, each followed by LF, is
+`21c1cef649777525ae26b37bd2cc7e8ba95830ceb8e0d1d4c603c8b910adc9fc`.
+
+```sh
+set -e
+input=34e86b2d2879d716d73082480532cba371ce35ce
+out=$(mktemp -d)
+git archive "$input" docs/statecharts | tar -x -C "$out"
+unset TLC_ACTIVE_PROCESSOR_COUNT TLC_JIT_THREADS JAVA_TOOL_OPTIONS JDK_JAVA_OPTIONS _JAVA_OPTIONS JAVA_OPTS
+export TLA2TOOLS="$HOME/.local/share/tla2tools/tla2tools-1.7.4.jar"
+printf '%s  %s\n' 936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88 "$TLA2TOOLS" | sha256sum -c -
+/usr/bin/java -version
+cat /proc/loadavg
+taskset -c 0-8 python3 scripts/ci/statecharts_tlc.py --root "$out/docs/statecharts" \
+  --java /usr/bin/java --jar "$TLA2TOOLS" --jobs 8 --shard-count 8 --shard-index 0 \
+  --timeout 300 --report-json "$out/tlc.json"
+```
+
+The available x86-64 host runs Linux `6.18.33.2-microsoft-standard-WSL2` with 22 online CPUs (0–21)
+and OpenJDK 21.0.13.1. Affinity limits the checker and its children to CPUs 0–8.
+`/proc/loadavg` still includes other workloads on the shared host. This prevents a direct comparison
+with the isolated nine-CPU Linux 6.18.64 VM above.
+
+Sample every 10 s from launch through exit. Keep every sample at or after 120 s with 7–8 live child JVMs.
+Alongside the previous columns, count runnable (R) and uninterruptible (D) threads by Java thread name,
+for the Python runner and for other processes excluding the sampler. Check the sampled child command lines for
+one `-XX:-BackgroundCompilation` before `-cp` and `-workers 1` only on TLC.
+Acceptance on the isolated VM requires a raw load1 median of at most 12.00, at least 37.81 cfg/min,
+full coverage and no new timeouts or failures. Any repeat of the previous timeout still counts as a failure.
+
 ## Index
 
 Browse the [index fragments](index.d/) for model areas, code revisions, results, and reports.
