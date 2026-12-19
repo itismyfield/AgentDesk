@@ -4,7 +4,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use super::restart_end::VerifiedEnd;
-use crate::services::agent_protocol::claude_record::ClaudeRecord;
+use crate::services::agent_protocol::claude_record::{ClaudeClassifierTurn, ClaudeRecord};
 use crate::services::codex_tui::rollout_index::strict_parent_session;
 use crate::services::tui_o::shadow::capture::{
     Fingerprint, SourceCapture, observation::ObservationCapture,
@@ -95,6 +95,7 @@ pub struct InputFacts {
     capture: Capture,
     boundaries: Vec<Boundary>,
     tracker: TurnTracker,
+    classifier: ClaudeClassifierTurn,
     state: TurnState,
     halted: Option<String>,
     events: Vec<Ordered>,
@@ -172,6 +173,7 @@ impl InputFacts {
             capture,
             boundaries: Vec::new(),
             tracker: TurnTracker::starting_at(offset),
+            classifier: ClaudeClassifierTurn::new(offset == 0),
             state: TurnState::Unknown,
             halted: None,
             events: Vec::new(),
@@ -380,6 +382,7 @@ impl InputFacts {
         }
         if prefix && snapshot.is_some() {
             self.tracker = TurnTracker::starting_at(0);
+            self.classifier = ClaudeClassifierTurn::new(true);
             self.state = TurnState::Idle;
             self.carried = TurnState::Unknown;
             self.awaiting_boundary = false;
@@ -623,7 +626,8 @@ impl InputFacts {
             let range = (record.start, record.end);
             #[cfg(all(any(test, feature = "test-support"), unix))]
             let event_start = self.events.len();
-            for fact in scoped_facts(&self.binding, &self.state, record.start, &value) {
+            let (facts, _) = scoped_facts(&self.binding, &mut self.classifier, &value);
+            for fact in facts {
                 if self
                     .assistant_only_from
                     .is_some_and(|start| start <= record.start)
@@ -824,37 +828,23 @@ fn transition(
 
 fn scoped_facts(
     binding: &SourceBinding,
-    state: &TurnState,
-    start: u64,
+    turn: &mut ClaudeClassifierTurn,
     value: &Value,
-) -> Vec<RecordFact> {
-    let row = ClaudeRecord::new(value);
-    let session = &binding.source.session_id;
+) -> (Vec<RecordFact>, bool) {
     if binding.provider == ShadowProvider::Claude {
-        match state {
-            TurnState::Open {
-                native_turn_id: Some(id),
-            } if classifier_closer(binding, value) == Some(id.as_str()) => {
-                return vec![RecordFact::Idle(Some(id.clone()))];
-            }
-            _ if (start == 0 || *state == TurnState::Idle)
-                && row.classifier_task_notice()
-                && value["sessionId"].as_str().is_none_or(|s| s == session) =>
-            {
-                let id = row.classifier_task_opener(Some(session));
-                return vec![RecordFact::TurnStart(id.map(str::to_owned))];
-            }
-            _ => {}
+        let was_task = turn.task().is_some();
+        let idle = turn.idle;
+        if let Some(id) = turn.observe(value, Some(&binding.source.session_id)) {
+            return (vec![RecordFact::Idle(Some(id.to_owned()))], was_task);
+        }
+        if idle && !turn.idle && ClaudeRecord::new(value).native_notification() {
+            return (
+                vec![RecordFact::TurnStart(turn.task().map(str::to_owned))],
+                false,
+            );
         }
     }
-    classify(binding.provider, value)
-}
-
-fn classifier_closer<'a>(binding: &SourceBinding, value: &'a Value) -> Option<&'a str> {
-    let session = binding.source.session_id.as_str();
-    (binding.provider == ShadowProvider::Claude && value["sessionId"].as_str() == Some(session))
-        .then(|| ClaudeRecord::new(value).classifier_target(Some(session)))
-        .flatten()
+    (classify(binding.provider, value), false)
 }
 
 fn aborted(provider: ShadowProvider, value: &Value) -> bool {

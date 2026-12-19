@@ -87,7 +87,7 @@ impl<B: BindingEvents> Sources<B> {
                 &origin,
                 &snapshot,
                 Some(&raw),
-                || self.classifier_owner(source, record),
+                || self.classifier_owner(source),
             );
             return closed.ok().map(|(closed, _)| (closed, raw));
         }

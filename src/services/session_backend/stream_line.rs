@@ -41,9 +41,7 @@ pub struct StreamLineState {
     /// whether it was the interrupt marker; only the Herdr terminal reader ends on them.
     pub turn_ended: bool,
     pub interrupted: bool,
-    pub(crate) classifier_turn: ClaudeClassifierTurn,
-    pub(crate) classifier_session: Option<String>,
-    pub(crate) classifier_refused: bool,
+    classifier_turn: ClaudeClassifierTurn,
 }
 
 impl StreamLineState {
@@ -73,13 +71,6 @@ impl StreamLineState {
             cache_read_tokens: nonzero(self.accum_cache_read_tokens),
             output_tokens: nonzero(self.accum_output_tokens),
         }
-    }
-
-    pub(crate) fn begin_claude_turn(&mut self) {
-        self.turn_ended = false;
-        self.interrupted = false;
-        self.classifier_refused = false;
-        self.final_result = None;
     }
 }
 
@@ -130,22 +121,15 @@ fn process_stream_line_with_body_policy(
     }
 
     let Ok(json) = serde_json::from_str::<Value>(line) else {
-        if tui_transcript && state.classifier_session.is_some() {
-            if state.classifier_turn.task().is_some() {
-                state.classifier_turn = Default::default();
-            }
-            state.classifier_turn.idle = false;
-        }
         return true;
     };
     let row = ClaudeRecord::new(&json);
-    let source = state.classifier_session.as_deref();
-    state.classifier_turn.idle &= source.is_some();
-    let stopped = tui_transcript && state.classifier_turn.observe(&json, source).is_some();
+    let stopped = tui_transcript
+        && (row.root_prompt() || row.turn_end() || row.kind == Kind::Refusal)
+        && state.classifier_turn.observe(&json, None).is_some();
     if stopped || row.turn_end() {
         state.turn_ended = true;
         state.interrupted |= stopped || row.kind == Kind::User;
-        state.classifier_refused = stopped;
         if stopped && let Some(id) = json_str(&json, "sessionId") {
             state.last_session_id = Some(id.into());
         }

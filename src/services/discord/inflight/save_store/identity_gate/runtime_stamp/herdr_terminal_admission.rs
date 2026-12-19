@@ -115,17 +115,16 @@ impl HerdrFrame {
             {
                 return Err(self.refuse("file_identity", None, refused));
             }
-            let scope = (meta.len(), source.session_id.as_str());
-            let (replayed, stopped) = match replay(&self.provider, &mut file, &start, scope, actor)
-            {
-                Some(terminal) => (terminal, None),
-                None => {
-                    let (terminal, prompt) = self
-                        .unanswered(&state, &mut file, &start, meta.len())
-                        .ok_or_else(|| self.refuse("replay_missing", None, refused))?;
-                    (terminal, Some(prompt))
-                }
-            };
+            let (replayed, stopped) =
+                match replay(&self.provider, &mut file, &start, meta.len(), actor) {
+                    Some(terminal) => (terminal, None),
+                    None => {
+                        let (terminal, prompt) = self
+                            .unanswered(&state, &mut file, &start, meta.len())
+                            .ok_or_else(|| self.refuse("replay_missing", None, refused))?;
+                        (terminal, Some(prompt))
+                    }
+                };
             if replayed.start != self.source_start {
                 return Err(self.refuse("source_start", Some(&replayed), refused));
             }
@@ -336,8 +335,7 @@ pub(in crate::services::discord) fn observed_own_terminal(
         {
             return None;
         }
-        let scope = (meta.len(), source.session_id.as_str());
-        let terminal = replay(provider, &mut file, start, scope, actor)?;
+        let terminal = replay(provider, &mut file, start, meta.len(), actor)?;
         let named = std::fs::metadata(&source.path).ok()?;
         (terminal.start >= start.offset && opened_identity(&named) == opened).then_some(())
     })
@@ -361,21 +359,23 @@ fn replay(
     provider: &ProviderKind,
     file: &mut std::fs::File,
     start: &crate::services::provider::cancel_token_claude_interrupt::HerdrTurnStart,
-    scope: (u64, &str),
+    len: u64,
     actor: &std::sync::Arc<CancelToken>,
 ) -> Option<Replayed> {
     let (start, kind, end, error) = match provider {
         ProviderKind::Codex => {
             let decoder =
                 crate::services::codex_tui::rollout_tail::RolloutRecordDecoder::replay_herdr_turn;
-            let (kind, end, error) = decoder(file, start.offset, scope.0, actor)?.into_parts();
+            let (kind, end, error) = decoder(file, start.offset, len, actor)?.into_parts();
             (start.offset, kind, end, error)
         }
         #[cfg(unix)]
         ProviderKind::Claude => {
-            let replay = crate::services::claude::herdr_turn::replay_bound_herdr_turn;
-            let (offset, kind, end) =
-                replay(file, start.submitted_at?, scope.0, (scope.1, start.offset))?;
+            let replay = crate::services::claude::herdr_turn::replay_herdr_turn;
+            let (offset, kind, end) = replay(file, start.submitted_at?, len)?;
+            if offset < start.offset {
+                return None;
+            }
             (offset, kind, end, None)
         }
         _ => return None,

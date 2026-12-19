@@ -999,6 +999,8 @@ async fn classifier_refusal_closes_primary_and_runs_waiting_input_pg() {
         (1_430_000_000_000_087_531, task, "missing", false),
         (1_430_000_000_000_087_541, task, "nested", false),
         (1_430_000_000_000_087_551, task, "foreign", false),
+        (1_430_000_000_000_087_561, task, "resumed", true),
+        (1_430_000_000_000_087_571, task, "prior", false),
     ] {
         let _owned = force_channels(&[(channel, ClaudeTui)]);
         let prefix = if scenario == "meta" {
@@ -1028,11 +1030,41 @@ async fn classifier_refusal_closes_primary_and_runs_waiting_input_pg() {
                 .unwrap()
         );
         let mut wakes = shared.turn_completion_events.subscribe();
-        let mut capture = SupplyCapture::new(
-            &input,
-            &fixture.root.join(format!("classifier-{channel}")),
-            true,
-        );
+        let capture_root = fixture.root.join(format!("classifier-{channel}"));
+        let rebound = matches!(scenario, "resumed" | "prior");
+        let mut capture = if rebound {
+            use crate::services::tui_o::writer::binding::{
+                BindingCause, BindingRecord, BindingTarget,
+            };
+            use sha2::Digest;
+            let rig = SupplyCapture::resume_at_scope(
+                &input.ticket,
+                &capture_root,
+                true,
+                (0, hex::encode(sha2::Sha256::digest(b""))),
+                input.ticket.source.as_ref().unwrap().file[0],
+                ("fixture-pane", "earlier-execution"),
+            );
+            let mut event = rig.bindings.events.lock().unwrap()[0].clone();
+            event.seq = 2;
+            event.execution_nonce = "incarnation-1".into();
+            event.committed_at = chrono::Utc::now();
+            if let BindingRecord::Bound {
+                old,
+                new: BindingTarget::Source(source),
+                cause,
+                ..
+            } = &mut event.record
+            {
+                *old = Some(source.clone());
+                *cause = BindingCause::Resume;
+            }
+            rig.bindings.events.lock().unwrap().push(event);
+            rig.bindings.notice.send_replace(2);
+            rig
+        } else {
+            SupplyCapture::new(&input, &capture_root, true)
+        };
         let mut log = std::fs::OpenOptions::new()
             .append(true)
             .open(&input.ticket.source.as_ref().unwrap().transcript)
@@ -1052,6 +1084,11 @@ async fn classifier_refusal_closes_primary_and_runs_waiting_input_pg() {
                 "refusedUserMessageUuid":target, "uuid":format!("stop-{target}")
             })
         };
+        if rebound {
+            let at = chrono::Utc::now()
+                - chrono::Duration::seconds(if scenario == "prior" { 60 } else { 0 });
+            opener["timestamp"] = at.to_rfc3339().into();
+        }
         if scenario == "nested" {
             let parent = json!({"type":"user","uuid":"parent","sessionId":"native","message":{"role":"user","content":"other input"}});
             writeln!(log, "{parent}").unwrap();
@@ -1069,6 +1106,9 @@ async fn classifier_refusal_closes_primary_and_runs_waiting_input_pg() {
         flush(&mut capture).await.unwrap();
         assert!(capture.posts.to(channel).is_empty(), "{scenario}");
         let mut stop = refused(uuid);
+        if rebound {
+            stop["timestamp"] = chrono::Utc::now().to_rfc3339().into();
+        }
         if matches!(scenario, "implicit" | "missing") {
             stop.as_object_mut().unwrap().remove("sessionId");
         } else if scenario == "foreign" {

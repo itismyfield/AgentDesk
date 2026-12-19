@@ -460,9 +460,7 @@ fn classifier_herdr_bounds_exclude_background_tasks() {
         NativeTerminalKind::{Aborted, Completed},
         StreamMessage,
     };
-    use crate::services::claude::herdr_turn::{
-        herdr_terminal_frame, replay_bound_herdr_turn, replay_herdr_turn,
-    };
+    use crate::services::claude::herdr_turn::{herdr_terminal_frame, replay_herdr_turn};
     use crate::services::provider::cancel_token_claude_interrupt::HerdrTurnStart;
     use crate::services::provider::{CancelToken, ProviderKind};
     use serde_json::json;
@@ -509,16 +507,8 @@ fn classifier_herdr_bounds_exclude_background_tasks() {
     let end = file.metadata().unwrap().len();
     let live = || herdr_terminal_frame(path.to_str().unwrap(), start, &owner.logical_key, &token);
     let background = live();
-    let background_replay = replay_bound_herdr_turn(&mut file, submitted, end, (session, start));
-    assert_eq!(replay_herdr_turn(&mut file, submitted, end), None);
-    assert_eq!(
-        replay_bound_herdr_turn(&mut file, submitted, end, (session, start + 1)),
-        None
-    );
-    assert_eq!(
-        replay_bound_herdr_turn(&mut file, submitted, end - 1, (session, start)),
-        None
-    );
+    let background_replay = replay_herdr_turn(&mut file, submitted, end);
+    assert_eq!(replay_herdr_turn(&mut file, submitted, end - 1), None);
     let project = || {
         use crate::services::tui_o::shadow::SourceBinding;
         use crate::services::tui_o::writer::input_facts::native::Projection;
@@ -551,8 +541,7 @@ fn classifier_herdr_bounds_exclude_background_tasks() {
     let body = format!("{prefix}{task}\n{duration}\n{human}\n{done}\n");
     std::fs::write(&path, &body).unwrap();
     let completed = live();
-    let complete_replay =
-        replay_bound_herdr_turn(&mut file, submitted, body.len() as u64, (session, start));
+    let complete_replay = replay_herdr_turn(&mut file, submitted, body.len() as u64);
     assert!(
         background.is_none() && background_replay.is_none(),
         "{background:?} {background_replay:?}"
@@ -571,28 +560,23 @@ fn classifier_herdr_bounds_exclude_background_tasks() {
         Some(StreamMessage::ClaudeTuiTerminalDone { kind: Aborted, .. })
     ));
     assert_eq!(
-        replay_bound_herdr_turn(&mut file, submitted, body.len() as u64, (session, start)),
+        replay_herdr_turn(&mut file, submitted, body.len() as u64),
         Some((start, Aborted, body.len() as u64))
     );
 
     let different_session = "8a5f6015-2ead-4a10-bb15-59593ca3a949";
-    let rewritten = format!("{prefix}{task}\n{refusal}\n").replace(session, different_session);
+    denied["sessionId"] = different_session.into();
+    let rewritten = format!("{prefix}{human}\n{denied}\n");
     std::fs::write(&path, &rewritten).unwrap();
     assert_eq!(
-        replay_bound_herdr_turn(
-            &mut file,
-            submitted,
-            rewritten.len() as u64,
-            (session, start)
-        ),
+        replay_herdr_turn(&mut file, submitted, rewritten.len() as u64),
         None
     );
-
     for prefix in [format!("{previous}\n"), format!("{prefix}not-json\n")] {
         let body = format!("{prefix}{task}\n{refusal}\n");
         std::fs::write(&path, &body).unwrap();
         assert_eq!(
-            replay_bound_herdr_turn(&mut file, submitted, body.len() as u64, (session, 0)),
+            replay_herdr_turn(&mut file, submitted, body.len() as u64),
             None
         );
     }

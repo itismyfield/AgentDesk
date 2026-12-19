@@ -22,7 +22,10 @@ mod observe_memo;
 #[cfg(unix)]
 mod terminal_capture;
 #[cfg(unix)]
-use super::super::input_facts::native::receipt_note::{held, held_pending, unbound};
+use super::super::input_facts::native::{
+    ClassifierOwner,
+    receipt_note::{held, held_pending, unbound},
+};
 use super::super::input_notices::NoticeOrigin;
 #[cfg(unix)]
 struct OriginMemo {
@@ -130,9 +133,10 @@ impl<B: BindingEvents> Sources<B> {
         (identity_version, bindings): (u32, Option<&[BindingEvent]>),
         physical: Option<NoticeOrigin>,
     ) {
-        let origin = |unique: bool| {
+        let origin = |classifier: Option<&serde_json::Value>| {
             if let Some(origin) = &physical {
-                return (!unique)
+                return classifier
+                    .is_none()
                     .then(|| origin.clone())
                     .ok_or_else(|| "physical tail has no classifier binding".into());
             }
@@ -144,7 +148,15 @@ impl<B: BindingEvents> Sources<B> {
                     &loaded
                 }
             };
-            self.notice_origin_from(source, record, events, unique)
+            let (event, since) = self.notice_binding(source, events, classifier.is_some())?;
+            if let (Some(row), Some(since)) = (classifier, since)
+                && crate::services::agent_protocol::claude_record::ClaudeRecord::new(row)
+                    .timestamp()
+                    .is_none_or(|at| at < since)
+            {
+                return Err("classifier row predates the current execution".into());
+            }
+            Ok(origin_record(source, record, event))
         };
         let mut derive = || deriver.derive_owed((source, key), record, identity_version, origin);
         let Some(link) = self.rotation.links.get(key) else {
@@ -192,22 +204,27 @@ impl<B: BindingEvents> Sources<B> {
         record: &CapturedRecord,
     ) -> Result<NoticeOrigin, String> {
         let events = self.bindings.binding_events_since(self.channel, 0)?;
-        self.notice_origin_from(source, record, &events, false)
+        let (event, _) = self.notice_binding(source, &events, false)?;
+        Ok(origin_record(source, record, event))
     }
 
     #[cfg(unix)]
-    fn classifier_owner(&self, source: &SourceId, record: &CapturedRecord) -> Option<NoticeOrigin> {
+    fn classifier_owner(&self, source: &SourceId) -> Option<ClassifierOwner> {
         let events = self.bindings.binding_events_since(self.channel, 0).ok()?;
-        self.notice_origin_from(source, record, &events, true).ok()
+        let (event, since) = self.notice_binding(source, &events, true).ok()?;
+        Some(ClassifierOwner {
+            session: event.tmux_session.clone(),
+            nonce: event.execution_nonce.clone(),
+            since,
+        })
     }
 
-    fn notice_origin_from(
+    fn notice_binding<'a>(
         &self,
         source: &SourceId,
-        record: &CapturedRecord,
-        events: &[BindingEvent],
-        single_execution: bool,
-    ) -> Result<NoticeOrigin, String> {
+        events: &'a [BindingEvent],
+        classifier: bool,
+    ) -> Result<(&'a BindingEvent, Option<chrono::DateTime<chrono::Utc>>), String> {
         let refreshed = events.iter().any(|event| {
             self.checkpoint.is_some_and(|seq| event.seq <= seq)
                 && event.source_refresh().is_some_and(|(_, new)| new == source)
@@ -231,7 +248,7 @@ impl<B: BindingEvents> Sources<B> {
             _ => false,
         };
         // Root sources predate rotation links; their first exact binding is the attachment proof.
-        let event = match self.rotation.link(source) {
+        let mut event = match self.rotation.link(source) {
             Some(link) => events.iter().find(|event| event.seq == link.seq),
             None => events.iter().find(|event| matches_source(event)),
         }
@@ -245,21 +262,33 @@ impl<B: BindingEvents> Sources<B> {
         {
             return Err("input notice binding belongs to another owner".into());
         }
-        if single_execution {
+        let mut since = None;
+        if classifier {
             for (seq, other) in (1..).zip(events) {
-                let pending = matches!(&other.record,BindingRecord::Bound{new:BindingTarget::Pending{payload_session_id,payload_transcript_path},..} if payload_session_id==&source.session_id && payload_transcript_path==&source.path);
-                if other.seq != seq
-                    || ((pending || matches_source(other))
-                        && (other.channel_id != event.channel_id
-                            || other.provider != event.provider
-                            || other.tmux_session != event.tmux_session
-                            || other.execution_nonce != event.execution_nonce))
+                let pending = matches!(&other.record,
+                    BindingRecord::Bound{new: BindingTarget::Pending{payload_session_id,payload_transcript_path},..}
+                    if payload_session_id==&source.session_id && payload_transcript_path==&source.path);
+                let bound = matches_source(other);
+                if other.seq != seq || (pending && !bound) {
+                    return Err("classifier binding history is incomplete".into());
+                }
+                if !bound {
+                    continue;
+                }
+                if other.channel_id != self.channel
+                    || other.provider != self.provider
+                    || other.tmux_session != event.tmux_session
+                    || other.execution_nonce.trim().is_empty()
                 {
-                    return Err("classifier execution is not unique".into());
+                    return Err("classifier source belongs to another owner".into());
+                }
+                if other.execution_nonce != event.execution_nonce {
+                    since = Some(other.committed_at);
+                    event = other;
                 }
             }
         }
-        Ok(origin_record(source, record, event))
+        Ok((event, since))
     }
 
     /// Masks only identities consumed within the parent's publishing responsibility.
@@ -561,7 +590,7 @@ impl NativeSources {
         origin: &NoticeOrigin,
         snapshot: impl std::borrow::Borrow<super::super::actor::native_input::Snapshot>,
         raw: Option<&super::super::input_facts::native::terminal::RawWitness>,
-        classifier_owner: impl FnOnce() -> Option<NoticeOrigin>,
+        classifier_owner: impl FnOnce() -> Option<ClassifierOwner>,
     ) -> Result<
         (
             super::super::input_facts::native::Observation,
@@ -604,9 +633,7 @@ impl NativeSources {
             evidence,
             receipts,
         };
-        let execution =
-            || classifier_owner().map(|origin| (origin.logical_session, origin.execution_nonce));
-        projection.observe_tasks(execution, &mut observed);
+        projection.observe_tasks(classifier_owner, &mut observed);
         Ok((observed, barriers))
     }
 }
@@ -892,7 +919,7 @@ impl<B: BindingEvents> Sources<B> {
                 }
             };
             let has_open_barrier = kept.has_open_barrier;
-            let owner = |this: &Self| this.classifier_owner(&source, &record);
+            let owner = |this: &Self| this.classifier_owner(&source);
 
             let Some(native) = self.native.as_ref() else {
                 continue;

@@ -334,7 +334,7 @@ impl UnitDeriver {
         (source, key): (&SourceId, &str),
         record: &CapturedRecord,
         version: u32,
-        notice_origin: impl Fn(bool) -> Result<NoticeOrigin, String>,
+        notice_origin: impl Fn(Option<&serde_json::Value>) -> Result<NoticeOrigin, String>,
     ) -> Vec<Derived> {
         self.enter_source(source);
         let mut parsed = self.classify_record(record, IDENTITY_VERSION);
@@ -351,18 +351,18 @@ impl UnitDeriver {
         }
         let origin = self.notices.enabled().then(|| {
             if needs_origin(record) {
-                notice_origin(false)
+                notice_origin(None)
             } else {
                 Err("input notice candidate absent".into())
             }
         });
-        let bound = || notice_origin(false).ok();
+        let bound = || notice_origin(None).ok();
         let logical = || bound().map(|o| o.logical_session);
         let derived = self.derive_parsed(
             record,
             version,
             (logical, bound),
-            || notice_origin(true).ok(),
+            |row| notice_origin(Some(row)).ok(),
             parsed,
         );
         let derived = match origin {
@@ -453,7 +453,7 @@ impl UnitDeriver {
             record,
             identity_version,
             (logical_session, || None),
-            || None,
+            |_| None,
             parsed,
         )
     }
@@ -485,12 +485,14 @@ impl UnitDeriver {
             impl Fn() -> Option<String>,
             impl Fn() -> Option<NoticeOrigin>,
         ),
-        execution: impl Fn() -> Option<NoticeOrigin>,
+        execution: impl Fn(&serde_json::Value) -> Option<NoticeOrigin>,
         parsed: serde_json::Result<(serde_json::Value, Vec<RecordFact>)>,
     ) -> Vec<Derived> {
         let (value, facts) = match parsed {
             Ok(parsed) => parsed,
-            Err(_) if record.line.iter().all(u8::is_ascii_whitespace) => return Vec::new(),
+            Err(_) if record.line.iter().all(u8::is_ascii_whitespace) => {
+                return self.classifier_notice(record, None, identity_version, execution);
+            }
             Err(error) => {
                 return vec![Derived::Blocked {
                     reason: format!("unparseable record at {}: {error}", record.start),
@@ -515,7 +517,7 @@ impl UnitDeriver {
                 }
             }
         }
-        out.extend(self.classifier_notice(record, &value, identity_version, execution));
+        out.extend(self.classifier_notice(record, Some(&value), identity_version, execution));
         let track_uploads = self.committed_tool_results.is_some()
             && self.source.as_ref().is_some_and(|source| {
                 self.provider != ShadowProvider::Claude
@@ -655,9 +657,9 @@ impl UnitDeriver {
     fn classifier_notice(
         &mut self,
         record: &CapturedRecord,
-        row: &serde_json::Value,
+        row: Option<&serde_json::Value>,
         version: u32,
-        execution: impl Fn() -> Option<NoticeOrigin>,
+        execution: impl Fn(&serde_json::Value) -> Option<NoticeOrigin>,
     ) -> Vec<Derived> {
         if self.provider != ShadowProvider::Claude {
             return Vec::new();
@@ -677,22 +679,24 @@ impl UnitDeriver {
             scope.execution = None;
         }
         scope.through = Some(record.end);
+        let Some(row) = row else { return Vec::new() };
         let session = source.as_ref().map(|source| source.session_id.as_str());
-        let owner = || execution().map(|o| (o.logical_session, o.execution_nonce));
+        let owner = || execution(row).map(|o| (o.logical_session, o.execution_nonce));
         let was_task = scope.turn.task().is_some();
-        if let Some(id) = scope.turn.task()
-            && ClaudeRecord::new(row).classifier_target(session) == Some(id)
-            && (scope.execution.is_none() || owner() != scope.execution)
-        {
+        let target = scope.turn.observe(row, session);
+        if scope.turn.task().is_some() {
+            if !was_task {
+                scope.execution = owner();
+            }
             return Vec::new();
         }
-        let target = scope.turn.observe(row, session);
-        if !was_task && scope.turn.task().is_some() {
-            scope.execution = owner();
-        }
+        let expected = scope.execution.take();
         let Some(target) = target else {
             return Vec::new();
         };
+        if was_task && (expected.is_none() || owner() != expected) {
+            return Vec::new();
+        }
         if version < crate::services::tui_o::shadow::SAFETY_CLASSIFIER_VERSION {
             return Vec::new();
         }

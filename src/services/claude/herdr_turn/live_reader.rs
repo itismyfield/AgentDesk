@@ -17,7 +17,6 @@ pub(super) fn read_to_provider_terminal(
     };
     let mut lines = HerdrTurnLines::default();
     let opened = std::cell::Cell::new(SourceFileIdentity::Unavailable);
-    let classifier = std::cell::Cell::new(None::<HerdrTurnLines>);
     let tail = std::cell::RefCell::new(None);
     // A buffer's raw end is sent only once a later read shows all its records were processed.
     let pending = std::cell::Cell::new(None::<u64>);
@@ -26,11 +25,8 @@ pub(super) fn read_to_provider_terminal(
     let unanswered = std::cell::Cell::new(false);
     let (offsets, relay) = (sender.clone(), sender.clone());
     let (local, local_rx) = std::sync::mpsc::channel();
-    let process = |line: &str, lines: &mut HerdrTurnLines, complete: bool| {
-        if let Some(scoped) = classifier.take() {
-            *lines = scoped;
-        }
-        let processed = (!complete && lines.classifier_task_seen) || lines.process(line, &local);
+    let mut process = |line: &str, lines: &mut HerdrTurnLines| {
+        let processed = lines.process(line, &local);
         // The turn's Done is the typed frame sent after the read, never the stream's own.
         for message in local_rx.try_iter() {
             if !matches!(message, StreamMessage::Done { .. }) {
@@ -63,62 +59,18 @@ pub(super) fn read_to_provider_terminal(
                 let _ = offsets.send(StreamMessage::OutputOffset { offset: processed });
             }
         },
-        |line, lines| process(line, lines, true),
+        &mut process,
         |lines| lines.terminal().is_some(),
         |_| false,
         |_| {},
-        |file| {
-            let identity = SourceFileIdentity::from_open_file(file);
-            opened.set(identity);
-            let scope = (|| {
-                let state = state.as_ref()?;
-                let input = state.turn_start.get()?;
-                let SourceFileIdentity::Unix { dev, ino } = identity else {
-                    return None;
-                };
-                let session = input.source.file_stem()?.to_str()?;
-                if token.turn_nonce().is_none_or(str::is_empty)
-                    || input.execution_nonce.is_empty()
-                    || input.submitted_at.is_none()
-                    || input.source.as_path() != Path::new(transcript)
-                    || start < input.offset
-                {
-                    return None;
-                }
-                let pinned = match input.file {
-                    Some(pinned) => pinned == (dev, ino),
-                    None if input.offset == 0 => {
-                        let event = latest_logged(
-                            state.owner.channel_id.parse().ok()?,
-                            &state.owner.logical_key,
-                        )?;
-                        let (BindingTarget::Source(source)
-                        | BindingTarget::Resolved { source, .. }) = event.new
-                        else {
-                            return None;
-                        };
-                        event.execution_nonce.as_deref() == Some(input.execution_nonce.as_str())
-                            && source.session_id == session
-                            && source.path == input.source
-                            && (source.dev, source.ino) == (dev, ino)
-                    }
-                    None => false,
-                };
-                if !pinned {
-                    return None;
-                }
-                let idle = terminal_replay::classifier_prefix_idle(file, start, session)?;
-                Some(HerdrTurnLines::in_classifier_source(session, idle))
-            })();
-            classifier.set(scope);
-        },
+        |file| opened.set(SourceFileIdentity::from_open_file(file)),
     )
     .map_err(|failure| failure.error)?;
     if let ReadOutputResult::SessionDied { offset } = read
         && let Some((from, tail)) = tail.take()
         && offset == from
     {
-        process(&tail, &mut lines, false);
+        process(&tail, &mut lines);
         read = ReadOutputResult::Completed {
             offset: offset + tail.len() as u64,
         };

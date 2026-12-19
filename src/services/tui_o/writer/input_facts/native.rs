@@ -116,13 +116,14 @@ impl EvidenceRegistration {
 }
 
 #[cfg(unix)]
-impl Ticket {
-    fn matches_execution(&self, (owner, nonce): &(String, String)) -> bool {
-        self.source.as_ref().is_some_and(|source| {
-            source.target["owner"] == *owner && source.target["execution_nonce"] == *nonce
-        })
-    }
+pub(crate) struct ClassifierOwner {
+    pub session: String,
+    pub nonce: String,
+    pub since: Option<chrono::DateTime<chrono::Utc>>,
+}
 
+#[cfg(unix)]
+impl Ticket {
     pub fn matches_binding(&self, binding: &SourceBinding, devices: &[u64]) -> bool {
         self.channel_id == binding.channel_id
             && self.source.as_ref().is_some_and(|s| {
@@ -199,7 +200,7 @@ mod projection {
     mod membership;
     use super::super::TurnState;
     use super::*;
-    use crate::services::agent_protocol::claude_record::ClaudeRecord;
+    use crate::services::agent_protocol::claude_record::{ClaudeClassifierTurn, ClaudeRecord};
     use crate::services::tui_o::shadow::capture::{
         MAX_PARTIAL_BYTES, PrefixConsumer, SourceCapture,
     };
@@ -252,8 +253,8 @@ mod projection {
         rollout: codex::Rollout,
         binding: SourceBinding,
         facts: Vec<Fact>,
-        classifier_task: bool,
-        task_open: bool,
+        task_times: std::collections::BTreeMap<u64, Option<chrono::DateTime<chrono::Utc>>>,
+        classifier: ClaudeClassifierTurn,
         task_classifier_idle: bool,
         tracker: TurnTracker,
         awaiting_first_reply: Option<usize>,
@@ -350,19 +351,18 @@ mod projection {
                         .is_some_and(|blocks| {
                             blocks.iter().any(|block| block["type"] == "tool_use")
                         });
-                let facts = if summary {
-                    Vec::new()
+                let (facts, task_refused) = if summary {
+                    (Vec::new(), false)
                 } else if completed_reply
                     && value["message"]["content"]
                         .as_array()
                         .is_some_and(Vec::is_empty)
                 {
-                    vec![RecordFact::Assistant]
+                    (vec![RecordFact::Assistant], false)
                 } else {
                     super::super::scoped_facts(
                         &projection.binding,
-                        &projection.state,
-                        record.start,
+                        &mut projection.classifier,
                         &value,
                     )
                 };
@@ -382,7 +382,7 @@ mod projection {
                 alternate_end |= abnormal;
                 let range = (record.start, record.end);
                 projection
-                    .read_value(range, &value, &record.line, facts)
+                    .read_value(range, &value, &record.line, facts, task_refused)
                     .ok()?;
                 let edges = projection
                     .facts
@@ -438,8 +438,8 @@ mod projection {
                 binding,
                 rollout: Default::default(),
                 facts: Vec::new(),
-                classifier_task: false,
-                task_open: false,
+                task_times: Default::default(),
+                classifier: ClaudeClassifierTurn::new(through == 0),
                 task_classifier_idle: false,
                 tracker: TurnTracker::starting_at(0),
                 awaiting_first_reply: None,
@@ -654,23 +654,35 @@ mod projection {
         }
         pub(crate) fn observe_tasks(
             &self,
-            owner: impl FnOnce() -> Option<(String, String)>,
+            owner: impl FnOnce() -> Option<ClassifierOwner>,
             observed: &mut Observation,
         ) {
-            if !self.classifier_task {
+            if self.task_times.is_empty() {
                 return;
             }
             let owner = owner();
-            let owns = |t: &Ticket| owner.as_ref().is_some_and(|o| t.matches_execution(o));
-            observed
-                .evidence
-                .retain(|e| e.task_refusal().is_none() || owns(&e.ticket));
+            let owns = |ticket: &Ticket, at: u64| {
+                let (Some(source), Some(owner)) = (&ticket.source, &owner) else {
+                    return false;
+                };
+                source.target["owner"] == owner.session
+                    && source.target["execution_nonce"] == owner.nonce
+                    && owner.since.is_none_or(|since| {
+                        self.task_times
+                            .get(&at)
+                            .is_some_and(|stamp| *stamp >= Some(since))
+                    })
+            };
+            observed.evidence.retain(|e| {
+                e.task_refusal().is_none_or(|[stop, _]| {
+                    owns(&e.ticket, stop)
+                        && e.membership_range
+                            .is_some_and(|(at, _)| owns(&e.ticket, at))
+                })
+            });
             observed.receipts.retain(|r| {
-                !self
-                    .facts
-                    .iter()
-                    .any(|f| f.classifier_task && f.range == r.record().2)
-                    || owns(r.identity().1)
+                let at = r.record().2.0;
+                !self.task_times.contains_key(&at) || owns(r.identity().1, at)
             });
         }
         pub fn idle(&self) -> bool {
@@ -713,8 +725,9 @@ mod projection {
             if !terminal::parent_row(&self.binding, &value)? {
                 return Ok(());
             }
-            let facts = super::super::scoped_facts(&self.binding, &self.state, range.0, &value);
-            self.read_value(range, &value, line, facts)
+            let (facts, task_refused) =
+                super::super::scoped_facts(&self.binding, &mut self.classifier, &value);
+            self.read_value(range, &value, line, facts, task_refused)
         }
         fn read_value(
             &mut self,
@@ -722,12 +735,12 @@ mod projection {
             value: &Value,
             line: &[u8],
             facts: Vec<RecordFact>,
+            task_refused: bool,
         ) -> Result<(), String> {
             let row = row_key(value);
             let mut boundaries = Vec::new();
             let strict = terminal::strict(&facts);
-            let classifier_task = matches!(facts.as_slice(), [RecordFact::TurnStart(Some(_))])
-                && ClaudeRecord::new(value).native_notification();
+            let classifier_task = matches!(facts.as_slice(), [RecordFact::TurnStart(Some(_))]);
             for fact in facts {
                 if let (
                     RecordFact::Idle(Some(close)),
@@ -747,7 +760,6 @@ mod projection {
                 if let Some(next) = next {
                     match &next {
                         TurnState::Open { native_turn_id } => {
-                            self.task_open = classifier_task;
                             self.task_classifier_idle = false;
                             boundaries.push(Edge::Opened {
                                 range,
@@ -755,10 +767,11 @@ mod projection {
                             })
                         }
                         _ if self.state != TurnState::Idle => {
-                            let classifier = super::super::classifier_closer(&self.binding, value)
-                                .map(str::to_owned);
-                            self.task_classifier_idle = self.task_open && classifier.is_some();
-                            self.task_open = false;
+                            let classifier = match fact {
+                                RecordFact::Idle(id) => id,
+                                _ => None,
+                            };
+                            self.task_classifier_idle = task_refused;
                             boundaries.push(Edge::Closed {
                                 range,
                                 aborted: super::super::aborted(self.binding.provider, value),
@@ -815,7 +828,10 @@ mod projection {
                 self.awaiting_first_reply = Some(self.facts.len());
             }
             if event.is_some() || !boundaries.is_empty() {
-                self.classifier_task |= classifier_task;
+                if classifier_task || task_refused {
+                    self.task_times
+                        .insert(range.0, ClaudeRecord::new(value).timestamp());
+                }
                 self.facts.push(Fact {
                     range,
                     row: value["uuid"].as_str().map(str::to_string),

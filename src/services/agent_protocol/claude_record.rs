@@ -189,6 +189,10 @@ impl<'a> ClaudeRecord<'a> {
             .filter(|id| uuid::Uuid::parse_str(id).is_ok_and(|id| !id.is_nil()))
     }
 
+    pub(crate) fn timestamp(self) -> Option<chrono::DateTime<chrono::Utc>> {
+        self.raw["timestamp"].as_str()?.parse().ok()
+    }
+
     pub(crate) fn session_id(self) -> Option<&'a str> {
         self.raw["sessionId"]
             .as_str()
@@ -269,6 +273,8 @@ impl ClaudeClassifierTurn {
         });
         if refused.is_some() || row.turn_end() {
             *self = Self::new(true);
+        } else if self.is_open() && row.root_prompt() {
+            return None;
         } else if let Some(id) = row.prompt_id() {
             self.opener = Some((
                 id.to_owned(),
@@ -304,7 +310,11 @@ fn whole_task_notification(text: &str) -> Option<()> {
     while !body.is_empty() {
         let (tag, content) = body.strip_prefix('<')?.split_once('>')?;
         let close = format!("</{tag}>");
-        let (value, next) = content.split_once(close.as_str())?;
+        let (value, next) = if matches!(tag, "summary" | "result") {
+            content.rsplit_once(close.as_str())?
+        } else {
+            content.split_once(close.as_str())?
+        };
         let value = value.trim();
         match tag {
             "task-id" | "task_id"
