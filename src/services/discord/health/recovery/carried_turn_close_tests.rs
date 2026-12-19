@@ -409,7 +409,7 @@ mod cases {
         // A headless (synthetic id) and a Discord (snowflake) turn close by the same rule.
         for (channel, user_msg_id) in [
             (7_533_311, 9_100_095_491_915_387_881),
-            (7_533_312, 1_479_671_298_497_183_900),
+            (7_533_312, 1_479_453_294_269_000_000),
         ] {
             let fx = Fixture::new(channel, user_msg_id, Options::default()).await;
             assert_eq!(

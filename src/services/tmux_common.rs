@@ -2157,10 +2157,10 @@ mod channel_binding_tests {
 
         let session = "AgentDesk-claude-dm-4145-test";
         cleanup_session_temp_files(session);
-        write_tmux_channel_binding(session, 1_479_662_682_909_966_490).unwrap();
+        write_tmux_channel_binding(session, 1_479_235_289_540_000_000).unwrap();
         assert_eq!(
             read_tmux_channel_binding(session),
-            Some(1_479_662_682_909_966_490)
+            Some(1_479_235_289_540_000_000)
         );
         cleanup_session_temp_files(session);
         assert_eq!(read_tmux_channel_binding(session), None);

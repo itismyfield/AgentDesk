@@ -102,7 +102,7 @@ async fn replay_hold_restore_delivers_debt_without_finalizing_or_readopting_pg()
     .into_iter()
     .enumerate()
     {
-        let channel = 1_479_671_301_387_170_000 + n as u64;
+        let channel = 1_479_671_301_337_000_000 + n as u64;
         let name = provider.build_tmux_session_name(&format!("replay-held-{n}"));
         let key = channel_key(&shared, &name);
         seed(&pool, &key, &name, channel, Stored::Legacy).await;
@@ -265,7 +265,7 @@ async fn replay_hold_restore_missing_receipt_keeps_request_and_frozen_state_pg()
     let (db, pool) = fixture().await;
     let shared = shared_on(&pool).await;
     let provider = ProviderKind::Claude;
-    let mut original = row(1_479_671_301_387_171_000, "missing-receipt".into());
+    let mut original = row(1_479_671_301_420_000_000, "missing-receipt".into());
     original.replay_receipt_id = Some(i64::MAX);
     original.response_sent_offset = original.full_response.len();
     inflight::save_inflight_state_create_new(&original).unwrap();
@@ -297,7 +297,7 @@ async fn replay_hold_restore_failed_delivery_retains_the_original_debt_pg() {
     let (db, pool) = fixture().await;
     let shared = shared_on(&pool).await;
     let provider = ProviderKind::Claude;
-    let mut original = row(1_479_671_301_387_172_000, "failed-held-delivery".into());
+    let mut original = row(1_479_671_301_587_000_000, "failed-held-delivery".into());
     original.replay_receipt_id = Some(receipt(&pool, &original, "withheld").await);
     inflight::save_inflight_state_create_new(&original).unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -343,7 +343,7 @@ async fn replay_hold_restore_projected_read_errors_keep_bytes_until_authority_re
     let mut rows = Vec::new();
     let mut probes = Vec::new();
     for n in 0..2 {
-        let channel = 1_479_671_301_387_179_000 + n;
+        let channel = 1_479_671_301_754_000_000 + n;
         let name = provider.build_tmux_session_name(&format!("replay-projected-read-error-{n}"));
         seed(
             &pool,
@@ -406,7 +406,7 @@ async fn replay_hold_restore_projected_read_errors_keep_bytes_until_authority_re
 #[tokio::test]
 async fn replay_hold_restore_keeps_already_visible_prefix_at_the_same_anchor_pg() {
     for (channel, name, unadopted_tui) in [
-        (1_479_671_301_387_176_000, "held-current-anchor", false),
+        (1_479_671_301_671_000_000, "held-current-anchor", false),
         (9_425_021, "held-unadopted-tui", true),
     ] {
         let root = crate::config::TestRuntimeRootGuard::new();
@@ -470,7 +470,7 @@ async fn p3_restart_backfills_old_withheld_without_readopting_pg() {
     let _legacy = crate::services::tui_o::cutover::test_override::force_channels(&[]);
     let (db, pool) = fixture().await;
     let shared = shared_on(&pool).await;
-    let channel = 1_479_671_301_387_171_100;
+    let channel = 1_479_671_301_504_000_000;
     let mut state = row(channel, "p3-old-held".into());
     state.full_response.clear();
     state.response_sent_offset = 0;
@@ -525,7 +525,7 @@ async fn recovery_malformed_notice_retains_raw_episode_and_has_a_healthy_control
     let shared = shared_on(&pool).await;
     let mut damaged = None;
     for (n, malformed) in [true, false].into_iter().enumerate() {
-        let channel = 1_479_671_301_387_181_000 + n as u64 * 10;
+        let channel = 1_479_671_301_921_000_000 + n as u64 * 10;
         let mut state = row(channel, "malformed-no-runtime".into());
         state.full_response.clear();
         state.response_sent_offset = 0;
@@ -556,7 +556,7 @@ async fn recovery_malformed_notice_retains_raw_episode_and_has_a_healthy_control
             ));
         }
     }
-    let discord = o_cut_recorder::start(1_479_671_301_387_181_000).await;
+    let discord = o_cut_recorder::start(1_479_671_301_921_000_000).await;
     restore_inflight_turns(&discord.http, &shared, &ProviderKind::Claude).await;
     let (state, bytes) = damaged.unwrap();
     assert_eq!(
@@ -617,7 +617,7 @@ async fn recovery_history_retry_reads_the_canonical_fence_before_and_after_http_
     );
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     for (n, when) in ["before", "during", "unprotected"].into_iter().enumerate() {
-        let channel = 1_479_671_301_387_182_000 + n as u64 * 10;
+        let channel = 1_479_671_302_005_000_000 + n as u64 * 10;
         let state = row(channel, "canonical-history-no-runtime".into());
         if when == "before" {
             receipt(&pool, &state, "withheld").await;
@@ -675,7 +675,7 @@ async fn recovery_history_retry_reads_the_canonical_fence_before_and_after_http_
 async fn recovery_unprojected_lookup_failure_retains_bytes_until_authority_returns_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let (db, pool) = fixture().await;
-    let channel = 1_479_671_301_387_184_000;
+    let channel = 1_479_671_302_088_000_000;
     let mut state = row(channel, "read-error-no-runtime".into());
     state.full_response.clear();
     state.response_sent_offset = 0;

@@ -365,7 +365,7 @@ async fn native_codex_restart_sink_fixture() {
         let mut row = inflight_with_identity_offset(
             channel.get(),
             tmux,
-            1548524702677471305,
+            1570203066667000000,
             "2026-09-13 11:44:19",
             Some(start),
         );

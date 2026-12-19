@@ -172,7 +172,7 @@ mod rebind_reap_host_guard_tests {
             .map(|stored| (stored, HostLiveness::DeadOrAbsent))
             .chain([probe_error]);
         for (n, (stored, pane)) in cases.enumerate() {
-            let channel = 1_479_671_301_387_080_000 + n as u64;
+            let channel = 1_479_671_300_836_000_000 + n as u64;
             let name = provider.build_tmux_session_name(&format!("p4b1-reap-{n}"));
             seed(&pool, &channel_key(&shared, &name), &name, channel, stored).await;
             let _pane = InjectedLivenessGuard::set(HostSessionRef::tmux(&name), pane);
@@ -353,7 +353,7 @@ mod abandon_guard_mailbox_tests {
             .map(|stored| (stored, HostLiveness::DeadOrAbsent))
             .chain([probe_error]);
         for (n, (stored, pane)) in cases.enumerate() {
-            let channel = serenity::ChannelId::new(1_479_671_301_387_090_000 + n as u64);
+            let channel = serenity::ChannelId::new(1_479_671_300_920_000_000 + n as u64);
             let name = provider.build_tmux_session_name(&format!("p4b1-abandon-{n}"));
             seed(
                 &pool,
@@ -403,7 +403,7 @@ mod abandon_guard_mailbox_tests {
         let provider = ProviderKind::Claude;
         for protected in [true, false] {
             let channel =
-                serenity::ChannelId::new(1_479_671_301_387_270_000 + u64::from(protected));
+                serenity::ChannelId::new(1_479_671_302_338_000_000 + u64::from(protected));
             let name = provider.build_tmux_session_name("b3b2-placeholder");
             let token = busy_turn(&shared, channel, &name).await;
             shared.restart.global_active.store(1, Ordering::Relaxed);
@@ -487,7 +487,7 @@ use crate::services::provider::ProviderKind;
             .map(|stored| (stored, HostLiveness::DeadOrAbsent))
             .chain([probe_error]);
         for (n, (stored, pane)) in cases.enumerate() {
-            let channel = 1_479_671_301_387_100_000 + n as u64;
+            let channel = 1_479_671_301_101_000_000 + n as u64;
             let state = reacquired_row(channel);
             let name = state.tmux_session_name.clone().expect("tmux name");
             seed(&pool, &channel_key(&shared, &name), &name, channel, stored).await;

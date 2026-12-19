@@ -650,7 +650,7 @@ mod cold_start_retry_tests {
     #[tokio::test(start_paused = true)]
     async fn deferred_paused_watcher_attach_retries_when_tmux_goes_live() {
         let shared = super::super::super::super::make_shared_data_for_tests();
-        let channel = serenity::ChannelId::new(1485506232256168199);
+        let channel = serenity::ChannelId::new(1484216424150000000);
         let tmux_name = format!(
             "AgentDesk-codex-cold-start-retry-{}",
             chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
@@ -703,7 +703,7 @@ mod cold_start_retry_tests {
 
     fn assert_retry_after_precheck_preserves_handoff(source: &'static str) {
         let shared = super::super::super::super::make_shared_data_for_tests();
-        let channel = serenity::ChannelId::new(1485506232256168202);
+        let channel = serenity::ChannelId::new(1484216424150000003);
         let tmux_name = format!("AgentDesk-cold-start-after-precheck-{source}");
         let runtime_path = "/tmp/agentdesk-after-precheck-runtime.jsonl";
         let probe = WatcherProbe::new(&tmux_name, true);

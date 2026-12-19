@@ -17,6 +17,7 @@ import unittest
 from unittest import mock
 
 from scripts.dev_instance import files, lifecycle
+from scripts.dev_instance.profile import TEST_ANTIGRAVITY_APP_ID
 from tests import test_dev_instance_lifecycle as fixtures
 
 NAMES = ('announce_bot_token', 'claude_bot_token', 'codex_bot_token', 'notify_bot_token')
@@ -240,7 +241,7 @@ class SharedWriterTests(unittest.TestCase):
             self.assertNotIn(token, result.stdout+result.stderr)
 
 
-AGY_IDS = {'antigravity_bot_token': '1573471163663785994', 'announce_bot_token': '900006',
+AGY_IDS = {'antigravity_bot_token': TEST_ANTIGRAVITY_APP_ID, 'announce_bot_token': '900006',
            'notify_bot_token': '900003'}
 
 

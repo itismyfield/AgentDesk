@@ -344,12 +344,12 @@ mod tests {
     fn rehydration_compares_the_parent_segment_of_prefixed_sessions() {
         let provider = ProviderKind::Claude;
         let parent = "adk-cc";
-        let source = provider.build_tmux_session_name("adk-cc-t1504455726595051591");
+        let source = provider.build_tmux_session_name("adk-cc-t1504559172420000000");
         assert_eq!(
             rehydrated_channel_id_for_segment(&provider, &source, parent, 42),
-            Some(1504455726595051591)
+            Some(1504559172420000000)
         );
-        let source = provider.build_tmux_session_name("adk-cc-1504455726595051591");
+        let source = provider.build_tmux_session_name("adk-cc-1504559172420000000");
         assert_eq!(
             rehydrated_channel_id_for_segment(&provider, &source, parent, 42),
             None

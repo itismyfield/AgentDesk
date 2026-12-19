@@ -273,7 +273,7 @@ class SettlementJudgment(unittest.TestCase):
         self.assertEqual(self.judge([body])["turn"], "settled")
 
     def test_pre_kill_output_counts_only_a_provider_authored_body(self):
-        notify = "1481522187197218816"
+        notify = "1481946848290000000"
         for rows in ([_msg(20, "Reply with [OK]", assertions.OUR_BOT_ID)], [_msg(20, "[OK]", notify)],
                      [_msg(20, "-# ⌨️ [OK]", self.CLAUDE)]):
             with self.subTest(rows=rows):
