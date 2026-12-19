@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Deserialize;
 
@@ -42,13 +42,79 @@ pub(super) enum Error {
     InvalidHistory,
 }
 
+#[derive(Deserialize)]
+struct Preferences {
+    #[serde(rename = "menubar.lastKnownSnapshot")]
+    snapshot: Option<plist::Data>,
+    #[serde(rename = "menuBarUsageHistoryV1")]
+    history: Option<plist::Data>,
+}
+
+fn valid_reading(key: &str, remaining: Option<f64>, reset: Option<i64>) -> bool {
+    !key.trim().is_empty()
+        && remaining.is_none_or(|pct| (0.0..=100.0).contains(&pct))
+        && reset.is_none_or(|ms| ms >= 0)
+}
+
+fn parse_accounts(bytes: &[u8]) -> Result<BTreeMap<String, Account>, Error> {
+    let json: serde_json::Value = serde_json::from_slice(bytes).map_err(|_| Error::InvalidSnapshot)?;
+    match json.get("schemaVersion").and_then(serde_json::Value::as_u64) {
+        Some(1) => {}
+        Some(_) => return Err(Error::UnsupportedVersion),
+        None => return Err(Error::InvalidSnapshot),
+    }
+    let providers = json.get("providers").and_then(serde_json::Value::as_object).ok_or(Error::InvalidSnapshot)?;
+    let mut accounts = BTreeMap::new();
+    for (id, value) in providers {
+        match value.get("providerId").and_then(serde_json::Value::as_str) {
+            Some("claude_code" | "codex") => {}
+            Some(_) => continue,
+            None => return Err(Error::InvalidSnapshot),
+        }
+        let account = Account::deserialize(value).map_err(|_| Error::InvalidSnapshot)?;
+        let mut keys = BTreeSet::new();
+        if id.trim().is_empty() || account.captured_at_millis < 0 || !account.windows.iter().all(|w|
+            valid_reading(&w.key, w.remaining_pct, w.resets_at_millis) && keys.insert(w.key.as_str())
+        ) {
+            return Err(Error::InvalidSnapshot);
+        }
+        accounts.insert(id.clone(), account);
+    }
+    Ok(accounts)
+}
+
+fn parse_history(bytes: &[u8], accounts: &BTreeMap<String, Account>) -> Result<Vec<HistoryEntry>, Error> {
+    let values: Vec<serde_json::Value> = serde_json::from_slice(bytes).map_err(|_| Error::InvalidHistory)?;
+    let mut history = Vec::new();
+    for value in values {
+        let id = value.get("accountId").and_then(serde_json::Value::as_str).ok_or(Error::InvalidHistory)?;
+        if !accounts.contains_key(id) {
+            continue;
+        }
+        let entry: HistoryEntry = serde_json::from_value(value).map_err(|_| Error::InvalidHistory)?;
+        if entry.captured_at_millis < 0 || !valid_reading(&entry.window_key, Some(entry.remaining_pct), entry.resets_at_millis) {
+            return Err(Error::InvalidHistory);
+        }
+        history.push(entry);
+    }
+    Ok(history)
+}
+
 pub(super) fn parse(bytes: &[u8]) -> Result<Snapshot, Error> {
-    plist::Value::from_reader(std::io::Cursor::new(bytes)).map_err(|_| Error::InvalidPlist)?;
-    Err(Error::MissingSnapshot)
+    let prefs: Preferences = plist::from_bytes(bytes).map_err(|_| Error::InvalidPlist)?;
+    let accounts = parse_accounts(prefs.snapshot.ok_or(Error::MissingSnapshot)?.as_ref())?;
+    let history = match prefs.history {
+        Some(data) => parse_history(data.as_ref(), &accounts)?,
+        None => Vec::new(),
+    };
+    Ok(Snapshot { accounts, history })
 }
 
 #[cfg(test)]
-pub(super) fn verify_contract() {
+pub(super) mod fixtures {
+    use super::{Error, parse};
+
+    pub(crate) fn verify_contract() {
     use plist::{Dictionary, Value};
     use serde_json::json;
 
@@ -109,4 +175,5 @@ pub(super) fn verify_contract() {
     invalid["providers"]["fixture-a"]["windows"][0]["remainingPct"] = json!(100.01);
     let invalid = serde_json::to_vec(&invalid).unwrap();
     assert_eq!(parse(&preferences(Some(&invalid), None, true)).err(), Some(Error::InvalidSnapshot));
+}
 }

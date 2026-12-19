@@ -494,7 +494,7 @@ mod tests {
 
     #[test]
     fn tracker_snapshot_preserves_account_windows() {
-        super::tracker_snapshot::verify_contract();
+        super::tracker_snapshot::fixtures::verify_contract();
     }
 
     fn secs(value: u64) -> Duration {
