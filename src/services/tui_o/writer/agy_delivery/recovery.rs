@@ -309,14 +309,9 @@ pub async fn close_for_clear(
         .filter(|turn| turn.execution == expected_exec)
     {
         let mut retry = LockRetry::new();
-        loop {
-            match close_turn(root, gate, epoch, turn, false) {
-                Err(error) => {
-                    if !retry.wait(&error).await {
-                        return Err(error);
-                    }
-                }
-                Ok(_) => break,
+        while let Err(error) = close_turn(root, gate, epoch, turn, false) {
+            if !retry.wait(&error).await {
+                return Err(error);
             }
         }
     }

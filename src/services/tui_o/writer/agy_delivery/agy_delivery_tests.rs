@@ -2855,9 +2855,18 @@ IFS= read -r stop
                 assert!(
                     chrono::Utc::now().signed_duration_since(fresh) < chrono::Duration::minutes(15)
                 );
+                let card_id = {
+                    let messages = wire.messages.lock().unwrap();
+                    assert_eq!(messages.len(), 1);
+                    assert!(
+                        messages[0].content.contains("Bash") && messages[0].content.ends_with('?')
+                    );
+                    messages[0].id
+                };
                 drop(tool);
+                card_id
             };
-            let (result, ()) = await_within(
+            let (result, card_id) = await_within(
                 async {
                     tokio::join!(
                         deliver(launch.clone(), first, None, false, budget),
@@ -2900,24 +2909,17 @@ IFS= read -r stop
                 .await
                 .unwrap()
             );
-            let messages = wire.messages.lock().unwrap();
-            let posted = messages
-                .iter()
-                .map(|message| message.content.as_str())
-                .collect::<Vec<_>>();
-            assert_eq!(posted.len(), 3, "{posted:?}");
-            assert!(
-                posted[0].contains("Bash") && posted[0].contains('✓'),
-                "{posted:?}"
-            );
-            assert_eq!(posted[1], "after-budget-answer");
-            assert!(
-                posted[2].contains("⏱️") && posted[2].contains("초"),
-                "{posted:?}"
-            );
-            assert_eq!(wire.calls.load(Ordering::Relaxed), 3);
-            assert_eq!(wire.edits.load(Ordering::Relaxed), 1);
-            drop(messages);
+            let messages = wire.messages.into_inner().unwrap();
+            let [card, answer, footer] = messages.as_slice() else {
+                panic!(
+                    "expected a tool card, answer and footer, got {} messages",
+                    messages.len()
+                );
+            };
+            assert_eq!(card.id, card_id);
+            assert!(card.content.contains("Bash") && card.content.contains('✓'));
+            assert_eq!(answer.content, "after-budget-answer");
+            assert!(footer.content.contains("⏱️") && footer.content.contains("초"));
             end(&launch).await;
             await_within(running, WAIT_CAP).await.unwrap().unwrap();
             return;
