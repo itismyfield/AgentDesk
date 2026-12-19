@@ -33,7 +33,7 @@ pub use plan::{DONE_FOOTER, Piece, Plan, hash, hash_echo};
 use crate::services::tui_o::alarm::UnconfirmedPost;
 use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::store::agy_delivery::{
-    Attempt, HistoryFloor, Journal, Receipt, Stage, State,
+    Attempt, HistoryFloor, Journal, Receipt, Stage, State, TurnKey,
 };
 pub use crate::services::tui_o::store::agy_delivery::{QueueEvidence, TranscriptSource, TurnLease};
 use crate::services::tui_o::store::{ChannelStore, StoreError};
@@ -50,7 +50,7 @@ fn post_held(
     port: &impl Transport,
     gate: &OwnershipGate,
     epoch: u64,
-    key: crate::services::tui_o::store::agy_delivery::TurnKey,
+    key: TurnKey,
     incident: UnconfirmedPost,
 ) -> Result<Progress, Error> {
     if let Some(router) = port.alarm_router() {
@@ -61,13 +61,9 @@ fn post_held(
     Ok(Progress::UnconfirmedPost(incident))
 }
 
-fn post_confirmed(
-    port: &impl Transport,
-    key: crate::services::tui_o::store::agy_delivery::TurnKey,
-    serial: u64,
-) {
+fn clear_post_alarm(port: &impl Transport, key: TurnKey, serial: Option<u64>) {
     if let Some(router) = port.alarm_router() {
-        router.clear_agy_post(key, Some(serial));
+        router.clear_agy_post(key, serial);
     }
 }
 
@@ -130,7 +126,7 @@ pub trait Projection {
 
     fn steering_members(
         &self,
-        _: crate::services::tui_o::store::agy_delivery::TurnKey,
+        _: TurnKey,
         _: uuid::Uuid,
     ) -> impl Future<Output = Result<Vec<String>, String>> + Send {
         std::future::ready(Ok(Vec::new()))
@@ -469,7 +465,7 @@ impl<'a> Replay<'a> {
                 state.receipts.push(receipt);
             }
         })?;
-        post_confirmed(port, self.lease.key, serial);
+        clear_post_alarm(port, self.lease.key, Some(serial));
         Ok(result)
     }
 

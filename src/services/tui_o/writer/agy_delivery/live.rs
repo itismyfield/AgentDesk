@@ -563,7 +563,7 @@ impl<'a> LiveReplay<'a> {
                 });
         });
         if result.is_ok() && receipt.is_none() {
-            super::post_confirmed(port, key, serial);
+            super::clear_post_alarm(port, key, Some(serial));
         }
         drop(hold);
         result

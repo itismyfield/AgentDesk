@@ -405,9 +405,7 @@ pub async fn finish_recorded(
         match replay.advance(port, delivery, projection).await {
             Ok(Progress::More) => {}
             Ok(Progress::Complete) => {
-                if let Some(router) = port.alarm_router() {
-                    router.clear_agy_post(plan.key, None);
-                }
+                super::clear_post_alarm(port, plan.key, None);
                 return Ok(true);
             }
             Ok(Progress::UnconfirmedPost(incident)) => {
