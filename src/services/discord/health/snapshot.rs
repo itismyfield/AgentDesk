@@ -1585,6 +1585,15 @@ mod tests {
                         .restore_owner_channel_for_tmux_session(&name, channel)
                 );
             };
+            let retire = || {
+                retire_mirror(
+                    root.path(),
+                    shared.clone(),
+                    provider.clone(),
+                    channel,
+                    name.clone(),
+                )
+            };
             let first = root.path().join(format!("{name}-first.jsonl"));
             let first_turn = body.replace("historical-session", "first-session");
             let first_end = first_turn.len() as u64;
@@ -1601,14 +1610,7 @@ mod tests {
                     26,
                 )
                 .unwrap();
-                let logs = retire_mirror(
-                    root.path(),
-                    shared.clone(),
-                    provider.clone(),
-                    channel,
-                    name.clone(),
-                )
-                .await;
+                let logs = retire().await;
                 assert!(!logs.contains("WARN"), "{logs}");
                 check_relay(&registry, channel, provider.as_str(), false).await;
             }
@@ -1692,14 +1694,7 @@ mod tests {
                 }
                 _ => {}
             }
-            let logs = retire_mirror(
-                root.path(),
-                shared.clone(),
-                provider.clone(),
-                channel,
-                name.clone(),
-            )
-            .await;
+            let logs = retire().await;
             let settled = matches!(
                 case,
                 "delivered" | "reused" | "reverified" | "after-observation" | "codex"
@@ -1722,14 +1717,11 @@ mod tests {
                 .register(provider.as_str().to_owned(), fresh)
                 .await;
             let after_restart = build_public_health_snapshot(&restarted).await;
+            let detail_after_restart = build_health_snapshot(&restarted).await;
+            let outcomes = [&public, &detail, &after_restart, &detail_after_restart].map(outcome);
             assert_eq!(
-                (
-                    owner,
-                    outcome(&public),
-                    outcome(&detail),
-                    outcome(&after_restart)
-                ),
-                ((!settled).then_some(channel), expected, expected, expected),
+                (owner, outcomes),
+                ((!settled).then_some(channel), [expected; 4]),
                 "{case}: {logs}"
             );
             if settled {

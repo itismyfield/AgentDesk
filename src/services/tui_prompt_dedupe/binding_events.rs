@@ -1,6 +1,6 @@
 //! Per-channel binding event log: each record is appended and fsynced before the binding it names is published.
 //! Readers use `binding_events_since` and `subscribe_binding_events`; nothing here deletes a record.
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -396,31 +396,46 @@ pub fn single_execution_source(
     name: &str,
     nonce: &str,
 ) -> Option<SourceId> {
+    use BindingTarget::{Pending, Resolved, Source};
+
     let events = records_strict_at(log).ok()?.ok()?;
-    let mut pane = events.iter().filter(|event| event.tmux_session == name);
-    let current = pane.next_back()?;
-    let source = match &current.new {
-        BindingTarget::Source(source) | BindingTarget::Resolved { source, .. } => source,
-        _ => return None,
-    };
-    let exact = |event: &BindingEvent| {
-        event.provider == provider
-            && event.channel_id == channel
-            && event.execution_nonce.as_deref() == Some(nonce)
-            && event.old.as_ref().is_none_or(|old| old == source)
-            && event.parent_hint.is_none()
-            && match &event.new {
-                BindingTarget::Source(bound) | BindingTarget::Resolved { source: bound, .. } => {
-                    bound == source
-                }
-                BindingTarget::Pending { .. } => matches!(
-                    &current.new, BindingTarget::Resolved { pending_seq, .. } if *pending_seq == event.seq
-                ),
-                BindingTarget::Rejected { .. } => false,
+    let start = events
+        .iter()
+        .rposition(|e| e.tmux_session == name && e.execution_nonce.as_deref() != Some(nonce))
+        .map_or(0, |i| i + 1);
+    let (earlier, execution) = events.split_at(start);
+    let inherited = earlier.last().and_then(|event| match &event.new {
+        Source(s) | Resolved { source: s, .. } => Some(s),
+        _ => event.old.as_ref(),
+    });
+    let mut bound: Option<&SourceId> = None;
+    let mut pending = HashSet::new();
+    for event in execution.iter().filter(|e| e.tmux_session == name) {
+        if event.provider != provider
+            || event.channel_id != channel
+            || event.parent_hint.is_some()
+            || (event.old.is_some() && event.old.as_ref() != bound.or(inherited))
+        {
+            return None;
+        }
+        let next = match &event.new {
+            Pending { .. } => {
+                pending.insert(event.seq);
+                continue;
             }
-    };
-    (!source.session_id.trim().is_empty() && exact(current) && pane.all(exact))
-        .then(|| source.clone())
+            Resolved {
+                pending_seq,
+                source,
+            } if pending.remove(pending_seq) => source,
+            Source(source) => source,
+            _ => return None,
+        };
+        if bound.replace(next).is_some_and(|source| source != next) {
+            return None;
+        }
+    }
+    let source = bound?;
+    (pending.is_empty() && !source.session_id.trim().is_empty()).then(|| source.clone())
 }
 
 pub(super) fn strict_reader(channel: u64) -> Option<impl FnOnce() -> Option<Vec<BindingEvent>>> {
