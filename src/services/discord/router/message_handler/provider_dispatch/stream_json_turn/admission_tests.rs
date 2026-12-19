@@ -53,6 +53,8 @@ fn human_turn(workdir: &std::path::Path) -> StreamingTurn<'_> {
     )
     .unwrap();
     StreamingTurn {
+        #[cfg(unix)]
+        native_context: None,
         pool: None,
         registration_origin: Some(false),
         agy_foreground: Some(input),

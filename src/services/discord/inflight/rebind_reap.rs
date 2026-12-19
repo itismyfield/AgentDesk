@@ -285,10 +285,6 @@ pub(super) fn reap_abandoned_rebind_origin_locked_in_root(
     if !should_reap_abandoned_rebind_origin(&locked, age_secs, current_generation) {
         return RebindReapOutcome::Skipped;
     }
-    #[cfg(unix)]
-    if super::preserve_native_before_discard(_lock.state_path()).is_err() {
-        return RebindReapOutcome::Skipped;
-    }
     log_inflight_remove(
         provider,
         locked.channel_id,
@@ -300,6 +296,7 @@ pub(super) fn reap_abandoned_rebind_origin_locked_in_root(
     {
         Ok(()) => RebindReapOutcome::Reaped,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => RebindReapOutcome::Missing,
+        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => RebindReapOutcome::Skipped,
         Err(error) => {
             tracing::warn!(
                 provider = %provider.as_str(),
@@ -400,10 +397,6 @@ pub fn reap_dead_watcher_rebind_origin_locked_in_root(
             return RebindReapOutcome::Skipped;
         }
     }
-    #[cfg(unix)]
-    if super::preserve_native_before_discard(_lock.state_path()).is_err() {
-        return RebindReapOutcome::Skipped;
-    }
     log_inflight_remove(
         provider,
         locked.channel_id,
@@ -415,6 +408,7 @@ pub fn reap_dead_watcher_rebind_origin_locked_in_root(
     {
         Ok(()) => RebindReapOutcome::Reaped,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => RebindReapOutcome::Missing,
+        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => RebindReapOutcome::Skipped,
         Err(error) => {
             tracing::warn!(
                 provider = %provider.as_str(),

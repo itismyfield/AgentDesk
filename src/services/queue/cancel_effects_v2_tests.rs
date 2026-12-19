@@ -697,6 +697,7 @@ async fn agy_steering_member_cannot_get_a_waiting_drop_before_or_after_delivery_
             execution,
             &TurnReceipt {
                 turn_id: &a_turn,
+                started_at: Some("2026-12-01T00:00:00Z"),
                 consumed_origin_ids: &[],
                 outcome: TerminalOutcome::Completed,
                 ..receipt

@@ -55,7 +55,6 @@ pub fn confirmed_channels() -> Vec<u64> {
     })
 }
 
-// The caller must read the retirement population before confirming a selected channel.
 // Returns whether this call added the channel to the confirmed set.
 pub fn confirm(channel: u64) -> bool {
     channel != 0
@@ -66,13 +65,10 @@ pub fn confirm(channel: u64) -> bool {
             .insert(channel)
 }
 
-/// Confirms each channel of `owned` whose `policy` channel is selected, only after `retire` reports
-/// it fully retired. No config or an explicitly empty selection returns before `owned` or `retire` runs.
 pub fn confirm_selected(
     config: Option<&TurnConfig>,
     owned: impl FnOnce() -> Vec<u64>,
     policy: impl Fn(u64) -> u64,
-    mut retire: impl FnMut(u64) -> bool,
 ) -> Vec<u64> {
     let Some(config) = config.filter(|c| c.selects_any()) else {
         return Vec::new();
@@ -80,10 +76,8 @@ pub fn confirm_selected(
     let mut confirmed = Vec::new();
     let selected = |&c: &u64| config.selects(policy(c));
     for channel in owned().into_iter().filter(selected) {
-        if retire(channel) {
-            confirm(channel);
-            confirmed.push(channel);
-        }
+        confirm(channel);
+        confirmed.push(channel);
     }
     confirmed
 }

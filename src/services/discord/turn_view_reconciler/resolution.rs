@@ -3,59 +3,129 @@ use super::*;
 
 pub(super) const CLASSIFIER_ABORT_SOURCE: &str = "native_classifier_abort";
 
+#[cfg(unix)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+enum ClassifierView {
+    Pending(TurnStartAttempt),
+    Queued,
+    QueuedMerged,
+    QueuedReconcile,
+}
+
 impl TurnViewReconciler {
     #[cfg(unix)]
-    pub(in crate::services::discord) async fn note_classifier_abort(
+    pub(in crate::services::discord) async fn capture_classifier_view(
         &self,
-        shared: &Arc<SharedData>,
+        shared: &SharedData,
         target: TurnViewTarget,
-        owner: TurnViewOwner,
-        owns: impl std::future::Future<Output = bool> + Send,
-    ) {
-        if target.kind != TurnViewTargetKind::IntakeUserMessage
-            || !reaction_lifecycle::is_real_discord_message_id(target.message_id)
-        {
-            return;
-        }
+        (pending, queued): (u64, u64),
+    ) -> Result<Option<serde_json::Value>, String> {
         let lock = self.target_lock(target);
         let guard = lock.lock().await;
-        let current = self.classifier_view(shared, target);
-        let queued = if let Some(mut view) = current
-            && view.owner == owner
-            && view.applied == TurnViewState::Pending
-            && view.identity.token_hash.as_deref() == Some(shared.token_hash.as_str())
-            && let Some(attempt) = view.start_attempt
-            && view.classifier_abort_attempt != Some(attempt)
-            && owns.await
-        {
-            view.classifier_abort_attempt = Some(attempt);
-            self.persist_target(target, &view, shared, CLASSIFIER_ABORT_SOURCE);
-            self.targets.insert(target, view);
-            Some(attempt)
-        } else {
-            None
-        };
+        let result = self.read_classifier_view(shared, target, (pending, queued));
         drop(guard);
         drop(lock);
         self.prune_target_lock_if_idle(target);
-        if let Some(attempt) = queued {
-            let shared = shared.clone();
-            super::super::task_supervisor::spawn_observed(CLASSIFIER_ABORT_SOURCE, async move {
-                let reconciler = &shared.turn_view_reconciler;
-                let lock = reconciler.target_lock(target);
-                let guard = lock.lock().await;
-                if let Some(view) =
-                    reconciler.classifier_abort_view_locked(&shared, target, &owner, attempt)
-                {
-                    reconciler
-                        .clear_classifier_abort_locked(&shared, target, &view, &lock)
-                        .await;
-                }
-                drop(guard);
-                drop(lock);
-                reconciler.prune_target_lock_if_idle(target);
-            });
+        result?
+            .map(|(_, pin)| serde_json::to_value(pin).map_err(|error| error.to_string()))
+            .transpose()
+    }
+
+    #[cfg(unix)]
+    fn read_classifier_view(
+        &self,
+        shared: &SharedData,
+        target: TurnViewTarget,
+        (pending, queued): (u64, u64),
+    ) -> Result<Option<(AppliedTarget, ClassifierView)>, String> {
+        if target.kind != TurnViewTargetKind::IntakeUserMessage
+            || !reaction_lifecycle::is_real_discord_message_id(target.message_id)
+        {
+            return Ok(None);
         }
+        let Some(current) = self.classifier_view(shared, target) else {
+            let path =
+                Self::persisted_target_path(target).ok_or("classifier view path unavailable")?;
+            return match std::fs::symlink_metadata(path) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                _ => Err("classifier view unreadable".into()),
+            };
+        };
+        if current.identity.token_hash.as_deref() != Some(shared.token_hash.as_str()) {
+            return Ok(None);
+        }
+        let owns = |generation| {
+            current.owner
+                == TurnViewOwner::for_message(target.channel_id, target.message_id, generation)
+        };
+        let pin = if current.applied == TurnViewState::Pending && owns(pending) {
+            current.start_attempt.map(ClassifierView::Pending)
+        } else if owns(queued) {
+            match current.applied {
+                TurnViewState::Queued => Some(ClassifierView::Queued),
+                TurnViewState::QueuedMerged => Some(ClassifierView::QueuedMerged),
+                TurnViewState::QueuedReconcile => Some(ClassifierView::QueuedReconcile),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        Ok(pin.map(|pin| (current, pin)))
+    }
+
+    #[cfg(unix)]
+    pub(in crate::services::discord) async fn close_classifier_view(
+        &self,
+        shared: &SharedData,
+        target: TurnViewTarget,
+        generations: (u64, u64),
+        expected: serde_json::Value,
+    ) -> Result<(), String> {
+        let expected = serde_json::from_value::<ClassifierView>(expected)
+            .map_err(|error| error.to_string())?;
+        let lock = self.target_lock(target);
+        let guard = lock.lock().await;
+        let result = async {
+            let Some((view, pin)) = self.read_classifier_view(shared, target, generations)? else {
+                return Ok(());
+            };
+            if pin != expected {
+                return Ok(());
+            }
+            let delivery =
+                if view.applied.is_queue_marker() && !view.legacy_queue_reactions.is_empty() {
+                    self.remove_legacy_queue_reactions(
+                        shared,
+                        target,
+                        &view.legacy_queue_reactions,
+                        &view.identity,
+                        CLASSIFIER_ABORT_SOURCE,
+                    )
+                    .await
+                } else {
+                    self.apply_diff_or_cold_terminal(
+                        shared,
+                        target,
+                        view.applied,
+                        TurnViewState::None,
+                        false,
+                        &view.legacy_queue_reactions,
+                        &view.identity,
+                        CLASSIFIER_ABORT_SOURCE,
+                    )
+                    .await
+                };
+            if delivery == TurnViewDelivery::Failed {
+                return Err("native classifier waiting view not settled".into());
+            }
+            self.discard_target_locked(target, CLASSIFIER_ABORT_SOURCE, &lock);
+            Ok(())
+        }
+        .await;
+        drop(guard);
+        drop(lock);
+        self.prune_target_lock_if_idle(target);
+        result
     }
 
     fn classifier_view(

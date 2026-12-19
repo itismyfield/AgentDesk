@@ -8,7 +8,6 @@ use crate::services::herdr_launch::OwnerPort;
 use crate::services::termination_audit::host_terminate::CloseAuthority;
 
 pub const HERDR_OWNER_PORT: OwnerPort = OwnerPort {
-    takeover_ended: super::note_takeover_ended,
     close_unrecorded,
     #[cfg(unix)]
     retire_bound,

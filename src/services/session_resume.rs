@@ -123,6 +123,7 @@ pub struct ResumeRebindOutcome {
 pub enum ResumeRebindError {
     /// No `sessions` row exists for the given `session_key`.
     SessionNotFound,
+    TargetBoundElsewhere,
     /// The channel has an in-flight dispatch or active turn; rebinding now would
     /// leave the running process writing to the old transcript.
     ActiveTurn,
@@ -387,7 +388,7 @@ async fn perform_resume_rebind_using<R: ResumeRuntimePort + TurnStopPort>(
 
     let Some(SessionRebindContext {
         resolved_session_key: _,
-        session_id,
+        session_id: row_id,
         active_dispatch_id,
         cwd: current_cwd,
         claude_session_id: current_session_id,
@@ -436,7 +437,7 @@ async fn perform_resume_rebind_using<R: ResumeRuntimePort + TurnStopPort>(
             let provider = provider.clone().ok_or_else(refusal)?;
             let transition = _transition_guard.ok_or_else(refusal)?;
             let request = HostedResumeRequest {
-                row_id: session_id,
+                row_id,
                 key: session_key.to_owned(),
                 provider,
                 channel: ChannelId::new(channel),
@@ -519,6 +520,15 @@ async fn perform_resume_rebind_using<R: ResumeRuntimePort + TurnStopPort>(
                 return Err(ResumeRebindError::TargetCwdMissing(cwd.to_string()));
             }
             let cwd = if matches!(provider, Some(ProviderKind::Claude)) {
+                if let Ok(target) = uuid::Uuid::parse_str(session_id.trim())
+                    && dispatched_sessions_db::claude_resume_bound_elsewhere_pg(
+                        pool, row_id, target,
+                    )
+                    .await
+                    .map_err(ResumeRebindError::Database)?
+                {
+                    return Err(ResumeRebindError::TargetBoundElsewhere);
+                }
                 catalog::resolve_cwd_off_runtime(
                     current_cwd.clone(),
                     opts.cwd.clone(),
@@ -610,9 +620,16 @@ async fn perform_resume_rebind_using<R: ResumeRuntimePort + TurnStopPort>(
     // having destroyed the live session (teardown is skipped), so the channel
     // keeps working on its old binding and the operator can retry. Only once
     // the row is repointed do we kill the old tmux and mirror in memory.
-    let rows = rebind_session_provider_by_id_pg(pool, session_id, &target_cwd, &target_session_id)
-        .await
-        .map_err(ResumeRebindError::Database)?;
+    let rows = rebind_session_provider_by_id_pg(
+        pool,
+        row_id,
+        &target_cwd,
+        &target_session_id,
+        matches!(provider, Some(ProviderKind::Claude)),
+    )
+    .await
+    .map_err(ResumeRebindError::Database)?
+    .ok_or(ResumeRebindError::TargetBoundElsewhere)?;
     if rows == 0 {
         // Row disappeared between the context load and the update.
         return Err(ResumeRebindError::SessionNotFound);

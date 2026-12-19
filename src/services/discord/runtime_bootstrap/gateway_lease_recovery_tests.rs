@@ -1078,8 +1078,8 @@ async fn activation_facts_use_the_configured_home_id_and_local_starts_hold_pg() 
     super::o_writer_host::test_host::save_claude_row(own);
     assert_eq!(
         host.local_custody(own, Claude),
-        Ok(Custody::Row),
-        "an inflight row alone is a row"
+        Ok(Custody::Free),
+        "a leftover row must not block adoption"
     );
     let pending = crate::services::discord::runtime_store::tui_direct_pending_start_root().unwrap();
     std::fs::create_dir_all(&pending).unwrap();

@@ -426,6 +426,19 @@ async fn intake_reaction_ack_is_the_actual_first_http_success_for_one_original()
         let acknowledgements: Vec<_> = fallback.into_iter().filter(|line| line.contains("stage=reaction_ack ")).collect();
         assert_eq!(acknowledgements.len(), 1);
         assert!(acknowledgements[0].contains(&parent_line));
+        let before = effects.load(Ordering::SeqCst);
+        assert!(!reconciler.confirm_consumed(&shared, thread, fallback_message).await.delivered());
+        assert_eq!(effects.load(Ordering::SeqCst), before + 1, "native completion must stay on the thread");
+
+        assert!(reconciler.confirm_consumed(&shared, target.channel_id, target.message_id).await.delivered());
+        let after_done = effects.load(Ordering::SeqCst);
+        reconciler.confirm_joined(&shared, target.channel_id.get(), target.message_id.get()).await;
+        reconciler.native_marker(&shared, target, '📬').await;
+        let current = TurnViewOwner::for_message(target.channel_id, target.message_id, shared.restart.current_generation);
+        assert!(reconciler.note_state(
+            &shared, target, current, TurnViewIdentity::IntakeShared, TurnViewState::Pending, "late_start",
+        ).await);
+        assert_eq!(effects.load(Ordering::SeqCst), after_done, "late markers must not follow completion");
     }.with_subscriber(subscriber)).await.expect("local Discord HTTP barrier completed");
     server.abort();
     drop(root);

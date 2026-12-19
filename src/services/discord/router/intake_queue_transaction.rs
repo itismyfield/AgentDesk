@@ -13,36 +13,12 @@ enum_labels!(
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub(super) enum IntakeQueueCommitSource {
         BusyActiveTurn => "busy_active_turn",
-        ThreadGuard => "thread_guard",
-        DispatchGuard => "dispatch_guard",
         ReconcileGate => "reconcile_gate",
         DrainMode => "drain_mode",
         IdleBacklog => "idle_backlog",
     }
     fn as_str(self) -> &'static str
 );
-
-enum_labels!(
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub(super) enum IntakeQueueAuthorClass {
-        Human => "human",
-        AllowedBot => "allowed_bot",
-        OtherBot => "other_bot",
-    }
-    fn as_str(self) -> &'static str
-);
-
-impl IntakeQueueAuthorClass {
-    pub(super) fn from_flags(author_is_bot: bool, is_allowed_bot: bool) -> Self {
-        if is_allowed_bot {
-            Self::AllowedBot
-        } else if author_is_bot {
-            Self::OtherBot
-        } else {
-            Self::Human
-        }
-    }
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum IntakeQueueIdleKickoffPolicy {
@@ -65,7 +41,6 @@ pub(super) struct PendingReactionRepair {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct IntakeQueueCommitOptions {
     pub(super) pending_reaction: IntakeQueuePendingReactionPolicy,
-    pub(super) defer_pending_reaction: bool,
     pub(super) advance_checkpoint: bool,
     pub(super) idle_kickoff: IntakeQueueIdleKickoffPolicy,
 }
@@ -83,7 +58,6 @@ impl Default for IntakeQueueCommitOptions {
     fn default() -> Self {
         Self {
             pending_reaction: IntakeQueuePendingReactionPolicy::QueueState,
-            defer_pending_reaction: false,
             advance_checkpoint: true,
             idle_kickoff: IntakeQueueIdleKickoffPolicy::Never,
         }
@@ -95,7 +69,6 @@ pub(super) struct SoftInterventionSpec {
     pub(super) channel_id: serenity::ChannelId,
     pub(super) author_id: serenity::UserId,
     pub(super) author_is_bot: bool,
-    pub(super) author_is_allowed_automation: bool,
     pub(super) message_id: serenity::MessageId,
     pub(super) text: String,
     pub(super) reply_context: Option<String>,
@@ -108,11 +81,8 @@ pub(super) struct SoftInterventionSpec {
 impl SoftInterventionSpec {
     pub(super) fn into_intervention(self) -> Intervention {
         let queued_generation = crate::services::discord::runtime_store::process_generation();
-        let source_generation = if self.author_is_bot || self.author_is_allowed_automation {
-            SourceMessageQueuedGeneration::new(self.message_id, queued_generation)
-        } else {
-            SourceMessageQueuedGeneration::user_instruction(self.message_id, queued_generation)
-        };
+        let source_generation =
+            SourceMessageQueuedGeneration::new(self.message_id, queued_generation);
         Intervention {
             author_id: self.author_id,
             author_is_bot: self.author_is_bot,
@@ -135,7 +105,6 @@ impl SoftInterventionSpec {
 #[derive(Clone, Debug)]
 pub(super) struct SoftInterventionCommitRequest {
     pub(super) source: IntakeQueueCommitSource,
-    pub(super) author_class: IntakeQueueAuthorClass,
     pub(super) intervention: SoftInterventionSpec,
     pub(super) options: IntakeQueueCommitOptions,
 }
@@ -214,7 +183,6 @@ pub(super) struct IntakeQueueCommitOutcome {
     pub(super) channel_id: serenity::ChannelId,
     pub(super) message_id: serenity::MessageId,
     pub(super) source: IntakeQueueCommitSource,
-    pub(super) author_class: IntakeQueueAuthorClass,
     pub(super) status: IntakeQueueCommitStatus,
     pub(super) mailbox_outcome: MailboxEnqueueOutcome,
     pub(super) pending_reaction: PendingReactionDecision,
@@ -316,7 +284,6 @@ where
     let channel_id = request.channel_id();
     let message_id = request.message_id();
     let source = request.source;
-    let author_class = request.author_class;
     let options = request.options;
     let intervention = request.intervention.mark_raw();
     let save = crate::logging::intake_stage::Span::start(message_id.get(), "queue_commit");
@@ -335,7 +302,6 @@ where
         channel_id,
         message_id,
         source,
-        author_class,
         status,
         mailbox_outcome,
         pending_reaction: PendingReactionDecision::Skip(PendingReactionSkipReason::Disabled),
@@ -352,29 +318,26 @@ where
 
     match outcome.status {
         IntakeQueueCommitStatus::Enqueued { .. } => {
-            let emoji = match (options.defer_pending_reaction, options.pending_reaction) {
-                (true, _) => None,
-                (false, IntakeQueuePendingReactionPolicy::QueueState) => {
-                    Some(queue_pending_reaction_for(&outcome.mailbox_outcome))
+            let emoji = match options.pending_reaction {
+                IntakeQueuePendingReactionPolicy::QueueState => {
+                    queue_pending_reaction_for(&outcome.mailbox_outcome)
                 }
-                (false, IntakeQueuePendingReactionPolicy::Static(emoji)) => Some(emoji),
+                IntakeQueuePendingReactionPolicy::Static(emoji) => emoji,
             };
-            if let Some(emoji) = emoji {
-                if effects
-                    .apply_pending_reaction(channel_id, message_id, emoji)
-                    .await
-                {
-                    outcome.pending_reaction = PendingReactionDecision::Apply(emoji);
-                    outcome
-                        .committed_steps
-                        .push(IntakeQueueCommittedStep::PendingReactionApplied);
-                } else {
-                    outcome.pending_reaction =
-                        PendingReactionDecision::Skip(PendingReactionSkipReason::Failed);
-                    effects
-                        .notify_pending_reaction_failure(channel_id, message_id)
-                        .await;
-                }
+            if effects
+                .apply_pending_reaction(channel_id, message_id, emoji)
+                .await
+            {
+                outcome.pending_reaction = PendingReactionDecision::Apply(emoji);
+                outcome
+                    .committed_steps
+                    .push(IntakeQueueCommittedStep::PendingReactionApplied);
+            } else {
+                outcome.pending_reaction =
+                    PendingReactionDecision::Skip(PendingReactionSkipReason::Failed);
+                effects
+                    .notify_pending_reaction_failure(channel_id, message_id)
+                    .await;
             }
 
             if options.advance_checkpoint {
@@ -386,9 +349,7 @@ where
             }
         }
         IntakeQueueCommitStatus::Refused { reason } => {
-            let repair = if !options.defer_pending_reaction
-                && reason == Some(EnqueueRefusalReason::SourceIdAlreadyQueued)
-            {
+            let repair = if reason == Some(EnqueueRefusalReason::SourceIdAlreadyQueued) {
                 effects
                     .repair_queued_source_pending_reaction(
                         channel_id,
@@ -482,7 +443,6 @@ fn log_commit_outcome(outcome: &IntakeQueueCommitOutcome) {
                 channel_id = outcome.channel_id.get(),
                 message_id = outcome.message_id.get(),
                 source = outcome.source.as_str(),
-                author_class = outcome.author_class.as_str(),
                 outcome = outcome.status.as_str(),
                 committed_steps = committed_steps.as_str(),
                 pending_reaction = pending_reaction.as_str(),
@@ -496,7 +456,6 @@ fn log_commit_outcome(outcome: &IntakeQueueCommitOutcome) {
                 channel_id = outcome.channel_id.get(),
                 message_id = outcome.message_id.get(),
                 source = outcome.source.as_str(),
-                author_class = outcome.author_class.as_str(),
                 outcome = outcome.status.as_str(),
                 committed_steps = committed_steps.as_str(),
                 pending_reaction = pending_reaction.as_str(),
@@ -598,12 +557,10 @@ pub(super) mod tests {
     fn request(options: IntakeQueueCommitOptions) -> SoftInterventionCommitRequest {
         SoftInterventionCommitRequest {
             source: IntakeQueueCommitSource::BusyActiveTurn,
-            author_class: IntakeQueueAuthorClass::Human,
             intervention: SoftInterventionSpec {
                 channel_id: serenity::ChannelId::new(42),
                 author_id: serenity::UserId::new(7),
                 author_is_bot: false,
-                author_is_allowed_automation: false,
                 message_id: serenity::MessageId::new(100),
                 text: "hello".to_string(),
                 reply_context: None,
@@ -621,16 +578,12 @@ pub(super) mod tests {
             CheckpointAdvanced, MailboxEnqueued, PendingReactionApplied,
         };
         use PendingReactionDecision::{Apply, Skip};
-        use PendingReactionSkipReason::{Disabled, Failed};
+        use PendingReactionSkipReason::Failed;
 
         let queue = IntakeQueueCommitOptions::default();
         let fixed = IntakeQueueCommitOptions {
             pending_reaction: IntakeQueuePendingReactionPolicy::Static('🔄'),
             ..queue
-        };
-        let deferred = IntakeQueueCommitOptions {
-            defer_pending_reaction: true,
-            ..fixed
         };
         let channel = serenity::ChannelId::new(42);
         let message = serenity::MessageId::new(100);
@@ -641,7 +594,6 @@ pub(super) mod tests {
             (queue, false, true, vec![queued], Apply('📬')),
             (queue, true, true, vec![queued], Apply('📬')),
             (fixed, false, true, vec![custom], Apply('🔄')),
-            (deferred, false, true, vec![], Skip(Disabled)),
             (queue, false, false, vec![queued], Skip(Failed)),
             (fixed, true, false, vec![custom], Skip(Failed)),
         ] {

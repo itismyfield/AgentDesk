@@ -10,7 +10,7 @@ use crate::services::discord::outbound::o_writer_io::{
 };
 use crate::services::discord::replay_policy::permit::EffectTarget;
 use crate::services::discord::router::intake_dispatch::replay_admission::ReplayStart;
-use crate::services::discord::{HERDR_OWNER_PORT, inflight, session_transition::UnplacedLease};
+use crate::services::discord::{HERDR_OWNER_PORT, session_transition::UnplacedLease};
 use crate::services::provider_cli::ProviderExecutionContext;
 use crate::services::stream_json_cli::{ConfiguredToolPolicy, ProviderTurnRequest};
 use crate::services::tui_o::writer::host::agy_host::AgyShadowHost;
@@ -210,10 +210,7 @@ impl Candidate {
         let gate = self.channel.gate.clone();
         let target = self.channel.target;
         let handoff = tokio::task::spawn_blocking(move || {
-            let settled =
-                inflight::load_inflight_state_read_only_result(&ProviderKind::Antigravity, channel)
-                    .is_ok_and(|state| state.is_none())
-                    && !custody_open(channel);
+            let settled = !custody_open(channel);
             AgyShadowHost::start(root, target, gate)?
                 .map(|host| host.adopt(&Default::default(), settled))
                 .transpose()
@@ -513,6 +510,7 @@ fn delivery_result(completed: bool) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::services::discord::inflight;
 
     #[test]
     fn recorded_handoff_does_not_report_held_delivery_as_complete() {
@@ -535,13 +533,13 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn registered_bot_steers_active_acp_turn_without_queue_or_duplicate_delivery_pg() {
-        recorded_sealed_exit(true, Some(833_900_004), None).await;
+        recorded_sealed_exit(true, Some(100_000_833_900_004), None).await;
     }
 
     #[tokio::test(flavor = "current_thread")]
     async fn recorded_completion_survives_inflight_clear_and_restart_pg() {
         use crate::services::tui_input::input_key::SYNTHETIC_KEY_BASE;
-        for id in [833_900_002, SYNTHETIC_KEY_BASE + 2] {
+        for id in [100_000_833_900_002, SYNTHETIC_KEY_BASE + 2] {
             for restart in [false, true] {
                 recorded_sealed_exit(restart, None, Some(id)).await;
             }
@@ -649,7 +647,7 @@ mod tests {
         let pool = db.connect_and_migrate().await;
         let provider = ProviderKind::Antigravity;
         let channel = ChannelId::new(833_900_001);
-        let original = MessageId::new(completion_key.unwrap_or(833_900_002));
+        let original = MessageId::new(completion_key.unwrap_or(100_000_833_900_002));
         let answered = restart || completion_key.is_some();
         let user = serenity::UserId::new(833_900_003);
         let cancel = Arc::new(CancelToken::new());
@@ -797,6 +795,13 @@ mod tests {
         }
         let sink = payload_tests::AcpSink::default();
         let leases = ChannelLeases::from_shared(shared.clone());
+        crate::services::discord::turn_finalizer::native_prepare::fixtures::activate(
+            &shared,
+            root.path(),
+        );
+        shared
+            .turn_view_reconciler
+            .record_test_reactions(Arc::new(serenity::Http::new("")));
         let mut typing = shared.inflight_signals.subscribe();
         let mut typing_ended = |key: TurnKey| {
             std::iter::from_fn(|| typing.try_recv().ok()).any(|event| {
@@ -938,6 +943,35 @@ mod tests {
                 .unwrap()
         };
         assert_eq!(journal_at(original.get())["ended"], "Complete");
+        crate::services::discord::turn_finalizer::native_effects::retry_reactions(&shared).await;
+        let joined = shared
+            .turn_view_reconciler
+            .ops()
+            .into_iter()
+            .filter(|op| op.add && op.emoji == '➕')
+            .map(|op| (op.target.channel_id.get(), op.target.message_id.get()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            joined,
+            bot.map(|id| (channel.get(), id))
+                .into_iter()
+                .collect::<Vec<_>>()
+        );
+        let completed = shared
+            .turn_view_reconciler
+            .ops()
+            .into_iter()
+            .filter(|op| op.add && op.emoji == '✅')
+            .map(|op| (op.target.channel_id.get(), op.target.message_id.get()))
+            .collect::<std::collections::BTreeSet<_>>();
+        let expected = std::iter::once(original.get())
+            .chain(bot)
+            .filter(|id| {
+                answered && *id < crate::services::tui_input::input_key::SYNTHETIC_KEY_BASE
+            })
+            .map(|id| (channel.get(), id))
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(completed, expected);
         assert!(typing_ended(turn));
         let settled = shared.mailbox(channel).snapshot().await;
         assert!(settled.cancel_token.is_none());
