@@ -105,15 +105,18 @@ pub(in crate::services::discord::router) fn acp_child(
         String::new()
     };
     let steered = json!({"jsonrpc":"2.0","id":2,"result":{"stopReason":"end_turn"}});
+    let person_steered = json!({"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}});
     let script = r#"ack=
+    person=
     while IFS= read -r line; do
         case "$line" in
             *"bot update"*) ack="$2";;
-            *"fixture/complete"*) printf '%s%s' "$1" "$ack"; break;;
+            *"admitted person steering"*) person="$3";;
+            *"fixture/complete"*) printf '%s%s%s' "$1" "$ack" "$person"; break;;
         esac
     done"#;
     tokio::process::Command::new("/bin/sh")
-        .args(["-c", script, "fixture", &reply, &format!("{steered}\n")])
+        .args(["-c", script, "fixture", &reply, &format!("{steered}\n"), &format!("{person_steered}\n")])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .kill_on_drop(true)

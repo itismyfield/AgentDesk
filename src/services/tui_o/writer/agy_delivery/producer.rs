@@ -780,6 +780,11 @@ pub async fn footer_quota(
     )
 }
 
+#[cfg(test)]
+tokio::task_local! {
+    pub(super) static AGY_TEST_HEARTBEAT_INTERVAL: std::time::Duration;
+}
+
 impl<P: LiveTransport, L: DeliveryLease> RecordedObserver for Writer<'_, '_, P, L> {
     fn may_recover(&self) -> bool {
         self.plan.is_none() && self.live.may_recover()
@@ -837,6 +842,42 @@ impl<P: LiveTransport, L: DeliveryLease> RecordedObserver for Writer<'_, '_, P, 
         }
         self.raw = Some(session.to_owned());
         Ok(())
+    }
+
+    #[cfg(test)]
+    fn heartbeat_interval(&self) -> std::time::Duration {
+        AGY_TEST_HEARTBEAT_INTERVAL
+            .try_with(|interval| *interval)
+            .unwrap_or(std::time::Duration::from_secs(30))
+    }
+
+    async fn heartbeat(&mut self) -> Result<(), String> {
+        let owner = &self.record.owner;
+        match sqlx::query(
+            "UPDATE sessions SET last_heartbeat=NOW()
+               WHERE provider='antigravity' AND identity_kind='discord_channel'
+                 AND discord_token_hash=$1 AND channel_id=$2 AND instance_id=$3
+                 AND hosted_execution=$4 AND raw_provider_session_id=$5
+                 AND active_turn_nonce=$6 AND active_dispatch_id IS NULL AND status='turn_active'",
+        )
+        .bind(&owner.discord_token_hash)
+        .bind(&owner.channel_id)
+        .bind(&owner.owner_node)
+        .bind(sqlx::types::Json(&self.record))
+        .bind(&self.raw)
+        .bind(self.turn_nonce.to_string())
+        .execute(self.pool)
+        .await
+        {
+            Ok(result) if result.rows_affected() != 1 => {
+                Err("agy recorded heartbeat ownership changed".into())
+            }
+            Err(error) => {
+                tracing::warn!(channel = self.channel, %error, "agy recorded heartbeat unavailable");
+                Ok(())
+            }
+            Ok(_) => Ok(()),
+        }
     }
 
     async fn observed(&mut self, prompt: &RecordedPrompt) -> Result<(), String> {

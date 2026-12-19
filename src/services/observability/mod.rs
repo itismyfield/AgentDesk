@@ -246,6 +246,7 @@ pub(super) const AGENT_QUALITY_EVENT_TYPES: &[&str] = &[
     "stream_reattached",
     "watcher_lost",
     "outbox_delivery_failed",
+    "agy_delivery_unconfirmed_post",
     "ci_check_red",
     "queue_stuck",
 ];

@@ -202,6 +202,32 @@ fn record_herdr_end(
     }
 }
 
+#[cfg(unix)]
+pub(super) async fn close_agy_journal(
+    shared: &SharedData, provider: &ProviderKind, channel: u64, execution: Option<&str>,
+) -> Result<(), String> {
+    use crate::services::tui_o::{ownership, writer::agy_delivery};
+    if *provider != ProviderKind::Antigravity { return Ok(()) }
+    let root = crate::config::runtime_root().ok_or("agy clear runtime unavailable")?;
+    if !agy_delivery::has_clear_work(&root, channel).map_err(|error| format!("{error:?}"))? {
+        return Ok(());
+    }
+    let gate = ownership::gate(provider.as_str());
+    let epoch = gate.current().epoch().ok_or("agy clear authority unavailable")?;
+    let scope = agy_delivery::boot_recovery::RecoveryScope {
+        root: &root, pool: shared.pg_pool.as_ref().ok_or("agy clear database unavailable")?,
+        provider, token_hash: &shared.token_hash,
+    };
+    let observe = |channel| crate::services::discord::inflight::removal::recorded_mailbox_active(shared, channel);
+    let nonce = execution.map(uuid::Uuid::parse_str).transpose().map_err(|error| error.to_string())?;
+    if let Some(nonce) = nonce {
+        agy_delivery::close_for_clear(&root, &gate, epoch, channel, nonce).await.map_err(|error| format!("{error:?}"))?;
+    } else {
+        agy_delivery::boot_recovery::close_orphaned(&scope, (&gate, epoch), channel, true, &observe).await?;
+    }
+    agy_delivery::boot_recovery::reconcile_cleared(&scope, (&gate, epoch), channel, nonce, &observe).await
+}
+
 /// What a clear's end found stored for a Herdr execution.
 #[cfg(unix)]
 #[derive(Debug, PartialEq, Eq)]
@@ -265,7 +291,13 @@ pub(super) async fn end_herdr(
     }
     let row = match load_hosted_execution_pg(pool, HostedLookupKey::SessionKey(key)).await {
         HostedLookup::Found(row) if expected_child.is_none_or(|expected| *expected == row) => row,
-        HostedLookup::Missing if parent.is_none() => return HerdrEnd::NoExecution,
+        HostedLookup::Missing if parent.is_none() => {
+            if let Err(error) = close_agy_journal(shared, provider, channel, None).await {
+                report.fail("agy_delivery_clear", &error);
+                return unconfirmed(report);
+            }
+            return HerdrEnd::NoExecution;
+        }
         _ => return unconfirmed(report),
     };
     let session_id = row.session_id();
@@ -277,7 +309,13 @@ pub(super) async fn end_herdr(
         {
             record
         }
-        HostedRecord::Legacy if parent.is_none() => return HerdrEnd::NoExecution,
+        HostedRecord::Legacy if parent.is_none() => {
+            if let Err(error) = close_agy_journal(shared, provider, channel, None).await {
+                report.fail("agy_delivery_clear", &error);
+                return unconfirmed(report);
+            }
+            return HerdrEnd::NoExecution;
+        }
         HostedRecord::Legacy
             if expected_child.is_none()
                 && row
@@ -299,6 +337,9 @@ pub(super) async fn end_herdr(
         if let Err(reason) = record_herdr_end(channel, record) {
             report.fail("codex_retirement_capture", &reason);
         }
+        if let Err(error) = close_agy_journal(shared, provider, channel, Some(&record.execution_nonce)).await {
+            report.fail("agy_delivery_clear", &error);
+        }
         let cleared = clear_retired_selector_pg(pool, session_id, record).await;
         note_retired_selector(cleared, report);
         report.execution = Some(super::clear_report::ExecutionCleanup::Retired);
@@ -310,6 +351,8 @@ pub(super) async fn end_herdr(
     // inside the terminate's exclusion, so no successor can start in between.
     let (answer, forgotten) = tokio::sync::oneshot::channel();
     let selector_pool = pool.clone();
+    let clear_shared = shared.clone();
+    let clear_provider = provider.clone();
     let request = OperatorTerminate {
         session_key: key.to_owned(),
         execution_nonce,
@@ -330,7 +373,8 @@ pub(super) async fn end_herdr(
             let channel = exclusion.channel().get();
             let end = record_herdr_end(channel, record);
             let cleared = clear_retired_selector_pg(&selector_pool, session_id, record).await;
-            let _ = answer.send((cleared, end));
+            let delivery = close_agy_journal(&clear_shared, &clear_provider, channel, Some(&record.execution_nonce)).await;
+            let _ = answer.send((cleared, end, delivery));
         }
         drop(exclusion);
         TerminationResult::Retired
@@ -339,8 +383,11 @@ pub(super) async fn end_herdr(
     drop(transition);
     let result = terminate_explicit_herdr(request, shared.clone(), pool).await;
     let mut settled = false;
-    if let Ok((cleared, end)) = forgotten.await {
-        settled = note_retired_selector(cleared, report) && end.is_ok();
+    if let Ok((cleared, end, delivery)) = forgotten.await {
+        settled = note_retired_selector(cleared, report) && end.is_ok() && delivery.is_ok();
+        if let Err(error) = delivery {
+            report.fail("agy_delivery_clear", &error);
+        }
         if let Err(reason) = end {
             report.fail("codex_retirement_capture", &reason);
         }

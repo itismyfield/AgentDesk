@@ -145,6 +145,9 @@ pub(super) async fn clear(
             _ => false,
         };
         if same {
+            if let Err(error) = super::clear_teardown::close_agy_journal(shared, provider, channel.get(), Some(&expected.execution_nonce)).await {
+                report.fail("agy_delivery_clear", &error);
+            }
             super::clear_teardown::record_herdr_clear(channel.get(), &expected);
             // `current` already proved the exact key names this row; the keyed clear skips it.
             let cleared = hosted_execution::http_force::clear_retired_selector_pg(

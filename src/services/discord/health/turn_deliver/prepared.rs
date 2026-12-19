@@ -174,7 +174,18 @@ impl HealthRegistry {
                 .and_then(|metadata| metadata.pointer("/human_input/origin_id"))
                 .and_then(serde_json::Value::as_str)
                 .map(str::to_owned);
-            let result = deliver_with_ports(&ports).await;
+            #[cfg(unix)]
+            let steered = if ports.reply.is_none() {
+                super::offer_recorded_human_steering(&ports.shared, &ports.request).await
+            } else {
+                None
+            };
+            #[cfg(not(unix))]
+            let steered = None;
+            let result = match steered {
+                Some(delivery) => Ok(delivery),
+                None => deliver_with_ports(&ports).await,
+            };
             let inject = ports
                 .inject_observed
                 .into_inner()

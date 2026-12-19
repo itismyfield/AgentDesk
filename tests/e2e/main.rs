@@ -724,6 +724,37 @@ mod scenario {
             event
         }
 
+        pub(crate) async fn agy_slash(&self, step: u8, expected: &str) {
+            assert_eq!(self.provider, "antigravity");
+            assert_eq!(self.channel, CHANNEL_ID);
+            let (token, command, command_id) = match step {
+                1 => ("fixture-agy-first-stop", "stop", 98021),
+                2 => ("fixture-agy-clear", "clear", 98022),
+                3 => ("fixture-agy-idle-stop", "stop", 98021),
+                _ => panic!("unexpected agy slash step"),
+            };
+            let now = chrono::Utc::now().timestamp_millis() as u64;
+            let interaction = ((now - 1_420_070_400_000) << 22) | u64::from(step);
+            let replaced = self.mock.agy_slash.lock().unwrap().insert(token, discord_mock::SlashExchange {
+                interaction, channel: self.channel, deferred: false, reply: None,
+            });
+            assert!(replaced.is_none());
+            self.mock.dispatch.send(json!({"op":0,"t":"INTERACTION_CREATE","d":{
+                "id":interaction.to_string(),"application_id":discord_mock::BOT_ID.to_string(),
+                "guild_id":GUILD_ID.to_string(),"type":2,"channel_id":self.channel.to_string(),
+                "channel":discord_mock::guild_channel_json(self.channel,"scenario"),
+                "data":{"id":command_id.to_string(),"name":command,"type":1,"options":[]},
+                "member":{"user":discord_mock::discord_user_json(USER_ID,"queue-user",false),
+                          "roles":[],"deaf":false,"mute":false,"flags":0},
+                "token":token,"version":1,"locale":"ko","guild_locale":"ko","entitlements":[],
+                "attachment_size_limit":10485760
+            }})).unwrap();
+            let reply = || self.mock.agy_slash.lock().unwrap()[token].reply.clone();
+            self.until("agy slash reply", || reply().is_some()).await;
+            let reply = reply().unwrap();
+            assert!(reply.starts_with(expected), "slash step {step}: {reply:?}");
+        }
+
         pub(crate) async fn start(name: &str, script: Value) -> Self {
             Self::start_for("claude", name, script).await
         }

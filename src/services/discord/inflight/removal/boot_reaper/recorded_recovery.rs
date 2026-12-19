@@ -37,7 +37,7 @@ pub async fn recover_pending(
         connect,
         &lease,
         &projection,
-        |channel| observe_turn(shared, channel),
+        (|channel| observe_turn(shared, channel), |channel| mailbox_active(shared, channel)),
         |channel| shared.try_agy_boot_host(channel).map(Some),
     )
     .await;
@@ -74,25 +74,20 @@ pub(in crate::services::discord) async fn cancel_restarted(
 }
 
 #[cfg(unix)]
-pub async fn observe_turn(
+fn is_active(snapshot: &crate::services::turn_orchestrator::ChannelMailboxSnapshot) -> bool {
+    snapshot.cancel_token.is_some()
+        || snapshot.active_turn_nonce.is_some()
+        || snapshot.active_user_message_id.is_some()
+}
+
+#[cfg(unix)]
+async fn mailbox_snapshot(
     shared: &crate::services::discord::SharedData,
     channel: u64,
-) -> Result<Option<boot_recovery::RecoveryTurn>, String> {
+) -> Result<Option<crate::services::turn_orchestrator::ChannelMailboxSnapshot>, String> {
     use crate::services::discord::serenity::ChannelId;
-    use crate::services::tui_o::writer::agy_delivery::unfinished;
     use std::num::NonZeroU64;
-    use uuid::Uuid;
-
     let channel_id = ChannelId::from(NonZeroU64::new(channel).ok_or("agy destination is missing")?);
-    let root = crate::config::runtime_root().ok_or("agy runtime root is unavailable")?;
-    let read = || async {
-        let root = root.clone();
-        tokio::task::spawn_blocking(move || unfinished(&root, channel))
-            .await
-            .map_err(|error| error.to_string())?
-            .map_err(|error| format!("agy recorded custody unreadable: {error:?}"))
-    };
-    let before = read().await?;
     let mailbox = shared.mailbox_peek(channel_id);
     let snapshot = match &mailbox {
         Some(mailbox) => Some(
@@ -111,18 +106,42 @@ pub async fn observe_turn(
     if !same_actor {
         return Err("agy recorded mailbox changed during recovery".into());
     }
+    Ok(snapshot)
+}
+
+#[cfg(unix)]
+pub(in crate::services::discord) async fn mailbox_active(
+    shared: &crate::services::discord::SharedData,
+    channel: u64,
+) -> Result<bool, String> {
+    Ok(mailbox_snapshot(shared, channel).await?.as_ref().is_some_and(is_active))
+}
+
+#[cfg(unix)]
+pub async fn observe_turn(
+    shared: &crate::services::discord::SharedData,
+    channel: u64,
+) -> Result<Option<boot_recovery::RecoveryTurn>, String> {
+    use crate::services::tui_o::writer::agy_delivery::unfinished;
+    use uuid::Uuid;
+
+    let root = crate::config::runtime_root().ok_or("agy runtime root is unavailable")?;
+    let read = || async {
+        let root = root.clone();
+        tokio::task::spawn_blocking(move || unfinished(&root, channel))
+            .await
+            .map_err(|error| error.to_string())?
+            .map_err(|error| format!("agy recorded custody unreadable: {error:?}"))
+    };
+    let before = read().await?;
+    let snapshot = mailbox_snapshot(shared, channel).await?;
     let open = read().await?;
     let parse = |value: Option<&str>| {
         value
             .and_then(|value| Uuid::parse_str(value).ok())
             .filter(|value| !value.is_nil())
     };
-    let active = snapshot.as_ref().is_some_and(|snapshot| {
-        snapshot.cancel_token.is_some()
-            || snapshot.active_turn_nonce.is_some()
-            || snapshot.active_user_message_id.is_some()
-    });
-    if active {
+    if snapshot.as_ref().is_some_and(is_active) {
         let (id, nonce, token) = snapshot
             .and_then(|snapshot| {
                 let token = snapshot.cancel_token?;

@@ -264,7 +264,8 @@ def _start_failure(reason):
     return {"status": "FAIL", "reasons": {"instance": [reason]}, "transmissions": 0}
 
 
-def live_run(config, instance_id, head, scenario, *, popen=subprocess.Popen, clock=time.monotonic, sleep=time.sleep):
+def live_run(config, instance_id, head, scenario, *, owned_acp_restart=False, popen=subprocess.Popen,
+             clock=time.monotonic, sleep=time.sleep):
     """Run `up` with the admission frame on stdin, wait for its verified run, then stop it.
 
     An `up` that exits first reports why on stdout; a busy instance pool stays a zero-input DEFERRED_BUSY.
@@ -276,11 +277,12 @@ def live_run(config, instance_id, head, scenario, *, popen=subprocess.Popen, clo
     frame = json.dumps(json.loads(config["admission"].read_text()), separators=(",", ":")) + "\n"
     record = Path.home() / ".adk/dev/instances" / instance_id / "runtime/instance-run.json"
     previous = read_json(record, {}).get("nonce")
+    args = ["--agy-acp-restart-once"] if owned_acp_restart else []
     with (
         tempfile.TemporaryFile() as output,
         popen([str(worktree / "scripts/dev-instance.sh"), "up", "--instance", instance_id, "--head", head,
                "--binary-sha256", digest, "--wall-timeout", str(WALL_TIMEOUT_S), "--stop-grace", str(STOP_GRACE_S),
-               "--resources", str(config["resources"])],
+               "--resources", str(config["resources"]), *args],
               stdin=subprocess.PIPE, stdout=output, stderr=subprocess.DEVNULL,
               env=instance_env(config), text=True) as child,
     ):
@@ -289,7 +291,16 @@ def live_run(config, instance_id, head, scenario, *, popen=subprocess.Popen, clo
             deadline = clock() + LIVE_WAIT_S
             while child.poll() is None:
                 if _started(record, previous):
-                    return scenario(instance_id)
+                    if owned_acp_restart:
+                        result = scenario(instance_id, lambda frame: _send_admission(
+                            child, json.dumps(frame, separators=(",", ":")) + "\n"))
+                    else:
+                        result = scenario(instance_id)
+                    if child.poll() is not None:
+                        status, reason = up_status(output)
+                        result.setdefault("reasons", {})["instance"] = [up_exit_reason(status, reason)]
+                        result["status"] = "FAIL"
+                    return result
                 if clock() >= deadline:
                     return _start_failure(NOT_LIVE_BEFORE_DEADLINE)
                 sleep(1)

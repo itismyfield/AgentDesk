@@ -371,7 +371,7 @@ impl<'a> LiveReplay<'a> {
                 match self.advance(index, port, delivery).await? {
                     Progress::More => {}
                     Progress::Complete => break,
-                    held @ Progress::Held(_) => return Ok(held),
+                    held @ (Progress::Held(_) | Progress::UnconfirmedPost(_)) => return Ok(held),
                 }
             }
         }
@@ -434,23 +434,29 @@ impl<'a> LiveReplay<'a> {
         let Some(pending) = card.pending.as_ref() else {
             return Ok(Progress::Complete);
         };
+        let channel = self.lease.key.destination.get();
+        let serial = (1 << 62) + u64::try_from(index).map_err(|_| Error::Authority)?;
+        let (gate, epoch, key) = (self.gate, self.epoch, self.lease.key);
+        let held = |ambiguous, reason| super::post_held(port, gate, epoch, key,
+            super::UnconfirmedPost { serial, is_card: true, ambiguous, reason });
         let Some(bot) = port.bot().filter(|bot| {
             card.receipt
                 .as_ref()
                 .is_none_or(|receipt| receipt.bot == *bot)
         }) else {
+            if card.receipt.is_none() && pending.attempt != Attempt::Prepared {
+                return held(false, "attempt_bot_unverified");
+            }
             return Ok(Progress::Held("agy activity bot identity changed".into()));
         };
-        let channel = self.lease.key.destination.get();
-        let serial = u64::try_from(index).map_err(|_| Error::Authority)?;
-        let Some(hold) = lease.try_acquire(channel, (1 << 62) + serial) else {
+        let Some(hold) = lease.try_acquire(channel, serial) else {
             return Ok(Progress::Held("agy delivery lease busy".into()));
         };
         let next = self.piece(card, &pending.payload);
         let previous = self.piece(card, &card.payload);
         let attempt = pending.attempt;
         let receipt = card.receipt.clone();
-        let message = if let Some(receipt) = receipt {
+        let message = if let Some(receipt) = receipt.as_ref() {
             match self
                 .edit(
                     (index, attempt),
@@ -494,9 +500,7 @@ impl<'a> LiveReplay<'a> {
                             message
                         }
                         Post::Created(_) => {
-                            return Ok(Progress::Held(
-                                "agy receipt belongs to an earlier piece".into(),
-                            ));
+                            return held(true, "receipt_already_used");
                         }
                         Post::NotSent(reason) => {
                             self.commit(|state| {
@@ -504,10 +508,8 @@ impl<'a> LiveReplay<'a> {
                             })?;
                             return Ok(Progress::Held(reason));
                         }
-                        Post::Unknown(reason) => {
-                            return Ok(Progress::Held(format!(
-                                "agy activity POST awaits confirmation: {reason}"
-                            )));
+                        Post::Unknown(_) => {
+                            return held(false, "post_acknowledgment_missing");
                         }
                     }
                 }
@@ -522,15 +524,14 @@ impl<'a> LiveReplay<'a> {
                     )
                     .await
                     {
-                        Ok(message) => message,
-                        Err(Error::Unconfirmed(reason)) => return Ok(Progress::Held(reason)),
+                        Ok(message) if !self.journal.state().has_receipt(message) => message,
+                        Ok(_) => return held(true, "receipt_already_used"),
+                        Err(Error::PostEvidence { ambiguous, reason }) => return held(ambiguous, reason),
                         Err(error) => return Err(error),
                     }
                 }
                 Attempt::HandedOff | Attempt::HandedOffWithHistory { .. } => {
-                    return Ok(Progress::Held(
-                        "agy activity has no compatible send witness".into(),
-                    ));
+                    return held(false, "attempt_witness_changed");
                 }
             }
         };
@@ -547,6 +548,9 @@ impl<'a> LiveReplay<'a> {
                     attempt: Attempt::Prepared,
                 });
         });
+        if result.is_ok() && receipt.is_none() {
+            super::post_confirmed(port, key, serial);
+        }
         drop(hold);
         result
     }

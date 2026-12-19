@@ -108,6 +108,21 @@ class StopTurn(Turn):
         ) if missing]
 
 
+@dataclass
+class RestartTurn(Turn):
+    proof: dict = None
+    steering: str = None
+    steered: bool = False
+    restarted: dict = None
+    verified_posts: bool = False
+
+    def observe(self, row, now):
+        super().observe(row, now)
+        content = row.get("content") or ""
+        if self.done_at is None and any(line.startswith("-# ✅") for line in content.splitlines()):
+            self.done_at = now
+
+
 def judge_turn(turn, last):
     if isinstance(turn, StopTurn):
         return turn.reasons()
@@ -127,7 +142,7 @@ def judge_turn(turn, last):
             reasons.append("acp_evidence_missing")
         else:
             body = turn.acp["body"]
-            observed = body.strip() if turn.kind == "short" else [line for line in body.splitlines() if line.strip()]
+            observed = body.strip() if turn.kind in ("short", "restart_resume") else [line for line in body.splitlines() if line.strip()]
             if observed != turn.expected:
                 reasons.append("acp_body_mismatch")
     bodies = turn.ordered()
@@ -139,7 +154,7 @@ def judge_turn(turn, last):
             reasons.append("late_body")
         if last and (turn.observed_until is None or turn.observed_until < turn.done_at + LATE_WINDOW_S):
             reasons.append("late_window_unobserved")
-    if turn.kind == "short":
+    if turn.kind in ("short", "restart_resume"):
         if [content.strip() for content in contents] != [turn.expected]:
             reasons.append("short_body_mismatch")
         return reasons
@@ -158,10 +173,21 @@ def verdict(turns, health_nonce_before, health_nonce_after):
     """Combine the T1 → L → T2 turns into one E-65 result."""
     reasons = {}
     for index, (name, turn) in enumerate(turns):
-        found = judge_turn(turn, last=name == "T2" or index == len(turns) - 1)
+        found = judge_turn(turn, last=name in ("T2", "restart_resume") or index == len(turns) - 1)
         if found:
             reasons[name] = found
     for index, (name, turn) in enumerate(turns):
+        if isinstance(turn, RestartTurn):
+            if not turn.steered:
+                reasons.setdefault("input_while_busy", []).append("same_turn_steering_write_unobserved")
+            if turn.restarted is None:
+                reasons.setdefault(name, []).append("owned_restart_unobserved")
+            if not turn.verified_posts:
+                reasons.setdefault(name, []).append("exactly_once_completion_unverified")
+            followup = turns[index + 1] if index + 1 < len(turns) else (None, None)
+            if (followup[0] != "restart_followup" or "restart_followup" in reasons
+                    or not followup[1].terminal() or turn.session is None or followup[1].session != turn.session):
+                reasons.setdefault(name, []).append("restart_followup_not_continued")
         if not isinstance(turn, StopTurn):
             continue
         if index + 1 >= len(turns) or turns[index + 1][0] != "stop_followup" or not turns[index + 1][1].identity:
