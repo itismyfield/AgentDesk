@@ -146,7 +146,7 @@ async fn turn_start_thread_clear_busy_delivery_contract_pg() {
         }
         for target in [thread, parent] {
             let marker = if target == thread { prompt } else { old_marker };
-            assert!(host.session(target).await.is_some());
+            let old_session = host.session(target).await.expect("previous session");
             let fresh = json!({"channel_id":target.to_string(), "new_session":true,
             "prompt":"fresh-context-9747", "source":"wake-watch","origin_id":"reset-in-place"})
             .to_string();
@@ -167,7 +167,10 @@ async fn turn_start_thread_clear_busy_delivery_contract_pg() {
             let (submitted, previous) = capture.await;
             assert_eq!(previous, None);
             assert!(
-                submitted.contains("fresh-context-9747") && !submitted.contains(marker),
+                submitted.contains("fresh-context-9747")
+                    && !submitted.contains(marker)
+                    && !submitted.contains("fixture answer")
+                    && !submitted.contains(&old_session),
                 "{submitted}"
             );
             let replay = post(&app, &uri, &fresh).await;
