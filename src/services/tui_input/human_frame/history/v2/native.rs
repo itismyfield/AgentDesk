@@ -169,12 +169,16 @@ pub struct RestoredRecord {
 
 #[cfg(unix)]
 impl RestoredRecord {
+    pub fn evidence(&self) -> Result<Shared, String> {
+        evidence_item((&self.registration, self.entry.as_ref(), &self.settlement))
+    }
+
     pub fn decode(value: Value) -> Result<Self, String> {
         Self::decode_with(value, Settlement::validate)
     }
 
     pub fn decode_for_activation(value: Value) -> Result<Self, String> {
-        let record = Self::decode_with(value, Settlement::validate_for_other_channel)?;
+        let record = Self::decode_with(value, Settlement::validate_for_activation)?;
         if !record
             .namespace
             .split_once('/')
@@ -292,7 +296,7 @@ fn boot_records_for(
         .map(|(registration, settlement, entry)| {
             #[cfg(unix)]
             if include_complete {
-                settlement.validate_for_other_channel(registration)?;
+                settlement.validate_for_activation(registration)?;
             } else {
                 settlement.validate(registration)?;
             }
