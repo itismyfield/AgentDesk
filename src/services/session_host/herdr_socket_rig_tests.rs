@@ -471,7 +471,7 @@ impl HerdrRig {
     }
 
     /// Replies in order, then repeats the last response for every later request.
-    pub(crate) fn answer_sequence(&self, method: &str, results: impl IntoIterator<Item = Value>) {
+    pub fn answer_sequence(&self, method: &str, results: impl IntoIterator<Item = Value>) {
         let results: VecDeque<_> = results.into_iter().collect();
         assert!(!results.is_empty(), "a scripted response must not be empty");
         self.answers.lock().unwrap().insert(method.into(), results);
