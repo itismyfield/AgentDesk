@@ -107,6 +107,16 @@ struct DirectChannelRuntimeCandidate {
     live_channel_match: bool,
 }
 
+impl DirectChannelRuntimeCandidate {
+    fn declared(index: usize, allowed: &[u64], channel: ChannelId) -> Self {
+        Self {
+            index,
+            explicit_channel_match: allowed.contains(&channel.get()),
+            live_channel_match: false,
+        }
+    }
+}
+
 fn select_direct_channel_runtime_candidate(
     provider_name: &str,
     channel_id: ChannelId,
@@ -173,8 +183,12 @@ async fn find_direct_channel_shared(
     let mut candidate_matches = Vec::with_capacity(shared_candidates.len());
     for (index, shared) in shared_candidates {
         let settings = shared.settings.read().await.clone();
-        let explicit_channel_match = settings.allowed_channel_ids.contains(&channel_id.get());
-        let live_channel_match = match shared.http.cached_serenity_ctx.get() {
+        let mut candidate = DirectChannelRuntimeCandidate::declared(
+            *index,
+            &settings.allowed_channel_ids,
+            channel_id,
+        );
+        candidate.live_channel_match = match shared.http.cached_serenity_ctx.get() {
             Some(ctx) => {
                 crate::services::discord::provider_handles_channel(
                     ctx,
@@ -186,11 +200,7 @@ async fn find_direct_channel_shared(
             }
             None => false,
         };
-        candidate_matches.push(DirectChannelRuntimeCandidate {
-            index: *index,
-            explicit_channel_match,
-            live_channel_match,
-        });
+        candidate_matches.push(candidate);
     }
 
     if let Some(selected_index) =
@@ -317,6 +327,30 @@ pub(super) async fn find_waiting_channel_shared(
     let candidates = collect_provider_runtimes(registry, provider.as_str()).await;
     let selected = find_direct_channel_shared(&candidates, channel_id, provider).await?;
     Ok(selected.map(|(shared, _)| shared))
+}
+
+#[cfg(unix)]
+pub(super) fn try_resolve_declared_channel_shared(
+    registry: &HealthRegistry,
+    channel: ChannelId,
+    provider: &ProviderKind,
+) -> Option<Arc<SharedData>> {
+    let providers = registry.providers.try_lock().ok()?;
+    let settings = providers
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| entry.name.eq_ignore_ascii_case(provider.as_str()))
+        .map(|(index, entry)| Some((index, entry.shared.settings.try_read().ok()?)))
+        .collect::<Option<Vec<_>>>()?;
+    let candidates = settings
+        .iter()
+        .map(|(index, settings)| {
+            DirectChannelRuntimeCandidate::declared(*index, &settings.allowed_channel_ids, channel)
+        })
+        .collect::<Vec<_>>();
+    let index =
+        select_direct_channel_runtime_candidate(provider.as_str(), channel, &candidates).ok()??;
+    Some(providers.get(index)?.shared.clone())
 }
 
 pub(super) async fn resolve_direct_channel_shared(

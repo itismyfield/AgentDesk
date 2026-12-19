@@ -405,6 +405,11 @@ impl UtilityBotUserIdResolution {
     }
 }
 
+fn agy_gateway_restarting(shared: &SharedData) -> bool {
+    shared.restart.shutting_down.load(Ordering::Acquire)
+        || shared.restart.restart_pending.load(Ordering::Acquire)
+}
+
 impl HealthRegistry {
     #[cfg(test)]
     pub(in crate::services::discord) fn age_for_tests(&mut self, seconds: i64) {
@@ -598,6 +603,30 @@ impl HealthRegistry {
         resolve_direct_channel_shared(self, channel_id, provider)
             .await
             .ok()
+    }
+
+    pub(crate) fn agy_recorded_input_readiness(&self, channel: u64) -> Result<(), &'static str> {
+        if channel == 0 {
+            return Err("ACP channel is invalid");
+        }
+        #[cfg(unix)]
+        {
+            let channel = ChannelId::new(channel);
+            let shared = runtime_resolve::try_resolve_declared_channel_shared(
+                self,
+                channel,
+                &ProviderKind::Antigravity,
+            )
+            .ok_or("ACP channel owner is unconfirmed")?;
+            if agy_gateway_restarting(&shared) {
+                return Err("ACP gateway is restarting");
+            }
+            super::router::agy_recorded_input_readiness(&shared, channel)
+        }
+        #[cfg(not(unix))]
+        {
+            Err("ACP recorded input is unavailable on this platform")
+        }
     }
 
     /// Every runtime registered under `provider`'s name.

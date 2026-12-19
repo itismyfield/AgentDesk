@@ -81,8 +81,7 @@ impl HealthRegistry {
             use std::sync::atomic::Ordering;
             let unavailable = |reason: &str| HumanInputError::RuntimeUnavailable(reason.to_owned());
             if !shared.restart.reconcile_done.load(Ordering::Acquire)
-                || shared.restart.shutting_down.load(Ordering::Acquire)
-                || shared.restart.restart_pending.load(Ordering::Acquire)
+                || super::super::agy_gateway_restarting(&shared)
             {
                 return Err(unavailable("agy gateway not ready"));
             }
