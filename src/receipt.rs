@@ -1818,7 +1818,7 @@ mod tests {
     fn resolve_agent_memoizes_unresolved_cwd_misses_without_rewalking_fs() {
         let dir = tempfile::tempdir().expect("tempdir");
         let repo_root = dir.path().join("late-git-repo");
-        let sub_dir = repo_root.join("nested/deep");
+        let sub_dir = repo_root.join(r"nested\deep");
         fs::create_dir_all(&sub_dir).unwrap();
         let sub_str = sub_dir.to_string_lossy().to_string();
 
@@ -1865,18 +1865,23 @@ mod tests {
         );
 
         let unresolved_file = dir.path().join("repeated_cwd.jsonl");
-        let mut lines = String::new();
-        for _ in 0..50 {
-            lines.push_str(&format!(
-                r#"{{"type":"user","timestamp":"2026-10-10T00:00:00Z","cwd":"{sub_str}"}}"#
-            ));
-            lines.push('\n');
-        }
-        lines.push_str(&format!(
-            r#"{{"type":"assistant","timestamp":"2026-10-10T00:01:00Z","cwd":"{sub_str}","sessionId":"s-memo","message":{{"model":"claude-sonnet-4-5","usage":{{"input_tokens":10,"output_tokens":5}}}}}}"#
-        ));
-        lines.push('\n');
-        fs::write(&unresolved_file, lines).unwrap();
+        let user = serde_json::json!({
+            "type": "user",
+            "timestamp": "2026-10-10T00:00:00Z",
+            "cwd": sub_str,
+        });
+        let assistant = serde_json::json!({
+            "type": "assistant",
+            "timestamp": "2026-10-10T00:01:00Z",
+            "cwd": sub_str,
+            "sessionId": "s-memo",
+            "message": {
+                "model": "claude-sonnet-4-5",
+                "usage": {"input_tokens": 10, "output_tokens": 5}
+            }
+        });
+        let users = format!("{user}\n").repeat(50);
+        fs::write(&unresolved_file, format!("{users}{assistant}\n")).unwrap();
 
         let start: DateTime<Utc> = "2026-10-01T00:00:00Z".parse().unwrap();
         let end: DateTime<Utc> = "2026-10-30T00:00:00Z".parse().unwrap();
