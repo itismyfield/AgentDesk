@@ -39,7 +39,7 @@ mod scenario {
     use adk_test_support::test_support::wait::poll_within;
     use serde_json::{Value, json};
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
     use std::os::unix::net::UnixStream;
     use std::{
         path::PathBuf,
@@ -55,6 +55,13 @@ mod scenario {
     }
 
     const THREAD_ID: u64 = CHANNEL_ID + 20;
+
+    fn binary_name(provider: &str) -> &str {
+        match provider {
+            "antigravity" => "agy",
+            name => name,
+        }
+    }
 
     struct Process(Child);
     impl Drop for Process {
@@ -104,6 +111,20 @@ mod scenario {
                 let _ = fs::write(self.evidence.join("herdr-pane-screen.txt"), screen);
             }
             self.server.take();
+            let tmp = self.root.path().join("tmp");
+            if let Some(socket) = tmp
+                .metadata()
+                .ok()
+                .map(|meta| tmp.join(format!("tmux-{}/default", meta.uid())))
+                .filter(|socket| socket.exists())
+            {
+                let _ = Command::new("tmux")
+                    .env_clear()
+                    .arg("-S")
+                    .arg(socket)
+                    .arg("kill-server")
+                    .status();
+            }
             self.herdr.take();
             self.transport.abort();
             self.database.drop_database();
@@ -229,7 +250,7 @@ mod scenario {
                     .canonicalize()
                     .unwrap();
             std::os::unix::fs::symlink(herdr, r.join("bin/herdr")).unwrap();
-            let provider = r.join("bin").join(kind);
+            let provider = r.join("bin").join(binary_name(kind));
             let script = include_str!("../fixtures/herdr_t14_fake_provider.py")
                 .replace("__ROOT__", &json!(r).to_string())
                 .replace("__CASE__", &json!(evidence).to_string())
@@ -256,7 +277,17 @@ mod scenario {
                 "github":{"repos":[],"sync_interval_minutes":0},
                 "data":{"dir":r.join("data"),"db_name":"test.sqlite"},"database":{"enabled":true}
             });
-            if name == "thread" {
+            if kind == "antigravity" {
+                config["discord"]["bots"]["provider"]["provider"] = json!(kind);
+                config["agy_acp"] = json!({"enabled":true});
+            }
+            if name == "missing-workspace" {
+                config["agents"][0]["channels"][kind]["workspace"] = json!(r.join("offline"));
+            }
+            if matches!(name, "new-thread" | "missing-workspace") {
+                config["session_hosts"]["herdr"]["channels"] =
+                    json!({(CHANNEL_ID.to_string()):"local"});
+            } else if name == "thread" {
                 let mut thread = config["agents"][0].clone();
                 thread["id"] = json!("thread");
                 thread["name"] = json!("Thread");
@@ -342,6 +373,10 @@ mod scenario {
         fn spawn_server(&self) -> Process {
             let r = self.root.path();
             let mut cmd = self.command(executable(), "dcserver");
+            if self.provider == "antigravity" {
+                cmd.env("RUST_MIN_STACK", "8388608")
+                    .env("AGENTDESK_AGY_PATH", r.join("bin/agy"));
+            }
             cmd.arg("dcserver")
                 .env("AGENTDESK_CODEX_PATH", r.join("bin/codex"))
                 .env("AGENTDESK_CLAUDE_PATH", r.join("bin/claude"))
@@ -455,7 +490,6 @@ mod scenario {
             use adk_runtime::services::session_host::policy::consent::{
                 ConsentKey, ConsentStore, IntentRef, Question, preview::test_support,
             };
-            use std::os::unix::fs::MetadataExt;
             let mut t = Self::start_for(
                 provider,
                 "consent",
@@ -571,20 +605,57 @@ mod scenario {
             }
         }
 
-        pub(crate) async fn thread_smoke() {
-            let mut t =
-                Self::start("thread", json!({"thread9379":{"answer":"thread-ok9379"}})).await;
+        pub(crate) async fn thread_smoke(provider: &'static str, name: &str) {
+            let mut t = Self::start_for(
+                provider,
+                name,
+                json!({"thread9379":{"answer":"thread-ok9379"}}),
+            )
+            .await;
             t.channel = THREAD_ID;
             let event = t.send("thread9379");
-            t.visible("thread-ok9379").await;
-            t.completed(&event).await;
+            t.until("thread reply", || {
+                t.count("thread-ok9379") > 0 || t.count("herdr turn refused") > 0
+            })
+            .await;
+            assert_eq!(
+                t.count("thread-ok9379"),
+                1,
+                "{:?}",
+                t.mock.visible_texts(THREAD_ID)
+            );
+            if name == "thread" {
+                t.completed(&event).await;
+            }
             t.assert_inputs(&["thread9379"]);
-            assert!(t.mock.history.lock().unwrap().iter().any(|m| {
-                m["channel_id"] == t.channel.to_string()
-                    && m["content"]
-                        .as_str()
-                        .is_some_and(|v| v.contains("thread-ok9379"))
-            }));
+        }
+
+        pub(crate) async fn refused_thread() {
+            let mut t = Self::start(
+                "missing-workspace",
+                json!({
+                    "refused8118": {"answer":"unexpected8118"},
+                    "next8118": {"answer":"accepted8118"}
+                }),
+            )
+            .await;
+            t.channel = THREAD_ID;
+            let notice = "이 입력은 전달되지 않은 것을 확인해";
+            let refused = t.send("refused8118");
+            t.visible(notice).await;
+            fs::create_dir(t.root.path().join("offline")).unwrap();
+            t.mock.dispatch.send(refused).unwrap();
+            t.send("next8118");
+            t.visible("accepted8118").await;
+            assert_eq!(t.count("accepted8118"), 1);
+            t.assert_inputs(&["next8118"]);
+            assert!(
+                t.receipts("inputs")
+                    .iter()
+                    .all(|input| !input["prompt"].as_str().unwrap().contains("refused8118"))
+            );
+            assert_eq!(t.count(notice), 1);
+            assert_eq!(t.count("herdr turn refused"), 0);
         }
 
         pub(crate) async fn replay_excerpt() -> Self {
@@ -659,7 +730,12 @@ mod scenario {
 
         pub(crate) async fn start_for(kind: &'static str, name: &str, script: Value) -> Self {
             let mut test = Self::configured(name, kind).await;
-            let control = json!({"steps":script,"endpoint":test.health_url.strip_suffix("/api/health").unwrap(),
+            let pane_env = if matches!(name, "new-thread" | "missing-workspace") {
+                "TMUX_PANE"
+            } else {
+                "HERDR_PANE_ID"
+            };
+            let control = json!({"pane_env":pane_env,"steps":script,"endpoint":test.health_url.strip_suffix("/api/health").unwrap(),
                 "agentdesk":executable().canonicalize().unwrap()});
             fs::write(test.evidence.join("script.json"), control.to_string()).unwrap();
             test.restart().await;
@@ -705,7 +781,12 @@ mod scenario {
             for start in &starts {
                 assert_eq!(
                     start["script"],
-                    json!(self.root.path().join("bin").join(self.provider))
+                    json!(
+                        self.root
+                            .path()
+                            .join("bin")
+                            .join(binary_name(self.provider))
+                    )
                 );
             }
             for input in &inputs {
