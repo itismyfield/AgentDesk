@@ -10,9 +10,6 @@ mod config {
             pub fn claude_login_enabled_checked() -> Result<bool, String> {
                 Ok(false)
             }
-            pub fn admit_claude_wrapper(_: &mut std::process::Command) -> Result<(), String> {
-                Ok(())
-            }
         }
     }
 }
@@ -83,7 +80,7 @@ fn main() {
     let stub = std::env::args().nth(1).unwrap();
     for mut command in [
         services::platform::runtime_path::runtime_command(&stub).unwrap(),
-        services::claude_command::ClaudeCommandBuilder::for_tmux_wrapper_argv(&stub)
+        services::claude_command::ClaudeCommandBuilder::for_version_smoke(&stub, &stub)
             .into_command()
             .unwrap(),
     ] {

@@ -1004,14 +1004,14 @@ src/services/dispatched_sessions/hosted_cleanup/thread_gc.rs:63:        if delet
 | `src/services/session_host/resolve.rs:447` | `선언` | `ProcessHost` | 제품 · P |
 | `src/services/session_host/resolve.rs:455` | `host_for` | `HostKind::Process` | 제품 · P |
 | `src/services/session_host/resolve.rs:490` | `durable_tmux_with_registry_hit_is_a_conflict` | `HostKind::Process` | 시험 전용 |
-| `src/services/tmux_wrapper.rs:10` | `선언` | `ProcessBackend` | 주석 (미실행) |
-| `src/services/tmux_wrapper.rs:72` | `선언` | `ProcessBackend` | 주석 (미실행) |
+| `src/services/tmux_wrapper.rs:10`(삭제됨) | `선언` | `ProcessBackend` | 주석 (미실행) |
+| `src/services/tmux_wrapper.rs:72`(삭제됨) | `선언` | `ProcessBackend` | 주석 (미실행) |
 | `src/services/tui_o/cutover/channel_gate.rs:203` | `runtime_kind` | `ProcessBackend` | 제품 · P |
 | `src/services/tui_turn_state.rs:245` | `provider_runtime_has_structured_jsonl_turn_state` | `ProcessBackend` | 제품 · P |
 | `src/services/tui_turn_state.rs:328` | `runtime_binding_ready_for_input` | `ProcessBackend` | 제품 · P |
 | `src/services/tui_turn_state.rs:348` | `runtime_binding_turn_state` | `ProcessBackend` | 제품 · P |
 
-`src/services/discord/turn_stop/process_backend_cancel.rs:78,80,146`의 provider 프로세스 신호/자식 종료, `src/services/provider/cancel_token_cleanup/executor.rs:316–331`의 추적 PID 정리는 운영 OS 효과다. registry가 비었다고 이 둘을 지우면 안 된다. `src/services/discord/turn_stop/process_table.rs:163,253–271`의 전경 PID 증거·신호와 wrapper 전용 FIFO 경로(`src/services/discord/turn_stop/claude_stop_delivery.rs:428–432`, #8705)도 별개의 동작이다. `src/services/stream_json_cli/runner.rs:118`, `src/services/codex_tmux_wrapper.rs:245`, `src/services/agy_acp/child.rs:43–49,72` 및 `src/services/agy_acp/relay/mod.rs:251–255`는 각 provider 자식 프로세스의 실행/관리다. `src/services/discord/turn_stop/pid_exit.rs:165,203`의 SIGKILL은 두 테스트가 만든 자식 수거다. 단어 process나 신호 이름만 보고 운영 우회에 더하지 않는다.
+`src/services/discord/turn_stop/process_backend_cancel.rs:78,80,146`의 provider 프로세스 신호/자식 종료, `src/services/provider/cancel_token_cleanup/executor.rs:316–331`의 추적 PID 정리는 운영 OS 효과다. registry가 비었다고 이 둘을 지우면 안 된다. `src/services/discord/turn_stop/process_table.rs:163,253–271`의 전경 PID 증거·신호와 이후 #8705에서 삭제한 wrapper 전용 FIFO 경로(`src/services/discord/turn_stop/claude_stop_delivery.rs:428–432`)도 별개의 동작이다. `src/services/stream_json_cli/runner.rs:118`, `src/services/codex_tmux_wrapper.rs:245`(삭제됨), `src/services/agy_acp/child.rs:43–49,72` 및 `src/services/agy_acp/relay/mod.rs:251–255`는 각 provider 자식 프로세스의 실행/관리다. `src/services/discord/turn_stop/pid_exit.rs:165,203`의 SIGKILL은 두 테스트가 만든 자식 수거다. 단어 process나 신호 이름만 보고 운영 우회에 더하지 않는다.
 
 ### 재현·판정의 경계
 

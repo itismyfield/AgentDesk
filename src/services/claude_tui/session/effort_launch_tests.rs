@@ -22,7 +22,7 @@ fn with_launch(check: impl FnOnce(&mut ClaudeTuiLaunchConfig)) {
     check(&mut ClaudeTuiLaunchConfig {
         tmux_session_name: format!("fixture-claude-effort-{}", uuid::Uuid::new_v4()),
         working_dir: root.path().to_path_buf(),
-        claude_bin: ClaudeBinary::from_tmux_wrapper_argv("/fixture/claude"),
+        claude_bin: ClaudeBinary::from_fixture_path("/fixture/claude"),
         agentdesk_exe: PathBuf::from("/fixture/agentdesk"),
         hook_endpoint: "http://127.0.0.1:1".into(),
         session_id: "81090000-0000-4000-8000-000000000001".into(),
@@ -46,7 +46,7 @@ fn claude_tui_resume_exports_account_dialog_opt_out() {
         )
         .unwrap();
         fs::set_permissions(&provider, fs::Permissions::from_mode(0o700)).unwrap();
-        config.claude_bin = ClaudeBinary::from_tmux_wrapper_argv(provider.to_str().unwrap());
+        config.claude_bin = ClaudeBinary::from_fixture_path(provider.to_str().unwrap());
 
         let files = prepare_claude_tui_launch(config).unwrap();
         let output = Command::new("/bin/bash")
@@ -93,7 +93,7 @@ printf '%s\n' "$continuation" >> "$S3_REQUESTS"
         )
         .unwrap();
         fs::set_permissions(&provider, fs::Permissions::from_mode(0o700)).unwrap();
-        config.claude_bin = ClaudeBinary::from_tmux_wrapper_argv(provider.to_str().unwrap());
+        config.claude_bin = ClaudeBinary::from_fixture_path(provider.to_str().unwrap());
         let continuation =
             "effort 변경 처리를 위해 세션을 다시 시작했으니 중단된 작업을 이어서 진행하라";
         for effort in [Some("high"), Some("ultra"), None] {
@@ -208,7 +208,7 @@ fn assert_interrupted_flag(resume: bool, owner_first_submit: bool, effort: Optio
         )
         .unwrap();
         fs::set_permissions(&provider, fs::Permissions::from_mode(0o700)).unwrap();
-        config.claude_bin = ClaudeBinary::from_tmux_wrapper_argv(provider.to_str().unwrap());
+        config.claude_bin = ClaudeBinary::from_fixture_path(provider.to_str().unwrap());
         let files = if owner_first_submit {
             let launch = ClaudeTuiLaunchSettings {
                 effort,
