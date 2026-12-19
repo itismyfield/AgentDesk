@@ -22,11 +22,12 @@ sys.path.insert(0, str(REPO))
 from scripts.dev_instance import discord_rest, manifest, lease as pool_lease  # noqa: E402
 from scripts.dev_instance.driver_admission import Admission, IdentityRefused  # noqa: E402
 from scripts.dev_instance.files import InstanceError  # noqa: E402
+from scripts.dev_instance.profile import TEST_ANTIGRAVITY_APP_ID
 from scripts.e2e.agy_cell import __main__ as cell_cli, driver, instance, judge, scenario  # noqa: E402
 from scripts.e2e.continuous import __main__ as continuous_cli, budget, channel_lock, publication, release_host, runner, summary  # noqa: E402
 from scripts.e2e.continuous.store import read_json, write_json  # noqa: E402
 
-BOT, ANNOUNCE, CHANNEL, HEAD = "1573471163663785994", "900006", "900004", "a" * 40
+BOT, ANNOUNCE, CHANNEL, HEAD = TEST_ANTIGRAVITY_APP_ID, "900006", "900004", "a" * 40
 FOOTER = "-# ⏱️ 3s"
 MANIFEST = {"instance_id": "inst", "head": HEAD, "root": "/nonexistent-agy-root",
             "api": {"self_url": "http://127.0.0.1:18791"},

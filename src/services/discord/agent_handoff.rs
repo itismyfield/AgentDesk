@@ -808,7 +808,7 @@ mod tests {
         // channel — reserving a Claude turn on a Codex mailbox.
         let codex = AgentChannelBindings {
             provider: Some("codex".to_string()),
-            discord_channel_id: Some("1495040912361914399".to_string()),
+            discord_channel_id: Some("1496250000080000001".to_string()),
             ..AgentChannelBindings::default()
         };
         let target = resolve_agent_handoff_turn_target(
@@ -822,7 +822,7 @@ mod tests {
             ReplyRoute::Mailbox,
         )
         .expect("codex primary-only binding resolves");
-        assert_eq!(target.channel_id, "1495040912361914399");
+        assert_eq!(target.channel_id, "1496250000080000001");
         assert_eq!(target.provider, ProviderKind::Codex);
     }
 
@@ -832,8 +832,8 @@ mod tests {
         // a missing cdx request must not reserve a Codex turn on that mailbox.
         let codex_cc_only = AgentChannelBindings {
             provider: Some("codex".to_string()),
-            discord_channel_id: Some("1495040912361914400".to_string()),
-            discord_channel_cc: Some("1495040912361914400".to_string()),
+            discord_channel_id: Some("1496250000080000002".to_string()),
+            discord_channel_cc: Some("1496250000080000002".to_string()),
             ..AgentChannelBindings::default()
         };
         let target = resolve_agent_handoff_turn_target(
@@ -847,7 +847,7 @@ mod tests {
             ReplyRoute::Mailbox,
         )
         .expect("explicit cc-only fallback resolves via Claude");
-        assert_eq!(target.channel_id, "1495040912361914400");
+        assert_eq!(target.channel_id, "1496250000080000002");
         assert_eq!(target.provider, ProviderKind::Claude);
     }
 
@@ -858,7 +858,7 @@ mod tests {
         // agent's real provider so monitoring (antigravity) stays reachable.
         let antigravity = AgentChannelBindings {
             provider: Some("antigravity".to_string()),
-            discord_channel_id: Some("1495040912361914398".to_string()),
+            discord_channel_id: Some("1496250000080000000".to_string()),
             ..AgentChannelBindings::default()
         };
         let target = resolve_agent_handoff_turn_target(
@@ -872,7 +872,7 @@ mod tests {
             ReplyRoute::Mailbox,
         )
         .expect("antigravity mailbox resolves via primary channel");
-        assert_eq!(target.channel_id, "1495040912361914398");
+        assert_eq!(target.channel_id, "1496250000080000000");
         assert_eq!(target.provider, ProviderKind::Antigravity);
     }
 

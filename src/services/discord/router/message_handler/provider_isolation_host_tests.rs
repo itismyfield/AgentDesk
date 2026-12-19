@@ -58,7 +58,7 @@ fn a_runtime_kind_mismatch_recreates_only_what_the_turn_key_admits_pg() {
         let tmux = FakeTmux::install("-");
         let (db, pool) = postgres().await;
         let shared = shared_on(&pool).await;
-        let channel_of = |n: u64| 1_479_671_301_387_062_000 + n;
+        let channel_of = |n: u64| 1_479_671_299_918_000_000 + n;
         for (n, case) in Case::ALL.into_iter().enumerate() {
             let name = format!("AgentDesk-claude-p4c1-kind-{n}");
             let key = channel_key(&shared, &name);

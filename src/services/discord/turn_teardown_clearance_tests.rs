@@ -6,7 +6,7 @@ use crate::db::dispatched_sessions::HookSessionUpsert;
 use crate::db::dispatched_sessions::hosted_execution::test_support::TOKEN;
 use crate::services::discord::inflight::seed_session_row_keyed;
 
-const CHANNEL: u64 = 1_479_671_301_387_059_700;
+const CHANNEL: u64 = 1_479_671_299_418_000_000;
 
 fn key(name: &str) -> String {
     format!("claude/{TOKEN}/mac-mini:{name}")

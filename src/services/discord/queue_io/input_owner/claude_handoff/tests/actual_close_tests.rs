@@ -406,7 +406,7 @@ async fn f3_a_changed_pin_holds_the_original_without_launching_or_closing_a_peer
     let shared =
         crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
     shared.restart.reconcile_done.store(true, Ordering::Release);
-    let channel = Channel::new(1_479_671_301_387_059_301);
+    let channel = Channel::new(1_479_671_299_170_000_001);
     let logical = "i8077-actual-pin-revocation";
     let old = PrivateOldTmuxForTest::new(logical, None);
     old.start();
@@ -543,8 +543,8 @@ async fn exact_close_interleaves_with_idle_keep_without_closing_the_remaining_pe
         kill_proven_idle_provider_session, provider_session_is_proven_idle,
     };
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let channel = 1_479_671_301_387_059_302;
-    let logical = "AgentDesk-claude-t1479671301387059302";
+    let channel = 1_479_671_299_170_000_002;
+    let logical = "AgentDesk-claude-t1479671299170000002";
     let old = PrivateOldTmuxForTest::new_for_channel(logical, None, channel);
     old.start();
     assert!(old.exists() && old.peer_exists());

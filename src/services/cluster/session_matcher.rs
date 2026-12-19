@@ -456,7 +456,7 @@ mod tests {
         let channel = |name: &str| match_session(name, "claude", &directory).map(|m| m.channel_id);
         assert_eq!(channel("스마트홈-cc").as_deref(), Some("42"));
         assert_eq!(
-            ["스마트홈-cc-2", "스마트홈-cc-1504455726595051591"].map(channel),
+            ["스마트홈-cc-2", "스마트홈-cc-1504559172420000000"].map(channel),
             [None, None]
         );
     }
@@ -465,7 +465,7 @@ mod tests {
     fn match_session_thread_suffix_uses_parent_binding_and_thread_channel() {
         let parent = "adk-cc";
         let parent_id = "100000000000000053";
-        let thread_id = "1504455726595051591";
+        let thread_id = "1504559172420000000";
         let session =
             ProviderKind::Claude.build_tmux_session_name(&format!("{parent}-t{thread_id}"));
         let directory = ChannelDirectory::from_bindings([ChannelBinding {
@@ -480,7 +480,7 @@ mod tests {
             (parent_session.as_str(), session.as_str()),
             (
                 "AgentDesk-claude-adk-cc",
-                "AgentDesk-claude-adk-cc-t1504455726595051591"
+                "AgentDesk-claude-adk-cc-t1504559172420000000"
             )
         );
         let parent_match =
@@ -492,7 +492,7 @@ mod tests {
 
         for (name, expected) in [
             ("AgentDesk-claude-adk-cc", parent_id),
-            ("AgentDesk-claude-adk-cc-t1504455726595051591", thread_id),
+            ("AgentDesk-claude-adk-cc-t1504559172420000000", thread_id),
         ] {
             let legacy = match_session(name, "claude", &directory).unwrap();
             assert_eq!(legacy.channel_id, expected);
@@ -501,7 +501,7 @@ mod tests {
         assert!(match_session("AgentDesk-codex-adk-cc", "agentdesk", &directory).is_none());
         assert!(
             match_session(
-                "AgentDesk-claude-adk-cc-1504455726595051591",
+                "AgentDesk-claude-adk-cc-1504559172420000000",
                 "claude",
                 &directory
             )

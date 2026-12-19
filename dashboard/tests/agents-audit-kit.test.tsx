@@ -394,11 +394,11 @@ describe("Slice 2 — Agents summary, unlinked sessions, live turn control, prom
     vi.mocked(api.getDiscordChannelInfo)
       .mockReset()
       .mockRejectedValueOnce(new ApiRequestError("unauthorized", { status: 401 }))
-      .mockResolvedValueOnce({ id: "1490145076658307999", name: "recovered-channel", guild_id: "1", parent_id: null });
+      .mockResolvedValueOnce({ id: "1495000000000000101", name: "recovered-channel", guild_id: "1", parent_id: null });
 
     function ChannelProbe() {
-      const map = useDiscordChannels(["1490145076658307999"]);
-      return <div data-testid="channel-probe">{map["1490145076658307999"]?.name ?? "fallback-id"}</div>;
+      const map = useDiscordChannels(["1495000000000000101"]);
+      return <div data-testid="channel-probe">{map["1495000000000000101"]?.name ?? "fallback-id"}</div>;
     }
     act(() => root.render(<ChannelProbe />));
     await flush();

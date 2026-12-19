@@ -841,7 +841,7 @@ mod keyed_teardown_tests {
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let claude = ProviderKind::Claude;
-        let channel = |n: u64| 1_479_671_301_387_059_600 + n;
+        let channel = |n: u64| 1_479_671_299_334_000_000 + n;
         let tmux = |channel_name: &str| claude.build_tmux_session_name(channel_name);
         let key =
             |channel_name: &str| build_namespaced_session_key(TOKEN, &claude, &tmux(channel_name));

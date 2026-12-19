@@ -13,7 +13,7 @@ use super::policy::{
 };
 use super::{ObserveInput, RecoveryRuntime};
 
-pub(super) const CHANNEL: &str = "1486723324259340408";
+pub(super) const CHANNEL: &str = "1487743000000000005";
 const SECRET: &str = "live-recovery-secret-token";
 
 fn enabled_recovery(fallback: &str) -> RecoveryConfigWire {
