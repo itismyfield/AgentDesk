@@ -125,11 +125,7 @@ impl LiveSummary {
         Self {
             key: TurnKey::new(channel, state.effective_finalizer_turn_id(), generation)
                 .with_episode_nonce(state.turn_nonce.as_deref()),
-            output_claim: if state.routine_presentation.process_thread.is_some() {
-                state.tui_body_claim(channel.get())
-            } else {
-                BodyClaim::new(channel.get(), state.runtime_kind)
-            },
+            output_claim: BodyClaim::new(channel.get(), state.runtime_kind),
             outcome,
             elapsed_ms,
             context_pct: None,

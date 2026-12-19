@@ -333,7 +333,7 @@ async fn maybe_recover_completed_stale_leak(
 ) -> bool {
     // Operate on a freshly re-loaded row, not the detection-time snapshot, so any
     // relay that advanced state between detection and now is respected.
-    let Some(state) = discord::inflight::load_inflight_state(provider, channel_id.get()) else {
+    let Some(state) = discord::inflight::legacy_channel_state(provider, channel_id.get()) else {
         return false;
     };
     // Planned restart / rebind flows re-deliver the answer themselves.
@@ -541,51 +541,36 @@ async fn maybe_recover_completed_stale_leak(
     }
     // Claimed only here, before the first edit or post; a confirm-only pass reads the adoption.
     // The claimed send stays counted until this pass returns, past its last chunk.
-    let (_legacy_send, census_reason) = if confirmed_chunks < chunks.len() {
+    let _legacy_send = if confirmed_chunks < chunks.len() {
         let claimed = crate::services::tui_o::cutover::o_owns_tui_output_for_channel_reserving(
             channel_id.get(),
             kind,
         );
-        let (owned, send, reason) = match claimed {
-            Ok(claimed) => (Ok(claimed.owned), claimed.send, claimed.reason),
-            Err(error) => (
-                Err(error),
-                None,
-                crate::services::tui_o::channel_policy::ClaimReason::IdentityHeld,
-            ),
+        let (owned, send) = match claimed {
+            Ok(claimed) => (Ok(claimed.owned), claimed.send),
+            Err(error) => (Err(error), None),
         };
         if o_holds(owned) {
             return false;
         }
-        (send, reason)
+        send
     } else {
-        (
-            None,
-            crate::services::tui_o::channel_policy::ClaimReason::NoClaim,
-        )
+        None
     };
-    let census =
-        discord::outbound::body_census::BodySource::from_state(&state).reason(census_reason);
     let mut wrote_any_chunk = false;
     if confirmed_chunks == 0 {
         // Edit the original placeholder to chunk 0. If Discord commits the edit
         // but the client observes an error/crash, the next pass derives
         // `confirmed_chunks == 1` from the live message and continues with chunk
         // 1. No fallback send is used for the first chunk.
-        if census
-            .clone()
-            .observe(
-                crate::services::tui_o::cutover::BodySite::HealthRecovery,
-                discord::outbound::body_census::BodyOffer::Recovered,
-                discord::http::edit_channel_message(
-                    http.as_ref(),
-                    channel_id,
-                    current_msg_id,
-                    &chunks[0],
-                ),
-            )
-            .await
-            .is_err()
+        if Box::pin(discord::http::edit_channel_message(
+            http.as_ref(),
+            channel_id,
+            current_msg_id,
+            &chunks[0],
+        ))
+        .await
+        .is_err()
         {
             return false;
         }
@@ -604,14 +589,12 @@ async fn maybe_recover_completed_stale_leak(
     }
 
     for (chunk_index, chunk) in chunks.iter().enumerate().skip(confirmed_chunks) {
-        match census
-            .clone()
-            .observe(
-                crate::services::tui_o::cutover::BodySite::HealthRecovery,
-                discord::outbound::body_census::BodyOffer::Recovered,
-                discord::http::send_channel_message(http.as_ref(), channel_id, chunk),
-            )
-            .await
+        match Box::pin(discord::http::send_channel_message(
+            http.as_ref(),
+            channel_id,
+            chunk,
+        ))
+        .await
         {
             Ok(message) => {
                 if let Err(error) = leak_recovery_record_confirmed_chunk(
@@ -1757,6 +1740,7 @@ mod stall_watchdog_auto_heal_tests {
             super::super::super::DiscordSession {
                 session_id: Some("runtime-provider-session".to_string()),
                 memento_context_loaded: true,
+                selector_generation: 0,
                 memento_reflected: false,
                 current_path: None,
                 history: Vec::new(),
@@ -1849,8 +1833,8 @@ mod stall_watchdog_auto_heal_tests {
         registry
             .register(provider.as_str().to_string(), shared.clone())
             .await;
-        let channel = ChannelId::new(1_479_662_682_909_966_493);
-        let user_msg = MessageId::new(1_504_813_049_431_724_054);
+        let channel = ChannelId::new(1_479_235_289_540_000_003);
+        let user_msg = MessageId::new(1_509_118_344_830_000_001);
         let tmux = "AgentDesk-codex-dm-900000000004865321";
         let output = tempdir.path().join("long-active-turn-live.jsonl");
         std::fs::write(&output, "fresh producer output\n")
@@ -1984,8 +1968,8 @@ mod stall_watchdog_auto_heal_tests {
         registry
             .register(provider.as_str().to_string(), shared.clone())
             .await;
-        let channel = ChannelId::new(1_479_662_682_909_966_492);
-        let user_msg = MessageId::new(1_504_813_049_431_724_053);
+        let channel = ChannelId::new(1_479_235_289_540_000_002);
+        let user_msg = MessageId::new(1_509_118_344_830_000_000);
         let tmux = "AgentDesk-codex-dm-900000000004865321";
         let output = tempdir.path().join("genuinely-stalled.jsonl");
         std::fs::write(&output, "partial stale output\n").expect("write stale output fixture");
@@ -2817,6 +2801,3 @@ mod o_stale_leak_cut_tests {
 
 #[cfg(test)]
 mod legacy_send_tests;
-
-#[cfg(all(test, unix))]
-pub(crate) use carried_turn_close::before_carried_archive_for_tests;

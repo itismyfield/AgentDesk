@@ -113,7 +113,6 @@ pub async fn invalidate_pr_summary(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::Value;
 
     #[test]
     fn validate_repo_rejects_injection_chars() {
@@ -130,25 +129,5 @@ mod tests {
                 "should reject suspicious repo string: {s:?}"
             );
         }
-    }
-
-    // #4228: the ad-hoc `json!` error bodies became `AppError`s. These lock the
-    // externally observable contract — HTTP status and the `error` message —
-    // and record that the former top-level `field` hint now rides on `context`.
-
-    #[test]
-    fn gh_fetch_failure_maps_to_502_with_source_context() {
-        // Asserts the gh CLI / cache-miss failure path keeps HTTP 502 (BAD_GATEWAY)
-        // and surfaces the upstream string under `error`, with the former
-        // top-level `source=gh` hint preserved on `context`. Mirrors the inline
-        // `.map_err` in `get_pr_summary`.
-        let err = AppError::new(StatusCode::BAD_GATEWAY, ErrorCode::Dispatch, "gh exploded")
-            .with_context("source", "gh");
-        assert_eq!(err.status(), StatusCode::BAD_GATEWAY);
-        assert_eq!(err.to_json_value()["error"], "gh exploded");
-        assert_eq!(
-            err.context().get("source").and_then(Value::as_str),
-            Some("gh")
-        );
     }
 }

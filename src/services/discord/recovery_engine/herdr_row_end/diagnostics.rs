@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use super::*;
+use adk_failure_policy::{Failure, resolve};
 
 /// A change this soon after the channel's last line is counted into its next one.
 const CHANGE_EVERY: Duration = Duration::from_secs(5);
@@ -158,6 +159,44 @@ pub(super) fn held(
     record(provider, row, reason, "");
 }
 
+pub(super) fn codex_composer_busy(
+    row: &inflight::InflightTurnState,
+    tail_shape: &'static str,
+    active: bool,
+    modal: bool,
+    draft: bool,
+    inspect: impl FnOnce() -> (bool, &'static str),
+) {
+    if record(&ProviderKind::Codex, row, "composer_busy", "") {
+        let (same_execution, rollout_state) = inspect();
+        tracing::info!(
+            channel_id = row.channel_id,
+            tail_shape,
+            active,
+            modal,
+            draft,
+            same_execution,
+            rollout_state,
+            "Codex Herdr row end withheld on composer evidence"
+        );
+    }
+}
+
+pub(super) fn failure_for_reason(reason: &str) -> Option<Failure> {
+    match reason {
+        "row_missing" | "fresh_mismatch" | "cleanup_owner_changed" => Some(Failure::IsolatedItem),
+        "ending_busy"
+        | "transition_busy"
+        | "composer_busy"
+        | "composer_draft"
+        | "transcript_open"
+        | "provider_alive_after_pane_exit"
+        | "actor_mailbox"
+        | "actor_herdr_index" => None,
+        _ => Some(Failure::IntegrityUnproved),
+    }
+}
+
 fn record(
     provider: &ProviderKind,
     row: &inflight::InflightTurnState,
@@ -173,6 +212,17 @@ fn record(
         .or_insert_with(|| Held::new(reason, phase, now));
     if !entry.observe(reason, phase, now) {
         return false;
+    }
+    if let Some(failure) = failure_for_reason(reason) {
+        resolve(failure, |alarm| {
+            tracing::warn!(
+                provider = provider.as_str(),
+                channel_id = row.channel_id,
+                reason,
+                ?alarm,
+                "Herdr row recovery withheld this settlement"
+            )
+        });
     }
     tracing::info!(
         provider = provider.as_str(),

@@ -22,17 +22,11 @@ pub struct RoutinesConfig {
     #[serde(default = "default_routines_max_due_per_tick")]
     pub max_due_per_tick: u32,
     /// Maximum running agent-backed routine runs to poll per tick. Defaults to 10.
-    #[serde(default = "default_routines_max_agent_polls_per_tick")]
-    pub max_agent_polls_per_tick: u32,
     /// IANA timezone name used when no per-routine timezone is set.
     #[serde(default = "default_routines_timezone")]
     pub default_timezone: String,
     /// Default maximum wait for agent-backed routine completion, in seconds.
-    #[serde(default = "default_routines_agent_timeout_secs")]
-    pub agent_timeout_secs: u64,
     /// Opt in to headless fresh agent runs. Defaults to false; requires restart.
-    #[serde(default)]
-    pub headless_fresh_agents: bool,
     /// Maximum serialized checkpoint payload accepted from a routine run.
     #[serde(default = "default_routines_max_checkpoint_bytes")]
     pub max_checkpoint_bytes: usize,
@@ -79,10 +73,7 @@ impl Default for RoutinesConfig {
             additional_dirs: Vec::new(),
             tick_interval_secs: default_routines_tick_interval_secs(),
             max_due_per_tick: default_routines_max_due_per_tick(),
-            max_agent_polls_per_tick: default_routines_max_agent_polls_per_tick(),
             default_timezone: default_routines_timezone(),
-            agent_timeout_secs: default_routines_agent_timeout_secs(),
-            headless_fresh_agents: false,
             max_checkpoint_bytes: default_routines_max_checkpoint_bytes(),
             hot_reload: true,
             stale_paused_alert_secs: 0,
@@ -122,16 +113,8 @@ fn default_routines_max_due_per_tick() -> u32 {
     10
 }
 
-fn default_routines_max_agent_polls_per_tick() -> u32 {
-    10
-}
-
 fn default_routines_timezone() -> String {
     "Asia/Seoul".to_string()
-}
-
-fn default_routines_agent_timeout_secs() -> u64 {
-    30 * 60
 }
 
 fn default_routines_max_checkpoint_bytes() -> usize {

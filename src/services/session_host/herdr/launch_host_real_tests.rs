@@ -28,7 +28,6 @@ use crate::services::session_host::herdr_for_test::observe::{
 use crate::services::session_host::herdr_for_test::transport::{
     HerdrSocketConfig, HerdrSocketTransport,
 };
-use crate::services::session_host::herdr_for_test::wire::LineJsonFraming;
 
 const BASE: &str = "/private/tmp/herdr-093-p9a";
 
@@ -242,6 +241,7 @@ fn create_request(
     command: String,
 ) -> HerdrCreateRequest {
     HerdrCreateRequest {
+        placement: crate::services::herdr_launch::HerdrPlacement::Workspace,
         endpoint: server.launch_endpoint(),
         label: "adk-real".into(),
         nonce: "0123456789abcdef0123456789abcdef".into(),
@@ -478,9 +478,4 @@ fn herdr_real_server_launch_input_bytes_and_refusals() {
     std::thread::sleep(Duration::from_millis(500));
     assert!(!marker.exists());
     drop(server);
-    managed_config::missing_config_writer_then_later_real_server_is_off();
-    managed_config::running_real_server_stays_unverified_until_a_later_start();
 }
-
-#[path = "managed_config_real_tests.rs"]
-mod managed_config;

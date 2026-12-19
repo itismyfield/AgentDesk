@@ -4,7 +4,6 @@ import { createRoot, type Root } from "react-dom/client";
 import type { Edge, Node, NodeChange, NodeProps } from "@xyflow/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { campaignNodeSchema, updateCampaignNode } from "../../api/campaigns";
-import { createServerCampaign, editServerCampaignDefinition, sendServerCampaignCommand } from "../../api/serverCampaigns";
 import { GRAPH_DIM_OPACITY, computeConnectedSubgraph, getGraphStatusTone } from "../common/graph/GraphChrome";
 import { campaignRawEdges, type RawEdgeKey } from "./campaignGraphRouting";
 import CampaignGroupOverview, { buildCampaignGroupOverview } from "./CampaignGroupOverview";
@@ -15,10 +14,6 @@ import { RelationsGroupNode, ViewTaskNode, type GroupNodeData, type ViewTaskData
 
 vi.mock("../../api/campaigns", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/campaigns")>()), updateCampaignNode: vi.fn(),
-}));
-vi.mock("../../api/serverCampaigns", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../api/serverCampaigns")>()),
-  createServerCampaign: vi.fn(), editServerCampaignDefinition: vi.fn(), sendServerCampaignCommand: vi.fn(),
 }));
 
 const view = vi.hoisted(() => ({ zoom: 1 }));
@@ -165,9 +160,7 @@ it("splits an aggregate line by its ties without touching the task graph, the ne
   expect(nodes).toEqual(snapshot);
   expect(campaignRawEdges(nodes)).toEqual([["a1", "b1"], ["a2", "b1"]]);
   expect(fetchSpy).not.toHaveBeenCalled();
-  for (const write of [updateCampaignNode, createServerCampaign, editServerCampaignDefinition, sendServerCampaignCommand]) {
-    expect(vi.mocked(write)).not.toHaveBeenCalled();
-  }
+  expect(vi.mocked(updateCampaignNode)).not.toHaveBeenCalled();
   vi.unstubAllGlobals();
 });
 

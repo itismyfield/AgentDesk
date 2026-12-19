@@ -20,13 +20,14 @@ pub(in crate::services::discord) mod autocomplete;
 #[cfg(all(test, unix))]
 mod cancel_backstop_tests;
 #[cfg(all(test, unix))]
-pub(in crate::services::discord) use cancel_backstop_tests::slash_clear_for_test;
+pub(in crate::services::discord) use cancel_backstop_tests::{
+    slash_clear_for_test, slash_skill_for_test,
+};
 mod command_policy;
 mod config;
-pub(in crate::services::discord) mod control;
+pub(crate) mod control;
 mod diagnostics;
 mod fast_mode;
-mod goals;
 mod help;
 mod inspect;
 mod model_picker;
@@ -66,8 +67,6 @@ pub(in crate::services::discord) use super::model_catalog::{
     provider_supports_model_override, validate_model_input,
 };
 pub(super) use config::cmd_allowall;
-#[cfg(unix)]
-pub(in crate::services::discord) use config::effective_provider_for_channel;
 pub(in crate::services::discord) use config::provider_settings::ProviderSettingsExt;
 pub(in crate::services::discord) use config::{
     ModelPickerAction, build_model_picker_components_from_snapshot,
@@ -80,15 +79,16 @@ pub(in crate::services::discord) use config::{
 pub(in crate::services::discord) use control::clear_audit::ClearCommand;
 #[cfg(test)]
 pub(in crate::services::discord) use control::clear_channel_session_state;
-pub(super) use control::{cmd_cancel_queued, cmd_clear, cmd_stop};
+#[cfg(all(test, unix))]
+pub(in crate::services::discord) use control::reset_channel_provider_state;
 pub(in crate::services::discord) use control::{
-    reset_channel_provider_state, reset_managed_process_session, reset_provider_session_if_pending,
+    ResetStart, reset_managed_process_session, reset_provider_session_if_pending,
 };
+pub(super) use control::{cmd_cancel_queued, cmd_clear, cmd_stop};
 #[cfg(test)]
 pub(in crate::services::discord) use diagnostics::{build_health_report, build_status_report};
 pub(super) use diagnostics::{cmd_health, cmd_inflight, cmd_queue, cmd_status};
 pub(super) use fast_mode::cmd_fast;
-pub(super) use goals::cmd_goals;
 pub(super) use help::cmd_help;
 pub(super) use inspect::cmd_adk;
 pub(super) use model_picker::cmd_model;
@@ -103,7 +103,7 @@ pub(super) use sidecar::cmd_sidecar;
 pub(super) use skill::cmd_skill;
 pub(super) use system_prompt::cmd_system_prompt;
 pub(in crate::services::discord) use text_commands::handle_text_command;
-pub(super) use tool_call::cmd_tool_call;
+pub(super) use tool_call::{cmd_thinking, cmd_tool_call};
 pub(super) use tui_passthrough::{cmd_compact, cmd_effort};
 pub(super) use usage_footer::cmd_usage_footer;
 
@@ -167,6 +167,8 @@ pub(super) mod effort_capability;
 #[cfg(unix)]
 pub(in crate::services::discord) mod effort_restart;
 
+#[cfg(unix)]
+pub(in crate::services::discord) use restart::herdr::resume as resume_herdr;
 #[cfg(unix)]
 pub(in crate::services::discord) use restart::herdr_seed_permit;
 #[cfg(all(test, unix))]

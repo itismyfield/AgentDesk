@@ -10,7 +10,7 @@ use serenity::{ChannelId, MessageId, UserId};
 use crate::db::turns::TurnTokenUsage;
 use crate::services::agent_protocol::TaskNotificationKind;
 use crate::services::message_outbox::{
-    LIFECYCLE_NOTIFIER_SOURCE, OutboxMessage, enqueue_lifecycle_notification_best_effort,
+    LIFECYCLE_NOTIFIER_SOURCE, OutboxMessage, enqueue_lifecycle_notification_best_effort_async,
     enqueue_outbox_best_effort,
 };
 use crate::services::observability::turn_lifecycle::TurnEvent;
@@ -24,7 +24,7 @@ use crate::services::tmux_diagnostics::{
 use super::formatting::{ReplaceLongMessageOutcome, plan_streaming_rollover};
 use super::placeholder_cleanup::{PlaceholderCleanupOperation, PlaceholderCleanupOutcome};
 use super::settings::{
-    channel_supports_provider, load_last_session_path, resolve_role_binding,
+    channel_supports_provider, load_last_session_path_async, resolve_role_binding,
     validate_bot_channel_routing_with_provider_channel,
 };
 use super::tmux_overload_retry::clear_provider_overload_retry_state;
@@ -43,8 +43,8 @@ pub(in crate::services::discord) use self::relay_decisions::sniff_background_age
 use self::relay_decisions::{
     advance_buffer_start_offset, is_terminal_finalize_stop_candidate, record_watcher_invariant,
     should_suppress_relay_before_emit, stream_line_state_token_usage, terminal_relay_decision,
-    tmux_death_is_normal_completion, watcher_ready_for_input_turn_completed,
-    watcher_should_yield_to_active_bridge_turn, watcher_stop_decision_after_terminal_finalize,
+    watcher_ready_for_input_turn_completed, watcher_should_yield_to_active_bridge_turn,
+    watcher_stop_decision_after_terminal_finalize,
 };
 pub use self::turn_lifecycle::build_monitor_triggered_inflight_state;
 use self::turn_lifecycle::{
@@ -65,8 +65,6 @@ mod monitor_auto_turn_inflight;
 mod n1a_monitor_tests;
 #[path = "tmux_placeholder_suppression/mod.rs"]
 mod placeholder_suppression;
-#[path = "tmux_reattach_offsets.rs"]
-mod tmux_reattach_offsets;
 #[path = "tmux_session_files.rs"]
 pub(super) mod tmux_session_files;
 #[path = "watchers/lifecycle.rs"]
@@ -81,7 +79,6 @@ pub use watcher_lifecycle::watcher_install_fixture;
 
 use self::monitor_auto_turn_inflight::ensure_monitor_auto_turn_inflight;
 use self::placeholder_suppression::*;
-use self::tmux_reattach_offsets::matching_recent_watcher_reattach_offset;
 pub use self::tmux_session_files::committed_frontier_for_current_generation;
 pub use self::tmux_session_files::reset_relay_watermark_on_generation_change;
 pub use self::tmux_session_files::reset_stale_relay_watermark_if_output_regressed;
@@ -551,13 +548,14 @@ async fn emit_context_compacted_lifecycle_from_watcher(
         let content = TurnEvent::ContextCompacted(details)
             .notification_content()
             .unwrap_or_else(|| "📦 컨텍스트 자동 압축".to_string());
-        enqueue_lifecycle_notification_best_effort(
+        enqueue_lifecycle_notification_best_effort_async(
             shared.pg_pool.as_ref(),
             target.as_str(),
             None,
             "lifecycle.context_compacted",
             content.as_str(),
-        );
+        )
+        .await;
         tracing::warn!(
             channel_id = channel_id.get(),
             source = LIFECYCLE_NOTIFIER_SOURCE,
@@ -572,7 +570,6 @@ async fn emit_context_compacted_lifecycle_from_watcher(
 struct TerminalRelayDecision {
     should_direct_send: bool,
     should_tag_monitor_origin: bool,
-    should_enqueue_notify_outbox: bool,
     suppressed: bool,
 }
 
@@ -677,7 +674,8 @@ async fn start_monitor_auto_turn_when_available(
                 shared.pg_pool.as_ref(),
                 channel_id,
                 data_start_offset,
-            );
+            )
+            .await;
             let ts = chrono::Local::now().format("%H:%M:%S");
             tracing::info!(
                 "  [{ts}] 🔔 Monitor auto-turn deferred until active user turn completes (channel {}, provider={})",
@@ -1101,7 +1099,7 @@ mod tui_completion_gate_tests {
     #[test]
     fn process_backend_skips_the_gate() {
         assert!(!should_gate_completion_for_tui_quiescence(
-            Some(RuntimeHandoffKind::from_str("process_backend").unwrap()),
+            Some(RuntimeHandoffKind::from_label("process_backend").unwrap()),
             false,
             None,
         ));
@@ -1270,8 +1268,8 @@ mod active_bridge_turn_guard_tests {
             900_000_000_008_476_101,
             Some("adk-cdx".to_string()),
             900_000_000_008_476_102,
-            1_520_972_895_491_325_952,
-            1_520_975_526_431_424_663,
+            1_524_925_066_667_000_000,
+            1_527_943_600_000_000_000,
             "deploy release".to_string(),
             Some("019f10e3-3dad-73c2-9d8c-e6188e4ccc7c".to_string()),
             Some("AgentDesk-codex-adk-cdx".to_string()),
@@ -1415,7 +1413,6 @@ async fn reconcile_orphan_suppressed_placeholder_for_restored_watcher(
         has_active_turn,
         tmux_session_name,
         task_notification_kind: None,
-        reattach_offset_match: false,
     };
     let decision = decide_placeholder_suppression(&ctx);
     let is_edit = matches!(decision, PlaceholderSuppressDecision::Edit(_));
@@ -1833,7 +1830,7 @@ mod watcher_stream_progress_tests {
         checkpoint(&[("AGENTDESK_ROOT_DIR", tmp.path().as_os_str())]);
 
         let provider = ProviderKind::Claude;
-        let channel_id = ChannelId::new(1509350490461180415);
+        let channel_id = ChannelId::new(1511072275863000000);
         let tmux_session_name = "AgentDesk-claude-adk-issue-4115-rewind-progress";
         let mut state = InflightTurnState::new(
             provider.clone(),
@@ -1894,10 +1891,6 @@ mod watcher_stream_progress_tests {
 
 #[cfg(test)]
 mod restored_turn_injected_anchor_tests {
-    mod task_notification_kind_restart_invariant_tests {
-        include!("tmux/task_notification_kind_restart_roundtrip_tests.rs");
-    }
-
     use super::restored_watcher_turn_from_inflight;
     use crate::services::discord::inflight::InflightTurnState;
     use crate::services::provider::ProviderKind;
@@ -1969,7 +1962,7 @@ mod streaming_rollover_frozen_prefix_persistence_tests {
         checkpoint(&[("AGENTDESK_ROOT_DIR", tmp.path().as_os_str())]);
 
         let provider = ProviderKind::Claude;
-        let channel_id = ChannelId::new(1_521_269_012_347_097_158);
+        let channel_id = ChannelId::new(1_530_962_133_334_000_000);
         let tmux_session_name = "AgentDesk-claude-adk-3871-persist";
         let state = InflightTurnState::new(
             provider.clone(),

@@ -251,17 +251,6 @@ pub(super) async fn run_completion_postlude(
             "turn bridge withheld final idle status because status-panel completion edit did not commit"
         );
     }
-    let run_key = adk_session_key.as_deref();
-    let close = channel_writeback::close_isolated_run_session;
-    close(
-        &shared_owned,
-        &provider,
-        channel_id,
-        run_key,
-        &inflight_state,
-    )
-    .await;
-
     if completion_r1.permits_channel_effects()
         && !bridge_relay_delegated_to_watcher
         && should_resume_watcher_after_turn(
@@ -297,17 +286,14 @@ pub(super) async fn run_completion_postlude(
     let mut reflect_request = None;
     let mut clear_provider_session = false;
     let capture_memory_settings = settings::memory_settings_for_binding(role_binding.as_ref());
-    let (isolated_from_channel, routine_attempt_owns_turn) =
-        channel_writeback::resolve_completion_scope(
-            &shared_owned,
-            channel_id,
-            &provider,
-            adk_session_key.as_deref(),
-            turn_id.as_str(),
-            &inflight_state,
-        )
-        .await;
-    let routine_attempt_owns_turn = routine_attempt_owns_turn && !cancelled;
+    let isolated_from_channel = channel_writeback::resolve_completion_scope(
+        &shared_owned,
+        channel_id,
+        &provider,
+        adk_session_key.as_deref(),
+        &inflight_state,
+    )
+    .await;
     let completion_r2 = ownership.read("completion_r2").await;
     let channel_effects_suppressed = isolated_from_channel
         || !completion_r2.permits_channel_effects()
@@ -316,18 +302,10 @@ pub(super) async fn run_completion_postlude(
     // tool_feedback analysis below, so the transcript is walked a single time.
     let memento_tool_call_observed =
         transcript_contains_explicit_memento_tool_call(&transcript_events);
-    let isolated_run_transcript = channel_writeback::isolated_run_transcript(
-        &inflight_state,
-        routine_attempt_owns_turn,
-        should_record_final_turn,
-    );
     let session_id_to_persist = {
         let mut data = shared_owned.core.lock().await;
-        if let Some(persist_transcript) = isolated_run_transcript {
-            should_persist_transcript = persist_transcript;
-            None
-        } else if let Some(session) = data.sessions.get_mut(&channel_id) {
-            if let Some(memory_plan) = plan_turn_end_memory(
+        if let Some(session) = data.sessions.get_mut(&channel_id) {
+            if let Some(mut memory_plan) = plan_turn_end_memory(
                 session,
                 capture_memory_settings.backend,
                 is_prompt_too_long,
@@ -335,20 +313,23 @@ pub(super) async fn run_completion_postlude(
                 terminal_session_reset_required,
                 should_record_final_turn,
             ) {
+                let current = ctx
+                    .selector_generation
+                    .is_none_or(|generation| generation == session.selector_generation);
+                memory_plan.clear_provider_session &= current;
                 clear_provider_session = memory_plan.clear_provider_session;
                 let writeback = channel_writeback::apply_channel_turn_writeback(
                     session,
                     channel_effects_suppressed,
-                    routine_attempt_owns_turn,
                     &memory_plan,
                     &user_text_owned,
                     &full_response,
-                    new_session_id.as_deref(),
+                    new_session_id.as_deref().filter(|_| current),
                 );
                 should_persist_transcript = writeback.persist_transcript;
                 // A snapshot turn must not reflect/capture the channel session
                 // either — both mutate or summarize `data.sessions[channel_id]`.
-                if !channel_effects_suppressed {
+                if current && !channel_effects_suppressed {
                     // #5168: the model owns memento recall now (path B), so the
                     // session's reflect gate is armed by the model's OWN memento
                     // tool calls in this turn's transcript. Runs after the
@@ -373,7 +354,7 @@ pub(super) async fn run_completion_postlude(
                     should_spawn_memory_capture = memory_plan.spawn_capture;
                 }
                 should_analyze_recall_feedback = memory_plan.analyze_recall_feedback;
-                writeback.session_id_to_persist
+                writeback.session_id_to_persist.filter(|_| current)
             } else {
                 None
             }
@@ -392,7 +373,7 @@ pub(super) async fn run_completion_postlude(
         ),
         &provider,
         channel_id,
-        shared_owned.api_port,
+        (&shared_owned, ctx.selector_generation),
     )
     .await;
 
@@ -427,6 +408,7 @@ pub(super) async fn run_completion_postlude(
             channel_id.get(),
             &wip_warning,
         )
+        .await
     {
         tracing::warn!(
             channel_id = channel_id.get(),
@@ -508,11 +490,7 @@ pub(super) async fn run_completion_postlude(
             "standby_relay": bridge_output_owner == Some(BridgeOutputOwner::StandbyRelay),
         }),
     );
-    if should_persist_transcript
-        && shared_owned.pg_pool.is_some()
-        && (!routine_attempt_owns_turn
-            || !should_suppress_headless_delivery_for_cancel(Some(&cancel_token)))
-    {
+    if should_persist_transcript && shared_owned.pg_pool.is_some() {
         let channel_id_text = channel_id.get().to_string();
         if let Err(e) = crate::db::session_transcripts::persist_turn_db_in_context(
             shared_owned.pg_pool.as_ref(),
@@ -532,9 +510,8 @@ pub(super) async fn run_completion_postlude(
                 turn_started_at_millis:
                     crate::db::session_transcripts::discord_message_started_at_millis(user_msg_id),
             },
-            routine_attempt_owns_turn.then_some(ctx.clear_fence),
-            // A silent isolated routine run keeps its evidence out of the channel's conversation.
-            !inflight_state.routine_presentation.out_of_conversation(),
+            None,
+            true,
         )
         .await
         {

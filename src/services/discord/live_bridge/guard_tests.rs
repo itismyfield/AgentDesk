@@ -204,6 +204,7 @@ fn bridge_context(row: InflightTurnState, gateway: Arc<dyn TurnGateway>) -> Turn
         response_sent_offset: 0,
         full_response: String::new(),
         tmux_last_offset: None,
+        selector_generation: None,
         new_session_id: None,
         defer_watcher_resume: false,
         reuse_status_panel_message: false,
@@ -316,6 +317,7 @@ async fn t08_fallback_death_respawn_preserves_row_one_reader_and_body_before_nex
     let (killed_tx, killed_rx) = tokio::sync::oneshot::channel();
     let (release_tx, release_rx) = mpsc::channel();
     let terminal = StreamMessage::CodexTuiTerminalDone {
+        error: None,
         result: BODY.into(),
         session_id: Some("fixture-session".into()),
         rollout_path: rollout.display().to_string(),

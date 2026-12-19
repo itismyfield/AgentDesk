@@ -1,24 +1,27 @@
-use axum::{Json, extract::State, http::StatusCode};
-use serde::Serialize;
-use serde_json::Value;
+use axum::{
+    Json,
+    extract::{State, rejection::JsonRejection},
+    http::StatusCode,
+};
+use serde_json::{Map, Value};
 
 use super::AppState;
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult, ErrorCode};
 use crate::services::operator_connectors::OptionalConnectorsResponse;
 
-fn settings_json_response<T: Serialize>(status: StatusCode, body: T) -> (StatusCode, Json<Value>) {
-    (
-        status,
-        Json(serde_json::to_value(body).expect("settings response DTO serializes")),
-    )
-}
+use crate::services::settings::{
+    RuntimeConfigResponse, SettingsConfigEntriesResponse, SettingsConfigPatchResponse,
+    SettingsDocument, SettingsOkResponse,
+};
 
 /// GET /api/settings
-pub async fn get_settings(State(state): State<AppState>) -> AppResult<(StatusCode, Json<Value>)> {
-    match state.settings_service().get_settings().await {
-        Ok(body) => Ok(settings_json_response(StatusCode::OK, body)),
-        Err(error) => Err(error),
-    }
+pub async fn get_settings(
+    State(state): State<AppState>,
+) -> AppResult<(StatusCode, Json<SettingsDocument>)> {
+    Ok((
+        StatusCode::OK,
+        Json(state.settings_service().get_settings().await?),
+    ))
 }
 
 /// PUT /api/settings
@@ -27,11 +30,11 @@ pub async fn get_settings(State(state): State<AppState>) -> AppResult<(StatusCod
 pub async fn put_settings(
     State(state): State<AppState>,
     Json(body): Json<Value>,
-) -> AppResult<(StatusCode, Json<Value>)> {
-    match state.settings_service().put_settings(body).await {
-        Ok(body) => Ok(settings_json_response(StatusCode::OK, body)),
-        Err(error) => Err(error),
-    }
+) -> AppResult<(StatusCode, Json<SettingsOkResponse>)> {
+    Ok((
+        StatusCode::OK,
+        Json(state.settings_service().put_settings(body).await?),
+    ))
 }
 
 /// GET /api/settings/config
@@ -39,11 +42,11 @@ pub async fn put_settings(
 /// restart-behavior metadata so callers can distinguish baseline from live override.
 pub async fn get_config_entries(
     State(state): State<AppState>,
-) -> AppResult<(StatusCode, Json<Value>)> {
-    match state.settings_service().get_config_entries().await {
-        Ok(body) => Ok(settings_json_response(StatusCode::OK, body)),
-        Err(error) => Err(error),
-    }
+) -> AppResult<(StatusCode, Json<SettingsConfigEntriesResponse>)> {
+    Ok((
+        StatusCode::OK,
+        Json(state.settings_service().get_config_entries().await?),
+    ))
 }
 
 /// PATCH /api/settings/config
@@ -52,29 +55,27 @@ pub async fn get_config_entries(
 pub async fn patch_config_entries(
     State(state): State<AppState>,
     Json(body): Json<Value>,
-) -> AppResult<(StatusCode, Json<Value>)> {
-    match state.settings_service().patch_config_entries(body).await {
-        Ok(body) => Ok(settings_json_response(StatusCode::OK, body)),
-        Err(error) => Err(error),
-    }
+) -> AppResult<(StatusCode, Json<SettingsConfigPatchResponse>)> {
+    Ok((
+        StatusCode::OK,
+        Json(state.settings_service().patch_config_entries(body).await?),
+    ))
 }
 
 /// GET /api/settings/runtime-config
 pub async fn get_runtime_config(
     State(state): State<AppState>,
-) -> AppResult<(StatusCode, Json<Value>)> {
-    match state.settings_service().get_runtime_config().await {
-        Ok(body) => Ok(settings_json_response(StatusCode::OK, body)),
-        Err(error) => Err(error),
-    }
+) -> AppResult<(StatusCode, Json<RuntimeConfigResponse>)> {
+    Ok((
+        StatusCode::OK,
+        Json(state.settings_service().get_runtime_config().await?),
+    ))
 }
 
 /// GET /api/settings/operator-connectors
-pub async fn get_operator_connectors() -> AppResult<(StatusCode, Json<Value>)> {
-    Ok(settings_json_response(
-        StatusCode::OK,
-        OptionalConnectorsResponse::current(),
-    ))
+pub async fn get_operator_connectors() -> AppResult<(StatusCode, Json<OptionalConnectorsResponse>)>
+{
+    Ok((StatusCode::OK, Json(OptionalConnectorsResponse::current())))
 }
 
 /// PUT /api/settings/runtime-config applies a metadata-less update or explicit replacement.
@@ -82,10 +83,42 @@ pub async fn get_operator_connectors() -> AppResult<(StatusCode, Json<Value>)> {
 /// it, known submitted keys become explicit and existing explicit overrides are retained.
 pub async fn put_runtime_config(
     State(state): State<AppState>,
-    Json(body): Json<Value>,
-) -> AppResult<(StatusCode, Json<Value>)> {
-    match state.settings_service().put_runtime_config(body).await {
-        Ok(body) => Ok(settings_json_response(StatusCode::OK, body)),
-        Err(error) => Err(error),
+    body: Result<Json<Value>, JsonRejection>,
+) -> AppResult<(StatusCode, Json<SettingsOkResponse>)> {
+    let body = Value::Object(runtime_config_object(body)?);
+    Ok((
+        StatusCode::OK,
+        Json(state.settings_service().put_runtime_config(body).await?),
+    ))
+}
+
+pub async fn patch_runtime_config(
+    State(state): State<AppState>,
+    body: Result<Json<Value>, JsonRejection>,
+) -> AppResult<(StatusCode, Json<RuntimeConfigResponse>)> {
+    Ok((
+        StatusCode::OK,
+        Json(
+            state
+                .settings_service()
+                .patch_runtime_config(runtime_config_object(body)?)
+                .await?,
+        ),
+    ))
+}
+
+fn runtime_config_object(
+    body: Result<Json<Value>, JsonRejection>,
+) -> AppResult<Map<String, Value>> {
+    match body {
+        Ok(Json(Value::Object(values))) => Ok(values),
+        Ok(_) => Err(AppError::bad_request(
+            "runtime configuration must be an object",
+        )),
+        Err(error) => Err(AppError::new(
+            error.status(),
+            ErrorCode::Validation,
+            "invalid runtime configuration JSON",
+        )),
     }
 }

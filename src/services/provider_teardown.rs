@@ -1,19 +1,55 @@
 //! Host-guard verdict a provider turn carries into its sync tmux teardown sites.
 
+#[cfg(unix)]
+use crate::domain::provider::ProviderKind;
+#[cfg(unix)]
+use crate::services::herdr_launch::HERDR_NOT_ADMITTED;
+use crate::services::herdr_launch::TmuxCreatePermit;
 use crate::services::session_host::ClearedHostSession;
 
 /// Whether the turn's tmux session may be torn down, judged before spawn.
 #[derive(Debug)]
 pub enum TeardownClearance {
     /// The turn's sessions row is a found legacy row with no host trace.
-    Cleared(ClearedHostSession),
+    Cleared(ClearedHostSession, Option<TmuxCreatePermit>),
     /// The guard kept the session; every teardown effect is skipped.
-    Refused(String),
+    Refused(String, Option<TmuxCreatePermit>),
     /// The turn has no session key, so the teardown stays name-only as before.
-    Unkeyed,
+    Unkeyed(Option<TmuxCreatePermit>),
     /// The turn brought its session back from Herdr: nothing is torn down, and only a pane its
     /// own provider's exit left dead is respawned.
-    Returned,
+    Returned(Option<TmuxCreatePermit>),
+}
+
+impl TeardownClearance {
+    pub fn create_permit(&self) -> Option<&TmuxCreatePermit> {
+        match self {
+            Self::Cleared(_, permit)
+            | Self::Refused(_, permit)
+            | Self::Unkeyed(permit)
+            | Self::Returned(permit) => permit.as_ref(),
+        }
+    }
+
+    pub(crate) fn is_returned(&self) -> bool {
+        matches!(self, Self::Returned(_))
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn require_tmux(
+        clearance: Option<&Self>,
+        channel: Option<u64>,
+        provider: ProviderKind,
+    ) -> Result<TmuxCreatePermit, &'static str> {
+        match clearance {
+            Some(clearance) => {
+                let permit = clearance.create_permit().ok_or(HERDR_NOT_ADMITTED)?;
+                permit.verify(channel, provider)?;
+                Ok(permit.clone())
+            }
+            None => TmuxCreatePermit::standalone(channel, provider).ok_or(HERDR_NOT_ADMITTED),
+        }
+    }
 }
 
 /// Session name a teardown may act on; a clearance for another name, a refusal or a
@@ -24,13 +60,13 @@ fn admitted<'a>(
     tmux_name: &str,
 ) -> Result<Option<&'a ClearedHostSession>, String> {
     let refusal = match clearance {
-        Some(TeardownClearance::Cleared(session)) if session.name() == tmux_name => {
+        Some(TeardownClearance::Cleared(session, _)) if session.name() == tmux_name => {
             return Ok(Some(session));
         }
-        Some(TeardownClearance::Unkeyed) => return Ok(None),
-        Some(TeardownClearance::Cleared(session)) => format!("cleared {}", session.name()),
-        Some(TeardownClearance::Refused(reason)) => reason.clone(),
-        Some(TeardownClearance::Returned) => "a returned session is never torn down".to_string(),
+        Some(TeardownClearance::Unkeyed(_)) => return Ok(None),
+        Some(TeardownClearance::Cleared(session, _)) => format!("cleared {}", session.name()),
+        Some(TeardownClearance::Refused(reason, _)) => reason.clone(),
+        Some(TeardownClearance::Returned(_)) => "a returned session is never torn down".to_string(),
         None => "no teardown clearance".to_string(),
     };
     tracing::warn!(tmux_name, refusal, "host guard kept the tmux session");

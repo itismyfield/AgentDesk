@@ -9,8 +9,13 @@ pub struct DiscordConfig {
     pub bots: std::collections::HashMap<String, BotConfig>,
     #[serde(default)]
     pub guild_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub dm_default_agent: Option<String>,
+    #[serde(
+        default,
+        rename = "dm_default_agent",
+        deserialize_with = "ignore_retired_dm_agent",
+        skip_serializing
+    )]
+    pub retired_dm_agent: (),
     /// Additional channel or thread IDs whose messages may be read through the API.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub message_read_channel_ids: Vec<NonZeroU64>,
@@ -30,6 +35,52 @@ pub struct DiscordConfig {
     pub secretary_channels: Vec<String>,
 }
 
+fn ignore_retired_dm_agent<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<(), D::Error> {
+    static WARNING: std::sync::Once = std::sync::Once::new();
+    serde::de::IgnoredAny::deserialize(deserializer)?;
+    if tracing::enabled!(tracing::Level::WARN) {
+        WARNING.call_once(|| {
+            tracing::warn!(
+                key = "discord.dm_default_agent",
+                "retired DM setting ignored"
+            );
+        });
+    }
+    Ok(())
+}
+
+impl DiscordConfig {
+    pub(crate) const PROVIDER_SLOTS: [(&str, &str); 2] =
+        [("provider", "command"), ("provider_2", "command_2")];
+
+    pub fn provider_bot(&self, secondary: bool) -> Option<(&'static str, &BotConfig)> {
+        let (key, legacy) = Self::PROVIDER_SLOTS[usize::from(secondary)];
+        [key, legacy]
+            .into_iter()
+            .find_map(|name| self.bots.get(name).map(|bot| (name, bot)))
+    }
+
+    pub fn upsert_provider_bot(
+        &mut self,
+        secondary: bool,
+        token: &str,
+        provider: &str,
+    ) -> &mut BotConfig {
+        let (key, legacy) = Self::PROVIDER_SLOTS[usize::from(secondary)];
+        if !self.bots.contains_key(key)
+            && let Some(bot) = self.bots.remove(legacy)
+        {
+            self.bots.insert(key.to_owned(), bot);
+        }
+        let bot = self.bots.entry(key.to_owned()).or_default();
+        bot.token = Some(token.trim().to_owned());
+        bot.provider = Some(provider.trim().to_owned());
+        bot
+    }
+}
+
 #[derive(Clone, Default, Deserialize, Serialize, PartialEq)]
 #[serde(default)]
 pub struct BotConfig {
@@ -40,8 +91,6 @@ pub struct BotConfig {
     // the manual `Debug` impl below masks the value as `<redacted>`.
     #[serde(default, skip_serializing)]
     pub token: Option<String>,
-    #[serde(default)]
-    pub description: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -54,7 +103,6 @@ impl std::fmt::Debug for BotConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("BotConfig")
             .field("token", &self.token.as_ref().map(|_| "<redacted>"))
-            .field("description", &self.description)
             .field("provider", &self.provider)
             .field("agent", &self.agent)
             .field("auth", &self.auth)

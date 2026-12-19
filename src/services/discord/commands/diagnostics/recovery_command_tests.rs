@@ -22,6 +22,7 @@ async fn status_shows_complete_session_cwd_and_missing_transcript() {
         DiscordSession {
             session_id: Some(sid.into()),
             memento_context_loaded: false,
+            selector_generation: 0,
             memento_reflected: false,
             current_path: Some(cwd.clone()),
             history: Vec::new(),
@@ -89,6 +90,8 @@ async fn status_uses_the_bound_runtime_session_and_transcript() {
 
 #[tokio::test]
 async fn inflight_report_truncates_session_id_at_utf8_boundary() {
+    use crate::services::agent_protocol::RuntimeHandoffKind;
+
     let _root = crate::config::TestRuntimeRootGuard::new();
     let shared = crate::services::discord::make_shared_data_for_tests();
     let provider = ProviderKind::Claude;
@@ -110,7 +113,7 @@ async fn inflight_report_truncates_session_id_at_utf8_boundary() {
             "123456789012345678901234...",
         ),
     ] {
-        let state = InflightTurnState::new(
+        let mut state = InflightTurnState::new(
             provider.clone(),
             channel_id,
             Some("session-id-test".into()),
@@ -124,12 +127,14 @@ async fn inflight_report_truncates_session_id_at_utf8_boundary() {
             None,
             42,
         );
+        state.runtime_kind = Some(RuntimeHandoffKind::ClaudeTui);
         save_inflight_state_create_new(&state).expect("save inflight turn");
 
         let text = build_inflight_report(&shared, &provider, ChannelId::new(channel_id)).await;
         for line in [
             "- this channel: `saved`",
             "- offset: `42`",
+            "- runtime: `Claude TUI`",
             &format!("- session_id: `{expected_id}`"),
             "- placeholder_msg: `3`",
             "- user_text: `saved prompt`",
@@ -195,6 +200,7 @@ impl crate::services::session_host::herdr::contract::HerdrTransport for PaneSnap
                     protocol: HERDR_PROTOCOL,
                     version: "0.9.3".into(),
                     workspaces: None,
+                    tabs: None,
                     panes: vec![pane],
                 },
             },
@@ -248,7 +254,7 @@ async fn diagnostic_reports_show_herdr_presence_pg() {
         .into_iter()
         .enumerate()
     {
-        let channel = ChannelId::new(1_479_671_302_387_081_000 + n as u64);
+        let channel = ChannelId::new(1_479_671_303_760_000_000 + n as u64);
         let channel_name = format!("i8128-report-{n}");
         let name = provider.build_tmux_session_name(&channel_name);
         map_channel(&shared, channel, &channel_name).await;
@@ -276,27 +282,6 @@ async fn diagnostic_reports_show_herdr_presence_pg() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn health_never_probes_tmux_by_name_without_a_stored_execution_pg() {
-    use crate::services::discord::host_defer_gate::tests::{ScriptedTmux, map_channel, postgres};
-    use crate::services::discord::host_teardown_fixture_test_host::shared_on;
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let tmux = ScriptedTmux::install();
-    let (db, pool) = postgres().await;
-    let shared = shared_on(&pool).await;
-    let provider = ProviderKind::Claude;
-    let channel = ChannelId::new(1_479_671_302_387_087_090);
-    let channel_name = "i8709-health-no-execution";
-    map_channel(&shared, channel, channel_name).await;
-    tmux.live(&provider.build_tmux_session_name(channel_name));
-    tmux.take_calls();
-    let health = build_health_report(&shared, &provider, channel).await;
-    assert!(health.contains("- tmux: `unsupported-host`"), "{health}");
-    assert_eq!(tmux.take_calls(), Vec::<String>::new());
-    db.drop().await;
-}
-
-#[cfg(unix)]
-#[tokio::test]
 async fn status_never_probes_tmux_by_name_without_a_stored_execution_pg() {
     use crate::services::discord::Data;
     use crate::services::discord::admin_host_guard::tests::Recorder;
@@ -309,7 +294,7 @@ async fn status_never_probes_tmux_by_name_without_a_stored_execution_pg() {
     let shared = shared_on(&pool).await;
     shared.settings.write().await.owner_user_id = Some(1);
     let provider = ProviderKind::Claude;
-    let channel = ChannelId::new(1_479_671_302_387_087_091);
+    let channel = ChannelId::new(1_479_671_303_930_000_001);
     let channel_name = "status-no-execution";
     map_channel(&shared, channel, channel_name).await;
     tmux.live(&provider.build_tmux_session_name(channel_name));
@@ -324,6 +309,9 @@ async fn status_never_probes_tmux_by_name_without_a_stored_execution_pg() {
     let status = deferred_status(&api, &data, channel, false).await;
     assert!(status.contains("- tmux: `unsupported-host`"), "{status}");
     assert!(status.contains("- cwd: `없음`"), "{status}");
+    assert_eq!(tmux.take_calls(), Vec::<String>::new());
+    let health = build_health_report(&data.shared, &data.provider, channel).await;
+    assert!(health.contains("- tmux: `unsupported-host`"), "{health}");
     assert_eq!(tmux.take_calls(), Vec::<String>::new());
     db.drop().await;
 }
@@ -397,7 +385,7 @@ async fn status_prefers_stored_pane_cwd_and_falls_back_on_pane_get_failure_pg() 
     let _root = crate::config::TestRuntimeRootGuard::new();
     let tmux = ScriptedTmux::install();
     let (db, pool) = postgres().await;
-    let channel = ChannelId::new(1_479_671_302_387_081_002);
+    let channel = ChannelId::new(1_479_671_303_760_000_002);
     let rig = Arc::new(HerdrRig::start());
     let _registry = rig.registry_on_this_thread();
     let (data, context) = stored_status_data(&pool, channel, &rig).await;
@@ -526,7 +514,7 @@ async fn status_defers_before_stored_pane_cwd_failure_pg() {
     use std::sync::{Arc, OnceLock};
     let _root = crate::config::TestRuntimeRootGuard::new();
     let (db, pool) = postgres().await;
-    let channel = ChannelId::new(1_479_671_302_387_081_003);
+    let channel = ChannelId::new(1_479_671_303_760_000_003);
     let rig = Arc::new(HerdrRig::start());
     let _registry = rig.registry_on_this_thread();
     let (data, _context) = stored_status_data(&pool, channel, &rig).await;

@@ -229,7 +229,7 @@ pub(super) async fn turn_release_refusal(
     let name = match shared.tmux_watchers.channel_binding(&channel_id) {
         Some(binding) => Some(binding.tmux_session_name),
         None => {
-            let row = super::inflight::load_inflight_state_read_only_result;
+            let row = super::inflight::legacy_channel_state_result;
             match row(provider, channel_id.get()) {
                 Ok(row) => row.and_then(|row| row.tmux_session_name),
                 Err(error) => {

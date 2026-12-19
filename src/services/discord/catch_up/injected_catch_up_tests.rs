@@ -1,6 +1,7 @@
 //! Neither catch-up phase replays a message an injection already put into a pane, from the
 //! process table or the provider file; a channel that never injected scans as before.
 
+use super::super::{RestartWork, tenure_gate};
 use super::*;
 use crate::services::discord;
 use crate::services::discord::inject_disposition::{self, InjectionOutcome};
@@ -210,6 +211,60 @@ async fn provisional_tenure_defers_catch_up_until_the_preferred_node_is_offline_
     pool.close().await;
     fixture.drop().await;
     assert_eq!((held, after), (Vec::new(), vec![message]));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn provisional_boot_catch_up_does_not_hold_checkpoint_only_channels_pg() {
+    use crate::services::turn_orchestrator::save_channel_queue;
+    use discord::runtime_bootstrap::{complete_active_reconcile, register_candidates};
+
+    let root = scoped_runtime_root();
+    let (fixture, pool) = preferred_node_pg().await;
+    let shared = discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let provider = ProviderKind::Claude;
+    let (checkpoint_only, queued) = (ChannelId::new(8_518_002), ChannelId::new(8_518_003));
+    let checkpoint = message_id_with_age(1, Duration::from_secs(60));
+    for channel in [checkpoint_only, queued] {
+        write_checkpoint(root.path(), &provider, channel, checkpoint.get());
+    }
+    let saved = queued_intervention(message_id_with_age(2, Duration::from_secs(30)), 0);
+    save_channel_queue(&provider, &shared.token_hash, queued, &[saved], None).unwrap();
+    shared
+        .restart
+        .reconcile_done
+        .store(false, Ordering::Release);
+    tenure_gate::begin(&shared, Some("tenure-preferred"));
+    let history_allowed =
+        || tenure_gate::history_allowed(&shared, &provider, tenure_gate::system_sample());
+    assert!(matches!(history_allowed().await, Err(Some(_))));
+    let http = Arc::new(
+        serenity::HttpBuilder::new("test-token")
+            .proxy("http://127.0.0.1:1")
+            .ratelimiter_disabled(true)
+            .build(),
+    );
+
+    tenure_gate::boot_catch_up(&http, &shared, &provider, register_candidates).await;
+    complete_active_reconcile(&shared).await;
+    let reconciled = shared.restart.reconcile_done.load(Ordering::Acquire);
+    let history_still_deferred = matches!(history_allowed().await, Err(Some(_)));
+    let checkpoint_pending = shared.channel_restart_recovery_pending(checkpoint_only);
+    let queued_pending = shared.channel_restart_recovery_pending(queued);
+    let history_work = shared.remaining_restart_work(RestartWork::History);
+    let queue_work = shared.remaining_restart_work(RestartWork::Queue);
+    shared.restart.shutting_down.store(true, Ordering::Release);
+    pool.close().await;
+    fixture.drop().await;
+
+    assert!(reconciled);
+    assert!(history_still_deferred);
+    assert!(
+        !checkpoint_pending,
+        "deferred history must not gate live intake"
+    );
+    assert!(queued_pending);
+    assert!(history_work.is_empty());
+    assert_eq!(queue_work, vec![queued]);
 }
 
 struct SweepAt {

@@ -34,7 +34,7 @@ pub fn restarted_herdr_hold(
     if !hosted_provider(provider) {
         return None;
     }
-    match inflight::load_inflight_state_read_only_result(provider, channel) {
+    match inflight::legacy_channel_state_result(provider, channel) {
         Ok(row) => restarted_owner(provider, &row?, current),
         Err(_) => Some(RowHold::Unread),
     }

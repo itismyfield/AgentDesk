@@ -87,10 +87,15 @@ pub(super) fn candidate_allowed(
         return false;
     }
     let channel = candidate.channel_id.get();
-    if intake_route::remote_writer(provider.as_str(), channel).is_some() {
+    let parent = cutover::writer_policy_channel(channel);
+    if crate::config::remote_agents::binding(channel).is_some()
+        || crate::config::remote_agents::binding(parent).is_some()
+        || super::super::session_runtime::known_thread_parent(candidate.channel_id)
+            .is_some_and(|id| crate::config::remote_agents::binding(id).is_some())
+        || intake_route::unread_writer(provider.as_str(), channel).is_some()
+    {
         return false;
     }
-    let parent = cutover::writer_policy_channel(channel);
     if parent != channel {
         return settings::validate_bot_channel_routing(
             settings,
@@ -104,7 +109,7 @@ pub(super) fn candidate_allowed(
     if candidate.disk_checkpoint.is_some()
         || scan_progress::has_file(provider, candidate.channel_id)
     {
-        return settings::bot_settings_allow_channel(settings, candidate.channel_id, false);
+        return settings::bot_settings_allow_channel(settings, candidate.channel_id);
     }
     settings::validate_bot_channel_routing(
         settings,
@@ -124,7 +129,7 @@ pub(super) fn has_attachments(message: &Message) -> bool {
 
 /// Classification needs a nonempty surface for attachment-only human messages.
 pub(super) fn classification_text(text: &str, message: &Message) -> String {
-    if text.is_empty() && !message.author.bot && has_attachments(message) {
+    if text.is_empty() && has_attachments(message) {
         return message.attachments[0].filename.clone();
     }
     text.to_owned()
@@ -135,7 +140,7 @@ pub(super) async fn enqueue_recovered_message<A: CatchUpDiscordApi + ?Sized>(
     (channel_id, observed): (ChannelId, ClaimObservation),
     msg: &Message,
     intervention_text: &str,
-    (allowed_bot_ids, announce_resolution): (&[u64], health::UtilityBotUserIdResolution),
+    _: (&[u64], health::UtilityBotUserIdResolution),
     already_noticed: bool,
     consumed: &consumed_commands::ConsumedCommands,
 ) -> MailboxEnqueueOutcome {
@@ -146,14 +151,7 @@ pub(super) async fn enqueue_recovered_message<A: CatchUpDiscordApi + ?Sized>(
         ..
     } = context.deps;
     let queued_generation = crate::services::discord::runtime_store::process_generation();
-    let source_generation = catch_up_source_generation(
-        msg.id,
-        queued_generation,
-        msg.author.id.get(),
-        msg.author.bot,
-        allowed_bot_ids,
-        announce_resolution,
-    );
+    let source_generation = SourceMessageQueuedGeneration::new(msg.id, queued_generation);
     let mut intervention = Intervention {
         author_id: msg.author.id,
         author_is_bot: msg.author.bot,
@@ -171,10 +169,7 @@ pub(super) async fn enqueue_recovered_message<A: CatchUpDiscordApi + ?Sized>(
         ),
         reply_context: None,
         has_reply_boundary: msg.message_reference.is_some(),
-        merge_consecutive: !msg.author.bot
-            && !intervention_text.starts_with('!')
-            && !intervention_text.starts_with('/')
-            && !intervention_text.starts_with("DISPATCH:"),
+        merge_consecutive: false,
         pending_uploads: Vec::new(),
     };
     let enqueue = async move {
@@ -192,7 +187,7 @@ pub(super) async fn enqueue_recovered_message<A: CatchUpDiscordApi + ?Sized>(
                 }
             }
         }
-        if intake_route::remote_writer(provider.as_str(), channel_id.get()).is_some() {
+        if intake_route::unread_writer(provider.as_str(), channel_id.get()).is_some() {
             return MailboxEnqueueOutcome {
                 persistence_error: Some("O execution moved to another node".into()),
                 ..Default::default()
@@ -201,6 +196,6 @@ pub(super) async fn enqueue_recovered_message<A: CatchUpDiscordApi + ?Sized>(
         api.enqueue_intervention(shared, provider, channel_id, intervention, observed)
             .await
     };
-    let enqueue = queue_io::input_ingress::notice_claimed(already_noticed, enqueue);
+    let enqueue = queue_io::input_owner::ingress::notice_claimed(already_noticed, enqueue);
     consumed.guard(enqueue, msg.id, intervention_text).await
 }

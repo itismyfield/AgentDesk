@@ -10,13 +10,12 @@ use crate::services::tui_o::shadow::binding_reader::source_id_for;
 use crate::services::tui_o::shadow::{ShadowProvider, SourceId};
 use crate::services::tui_o::store::ledger::PieceRecord;
 use crate::services::tui_o::writer::activation::ActivationFacts;
-use crate::services::tui_o::writer::adoption::LegacyView;
 use crate::services::tui_o::writer::binding::ChannelBindingLog;
 use crate::services::tui_o::writer::host::{
     Custody, HostIo, HostParts, Readiness, RepostTurn, start,
 };
 use crate::services::tui_o::writer::test_support::{CHANNEL, FakeLease, FakePort, Harness};
-use crate::services::tui_o::writer::{AlarmSink, DeliveryLease, WriterAlarm};
+use crate::services::tui_o::writer::{AlarmSink, DeliveryLease, ProducerObservation, WriterAlarm};
 use crate::services::tui_prompt_dedupe::binding_events as p5;
 use chrono::{DateTime, TimeDelta, Utc};
 use std::path::{Path, PathBuf};
@@ -94,6 +93,7 @@ pub struct TestIo {
     pub(super) calls: Mutex<Vec<(&'static str, u64)>>,
     pub(super) facts: Mutex<Result<ActivationFacts, String>>,
     pub custody: Mutex<Result<Custody, String>>,
+    pub(super) producer: Mutex<ProducerObservation>,
     pub(super) queued_bodies: std::sync::atomic::AtomicI64,
     pub(super) intake_pool: Mutex<Option<sqlx::PgPool>>,
     pub(super) fence_error: Mutex<Option<String>>,
@@ -101,7 +101,6 @@ pub struct TestIo {
     pub(super) on_facts: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// The gateway never comes up.
     pub(super) port_down: std::sync::atomic::AtomicBool,
-    pub(super) legacy: Mutex<Option<Arc<dyn LegacyView>>>,
     pub(super) busy: std::sync::atomic::AtomicBool,
     pub(super) relaying: std::sync::atomic::AtomicBool,
     pub(super) relay_shared: Mutex<Option<Arc<crate::services::discord::SharedData>>>,
@@ -150,12 +149,12 @@ impl TestIo {
             calls: Mutex::default(),
             facts: Mutex::new(Ok(ActivationFacts::default())),
             custody: Mutex::new(Ok(Custody::Free)),
+            producer: Mutex::default(),
             queued_bodies: Default::default(),
             intake_pool: Mutex::default(),
             fence_error: Mutex::default(),
             on_facts: Mutex::default(),
             port_down: Default::default(),
-            legacy: Mutex::default(),
             busy: Default::default(),
             relaying: Default::default(),
             relay_shared: Mutex::default(),
@@ -215,17 +214,10 @@ impl HostIo for TestIo {
 
     fn producer_observation(
         &self,
-        channel: u64,
+        _: u64,
         _: ShadowProvider,
-    ) -> impl Future<Output = Option<crate::services::tui_o::writer::ProducerObservation>> + Send
-    {
-        use crate::services::tui_o::writer::{ProducerObservation as Reading, ProducerPresence};
-        let _ = channel;
-        let presence = ProducerPresence::Unknown;
-        std::future::ready(Some(Reading {
-            presence,
-            incarnation: None,
-        }))
+    ) -> impl Future<Output = Option<ProducerObservation>> + Send {
+        std::future::ready(Some(self.producer.lock().unwrap().clone()))
     }
 
     fn late_adopt_enabled(&self) -> bool {
@@ -259,18 +251,23 @@ impl HostIo for TestIo {
             if let Some(error) = error {
                 return Err(error);
             }
-            let facts = self.activation_facts(channel, provider).await?;
+            let mut facts = self.activation_facts(channel, provider).await?;
             let hold = match pool {
                 Some(pool) => {
-                    crate::db::o_channel_activation::fenced_activation_rows(
+                    let (hold, rows, _) = crate::db::o_channel_activation::fenced_activation_rows(
                         &pool,
                         &channel.to_string(),
                         "first-fixture",
-                        false,
+                        Some(if provider == ShadowProvider::Codex {
+                            "codex"
+                        } else {
+                            "claude"
+                        }),
                     )
                     .await
-                    .map_err(|error| error.to_string())?
-                    .0
+                    .map_err(|error| error.to_string())?;
+                    facts.open_intake = rows.open_intake;
+                    hold
                 }
                 None => crate::db::o_channel_activation::IntakeFence::empty_for_test(),
             };
@@ -286,12 +283,7 @@ impl HostIo for TestIo {
         self.custody.lock().unwrap().clone()
     }
 
-    fn legacy(&self) -> Arc<dyn LegacyView> {
-        let legacy = self.legacy.lock().unwrap().clone();
-        legacy.unwrap_or_else(|| Arc::new(crate::services::tui_o::writer::adoption::NoLegacy))
-    }
-
-    fn legacy_busy(&self, channel: u64) -> impl Future<Output = bool> + Send {
+    fn intake_busy(&self, channel: u64) -> impl Future<Output = bool> + Send {
         self.calls.lock().unwrap().push(("busy", channel));
         std::future::ready(self.busy.load(Ordering::SeqCst))
     }

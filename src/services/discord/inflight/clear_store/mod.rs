@@ -272,7 +272,7 @@ pub(super) fn archive_inflight_state_if_matches_identity_generation_in_root(
     if super::raw_before_start_receipt(&data) {
         return GuardedClearOutcome::IoError;
     }
-    let Ok(state) = serde_json::from_str::<InflightTurnState>(&data) else {
+    let Ok(state) = parse_inflight_state_content(&data) else {
         return GuardedClearOutcome::IoError;
     };
     if !expected.matches_state(&state)
@@ -282,6 +282,13 @@ pub(super) fn archive_inflight_state_if_matches_identity_generation_in_root(
         return GuardedClearOutcome::UserMsgMismatch;
     }
 
+    #[cfg(unix)]
+    if !matches!(
+        super::row_removed::claims_native_projection(&path, &state),
+        Ok(false)
+    ) {
+        return GuardedClearOutcome::IoError;
+    }
     let archive_dir = root.join("archive");
     if fs::create_dir_all(&archive_dir).is_err() {
         return GuardedClearOutcome::IoError;
@@ -305,13 +312,11 @@ pub(super) fn archive_inflight_state_if_matches_identity_generation_in_root(
         "archive_inflight_state_if_matches_identity_generation",
         &path,
     );
-    #[cfg(unix)]
-    let removed_pin = super::row_removed::capture(&path);
-    match fs::rename(&path, &archive_path) {
+    match rename_locked_row(&path, &archive_path) {
         Ok(()) => {
             sync_moved(root.parent().unwrap_or(root), &path, &archive_path);
             #[cfg(unix)]
-            super::row_removed::removed(&path, removed_pin);
+            super::row_removed::removed(&path, Some(InflightEpisodePin::from_state(&state)));
             GuardedClearOutcome::Cleared
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => GuardedClearOutcome::Missing,
@@ -589,13 +594,24 @@ pub(super) fn clear_inflight_state_if_matches_identity_generation_in_root(
 
 /// Removes a locked row's file; a peer's earlier removal is `Missing`.
 fn remove_row(path: &std::path::Path) -> std::io::Result<GuardedClearOutcome> {
-    match crate::services::discord::inflight::row_removed::unlink(path, || fs::remove_file(path)) {
+    match super::row_removed::unlink(path, || unlink_locked_row(path)) {
         Ok(()) => Ok(GuardedClearOutcome::Cleared),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             Ok(GuardedClearOutcome::Missing)
         }
         Err(error) => Err(error),
     }
+}
+
+pub(in crate::services::discord) fn unlink_locked_row(path: &Path) -> std::io::Result<()> {
+    fs::remove_file(path)
+}
+
+pub(in crate::services::discord) fn rename_locked_row(
+    from: &Path,
+    to: &Path,
+) -> std::io::Result<()> {
+    fs::rename(from, to)
 }
 
 pub(super) fn clear_lifecycle_inflight_state_if_matches_identity_after_death_evidence_in_root(

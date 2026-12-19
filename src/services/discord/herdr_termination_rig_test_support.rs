@@ -497,6 +497,14 @@ impl P11TerminationRig {
         *self.server.process_info.lock().unwrap() = Some(reply);
     }
 
+    pub fn show_child_tab(&self, logical: &str, nonce: &str, with_parent: bool) {
+        *self.server.placed_workspace.lock().unwrap() = Some(PlacedWorkspace {
+            label: crate::services::herdr_launch::workspace_marker(logical, nonce),
+            token: None,
+            child_with_parent: Some(with_parent),
+        });
+    }
+
     pub fn show_placed(&self, logical: &str, nonce: &str, token: Option<&str>, live: bool) {
         let label = match token {
             Some(_) => logical.to_owned(),
@@ -505,6 +513,7 @@ impl P11TerminationRig {
         *self.server.placed_workspace.lock().unwrap() = Some(PlacedWorkspace {
             label,
             token: token.map(str::to_owned),
+            child_with_parent: None,
         });
         self.server.gone.store(false, Ordering::SeqCst);
         let env = if live {

@@ -86,6 +86,7 @@ mod enum_label_macros;
 
 mod bootstrap;
 mod cli;
+mod cluster_join;
 // Legacy path shims remain available while runtime-layout migrations settle.
 pub(crate) use adk_engine::compat;
 // Config helpers are shared by CLI/server/tests, with some provider-onboarding
@@ -244,6 +245,7 @@ thread_local! {
 }
 
 pub fn run_from_args() -> Result<()> {
+    adk_runtime::services::discord_http::validate_discord_api_base_override();
     config::test_instance::initialize().map_err(anyhow::Error::msg)?;
     services::process_boot::initialize();
     services::discord::outbound::install_engine_ports();
@@ -268,7 +270,12 @@ pub fn run_from_args() -> Result<()> {
         .with(|slot| slot.borrow_mut().take())
         .unwrap_or_else(cli::args::parse);
     match outcome {
-        cli::args::ParseOutcome::Command { command, json } => cli::execute(command, json),
+        cli::args::ParseOutcome::Command { command, json } => cli::execute(
+            command,
+            json,
+            #[cfg(unix)]
+            services::discord::commands::control::native::clear_ports,
+        ),
         cli::args::ParseOutcome::RunServer => {
             config::test_instance::environment::refuse_service_management()
                 .map_err(anyhow::Error::msg)?;
@@ -311,36 +318,6 @@ use adk_test_support::test_support;
 /// Managed writer lifetime contracts; hosting and ownership admission remain internal.
 pub mod home_runtime {
     pub use crate::services::tui_o::writer::host::{ManagedWriterHandle, WriterStopped};
-}
-
-/// Dormant server-campaign ADK adapter contracts; initiation stays behind the final host gate.
-pub mod campaign_adapter {
-    pub use crate::db::server_campaigns::evidence_store;
-    pub use crate::domain::campaign::lifecycle::{HoldReason, NextAction, StepKey};
-    pub use crate::domain::campaign::{
-        pipeline, pipeline_fields, profile, review_gate, verification_run,
-    };
-    #[cfg(any(test, feature = "test-support"))]
-    pub use crate::services::campaign_execution::stage_fsm;
-    pub use crate::services::campaign_execution::{
-        adk_adapter, adk_observe, adk_profile, adk_resources, adk_workspace, candidate_seal,
-        ci_exception, deploy_observe, effect_envelope, evidence, evidence_gate, execution_pin,
-        host_gate, host_worker, landing_effects, landing_merge, landing_prepare, main_integration,
-        pipeline_rules, resource_admission, review_dispatch, runtime_profile, verification_driver,
-        verification_runner, verification_spec,
-    };
-}
-
-/// Dormant Decision input contracts: an approved event's single delivery, its boot recovery and
-/// its byte-keeping plans. The service that approves events calls them; no request reaches them.
-pub mod decision_input {
-    pub use crate::services::claude_tui::input::plan_preserved_submit as claude_preserved_plan;
-    pub use crate::services::codex_tui::input::owned_preserved_plan as codex_preserved_plan;
-    pub use crate::services::discord::decision_drain::recover_boot;
-    pub use crate::services::discord::health::decision_target::{
-        FirstAttempt, Normalized, Normalizer, deliver_once,
-    };
-    pub use crate::services::tui_input::human_frame::{PreservedFrame, preserved_decision_body};
 }
 
 /// Dormant iMessage reply contracts for admission and claim/ACK integration.

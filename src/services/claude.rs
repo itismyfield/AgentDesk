@@ -322,95 +322,6 @@ fn configure_execute_command_simple(command: &mut Command, args: &[String]) {
     apply_auto_compact_window_to_command(command, None);
 }
 
-// #3034: retained for the #2387 timeout-drain regression test below.
-#[allow(dead_code)]
-fn execute_command_simple_with_timeout_worker<F>(
-    timeout: std::time::Duration,
-    label: &str,
-    provider_name: &'static str,
-    run_worker: F,
-) -> Result<String, String>
-where
-    F: FnOnce(std::sync::Arc<CancelToken>) -> Result<String, String> + Send + 'static,
-{
-    let label_owned = label.to_string();
-    let cancel_token = std::sync::Arc::new(CancelToken::new());
-    let cancel_for_worker = std::sync::Arc::clone(&cancel_token);
-    let (tx, rx) = std::sync::mpsc::channel();
-    let worker = std::thread::spawn(move || {
-        let result = run_worker(std::sync::Arc::clone(&cancel_for_worker));
-        cancel_for_worker.clear_child_pid();
-        let _ = tx.send(result);
-    });
-
-    match rx.recv_timeout(timeout) {
-        Ok(result) => {
-            let _ = worker.join();
-            result
-        }
-        Err(_) => {
-            if let Ok(result) = rx.try_recv() {
-                tracing::debug!(
-                    provider = provider_name,
-                    stage = %label_owned,
-                    "execute_command_simple_with_timeout completed in race with timeout; skipping kill"
-                );
-                let _ = worker.join();
-                return result;
-            }
-
-            tracing::warn!(
-                provider = provider_name,
-                stage = %label_owned,
-                timeout_secs = timeout.as_secs(),
-                "execute_command_simple_with_timeout timed out; cancelling and killing child"
-            );
-            cancel_token.cancel_with_tmux_cleanup();
-            // request_cleanup owns signal delivery and deliberately leaves the PID
-            // published until the worker clears it, preserving the drain distinction.
-            let child_pid = cancel_token.child_pid_value();
-            let child_pid_was_none = child_pid.is_none();
-            if let Some(pid) = child_pid {
-                tracing::warn!(
-                    provider = provider_name,
-                    stage = %label_owned,
-                    child_pid = pid,
-                    "execute_command_simple_with_timeout cleanup signal dispatched for child process group"
-                );
-            } else {
-                tracing::warn!(
-                    provider = provider_name,
-                    stage = %label_owned,
-                    "execute_command_simple_with_timeout had no registered child PID at cancel time"
-                );
-            }
-
-            if let Ok(result) = rx.recv_timeout(std::time::Duration::from_secs(3)) {
-                let _ = worker.join();
-                if child_pid_was_none {
-                    tracing::debug!(
-                        provider = provider_name,
-                        stage = %label_owned,
-                        "execute_command_simple_with_timeout drained natural result after no child PID snapshot"
-                    );
-                    return result;
-                }
-            } else {
-                tracing::warn!(
-                    provider = provider_name,
-                    stage = %label_owned,
-                    "execute_command_simple_with_timeout worker did not drain within 3s; abandoning join"
-                );
-            }
-
-            Err(format!(
-                "{label_owned} timeout after {}s",
-                timeout.as_secs()
-            ))
-        }
-    }
-}
-
 #[cfg(test)]
 mod simple_launch_env_tests {
     use super::configure_execute_command_simple;
@@ -946,12 +857,10 @@ pub fn execute_command_streaming(
                             "  >>> ActiveUsageSnapshot: model={model:?}, input={input_tokens}, cache_create={cache_create_tokens}, cache_read={cache_read_tokens}"
                         ));
                     }
-                    StreamMessage::TmuxReady { .. }
-                    | StreamMessage::RuntimeReady { .. }
-                    | StreamMessage::ProviderProcessResumed { .. }
-                    | StreamMessage::ProcessReady { .. } => {
+                    StreamMessage::RuntimeReady { .. }
+                    | StreamMessage::ProviderProcessResumed { .. } => {
                         debug_log(
-                            "  >>> TmuxReady/RuntimeReady/ProcessReady (ignored in direct execution)",
+                            "  >>> RuntimeReady/ProviderProcessResumed (ignored in direct execution)",
                         );
                     }
                     StreamMessage::OutputOffset { offset } => {
@@ -1450,6 +1359,8 @@ fn execute_streaming_local_tui_tmux(
     system_prompt: Option<&str>,
     hook_endpoint: String,
 ) -> Result<(), String> {
+    let permit =
+        TeardownClearance::require_tmux(teardown, report_channel_id, ProviderKind::Claude)?;
     host_gate::tmux_turn_admitted(tmux_session_name)?;
     let publisher_observation =
         crate::services::tmux_common::runtime_hint_fence::TmuxPublisherObservation::capture(
@@ -1482,10 +1393,10 @@ fn execute_streaming_local_tui_tmux(
     let _receipt_end = guarded_outcome::seal_on_exit(tmux_session_name);
     tui_session_launch::record_locked_turn(tmux_session_name);
 
-    let session_id = profile_matches.then_some(session_id).flatten();
+    let eligible = session_id.filter(|_| profile_matches);
     let working_dir_path = std::path::Path::new(working_dir);
     let live = || Ok(host_gate::live_pane(tmux_session_name, session_exists)? && profile_matches);
-    let at = (working_dir_path, session_id, claude_home);
+    let at = (working_dir_path, eligible, claude_home);
     let found = resolve_live_claude_tui_session(tmux_session_name, at, (session_exists, live))?;
     let (session_resolution, substitution, has_live_pane) =
         (found.resolution, found.substitution, found.live);
@@ -1493,18 +1404,6 @@ fn execute_streaming_local_tui_tmux(
     let mut transcript_path = session_resolution.transcript_path;
     let mut transcript_path_string = transcript_path.display().to_string();
     let mut resume = session_resolution.resume;
-    // Told only when no live binding recovered the session, so the launch really starts fresh.
-    if let Some(lost) = substitution.filter(|_| !resume) {
-        let pool = crate::db::cancel_tombstones::global_pool();
-        let missing = lost.missing_transcript.as_path();
-        fresh_notice::announce(
-            pool,
-            report_channel_id,
-            &lost.requested,
-            fresh_notice::Lost::Missing(missing),
-        );
-    }
-
     if session_exists && has_live_pane && resume {
         crate::services::claude_tui::owner_input::launch_refuses_live()?;
         match guarded_outcome::warm_owned(|| {
@@ -1542,21 +1441,33 @@ fn execute_streaming_local_tui_tmux(
         token.bind_claude_tmux_session(tmux_session_name);
     }
     // A returned resume waits for its own resumed start; subscribed before the launch.
-    let returned = matches!(teardown, Some(TeardownClearance::Returned));
+    let returned = teardown.is_some_and(|clearance| clearance.is_returned());
     let mut starts =
         (returned && resume).then(crate::services::claude_tui::hook_server::subscribe_hook_events);
+    let previous = session_id.filter(|id| !resume && *id != resolved_session_id.as_str());
+    if let Some(lost) = substitution.filter(|lost| previous == Some(lost.requested.as_str())) {
+        fresh_notice::announce(
+            crate::db::cancel_tombstones::global_pool(),
+            report_channel_id,
+            &lost.requested,
+            fresh_notice::Lost::Missing(&lost.missing_transcript),
+        );
+    }
+    let fallback = cancel_token.as_ref().and_then(|token| {
+        token.claude_fallback_instructions(system_prompt, report_channel_id?, (previous?, None))
+    });
     let (owner_path, prepared, fence) = prepare_and_create_claude_tui_session(
         tmux_session_name,
         working_dir,
         working_dir_path,
         (&resolved_session_id, Some(&transcript_path)),
-        system_prompt,
+        fallback.as_deref().or(system_prompt),
         launch,
         hook_endpoint,
         resume,
         &auth_env_lines,
         claude_home,
-        report_channel_id,
+        &permit,
         returned && session_exists,
         Some(publisher_observation),
     )?;
@@ -2231,7 +2142,8 @@ mod local_tmux_lifecycle_tests {
         let suffix = uuid::Uuid::new_v4();
         // The two names the DM channel produces with and without a routine label.
         let canonical_tmux = format!("AgentDesk-claude-dm-100000000000000001-{suffix}");
-        let routine_tmux = format!("AgentDesk-claude-routine-family-probe---obujang-{suffix}");
+        let routine_tmux =
+            format!("AgentDesk-claude-routine-family-probe---fixture-owner-{suffix}");
         let canonical_session_id = uuid::Uuid::new_v4().to_string();
         let routine_session_id = uuid::Uuid::new_v4().to_string();
         assert_ne!(canonical_tmux, routine_tmux);
@@ -2467,7 +2379,7 @@ mod local_tmux_lifecycle_tests {
         }
         assert!(
             receiver.try_recv().is_err(),
-            "Claude direct TUI handoff must not emit legacy TmuxReady with an empty FIFO"
+            "Claude direct TUI handoff must not emit a second handoff"
         );
     }
 }
@@ -2475,10 +2387,12 @@ mod local_tmux_lifecycle_tests {
 #[cfg(all(test, unix))]
 mod claude_tui_session_resolution_tests {
     use super::*;
-    use crate::services::claude_tui::hosting::{
-        ClaudeTuiDraftRecoveryOutcome, ClaudeTuiRecreateState, ClaudeTuiStrandedPromptDraftState,
-        claude_tui_followup_busy_before_submit_from_snapshot,
+    use crate::services::claude_tui::hosting::test_support::{
+        ClaudeTuiStrandedPromptDraftState, claude_tui_followup_busy_before_submit_from_snapshot,
         claude_tui_followup_stranded_prompt_draft_state, claude_tui_warm_followup_submit_plan,
+    };
+    use crate::services::claude_tui::hosting::{
+        ClaudeTuiDraftRecoveryOutcome, ClaudeTuiRecreateState,
     };
 
     #[test]

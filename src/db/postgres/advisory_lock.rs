@@ -1,4 +1,5 @@
-use std::time::Duration;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use sqlx::Connection;
 use sqlx::{PgConnection, PgPool};
@@ -64,6 +65,9 @@ pub struct AdvisoryLockLease {
     lock_id: i64,
     label: String,
     session: LeaseSession,
+    epoch: u64,
+    idle_expiry: Option<Duration>,
+    heartbeat: Instant,
 }
 
 impl AdvisoryLockLease {
@@ -73,6 +77,23 @@ impl AdvisoryLockLease {
         label: impl Into<String>,
     ) -> Result<Option<Self>, String> {
         Self::try_acquire_with_application_name(pool, lock_id, label, None, None, |_| {}).await
+    }
+
+    pub(crate) async fn try_acquire_expiring(
+        pool: &PgPool,
+        lock_id: i64,
+        label: impl Into<String>,
+        idle_expiry: Duration,
+    ) -> Result<Option<Self>, String> {
+        Self::try_acquire_with_application_name(
+            pool,
+            lock_id,
+            label,
+            None,
+            Some(idle_expiry),
+            |_| {},
+        )
+        .await
     }
 
     /// Acquire under PostgreSQL `application_name`; with `idle_expiry` the server ends the
@@ -124,6 +145,7 @@ impl AdvisoryLockLease {
         mut observe: impl FnMut(Option<Result<bool, ()>>),
     ) -> Result<Option<Self>, String> {
         let label = label.into();
+        let fenced = idle_expiry.is_some() || application_name.is_some();
         let mut options = (*pool.connect_options()).clone();
         if let Some(application_name) = application_name {
             options = options.application_name(&application_name);
@@ -137,6 +159,7 @@ impl AdvisoryLockLease {
         }
         // None marks the actual SQL attempt; setup failures never invoke the observer.
         observe(None);
+        let heartbeat = Instant::now();
         let acquired = sqlx::query_as::<
             _,
             (
@@ -144,24 +167,48 @@ impl AdvisoryLockLease {
                 i32,
                 Option<String>,
                 Option<chrono::DateTime<chrono::Utc>>,
+                Option<String>,
             ),
         >(
-            "SELECT pg_try_advisory_lock($1), pg_backend_pid(), inet_client_addr()::text,
-                    (SELECT backend_start FROM pg_stat_activity WHERE pid = pg_backend_pid())",
+            "WITH attempt AS MATERIALIZED (SELECT pg_try_advisory_lock($1) AS acquired)
+             SELECT acquired, pg_backend_pid(), inet_client_addr()::text,
+                    (SELECT backend_start FROM pg_stat_activity WHERE pid = pg_backend_pid()),
+                    CASE WHEN acquired AND $2 THEN pg_current_xact_id()::text END
+               FROM attempt",
         )
         .bind(lock_id)
+        .bind(fenced)
         .fetch_one(&mut conn)
         .await;
         observe(Some(acquired.as_ref().map(|row| row.0).map_err(|_| ())));
-        let (acquired, pid, client_addr, backend_start) =
+        let (acquired, pid, client_addr, backend_start, epoch) =
             acquired.map_err(|error| format!("{label} try advisory lock: {error}"))?;
         if acquired {
+            let epoch = match epoch {
+                Some(epoch) => epoch
+                    .parse::<u64>()
+                    .map_err(|error| format!("{label} lease epoch: {error}"))?,
+                None => {
+                    static NEXT: AtomicU64 = AtomicU64::new(1);
+                    NEXT.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |epoch| {
+                        epoch.checked_add(1)
+                    })
+                    .map_err(|_| format!("{label} lease epoch exhausted"))?
+                }
+            };
             #[cfg(test)]
             test_seam::stall_after_lock(lock_id).await;
+            if idle_expiry.is_some_and(|ttl| heartbeat.elapsed() >= ttl) {
+                drop(conn);
+                return Err(format!("{label} advisory lock grant expired before use"));
+            }
             Ok(Some(Self {
                 conn,
                 lock_id,
                 label,
+                epoch,
+                idle_expiry,
+                heartbeat,
                 session: LeaseSession {
                     pid,
                     client_addr,
@@ -177,7 +224,15 @@ impl AdvisoryLockLease {
         &self.session
     }
 
-    pub async fn keepalive(&mut self) -> Result<(), String> {
+    pub fn fence(&self) -> (u64, Option<Instant>, Instant) {
+        (self.epoch, self.deadline(), self.heartbeat)
+    }
+
+    fn deadline(&self) -> Option<Instant> {
+        self.idle_expiry.map(|ttl| self.heartbeat + ttl)
+    }
+
+    pub(crate) async fn keepalive(&mut self) -> Result<(), String> {
         self.ping()
             .await
             .map_err(|error| format!("{} advisory lock keepalive: {error}", self.label))
@@ -185,10 +240,18 @@ impl AdvisoryLockLease {
 
     /// Sends the keepalive on the lease session and preserves PostgreSQL's error code.
     pub async fn ping(&mut self) -> Result<(), sqlx::Error> {
-        sqlx::query("SELECT 1")
-            .execute(&mut self.conn)
-            .await
-            .map(|_| ())
+        let heartbeat = Instant::now();
+        if self
+            .deadline()
+            .is_some_and(|deadline| heartbeat >= deadline)
+        {
+            return Err(sqlx::Error::Protocol(
+                "advisory lease heartbeat expired".into(),
+            ));
+        }
+        sqlx::query("SELECT 1").execute(&mut self.conn).await?;
+        self.heartbeat = heartbeat;
+        Ok(())
     }
 
     pub async fn unlock(mut self) -> Result<(), String> {
@@ -214,21 +277,12 @@ async fn set_idle_session_timeout(
     expiry: Duration,
     label: &str,
 ) -> Result<(), String> {
-    let result = sqlx::query("SELECT set_config('idle_session_timeout', $1, false)")
+    sqlx::query("SELECT set_config('idle_session_timeout', $1, false)")
         .bind(format!("{}ms", expiry.as_millis()))
         .execute(&mut *conn)
-        .await;
-    match result {
-        Ok(_) => Ok(()),
-        // PostgreSQL before 14 has no such setting; the lease then behaves as before, without expiry.
-        Err(sqlx::Error::Database(error)) if error.code().as_deref() == Some("42704") => {
-            tracing::warn!(
-                "{label}: server has no idle_session_timeout; idle lease will not expire"
-            );
-            Ok(())
-        }
-        Err(error) => Err(format!("{label} set idle session timeout: {error}")),
-    }
+        .await
+        .map(|_| ())
+        .map_err(|error| format!("{label} set idle session timeout: {error}"))
 }
 
 /// Lets a test freeze an acquisition after the server granted the lock, with the session still open.

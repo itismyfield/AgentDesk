@@ -16,7 +16,7 @@ A/B 모두 새 launch·입력 재전송·kill/삭제 권한을 주지 않는다.
 ## 확인한 결함
 
 1. `src/services/tui_o/writer/input_facts/native.rs:462`는 strict interrupt user row도 Prompt로 만든다. `src/services/tui_o/writer/input_facts/native/projection/fold.rs:123`의 foreign Prompt 검사가 `:187`의 aborted Closed보다 앞서 barrier를 저장한다. 직전 PG 실패는 own membership 640..1001, interrupt 1001..1207이며 source Some/AnyKey true다. `src/services/tui_o/shadow/identity.rs:71`은 이미 strict terminator를 우선한다.
-2. raw EOF fixture는 `src/services/discord/router/message_handler/provider_dispatch_herdr_http_start_tests.rs`의 `execution_gone`에서 strict turn_duration JSON을 newline 없이 쓴다. 일반 capture `src/services/tui_o/shadow/capture.rs:384,403`과 native prefix decoder `src/services/tui_o/writer/input_facts/native.rs:506`은 그 tail을 완전한 row로 내보내지 않는다. 결과 생성자 `src/services/discord/turn_finalizer/native_supply.rs:689`는 close.end≤observed.through를 요구하므로 raw tail을 별도 증거 없이 완료시킬 수 없다.
+2. raw EOF fixture는 [#8705 전 herdr HTTP 종료 fixture (L740)](https://github.com/itismyfield/AgentDesk/blob/644606515a3d3a7e37d3435590df2b0001bf8967/src/services/discord/router/message_handler/provider_dispatch_herdr_http_start_tests.rs#L740)에서 strict turn_duration JSON을 newline 없이 쓴다. 일반 capture `src/services/tui_o/shadow/capture.rs:384,403`과 native prefix decoder `src/services/tui_o/writer/input_facts/native.rs:506`은 그 tail을 완전한 row로 내보내지 않는다. 결과 생성자 [native_supply (묶음 A 기록 L689)](https://github.com/itismyfield/AgentDesk/blob/b6f5f0a28ba37156e77c5035eb7f0cba80b88ceb/src/services/discord/turn_finalizer/native_supply.rs#L689)는 close.end≤observed.through를 요구하므로 raw tail을 별도 증거 없이 완료시킬 수 없다.
 
 읽기 전용 main 기준 `ffa099d4f4a6a68c26171fb464f7b5edffca2e5f`: complete-line guard는 `shadow/capture.rs:331,350`, strict terminator 우선은 `shadow/identity.rs:71`에 있다. 둘 다 재구현·완화하지 않는다. 앞선 HTTP 비교(#8148 0/5, #8212/main 5/5)와 B 후 3/5는 이전 보고서의 코드별 실행 증거다. 이번 레그에는 재실행하지 않는다.
 
@@ -67,7 +67,7 @@ read-only native snapshot에 해당 exact ticket의 기존 Barrier를 선택적�
 
 raw 후보/열린 FD는 process-local이며 현재 O poll당 유계 상태다. IO 실패/파일 부재/대상 불일치면 성공 tombstone을 만들지 않고 기존 재시도로 넘긴다. 결과 전 crash면 후보를 버리고 기존 prefix reopen/custody adoption 뒤 같은 tail을 다시 검증한다. 결과 후 crash면 `Outcome.extra.native_proof` 안 선택적 raw witness 요약을 기존 결과와 함께 durable 보존해 기존 boot cleanup을 잇는다. 별도 전체 journal/새 boot census/새 reaper 권한은 없다.
 
-기존 저장 결과는 raw witness None로 그대로 복원한다. 일반 complete-line 증거의 검증은 유지한다. 새 raw witness가 있는 저장 결과는 full ticket/source/nonce, membership/closer 범위, typed kind, C/L과 proof digest/schema를 확인한다. 결과가 이미 durable이면 동일 결과 cleanup을 위해 새 raw EOF proof를 만들지 않는다. 다만 기존 `native_restore.rs:72`의 Source::validate/stat 관문은 그대로다. 파일 소실·교체 시 진단 가능한 기존 debt로 남으며, transcript가 사라져도 cleanup한다고 약속하지 않는다. 아직 결과가 없는 candidate만 반드시 fresh E/EOF를 재검증한다. 잘못된 schema·부족한 raw proof로 range를 확장하는 옛 결과는 Hold다. unknown extension을 legacy 성공으로 해석하지 않는다.
+기존 저장 결과는 raw witness None로 그대로 복원한다. 일반 complete-line 증거의 검증은 유지한다. 새 raw witness가 있는 저장 결과는 full ticket/source/nonce, membership/closer 범위, typed kind, C/L과 proof digest/schema를 확인한다. 결과가 이미 durable이면 동일 결과 cleanup을 위해 새 raw EOF proof를 만들지 않는다. 다만 기존 [native_restore (묶음 A 기록 L72)](https://github.com/itismyfield/AgentDesk/blob/b6f5f0a28ba37156e77c5035eb7f0cba80b88ceb/src/services/discord/turn_finalizer/native_restore.rs#L72)의 Source::validate/stat 관문은 그대로다. 파일 소실·교체 시 진단 가능한 기존 debt로 남으며, transcript가 사라져도 cleanup한다고 약속하지 않는다. 아직 결과가 없는 candidate만 반드시 fresh E/EOF를 재검증한다. 잘못된 schema·부족한 raw proof로 range를 확장하는 옛 결과는 Hold다. unknown extension을 legacy 성공으로 해석하지 않는다.
 
 ## 제어·오류와 진행성
 
@@ -95,16 +95,16 @@ Cancel/Terminate/clear/stop의 기존 control witness는 native strict-closer pr
 | legacy completion 거절 | `discord/turn_bridge/native_input.rs:21,55,70`; `discord/turn_bridge/mod.rs:678` | Pending/Settled native 소유 구분과 neutral exit 유지 |
 | live recovery E/terminal | `discord/recovery_engine/herdr_row_end_live.rs:30,54,62,95,120` | 기존 Some(true) 양보를 O proof/wake에 연결 가능. 그 자체 native result/row 삭제 안 함 |
 | restarted recovery | `discord/recovery_engine/herdr_row_end.rs:116,386,467,488,538` | 기존 end/notice 정책, exact source 읽기, retirement/notice를 proof로 오인하지 않음 |
-| durable receipt | `tui_input/human_frame/history/v2/native_receipt.rs:4`; `discord/turn_finalizer/native_supply.rs:169` | raw EOF로 receipt 생성 안 함, C 안 exact receipt CAS 유지 |
-| 저장 barrier 후보·결과 guard | `tui_input/human_frame/history/v2/native.rs:282,611`; `tui_input/human_frame/history/v2/native_barrier.rs:41,58`; `discord/turn_finalizer/native_supply.rs:350` | exact interrupt supersession을 같은 결과 CAS에서 검증. barrier 삭제/migration 없음 |
-| native outcome/finalizer | `discord/turn_finalizer/terminal_handler.rs:494,564,610`; `tui_input/human_frame/history/v2/native.rs:592` | source/run/raw range·등록 stamp, single result, 기존 row/actor CAS |
+| durable receipt | [native_receipt (묶음 A 기록 L4)](https://github.com/itismyfield/AgentDesk/blob/b6f5f0a28ba37156e77c5035eb7f0cba80b88ceb/src/services/tui_input/human_frame/history/v2/native_receipt.rs#L4); [native_supply (묶음 A 기록 L169)](https://github.com/itismyfield/AgentDesk/blob/b6f5f0a28ba37156e77c5035eb7f0cba80b88ceb/src/services/discord/turn_finalizer/native_supply.rs#L169) | raw EOF로 receipt 생성 안 함, C 안 exact receipt CAS 유지 |
+| 저장 barrier 후보·결과 guard | `tui_input/human_frame/history/v2/native.rs:282,611`; `tui_input/human_frame/history/v2/native_barrier.rs:41,58`; [native_supply (묶음 A 기록 L350)](https://github.com/itismyfield/AgentDesk/blob/b6f5f0a28ba37156e77c5035eb7f0cba80b88ceb/src/services/discord/turn_finalizer/native_supply.rs#L350) | exact interrupt supersession을 같은 결과 CAS에서 검증. barrier 삭제/migration 없음 |
+| native outcome/finalizer | `[terminal_handler (묶음 A 기록 L494)](https://github.com/itismyfield/AgentDesk/blob/b6f5f0a28ba37156e77c5035eb7f0cba80b88ceb/src/services/discord/turn_finalizer/terminal_handler.rs#L494),564,610`; `tui_input/human_frame/history/v2/native.rs:592` | source/run/raw range·등록 stamp, single result, 기존 row/actor CAS |
 | boot prepare/custody | `discord/inflight/removal/boot_reaper.rs:75`; `discord/inflight/removal/boot_custody.rs:434` | 기존 기록 보존 순서. 후보 메모리 소실과 durable 결과를 구분 |
-| boot adoption/proof/cleanup | `discord/turn_finalizer/native_restore.rs:72,95,314,388,489` | 결과 전 재검증 / 결과 후 saved proof cleanup; 기존 형식 None 호환 |
-| Cancel/HTTP cancel | `discord/commands/stop.rs:98`; `discord/turn_finalizer/native_policy.rs:41,132`; `turn_orchestrator/policy_close.rs:72` | exact control CAS 우선, native outcome 덮어쓰기 금지 |
+| boot adoption/proof/cleanup | `[native_restore (묶음 A 기록 L72)](https://github.com/itismyfield/AgentDesk/blob/b6f5f0a28ba37156e77c5035eb7f0cba80b88ceb/src/services/discord/turn_finalizer/native_restore.rs#L72),95,314,388,489` | 결과 전 재검증 / 결과 후 saved proof cleanup; 기존 형식 None 호환 |
+| Cancel/HTTP cancel | `discord/commands/stop.rs:98`; `[native_policy (묶음 A 기록 L41)](https://github.com/itismyfield/AgentDesk/blob/b6f5f0a28ba37156e77c5035eb7f0cba80b88ceb/src/services/discord/turn_finalizer/native_policy.rs#L41),132`; `turn_orchestrator/policy_close.rs:72` | exact control CAS 우선, native outcome 덮어쓰기 금지 |
 | Terminate/force | `discord/herdr_terminate.rs:353`; `discord/herdr_terminate/http_force.rs:17` | 기존 explicit authority만, raw proof로 종료/정리 권한 증가 없음 |
 | clear | `discord/commands/control.rs:546,834`; `discord/commands/control/clear_teardown.rs:63,243`; `turn_orchestrator/queued_head/v2/clear.rs:17` | 기존 boundary/control/retained 입력 정책, terminal overlay와 별도 |
 | stop | `discord/commands/stop.rs:84`; `discord/turn_stop/judged_stop.rs:300,310`; `discord/turn_stop/owned_input_stop.rs:26` | 기존 Stop witness/신호만, proof 생성으로 key/kill 송신 안 함 |
-| foreign barrier/abstention | `tui_input/human_frame/history/v2/native_barrier.rs:58`; `discord/turn_finalizer/native_abstain.rs:54` | genuine foreign/모호성은 계속 Hold/기존 명시 정리. strict interrupt만 오분류 제거 |
+| foreign barrier/abstention | `tui_input/human_frame/history/v2/native_barrier.rs:58`; [native_abstain (묶음 A 기록 L54)](https://github.com/itismyfield/AgentDesk/blob/b6f5f0a28ba37156e77c5035eb7f0cba80b88ceb/src/services/discord/turn_finalizer/native_abstain.rs#L54) | genuine foreign/모호성은 계속 Hold/기존 명시 정리. strict interrupt만 오분류 제거 |
 
 ## 크기와 리뷰 조각 분할
 
@@ -118,7 +118,7 @@ Cancel/Terminate/clear/stop의 기존 control witness는 native strict-closer pr
 | `actor/native_input.rs`: typed port와 선택적 barrier snapshot | +16~22 |
 | `input_facts/native.rs`: child/호출/optional witness 연결 | +8~12 |
 | `native_supply.rs`: typed port·현재 결과 guard 연결 | +12~20 |
-| `native_restore.rs`: saved raw/supersession 검증 연결 | +10~16 |
+| [native_restore (묶음 A 기록)](https://github.com/itismyfield/AgentDesk/blob/b6f5f0a28ba37156e77c5035eb7f0cba80b88ceb/src/services/discord/turn_finalizer/native_restore.rs): saved raw/supersession 검증 연결 | +10~16 |
 | `history/v2/native_barrier.rs`: exact supersession의 순수 검증 helper | +35~55 |
 | `history/v2/native.rs`: 후보/결과 guard 호출 교체 | +6~10 |
 | root child/mod·serde 호환 glue 여유 | +10~16 |

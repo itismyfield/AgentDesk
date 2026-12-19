@@ -7,7 +7,6 @@ high_risk_recovery::
 services::discord::recovery_engine::state_extractors::tests
 services::discord::relay_health::tests
 services::discord::health::session_enrichment::tests
-services::discord::relay_recovery::tests
 services::discord::stall_recovery::ke_queue_tests::hang_forensics::
 services::discord::health::recovery::self_watchdog
 services::health_diagnostics::tests
@@ -40,15 +39,15 @@ productive_turns_older_than_four_and_six_hours_defer_cleanup
 quiet_native_turn_resumes_after_virtual_day
 services::provider::cancel_watchdog::tests
 
-[High-risk recovery: Cancel-preserved queue observation regression]
-verified_codex_queued_followup_waits_before_dequeue_with_unknown_permission
+[High-risk recovery: Codex queued input deferral regression]
+a_codex_start_delivers_during_a_named_turn_pg
 
 [High-risk recovery: Local model durable queue wake regression]
 services::discord::tui_prompt_relay::local_model_queue_wake_e2e
 
 [High-risk recovery: Input observer attachment regressions]
 services::discord::router::message_handler::provider_dispatch::owner_input::tests::idle::
-services::discord::router::message_handler::provider_dispatch::owner_input::tests::rollback::single_marker::
+i8457_md_cancelling_before_restart_delivers_only_the_successor_pg
 services::discord::runtime_bootstrap::shared_data::tests::
 
 [High-risk recovery: Transition-busy requeue spin regressions]

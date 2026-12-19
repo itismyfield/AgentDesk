@@ -16,7 +16,7 @@ from scripts.dev_instance.files import InstanceError
 from scripts.dev_instance.manifest import (
     API_PORTS, PG_PORTS, allocate_port, child_environment, prepare, read_json, validate,
 )
-from scripts.dev_instance.profile import Unevaluable, require_preconditions, validate_profile
+from scripts.dev_instance.profile import TEST_ANTIGRAVITY_APP_ID, Unevaluable, require_preconditions, validate_profile
 
 
 REPOSITORY = Path(__file__).resolve().parents[1]
@@ -44,7 +44,7 @@ def profile():
 
 def agy_profile():
     value = profile()
-    value.update(name="agy-headless", bots={"antigravity": "1573471163663785994", "driver": "900003"}, channels=["900004"])
+    value.update(name="agy-headless", bots={"antigravity": TEST_ANTIGRAVITY_APP_ID, "driver": "900003"}, channels=["900004"])
     value["features"]["env"]["ADK_BUSY_INJECT_DISCORD_CHANNELS"] = ["900004"]
     return value
 
@@ -107,6 +107,47 @@ class InstanceDeclarationTests(unittest.TestCase):
                        selected if selected is not None else profile(),
                        ambient if ambient is not None else {}, **ports)
 
+    def test_routines_are_optional_and_confined_to_the_instance(self):
+        from scripts.dev_instance.config import build_config
+
+        selected = profile()
+        root = self.base / self.instance_id
+        settings = lambda: build_config(root, selected, 18080, 25432, self.instance_id)["routines"]
+        default = settings()
+        self.assertFalse(default["enabled"])
+        self.assertNotIn("headless_fresh_agents", default)
+        selected["features"]["routines"] = "true"
+        with self.assertRaises(InstanceError):
+            validate_profile(selected)
+        selected["features"]["routines"] = True
+        validate_profile(selected)
+        self.assertEqual(settings(), {**default, "enabled": True})
+        self.assertEqual(settings()["dir"], str(root / "routines"))
+
+    def test_herdr_claude_test_profile_binds_only_declared_claude_channel(self):
+        from scripts.dev_instance.config import build_config
+
+        selected = profile()
+        root = self.base / self.instance_id
+        config = lambda: build_config(root, selected, 18080, 25432, self.instance_id)
+        self.assertEqual(config()["session_hosts"]["herdr"]["channels"], {})
+        self.assertNotIn("runtime", config())
+        selected["features"]["herdr_claude"] = True
+        validate_profile(selected)
+        declared = config()
+        self.assertEqual(declared["session_hosts"]["herdr"]["channels"],
+                         {selected["channels"][0]: "test-" + self.instance_id})
+        self.assertEqual(declared["runtime"], {"herdr_turn_enabled": True})
+        for wrong in ("true", [selected["channels"][0]]):
+            with self.subTest(wrong=wrong), self.assertRaises(InstanceError):
+                validate_profile({**selected, "features": {**selected["features"], "herdr_claude": wrong}})
+        with self.assertRaises(InstanceError):
+            validate_profile({**selected, "features": {**selected["features"], "tui_writer": False}})
+        other = agy_profile()
+        other["features"]["herdr_claude"] = True
+        with self.assertRaises(InstanceError):
+            validate_profile(other)
+
     def test_prepare_places_worktree_pipeline_policy_and_requires_it(self):
         fixture = InstanceDeclarationTests()
         self.addCleanup(fixture.doCleanups)
@@ -125,13 +166,35 @@ class InstanceDeclarationTests(unittest.TestCase):
         config, org = read_json(root / "config/agentdesk.yaml"), read_json(root / "config/org.yaml")
         channel = config["agents"][0]["channels"]["antigravity"]
         self.assertEqual((list(config["discord"]["bots"]), channel.get("runtime"), channel["model"]),
-                         (["antigravity"], None, "gemini-3.8-flash-low"))
+                         (["antigravity"], None, "gemini-4-hydrogen-low"))
         self.assertNotIn("runtime", config["providers"]["antigravity"])
         self.assertEqual(org["provider_auth_profiles"],
                          {"test-antigravity": {"provider": "antigravity", "home": login["login_home"], "env": {}}})
         environment = child_environment(manifest, {})
         self.assertEqual((environment["AGENTDESK_AGY_PATH"], environment["HOME"]), (login["cli"], str(root / "home")))
         self.assertEqual(validate(self.base, self.instance_id, {}), manifest)
+
+    def test_live_channels_pin_cheap_models_and_older_roots_still_tear_down(self):
+        manifest = self.prepare()
+        root = self.base / self.instance_id
+        path = root / "config/agentdesk.yaml"
+        declared = read_json(path)
+        self.assertEqual({agent["provider"]: {key: channel.get(key) for key in ("model", "reasoning_effort")}
+                          for agent in declared["agents"] for channel in agent["channels"].values()},
+                         {"claude": {"model": "haiku", "reasoning_effort": "low"},
+                          "codex": {"model": "gpt-6-luna", "reasoning_effort": "low"}})
+        self.assertEqual(validate(self.base, self.instance_id, {}), manifest)
+        legacy = copy.deepcopy(declared)
+        for agent in legacy["agents"]:
+            for channel in agent["channels"].values():
+                channel.pop("model", None)
+                channel.pop("reasoning_effort", None)
+        path.write_text(json.dumps(legacy))
+        with self.assertRaisesRegex(InstanceError, "explicit config differs"):
+            validate(self.base, self.instance_id, {})
+        result = self.cli("down", "--instance", self.instance_id)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(root.exists())
 
     def test_agy_acp_dry_run_declares_a_separate_relay_instance(self):
         login = agy_login(self.home)
@@ -174,6 +237,8 @@ class InstanceDeclarationTests(unittest.TestCase):
             self.assertEqual(config["discord"]["bots"]["antigravity"]["auth"]["allowed_user_ids"], [900042] if enabled else [])
             self.assertEqual(config["discord"].get("owner_id"), 900042 if enabled else None)
             self.assertEqual(config.get("agy_acp", {}).get("enabled", False), enabled)
+            expected_host = {declared: manifest["hosts"]["herdr"]["endpoint_key"]} if enabled else {}
+            self.assertEqual(config["session_hosts"]["herdr"]["channels"], expected_host)
             self.assertEqual(config["tui_o"]["writer"]["channels"], [int(declared)] if enabled else [])
             self.assertFalse(config["tui_o"]["writer"]["all_tui"])
             self.assertEqual((config["server"]["host"], config["server"]["port"]),
@@ -187,7 +252,6 @@ class InstanceDeclarationTests(unittest.TestCase):
                 validate_profile(refused)
 
     def test_down_removes_an_agy_acp_root_written_before_its_owner_declaration(self):
-        # Category 1+4: an older head's agy-acp config lacks discord.owner_id; teardown accepts only that difference.
         selected = agy_profile()
         selected.update(name="agy-acp", human_user="900042")
         selected["features"].update(tui_writer=True, tui_turn=False)
@@ -197,20 +261,46 @@ class InstanceDeclarationTests(unittest.TestCase):
         declared = read_json(path)
         legacy = copy.deepcopy(declared)
         del legacy["discord"]["owner_id"]
+        legacy["session_hosts"]["herdr"]["channels"] = {}
         tampered = copy.deepcopy(legacy)
         tampered["discord"]["bots"]["antigravity"]["auth"]["allowed_user_ids"] = [900042, 900099]
         path.write_text(json.dumps(tampered))
         with self.assertRaisesRegex(InstanceError, "explicit config differs"):
-            validate(self.base, self.instance_id, {}, check_ports=False, check_head=False, teardown=True)
-        result = self.cli("down", "--instance", self.instance_id)
-        self.assertEqual((result.returncode, json.loads(result.stdout)["status"]), (2, "REJECTED"))
-        self.assertTrue(root.exists())
+            validate(self.base, self.instance_id, {})
         path.write_text(json.dumps(legacy))
         with self.assertRaisesRegex(InstanceError, "explicit config differs"):
             validate(self.base, self.instance_id, {})  # startup stays strict
         result = self.cli("down", "--instance", self.instance_id)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertFalse(root.exists())
+
+    def test_down_removes_legacy_agy_model_roots_and_rejects_tampered_model(self):
+        acp = agy_profile()
+        acp.update(name="agy-acp", human_user="900042")
+        acp["features"].update(tui_writer=True, tui_turn=False)
+        for idx, (selected, drop_owner) in enumerate([(agy_profile(), False), (acp, False), (acp, True)]):
+            with self.subTest(profile=selected["name"], drop_owner=drop_owner):
+                self.instance_id = f"00000000-0000-4000-8000-00000000000{idx + 1}"
+                self.prepare(selected, agy_login=agy_login(self.home))
+                root = self.base / self.instance_id
+                path = root / "config/agentdesk.yaml"
+                legacy = read_json(path)
+                for channel in legacy["agents"][0]["channels"].values():
+                    channel["model"] = "gemini-3.8-flash-low"
+                if drop_owner:
+                    del legacy["discord"]["owner_id"]
+                tampered = copy.deepcopy(legacy)
+                for channel in tampered["agents"][0]["channels"].values():
+                    channel["model"] = "gemini-9-unknown"
+                path.write_text(json.dumps(tampered))
+                with self.assertRaisesRegex(InstanceError, "explicit config differs"):
+                    validate(self.base, self.instance_id, {})
+                path.write_text(json.dumps(legacy))
+                with self.assertRaisesRegex(InstanceError, "explicit config differs"):
+                    validate(self.base, self.instance_id, {})
+                result = self.cli("down", "--instance", self.instance_id)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertFalse(root.exists())
 
     def test_agy_declaration_refuses_foreign_app_or_login_and_an_mcp_login_home(self):
         from scripts.dev_instance.config import BlockedAgyLogin
@@ -280,8 +370,9 @@ class InstanceDeclarationTests(unittest.TestCase):
             with self.subTest(name=name):
                 path.write_text(text)
                 self.assertEqual(self.cli('validate','--instance',self.instance_id).returncode, 2)
-                self.assertEqual(self.cli('down','--instance',self.instance_id).returncode, 2)
-                self.assertTrue((root/'manifest.json').exists())
+        result = self.cli('down', '--instance', self.instance_id)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(root.exists())
 
     def test_org_yaml_accepts_native_boolean_spellings(self):
         self.prepare()
@@ -304,8 +395,9 @@ class InstanceDeclarationTests(unittest.TestCase):
             org=copy.deepcopy(original);mutate(org)
             path.write_text(yaml.safe_dump(org))
             with self.assertRaises(InstanceError):validate(self.base,self.instance_id,{})
-            self.assertEqual(self.cli('down','--instance',self.instance_id).returncode,2)
-            self.assertTrue(path.exists())
+        result = self.cli('down', '--instance', self.instance_id)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(root.exists())
 
     def test_other_declaration_files_still_require_json(self):
         import yaml
@@ -477,12 +569,20 @@ class InstanceDeclarationTests(unittest.TestCase):
             owner.close()
         self.assertEqual(child.signals, 0)
         receipt_path.write_text(json.dumps(receipt))
-        from scripts.dev_instance.host import _owner_lock
+        from scripts.dev_instance.host import _owner_lock, _same_owner
         with _owner_lock(root):
             with self.assertRaises(InstanceError):
                 owner.close()
         self.assertEqual(child.signals, 0)
         updated = {**receipt, "workspaces": [{"workspace_id": "owned-workspace", "pane_id": "owned-pane"}]}
+        self.assertTrue(_same_owner(updated, receipt))
+        for invalid in (["owned-pane"], ["tab", "tab"], "tab", [""]):
+            updated["workspaces"][0]["child_panes"] = invalid
+            receipt_path.write_text(json.dumps(updated))
+            with self.assertRaises(InstanceError):
+                owner.close()
+        self.assertEqual(child.signals, 0)
+        updated["workspaces"][0]["child_panes"] = ["owned-tab"]
         receipt_path.write_text(json.dumps(updated))
         owner.close()
         self.assertEqual(child.signals, 1)

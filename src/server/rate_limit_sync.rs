@@ -16,6 +16,8 @@ use crate::services::provider_usage::{policy, snapshots};
 pub(crate) mod backoff;
 mod codex_usage;
 mod openai_usage;
+#[cfg(test)]
+mod tracker_snapshot;
 
 pub(super) use codex_usage::fetch_codex_oauth_usage;
 use openai_usage::fetch_openai_rate_limits;
@@ -268,13 +270,16 @@ fn parse_antigravity_usage(stdout: &[u8]) -> anyhow::Result<Buckets> {
                 .as_f64()
                 .filter(|fraction| (0.0..=1.0).contains(fraction))
                 .context("invalid agy usage remaining fraction")?;
-            let reset_time = bucket["reset_time"]
-                .as_str()
-                .context("agy usage reset missing")?;
-            let reset = chrono::DateTime::parse_from_rfc3339(reset_time)
-                .ok()
-                .context("invalid agy usage reset time")?
-                .timestamp();
+            let reset = match &bucket["reset_time"] {
+                serde_json::Value::String(text) if !text.is_empty() => Some(
+                    chrono::DateTime::parse_from_rfc3339(text)
+                        .ok()
+                        .context("invalid agy usage reset time")?
+                        .timestamp(),
+                ),
+                serde_json::Value::Null | serde_json::Value::String(_) => None,
+                _ => bail!("agy usage reset missing"),
+            };
             let used = ((1.0 - fraction) * 100.0).round() as i64;
             buckets.push(serde_json::json!({
                 "name": name,
@@ -295,6 +300,12 @@ async fn cache_antigravity_usage(
     pg_pool: &PgPool,
     result: anyhow::Result<Buckets>,
 ) -> anyhow::Result<()> {
+    let fetched = chrono::Utc::now();
+    crate::services::turn_summary_line::quota::antigravity::publish(
+        Some(crate::services::provider_auth_profile::DEFAULT_PROFILE_ID),
+        result.as_deref().ok(),
+        fetched,
+    );
     let buckets = result?;
     let data = serde_json::json!({ "buckets": buckets }).to_string();
     upsert_rate_limit_cache_entry(
@@ -302,7 +313,7 @@ async fn cache_antigravity_usage(
         ProviderKind::Antigravity.as_str(),
         "default",
         &data,
-        chrono::Utc::now().timestamp(),
+        fetched.timestamp(),
     )
     .await;
     Ok(())
@@ -480,6 +491,11 @@ mod tests {
     use crate::services::provider_usage::{policy, pressure, snapshots};
     use reqwest::{StatusCode, header::HeaderMap};
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn tracker_snapshot_preserves_account_windows() {
+        super::tracker_snapshot::fixtures::verify_contract();
+    }
 
     fn secs(value: u64) -> Duration {
         Duration::from_secs(value)
@@ -691,6 +707,113 @@ mod tests {
         );
     }
 
+    #[test]
+    fn antigravity_mixed_resets_preserve_gemini_windows() {
+        use serde_json::json;
+
+        let buckets = parse_antigravity_usage(br#"{
+            "command":{"data":{"groups":[
+                {"buckets":[
+                    {"id":"3p-weekly","remaining_fraction":1},
+                    {"id":"3p-5h","remaining_fraction":1,"reset_time":""}
+                ]},
+                {"buckets":[
+                    {"id":"gemini-5h","remaining_fraction":1,"reset_time":null},
+                    {"id":"gemini-weekly","remaining_fraction":0.30,"reset_time":"2026-12-20T14:07:00Z"}
+                ]}
+            ]}}
+        }"#).unwrap();
+        assert_eq!(
+            buckets,
+            vec![
+                json!({"name":"7d Claude·GPT","limit":100,"used":0,"remaining":100,"reset":null}),
+                json!({"name":"5h Claude·GPT","limit":100,"used":0,"remaining":100,"reset":null}),
+                json!({"name":"5h Gemini","limit":100,"used":0,"remaining":100,"reset":null}),
+                json!({"name":"7d Gemini","limit":100,"used":70,"remaining":30,"reset":1_797_775_620}),
+            ]
+        );
+    }
+
+    #[test]
+    fn antigravity_reset_is_optional_but_must_be_a_timestamp_when_present() {
+        use serde_json::json;
+
+        for (reset, valid) in [
+            (json!(null), true),
+            (json!(""), true),
+            (json!("invalid"), false),
+            (json!(123), false),
+        ] {
+            let payload = json!({"command":{"data":{"groups":[{"buckets":[
+                {"id":"gemini-5h","remaining_fraction":1,"reset_time":reset}
+            ]}]}}});
+            assert_eq!(
+                parse_antigravity_usage(&serde_json::to_vec(&payload).unwrap()).is_ok(),
+                valid
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn agy_footer_shows_collected_gemini_quota_only_when_usage_footer_on_pg() {
+        use super::cache_antigravity_usage;
+        use crate::db::test_postgres_db::TestPostgresDb;
+        use crate::services::discord::runtime_store::usage_footer;
+        use crate::services::provider::ProviderKind;
+        use crate::services::provider_auth_profile::ProviderAuthOverlay;
+        use crate::services::tui_o::writer::agy_delivery::footer_quota;
+        use crate::services::turn_summary_line::{Footer, Outcome, render};
+        use serde_json::json;
+
+        const CHANNEL: u64 = 9_628_001;
+        let db = TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let reset = (chrono::Utc::now() + chrono::Duration::hours(3)).to_rfc3339();
+        let usage = json!({"command":{"data":{"groups":[{"buckets":[
+            {"id":"gemini-5h","remaining_fraction":0.88,"reset_time":reset},
+            {"id":"gemini-weekly","remaining_fraction":0.76,"reset_time":reset}
+        ]}]}}});
+        let buckets = parse_antigravity_usage(&serde_json::to_vec(&usage).unwrap());
+        cache_antigravity_usage(&pool, buckets).await.unwrap();
+
+        let default = ProviderAuthOverlay::default_for(ProviderKind::Antigravity);
+        let mut named = default.clone();
+        named.profile_id = "agy-second".into();
+        for (enabled, overlay, shown) in [
+            (true, &default, true),
+            (false, &default, false),
+            (true, &named, false),
+        ] {
+            usage_footer::update(Some(&pool), CHANNEL, Some(enabled))
+                .await
+                .unwrap();
+            let quota = footer_quota(
+                &pool,
+                CHANNEL,
+                overlay,
+                Some("gemini-3.8-pro"),
+                chrono::Utc::now(),
+            )
+            .await;
+            let footer = render(
+                Outcome::Completed,
+                Footer {
+                    elapsed_ms: Some(1000),
+                    quota,
+                    ..Footer::default()
+                },
+            );
+            assert_eq!(
+                footer.contains("\n-# 5h 12% · 7d 24% ("),
+                shown,
+                "usage_footer={enabled} profile={} footer={footer}",
+                overlay.profile_id
+            );
+        }
+        db.drop().await;
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn antigravity_cli_errors_preserve_cached_usage_pg() {
@@ -900,15 +1023,17 @@ mod tests {
         use crate::config::{TestEnvVarGuard, TestRuntimeRootGuard};
         use crate::db::test_postgres_db::TestPostgresDb;
         use crate::services::provider::ProviderKind;
-        use crate::services::provider_auth_profile::{extra_account_home, queries};
+        use crate::services::provider_auth_profile::{
+            codex_profile_for_sessions, extra_account_home, queries,
+        };
         use crate::services::tui_o::shadow::{ShadowProvider, binding_reader::source_id_for};
         use crate::services::tui_o::store::InitSource;
         use crate::services::tui_o::writer::{
             binding::BindingLog,
             deliver::Step,
-            pieces::{SummaryInputs, UnitDeriver},
+            pieces::SummaryInputs,
             rotation::Sources,
-            test_support::Harness,
+            test_support::{Harness, codex_summary_deriver},
         };
         use crate::services::tui_prompt_dedupe::{
             binding_context::PreparedIncarnation, binding_events as p5,
@@ -1052,12 +1177,16 @@ mod tests {
             let mut writer = harness.writer();
             let provider = ShadowProvider::Codex;
             let mut sources = Sources::new(channel, provider, Arc::new(BindingLog));
-            let mut deriver =
-                UnitDeriver::new(channel, provider).with_turn_summary(SummaryInputs {
+            let mut deriver = codex_summary_deriver(
+                channel,
+                SummaryInputs {
                     turn_marks: Default::default(),
                     disposed: Default::default(),
                     context_window: None,
-                });
+                },
+                codex_profile_for_sessions,
+                queries::codex_subscription_profile,
+            );
             let mut owed = VecDeque::new();
             sources
                 .resume(&mut writer, &mut deriver, &mut owed)

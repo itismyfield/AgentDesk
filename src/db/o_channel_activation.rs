@@ -17,12 +17,51 @@ impl IntakeFence {
         Self { _transaction: None }
     }
 
+    pub async fn has_saved_provider_session(
+        &mut self,
+        provider: &str,
+        channel_id: &str,
+    ) -> Result<bool, sqlx::Error> {
+        let transaction = self._transaction.as_mut().ok_or(sqlx::Error::RowNotFound)?;
+        saved_provider_session(&mut **transaction, provider, channel_id).await
+    }
+
     pub async fn release(mut self) -> Result<(), sqlx::Error> {
         if let Some(transaction) = self._transaction.take() {
             transaction.rollback().await?;
         }
         Ok(())
     }
+}
+
+pub async fn saved_claude_session<'e>(
+    executor: impl sqlx::Executor<'e, Database = Postgres>,
+    channel_id: &str,
+) -> Result<bool, sqlx::Error> {
+    saved_provider_session(executor, "claude", channel_id).await
+}
+
+pub async fn saved_provider_session<'e>(
+    executor: impl sqlx::Executor<'e, Database = Postgres>,
+    provider: &str,
+    channel_id: &str,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (
+                SELECT 1 FROM sessions
+                WHERE provider = $2
+                  AND (channel_id = $1 OR (channel_id IS NULL AND thread_channel_id = $1))
+                  AND identity_kind IS DISTINCT FROM 'scheduled_snapshot'
+                  AND (identity_kind IS NOT NULL
+                       OR COALESCE(session_key, '') NOT LIKE ('%:AgentDesk-' || $2 || '-scheduled-%'))
+                  AND (NULLIF(BTRIM(claude_session_id), '') IS NOT NULL
+                       OR NULLIF(BTRIM(raw_provider_session_id), '') IS NOT NULL)
+            )",
+    )
+    .bind(channel_id)
+    .bind(provider)
+    .fetch_one(executor)
+    .await
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -75,14 +114,14 @@ async fn read_activation_rows(
     connection: &mut PgConnection,
     channel_id: &str,
     local_instance: &str,
-    prelaunch: bool,
+    prelaunch: Option<&str>,
 ) -> Result<ActivationRows, sqlx::Error> {
     let open_intake: i64 = sqlx::query_scalar(AssertSqlSafe(format!(
         "SELECT COUNT(*) FROM intake_outbox
           WHERE channel_id = $1 AND status IN ({INTAKE_OUTBOX_OPEN_STATUSES_SQL})
-            AND NOT ($2::boolean AND status = 'pending' AND claim_owner IS NULL
+            AND NOT ($2::text IS NOT NULL AND status = 'pending' AND claim_owner IS NULL
                      AND COALESCE(owner_instance_id, $3) = $3 AND target_instance_id = $3
-                     AND LOWER(BTRIM(provider)) = 'claude')"
+                     AND LOWER(BTRIM(provider)) = $2)"
     )))
     .bind(channel_id)
     .bind(prelaunch)
@@ -101,7 +140,7 @@ pub async fn fenced_activation_rows(
     pool: &PgPool,
     channel_id: &str,
     local_instance: &str,
-    prelaunch: bool,
+    prelaunch: Option<&str>,
 ) -> Result<(IntakeFence, ActivationRows, i64), sqlx::Error> {
     let mut transaction = pool.begin().await?;
     sqlx::query("SET LOCAL lock_timeout = '2s'")
@@ -178,6 +217,45 @@ mod postgres_tests {
         activation_rows(pool, channel, "gateway")
             .await
             .expect("activation rows") // agentdesk-audit: allow-unwrap — PostgreSQL test assertion
+    }
+
+    #[tokio::test]
+    async fn activation_fence_distinguishes_saved_claude_thread_sessions_pg()
+    -> Result<(), sqlx::Error> {
+        let db = TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        sqlx::query(
+            "INSERT INTO sessions (
+                session_key, provider, status, identity_kind, channel_id,
+                thread_channel_id, claude_session_id, raw_provider_session_id
+             ) VALUES
+                ('host:current', 'claude', 'disconnected', NULL, '17', NULL, 'saved', NULL),
+                ('host:old-thread', 'claude', 'disconnected', NULL, NULL, '18', ' ', 'raw-saved'),
+                ('host:canonical', 'claude', 'disconnected', NULL, '16', '19', 'saved', NULL),
+                ('host:other-provider', 'codex', 'disconnected', NULL, '19', NULL, 'saved', NULL),
+                ('host:detached-snapshot', 'claude', 'disconnected', 'scheduled_snapshot', '19', NULL, 'saved', NULL),
+                ('host:AgentDesk-claude-scheduled-old', 'claude', 'disconnected', NULL, '19', NULL, 'saved', NULL),
+                ('host:AgentDesk-claude-scheduled-agent', 'claude', 'disconnected', 'discord_channel', '20', NULL, 'saved', NULL)",
+         )
+        .execute(&pool)
+        .await?;
+
+        assert!(
+            IntakeFence::empty_for_test()
+                .has_saved_provider_session("claude", "19")
+                .await
+                .is_err()
+        );
+        let (mut fence, _, _) =
+            fenced_activation_rows(&pool, "19", "gateway", Some("claude")).await?;
+        assert!(fence.has_saved_provider_session("claude", "17").await?);
+        assert!(fence.has_saved_provider_session("claude", "18").await?);
+        assert!(!fence.has_saved_provider_session("claude", "19").await?);
+        assert!(fence.has_saved_provider_session("claude", "20").await?);
+        fence.release().await?;
+        pool.close().await;
+        db.drop().await;
+        Ok(())
     }
 
     #[tokio::test]

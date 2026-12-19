@@ -14,7 +14,7 @@ async fn seed_row(pool: &PgPool, key: &str) -> i64 {
              status, thread_channel_id, last_heartbeat,
              claude_session_id, raw_provider_session_id
          ) VALUES ($1, 'claude', 'discord_channel', $2, $1,
-                   'idle', '1500628371829428390', NOW() - INTERVAL '2 hours',
+                   'idle', '1500651310345000000', NOW() - INTERVAL '2 hours',
                    'canonical-resume', 'native-resume') RETURNING id",
     )
     .bind(key)

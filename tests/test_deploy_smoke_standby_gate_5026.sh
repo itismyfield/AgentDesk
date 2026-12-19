@@ -18,27 +18,13 @@ unset AGENTDESK_CONFIG
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-DEPLOY_SH="${DEPLOY_SH_OVERRIDE:-$REPO_ROOT/scripts/deploy-release.sh}"
 SCRIPT_DIR="$REPO_ROOT/scripts"
 TMP_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/agentdesk-smoke-standby-test.XXXXXX")
 trap 'rm -rf "$TMP_ROOT"' EXIT
 
-extract_function() {
-    local function_name="$1"
-    awk -v start="^${function_name}[(][)] [{]$" '
-        $0 ~ start { printing = 1 }
-        printing { print }
-        printing && /^}$/ { exit }
-    ' "$DEPLOY_SH"
-}
-
-# Exercise the production functions without executing the deploy script.
-eval "$(extract_function _release_config_path)"
-eval "$(extract_function _post_deploy_smoke_note)"
-eval "$(extract_function _post_deploy_smoke_fail)"
-eval "$(extract_function _post_deploy_smoke_resolve_cluster_standby)"
-eval "$(extract_function _post_deploy_smoke_wait_for_startup_recovery)"
-eval "$(extract_function _post_deploy_smoke_check_relay_round_trip)"
+bash "$REPO_ROOT/tests/fixtures/copy_deploy_smoke.sh" "$TMP_ROOT" "${SMOKE_SH_OVERRIDE:-}"
+. "$TMP_ROOT/e2e/post_deploy_smoke.sh"
+_release_config_path() { printf '%s\n' "$ADK_REL/config/agentdesk.yaml"; }
 
 POST_DEPLOY_SMOKE_EVIDENCE="$TMP_ROOT/evidence.log"
 : > "$POST_DEPLOY_SMOKE_EVIDENCE"
@@ -66,15 +52,10 @@ curl() {
     printf 200
 }
 sleep() { SECONDS=$((SECONDS + $1)); }
-# The production functions loaded through eval consume these test globals, so
-# the linter cannot see the uses; exporting them states the contract. An array
-# cannot be exported, hence the targeted directive below.
 export POST_DEPLOY_SMOKE_EVIDENCE ADK_REL REPO POST_DEPLOY_SMOKE_RELAY_CELL
 export POST_DEPLOY_SMOKE_HEALTH_DETAIL_BODY POST_DEPLOY_SMOKE_SESSIONS_BODY
 export POST_DEPLOY_SMOKE_HEALTH_BODY POST_DEPLOY_SMOKE_TMP_DIR
 export POST_DEPLOY_SMOKE_RECOVERY_GATE_S ADK_DEFAULT_LOOPBACK REL_PORT
-# shellcheck disable=SC2034  # consumed by the eval'd _post_deploy_smoke_fail
-POST_DEPLOY_SMOKE_FAILURES=()
 mkdir -p "$ADK_REL/config"
 printf '{}\n' > "$POST_DEPLOY_SMOKE_HEALTH_DETAIL_BODY"
 printf '{}\n' > "$POST_DEPLOY_SMOKE_SESSIONS_BODY"

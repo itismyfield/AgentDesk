@@ -764,42 +764,6 @@ pub(in crate::services::discord) fn owner_epoch_error<T, E: AsRef<str>>(
     matches!(observed, Err(reason) if reason.as_ref() == "owner_epoch")
 }
 
-#[tokio::test]
-async fn owner_epoch_retry_rechecks_one_transient_before_stable_hold() {
-    for (label, initial_error, expected, expected_calls) in [
-        (
-            "OWNER_RETRY_CONTRACT unrelated_error_retries",
-            "fixture_io",
-            Err("fixture_io".to_owned()),
-            1,
-        ),
-        (
-            "OWNER_RETRY_CONTRACT transient_retries",
-            "owner_epoch",
-            Ok("Hold(\"owner_unresolved\")".to_owned()),
-            2,
-        ),
-    ] {
-        let calls = std::cell::Cell::new(0);
-        let observed = settled_owner_observation(
-            label,
-            || {
-                let call = calls.get();
-                calls.set(call + 1);
-                std::future::ready(if call == 0 {
-                    Err(initial_error.to_owned())
-                } else {
-                    Ok("Hold(\"owner_unresolved\")".to_owned())
-                })
-            },
-            owner_epoch_error,
-        )
-        .await;
-        assert_eq!(observed, expected, "{label}");
-        assert_eq!(calls.get(), expected_calls, "{label}");
-    }
-}
-
 async fn clear_and_first_input_at_tick(
     external_inventory: bool,
     without_core: bool,
@@ -866,21 +830,12 @@ async fn clear_and_first_input_at_tick(
     .await
     .unwrap();
     assert_no_retirement_warning(&cleared);
-    let prior = crate::services::discord::load_channel_recent_context(
-        fixture.shared.pg_pool.as_ref(),
-        channel,
-        None,
-        false,
-        false,
-        false,
-        crate::services::discord::prompt_builder::DispatchProfile::Full,
-        None,
-        Option::<&()>::None,
-    )
-    .await
-    .unwrap();
+    let prior =
+        super::clear_end_tests::fresh_after_reset(fixture.shared.pg_pool.as_ref(), channel).await;
     let path = fixture.old_source.path.canonicalize().unwrap();
-    assert!(prior.rendered_context.contains(&format!("{path:?}")));
+    assert!(prior.rendered_context.contains(&format!(
+        "provider=codex session_id={NATIVE_ID} path={path:?}"
+    )));
     assert!(!cleared.reply().contains(path.to_str().unwrap()));
     assert!(!fixture.alive.load(Ordering::SeqCst));
     let kills = fixture

@@ -19,7 +19,22 @@ pub fn redact(input: &str) -> (String, usize) {
         return ("***".into(), 1);
     };
     let mut count = 0;
-    let keys = key.replace_all(input, |c: &Captures<'_>| {
+    let safe: String = input
+        .split_inclusive('\n')
+        .map(|line| {
+            if line.starts_with("[직전 세션 provider=") && line.contains(" path=") {
+                count += 1;
+                if line.ends_with('\n') {
+                    "[직전 세션: 비공개]\n"
+                } else {
+                    "[직전 세션: 비공개]"
+                }
+            } else {
+                line
+            }
+        })
+        .collect();
+    let keys = key.replace_all(&safe, |c: &Captures<'_>| {
         count += 1;
         format!("{}***", &c[1])
     });

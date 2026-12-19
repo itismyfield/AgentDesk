@@ -206,7 +206,7 @@ impl Pane {
                 serenity::ChannelId::new(self.channel),
                 (Some(&self.name), None),
                 guard,
-                &epoch,
+                (&epoch, false),
                 &mut report,
             )
             .await;
@@ -477,44 +477,34 @@ fn a_binding_that_moves_during_clear_cannot_be_recorded_as_the_captured_end() {
     pane.assert_no_end("rebound");
 }
 
-fn remote_dispatch(channel: Option<u64>, pane: Option<&str>) -> Result<(), String> {
-    use adk_runtime::services::remote_stub::{RemoteAuth, RemoteProfile};
-    let _remote_tmux = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
-        "AGENTDESK_CODEX_REMOTE_TMUX",
-        std::ffi::OsStr::new("true"),
-    );
-    let profile = RemoteProfile {
-        name: "a1-policy-refusal".into(),
-        host: "invalid.invalid".into(),
-        port: 22,
-        user: "fixture".into(),
-        auth: RemoteAuth::KeyFile {
-            path: "/dev/null".into(),
-            passphrase: None,
+fn refused_dispatch(channel: Option<u64>, pane: Option<&str>) -> Result<(), String> {
+    use crate::services::codex::{CommandStreamingRequest, execute_command_streaming_with_launch};
+
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let result = execute_command_streaming_with_launch(
+        CommandStreamingRequest {
+            prompt: "not sent",
+            session_id: None,
+            working_dir: canonical_tmp().to_str().unwrap(),
+            sender,
+            system_prompt: None,
+            allowed_tools: None,
+            cancel_token: None,
+            tmux_session_name: pane,
+            teardown: None,
+            report_channel_id: channel,
+            report_provider: Some(ProviderKind::Codex),
+            model: None,
+            fast_mode_enabled: None,
+            effort: None,
+            goals_enabled: None,
+            compact_token_limit: None,
+            force_fresh_provider_session: false,
         },
-        default_path: canonical_tmp().to_str().unwrap().into(),
-        claude_path: None,
-    };
-    let (sender, _receiver) = std::sync::mpsc::channel();
-    crate::services::codex::execute_command_streaming(
-        "not sent",
-        None,
-        canonical_tmp().to_str().unwrap(),
-        sender,
-        None,
-        None,
-        None,
-        Some(&profile),
-        pane,
-        None,
-        channel,
-        Some(ProviderKind::Codex),
-        None,
-        None,
-        None,
-        None,
-        false,
-    )
+        |_| Err("fixture launch refused".into()),
+    );
+    drop(receiver);
+    result
 }
 
 #[test]
@@ -525,9 +515,9 @@ fn actual_dispatch_takes_only_the_exact_panes_first_attempt_ticket() {
     let ticket = attempt::ticket(pane.channel, &pane.name).expect("clear installs a ticket");
     let other = format!("{}-other", pane.name);
     assert!(
-        remote_dispatch(Some(pane.channel), Some(&other))
+        refused_dispatch(Some(pane.channel), Some(&other))
             .unwrap_err()
-            .contains("non-goal")
+            .contains("fixture launch refused")
     );
     assert_eq!(
         attempt::ticket(pane.channel, &pane.name),
@@ -535,9 +525,9 @@ fn actual_dispatch_takes_only_the_exact_panes_first_attempt_ticket() {
         "a same-channel different pane cannot consume the ticket"
     );
     assert!(
-        remote_dispatch(Some(pane.channel), None)
+        refused_dispatch(Some(pane.channel), None)
             .unwrap_err()
-            .contains("disabled")
+            .contains("fixture launch refused")
     );
     assert_eq!(
         attempt::ticket(pane.channel, &pane.name),
@@ -545,15 +535,15 @@ fn actual_dispatch_takes_only_the_exact_panes_first_attempt_ticket() {
         "headless calls do not touch the registry"
     );
     assert!(
-        remote_dispatch(Some(pane.channel), Some(&pane.name))
+        refused_dispatch(Some(pane.channel), Some(&pane.name))
             .unwrap_err()
-            .contains("non-goal")
+            .contains("fixture launch refused")
     );
     assert!(
         attempt::ticket(pane.channel, &pane.name).is_none(),
         "the first same-pane refused attempt consumes the ticket"
     );
-    assert!(remote_dispatch(Some(pane.channel), Some(&pane.name)).is_err());
+    assert!(refused_dispatch(Some(pane.channel), Some(&pane.name)).is_err());
     assert!(
         attempt::ticket(pane.channel, &pane.name).is_none(),
         "a later attempt cannot recover a consumed ticket"
@@ -572,9 +562,9 @@ fn actual_same_pane_dispatch_during_clear_preserves_end_but_invalidates_its_tick
                 assert!(Instant::now() < deadline, "clear reaches its existing kill");
                 std::thread::sleep(Duration::from_millis(10));
             }
-            let result = remote_dispatch(Some(pane.channel), Some(&pane.name));
+            let result = refused_dispatch(Some(pane.channel), Some(&pane.name));
             pane.fake.release_kills();
-            assert!(result.unwrap_err().contains("non-goal"));
+            assert!(result.unwrap_err().contains("fixture launch refused"));
         });
         pane.end(true);
     });

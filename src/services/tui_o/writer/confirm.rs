@@ -5,12 +5,10 @@ use std::future::Future;
 use std::time::Duration;
 
 use super::{DiscordPort, SeenMessage};
+pub use super::{FIRST_LOOK, LAST_LOOK};
+pub use crate::services::tui_o::payload::echo_text;
 use crate::services::tui_o::store::ledger::input_notices::{MigrationHistory, NoticeState};
 
-/// First look after the request ended or the process restarted.
-pub const FIRST_LOOK: Duration = Duration::from_secs(10);
-/// Second look; no candidate by then, with history proven readable, is `NotFound`.
-pub const LAST_LOOK: Duration = Duration::from_secs(30);
 pub const HISTORY_PAGE: usize = 100;
 pub const MAX_PAGES: usize = 10;
 /// Bounds each read, rate-limit wait and body decode included.
@@ -93,7 +91,7 @@ async fn scan<P: DiscordPort>(
             .iter()
             .filter(|m| m.author_id == port.bot_id() && !m.content.is_empty() && !excluded(m))
         {
-            if message.content == payload {
+            if echo_text(&message.content) == echo_text(payload) {
                 seen.exact.push(message.id);
             } else {
                 seen.altered = true;
@@ -159,9 +157,6 @@ pub(crate) async fn settle_filtered<P: DiscordPort>(
     proof_ids: &[u64],
     excluded: impl Fn(&SeenMessage) -> bool,
 ) -> Verdict {
-    #[cfg(not(any(test, feature = "test-support")))]
-    let (first_look, last_look) = (FIRST_LOOK, LAST_LOOK);
-    #[cfg(any(test, feature = "test-support"))]
     let (first_look, last_look) = port.settlement_look_delays();
     let looks = async {
         tokio::time::sleep(first_look).await;

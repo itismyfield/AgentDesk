@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::services::discord::queue_io::cancel_backstop_test_support as counted;
-use crate::services::discord::queue_io::input_ingress;
+use crate::services::discord::queue_io::input_owner::ingress;
 use crate::services::discord::router::message_handler::provider_dispatch as dispatch;
 use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
 use poise::serenity_prelude::{ChannelId, MessageId, UserId};
@@ -293,7 +293,7 @@ async fn fixture(failure: &'static str, held: bool, live: bool, recover: bool, c
             let original: PendingQueueItem = serde_json::from_value(json!({"author_id":A,"message_id":A,"channel_id":channel.get(),"queued_generation":1,"text":"입력 A — 원문 보존","has_reply_boundary":true})).unwrap();
             let admitted = crate::services::discord::queue_io::input_owner::admission::admit_with_context(
                 &mailbox, &original, crate::services::discord::queue_io::input_owner::admission::AdmissionTicket::new(),
-                json!({"origin":"headless","request_owner":A,"request_owner_name":"fixture","source":"fixture","is_dm":false,"synthetic_label":"fixture-headless"})
+                json!({"origin":"headless","request_owner":A,"request_owner_name":"fixture","source":"fixture","is_dm":false})
             ).await;
             assert!(matches!(
                 admitted,
@@ -301,16 +301,15 @@ async fn fixture(failure: &'static str, held: bool, live: bool, recover: bool, c
             ));
             continue;
         }
-        let admitted = input_ingress::intake(
+        let admitted = ingress::intake(
             &shared,
             &ProviderKind::Claude,
             &request(channel, id),
             Vec::new(),
-            input_ingress::IntakeSource::Live,
-            false,
+            ingress::IntakeSource::Live,
         )
         .await;
-        assert_eq!(admitted, Some(input_ingress::Intake::Accepted));
+        assert_eq!(admitted, Some(ingress::Intake::Accepted));
     }
     while let Ok(signal) = received.try_recv() {
         assert!(
@@ -649,34 +648,4 @@ async fn start_failure_discord_preserves_typed_confirmed_refusal_pg() {
         return;
     }
     fixture("unused typed refusal", false, true, false, 1).await;
-}
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn start_failure_blocked_notice_does_not_block_b_pg() {
-    if !isolated(
-        concat!(
-            module_path!(),
-            "::start_failure_blocked_notice_does_not_block_b_pg"
-        )
-        .trim_start_matches(concat!(env!("CARGO_CRATE_NAME"), "::")),
-    ) {
-        return;
-    }
-    unsafe {
-        std::env::set_var("I7787_NOTICE_BLOCKED", "1");
-    }
-    fixture("opaque before input", false, true, false, 0).await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn start_failure_own_timeout_waits_for_its_due_and_counts_no_failed_start_pg() {
-    if !isolated(
-        concat!(
-            module_path!(),
-            "::start_failure_own_timeout_waits_for_its_due_and_counts_no_failed_start_pg"
-        )
-        .trim_start_matches(concat!(env!("CARGO_CRATE_NAME"), "::")),
-    ) {
-        return;
-    }
-    fixture(OWN_TIMEOUT, true, false, false, 0).await;
 }

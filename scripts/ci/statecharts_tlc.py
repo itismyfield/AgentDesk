@@ -38,17 +38,10 @@ CHECKER_PATHS = {
     "scripts/ci/statecharts_tlc.py", "scripts/ci/StatechartFairness.java",
     ".github/workflows/statecharts-tlc.yml",
 }
-CONFIG_TIMEOUTS = {
-    "campaign-execution/CampaignVerificationClaimKept.cfg": (
-        600.0, "Full claim state space: nine invariants and five liveness properties require "
-        "eight TLC runs plus fairness validation; keep every rule and state."),
-}
-
-# JVM GC/JIT thread pools scale with host cores; cap them so `--jobs N` TLC runs do not
-# oversubscribe the CPU. (env name, flag, default, minimum: tiered JIT needs two compilers)
-JVM_THREAD_CAPS = (("TLC_GC_THREADS", "-XX:ParallelGCThreads", 1, 1),
-                   ("TLC_JIT_THREADS", "-XX:CICompilerCount", 2, 2))
-JVM_THREAD_FLAGS = [f"{flag}={default}" for _, flag, default, _ in JVM_THREAD_CAPS]
+JVM_THREAD_CAPS = (
+    ("TLC_ACTIVE_PROCESSOR_COUNT", "-XX:ActiveProcessorCount", 1, 1),
+    ("TLC_JIT_THREADS", "-XX:CICompilerCount", 2, 2),
+)
 
 
 # tlc2.output.EC message codes and tlc2.TLC exit codes (tla2tools 1.7.4).
@@ -249,7 +242,7 @@ def run_java(java: str, jar: Path, workdir: Path, cfg_name: str, arguments: list
         raise CheckError("timed out")
     jtmp = workdir / f"{cfg_name}.tmp"
     jtmp.mkdir()
-    cmd = [java, "-XX:+UseParallelGC", *JVM_THREAD_FLAGS, f"-Djava.io.tmpdir={jtmp}", "-cp", str(jar), *arguments]
+    cmd = [java, *JVM_THREAD_FLAGS, f"-Djava.io.tmpdir={jtmp}", "-cp", str(jar), *arguments]
     proc = subprocess.Popen(cmd, cwd=workdir, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                             text=True, start_new_session=True)
     try:
@@ -262,14 +255,16 @@ def run_java(java: str, jar: Path, workdir: Path, cfg_name: str, arguments: list
 
 
 def jvm_thread_flags(environ: dict[str, str]) -> list[str]:
-    """Return the JVM thread cap flags; an empty or unset variable keeps the default."""
-    flags = []
+    flags = ["-XX:+UseSerialGC"]
     for name, flag, default, minimum in JVM_THREAD_CAPS:
         text = environ.get(name, "").strip() or str(default)
         if not re.fullmatch(r"[0-9]+", text) or int(text) < minimum:
             raise CheckError(f"{name} must be an integer >= {minimum}, got {text!r}")
         flags.append(f"{flag}={int(text)}")
     return flags
+
+
+JVM_THREAD_FLAGS = jvm_thread_flags({})
 
 
 def run_tlc(java: str, jar: Path, workdir: Path, module: str, cfg_name: str, deadline: float) -> tuple[int, str]:
@@ -551,10 +546,6 @@ def shard_configs(selected: list[str], index: int, count: int) -> list[str]:
     return sorted(selected)[index::count]
 
 
-def config_timeout(cfg: str, default: float) -> float:
-    return max(default, CONFIG_TIMEOUTS.get(cfg, (default, ""))[0])
-
-
 def coverage_problems(selected: list[str], results: list[dict], pending: list[str] = ()) -> list[str]:
     problems = []
     if Counter([row["cfg"] for row in results] + list(pending)) != Counter(selected):
@@ -625,7 +616,10 @@ def summarize(report: dict, selected_count: int, summary: Path | None) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser = argparse.ArgumentParser(
+        description=__doc__.splitlines()[0],
+        epilog="SerialGC is fixed. Set TLC_ACTIVE_PROCESSOR_COUNT or TLC_JIT_THREADS to adjust the JVM limits.",
+    )
     parser.add_argument("--java", default=os.environ.get("JAVA", "java"))
     parser.add_argument("--jar", default=os.environ.get("TLA2TOOLS"), help="tla2tools.jar 1.7.4 (env TLA2TOOLS)")
     parser.add_argument("--root", type=Path, default=DEFAULT_ROOT)
@@ -690,7 +684,7 @@ def main(argv: list[str] | None = None) -> int:
     selected = shard_configs(all_selected, args.shard_index, args.shard_count)
 
     def write_report(rows: list[dict], pending: list[str], report_problems: list[str]) -> dict:
-        report = {"shard_index": args.shard_index, "shard_count": args.shard_count,
+        report = {"shard_index": args.shard_index, "shard_count": args.shard_count, "jobs": args.jobs,
                   "run_attempt": int(os.environ.get("GITHUB_RUN_ATTEMPT", "1")),
                   "selected": all_selected, "started": wall_started, "seconds": time.monotonic() - started,
                   "results": rows, "pending": pending, "problems": report_problems}
@@ -714,8 +708,6 @@ def main(argv: list[str] | None = None) -> int:
     print(f"Selected {len(selected)} configs ({'changed' if args.base else 'all'}):", flush=True)
     for cfg in selected:
         print(f"  {cfg}", flush=True)
-        if cfg in CONFIG_TIMEOUTS:
-            print(f"CONFIG_LIMIT {cfg}: {config_timeout(cfg, args.timeout):g}s; {CONFIG_TIMEOUTS[cfg][1]}", flush=True)
     if not all_selected:
         return finish_shard([])
     if not selected:
@@ -726,14 +718,14 @@ def main(argv: list[str] | None = None) -> int:
 
     def row(result: Result, cfg_problems: list[str]) -> dict:
         return {"cfg": result.cfg, "status": "fail" if cfg_problems else "pass", "seconds": result.seconds,
-                "runs": result.runs, "limit_seconds": config_timeout(result.cfg, args.timeout)}
+                "runs": result.runs, "limit_seconds": args.timeout}
 
     lock, finished, base_problems = threading.Lock(), [], list(problems)
     write_report([], list(selected), base_problems)
 
     def check(cfg: str) -> tuple[Result, dict, list[str]]:
         module, rules = expected[cfg]
-        result = check_cfg(root, cfg, module, rules, args.java, Path(args.jar).resolve(), config_timeout(cfg, args.timeout))
+        result = check_cfg(root, cfg, module, rules, args.java, Path(args.jar).resolve(), args.timeout)
         cfg_problems = result.problems()
         result_row = row(result, cfg_problems)
         with lock:

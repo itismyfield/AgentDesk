@@ -5,11 +5,18 @@ use axum::{
 };
 use serde_json::Value;
 
-use super::AppState;
-use crate::error::AppResult;
+use super::{AppState, pg_pool};
+use crate::cluster_join::{PostgresTarget, tailnet_url, valid_id};
+use crate::error::{AppError, AppResult};
+use crate::services::cluster::{node_registry, session_routing::resolve_worker_api_base_url};
 use crate::services::onboarding as service;
+use axum::{http::header::CACHE_CONTROL, response::IntoResponse};
+use serde::Serialize;
+use sqlx::postgres::PgConnectOptions;
 
-pub async fn status(state: State<AppState>) -> AppResult<(StatusCode, Json<Value>)> {
+pub async fn status(
+    state: State<AppState>,
+) -> AppResult<(StatusCode, Json<service::OnboardingConnectionStatus>)> {
     service::status(&state).await
 }
 
@@ -57,3 +64,78 @@ pub async fn check_provider(body: Json<service::CheckProviderBody>) -> (StatusCo
 pub async fn generate_prompt(body: Json<service::GeneratePromptBody>) -> (StatusCode, Json<Value>) {
     service::generate_prompt(body.0).await
 }
+
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub(super) enum JoinInstructions {
+    Ready {
+        hub_instance_id: String,
+        hub_tailnet_origin: String,
+        postgres: PostgresTarget,
+        trusted_forward_origin: String,
+    },
+    ClusterDisabled,
+    HubUnavailable,
+    TailnetOriginUnavailable,
+    PostgresTargetUnavailable,
+}
+
+pub(crate) async fn join_instructions(
+    State(state): State<AppState>,
+) -> AppResult<impl IntoResponse> {
+    let config = &state.config.cluster;
+    let instructions = if config.enabled {
+        let pool = pg_pool(&state)?;
+        let nodes = node_registry::list_worker_nodes(pool, config.lease_ttl_secs)
+            .await
+            .map_err(|_| AppError::internal("cluster registry unavailable"))?;
+        guide(&state, &nodes, &pool.connect_options())
+    } else {
+        JoinInstructions::ClusterDisabled
+    };
+    Ok(([(CACHE_CONTROL, "no-store")], Json(instructions)))
+}
+
+fn guide(state: &AppState, nodes: &[Value], db: &PgConnectOptions) -> JoinInstructions {
+    let config = &state.config.cluster;
+    let Some(hub) = node_registry::online_hub(nodes) else {
+        return JoinInstructions::HubUnavailable;
+    };
+    let Some(id) = hub["instance_id"].as_str().filter(|id| valid_id(id)) else {
+        return JoinInstructions::HubUnavailable;
+    };
+    let configured = if state.cluster_instance_id.as_deref() == Some(id) {
+        resolve_worker_api_base_url(config)
+    } else {
+        config
+            .nodes
+            .get(id)
+            .and_then(|node| node.trusted_forward_origin.clone())
+    };
+    let Some(origin) = configured
+        .as_deref()
+        .and_then(tailnet_url)
+        .filter(|origin| {
+            hub["api_base_url"].as_str().and_then(tailnet_url).as_ref() == Some(origin)
+        })
+    else {
+        return JoinInstructions::TailnetOriginUnavailable;
+    };
+    let Some(postgres) = origin
+        .host_str()
+        .and_then(|host| PostgresTarget::from_options_at_host(db, host))
+    else {
+        return JoinInstructions::PostgresTargetUnavailable;
+    };
+    let origin = origin.origin().ascii_serialization();
+    JoinInstructions::Ready {
+        hub_instance_id: id.to_owned(),
+        hub_tailnet_origin: origin.clone(),
+        postgres,
+        trusted_forward_origin: origin,
+    }
+}
+
+#[cfg(test)]
+mod join_tests;

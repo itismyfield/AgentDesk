@@ -7,7 +7,7 @@ use std::pin::pin;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
-use crate::db::postgres::PressureSnapshot;
+use crate::db::postgres::backpressure::{PressureSnapshot, pressure_snapshot};
 
 use chrono::{DateTime, Utc};
 use serde::Serialize;
@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Id};
-use tracing::{Event, Span, Subscriber};
+use tracing::{Event, Subscriber};
 use tracing_subscriber::Layer;
 use tracing_subscriber::filter::filter_fn;
 use tracing_subscriber::layer::Context;
@@ -23,7 +23,6 @@ use tracing_subscriber::registry::LookupSpan;
 
 const QUERY_TARGET: &str = "sqlx::query";
 const ACQUIRE_TARGET: &str = "sqlx::pool::acquire";
-const PATH_TARGET: &str = "agentdesk::pg_census";
 const MAX_FINGERPRINTS: usize = 4_096;
 const MAX_SUMMARY_BYTES: usize = 128;
 // Four minutes of history at the one-second sampling period.
@@ -32,9 +31,17 @@ const SAMPLE_PERIOD: Duration = Duration::from_secs(1);
 
 static PRODUCTION: OnceLock<Census> = OnceLock::new();
 
-pub fn path(path: &'static str) -> Span {
-    tracing::debug_span!(target: PATH_TARGET, "pg_path", path)
+mod path_context {
+    pub(super) const PATH_TARGET: &str = "agentdesk::pg_census";
+
+    tokio::task_local!(pub static PRESENCE_READER: &'static str);
+
+    pub fn path(path: &'static str) -> tracing::Span {
+        tracing::debug_span!(target: PATH_TARGET, "pg_path", path)
+    }
 }
+
+pub use path_context::{PRESENCE_READER, path};
 
 pub fn record_outcome(path: &'static str, outcome: &'static str) {
     production().counts().record_outcome(path, outcome);
@@ -67,8 +74,10 @@ pub async fn sampling_pool_while<T>(pool: &PgPool, work: impl Future<Output = T>
     production().sample_while(pool, SAMPLE_PERIOD, work).await
 }
 
-/// Called where the outbox gate decides to yield, so a pressure burst that clears before the
-/// next timer sample still leaves `last_yield`. The latest write wins; the timer writes only on its own rising edge.
+pub fn register_runtime_pool(pool: &PgPool) {
+    production().counts().select_pool(pool_key(pool));
+}
+
 pub fn record_yield(pool: &PgPool, snapshot: PressureSnapshot) {
     production().record_yield(pool_key(pool), snapshot);
 }
@@ -112,16 +121,14 @@ fn census_json(census: Option<&Census>, pool: Option<&PgPool>) -> Value {
     let sampled = counts
         .as_ref()
         .filter(|c| Some(c.sampled_pool) == pool.map(pool_key));
-    let pressure = pool
-        .map(crate::db::postgres::pressure_snapshot)
-        .map(|snapshot| {
-            json!({
-                "pool_size": snapshot.pool_size,
-                "pool_idle": snapshot.pool_idle,
-                "pool_max": snapshot.pool_max,
-                "effective_reserve": snapshot.effective_reserve,
-            })
-        });
+    let pressure = pool.map(pressure_snapshot).map(|snapshot| {
+        json!({
+            "pool_size": snapshot.pool_size,
+            "pool_idle": snapshot.pool_idle,
+            "pool_max": snapshot.pool_max,
+            "effective_reserve": snapshot.effective_reserve,
+        })
+    });
     json!({
         "census_started_at": census.map(|census| census.inner.started_at),
         "boot_incarnation": &crate::services::process_boot::initialize().id,
@@ -163,6 +170,13 @@ struct Counts {
 }
 
 impl Counts {
+    fn select_pool(&mut self, pool: usize) {
+        if self.sampled_pool != pool {
+            (self.sampled_pool, self.yielding, self.last_yield) = (pool, false, None);
+            self.samples.clear();
+        }
+    }
+
     fn record_outcome(&mut self, path: &'static str, outcome: &'static str) {
         *self
             .paths
@@ -221,7 +235,7 @@ impl Census {
     {
         self.clone().with_filter(filter_fn(|meta| {
             if meta.is_span() {
-                meta.target() == PATH_TARGET && meta.name() == "pg_path"
+                meta.target() == path_context::PATH_TARGET && meta.name() == "pg_path"
             } else {
                 // SQLx probes its query target with enabled! before emitting the event.
                 matches!(meta.target(), QUERY_TARGET | ACQUIRE_TARGET)
@@ -250,23 +264,18 @@ impl Census {
                 biased;
                 output = &mut work => return output,
                 _ = ticks.tick() => {
-                    self.sample(pool_key(pool), crate::db::postgres::pressure_snapshot(pool));
+                    self.sample(pool_key(pool), pressure_snapshot(pool));
                 }
             }
         }
     }
 
-    fn counts_for(&self, pool: usize) -> MutexGuard<'_, Counts> {
-        let mut counts = self.counts();
-        if counts.sampled_pool != pool {
-            (counts.sampled_pool, counts.yielding, counts.last_yield) = (pool, false, None);
-            counts.samples.clear();
-        }
-        counts
-    }
-
     fn record_yield(&self, pool: usize, snapshot: PressureSnapshot) {
-        Self::write_yield(&mut self.counts_for(pool), snapshot);
+        let mut counts = self.counts();
+        if counts.sampled_pool == 0 || counts.sampled_pool == pool {
+            counts.sampled_pool = pool;
+            Self::write_yield(&mut counts, snapshot);
+        }
     }
 
     fn write_yield(counts: &mut Counts, snapshot: PressureSnapshot) {
@@ -285,7 +294,8 @@ impl Census {
     }
 
     fn sample(&self, pool: usize, snapshot: PressureSnapshot) {
-        let mut counts = self.counts_for(pool);
+        let mut counts = self.counts();
+        counts.select_pool(pool);
         let yielding = snapshot.should_yield();
         if yielding && !counts.yielding {
             Self::write_yield(&mut counts, snapshot);
@@ -464,14 +474,21 @@ pub mod test_access {
 
     /// Pool acquires by census path, for futures run under the returned dispatch.
     pub fn acquire_census() -> (tracing::Dispatch, impl Fn(&str) -> u64) {
+        path_census(|row| row.acquires)
+    }
+
+    pub fn statement_census() -> (tracing::Dispatch, impl Fn(&str) -> u64) {
+        path_census(|row| row.statements)
+    }
+
+    fn path_census(
+        count: fn(&super::PathCounts) -> u64,
+    ) -> (tracing::Dispatch, impl Fn(&str) -> u64) {
         let census = Census::new(4_096);
         crate::logging::test_capture::pin_callsite_interest();
         let dispatch = tracing::Dispatch::new(tracing_subscriber::registry().with(census.layer()));
-        let acquires = move |path: &str| {
-            let counts = census.snapshot();
-            counts.paths.get(path).map_or(0, |row| row.acquires)
-        };
-        (dispatch, acquires)
+        let counts = move |path: &str| census.snapshot().paths.get(path).map_or(0, count);
+        (dispatch, counts)
     }
 
     /// A pool whose acquires reach the census, as the service pool's do.
@@ -739,6 +756,80 @@ pub(crate) mod tests {
             (&json!(2), &json!(0)),
             "{json}"
         );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn runtime_gate_keeps_short_yield_and_ignores_another_pool_pg() {
+        use crate::db::postgres::{background_should_yield, connect};
+
+        const CHILD: &str = "ADK_PG_CENSUS_YIELD_FIXTURE";
+        const NAME: &str =
+            "logging::pg_census::tests::runtime_gate_keeps_short_yield_and_ignores_another_pool_pg";
+        let Ok(url) = std::env::var(CHILD) else {
+            let db = TestPostgresDb::create().await;
+            let output = await_within(
+                tokio::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", NAME, "--nocapture"])
+                    .env(CHILD, &db.database_url)
+                    .env("DATABASE_URL", &db.database_url)
+                    .kill_on_drop(true)
+                    .output(),
+                WAIT_CAP,
+            )
+            .await
+            .unwrap();
+            db.drop().await;
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("test result: ok. 1 passed;"),
+                "{stdout}\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        };
+
+        let mut config = crate::config::Config::default();
+        config.database.enabled = true;
+        config.database.pool_max = 3;
+        config.database.foreground_reserve = 1;
+        let runtime = connect(&config).await.unwrap().unwrap();
+        let other = test_access::census_pool(&url, 2).await;
+        test_capture::pin_callsite_interest();
+        let _subscriber =
+            tracing::subscriber::set_default(tracing_subscriber::registry().with(layer()));
+
+        let held = other.acquire().await.unwrap();
+        assert!(background_should_yield(&other));
+        register_runtime_pool(&runtime);
+        assert!(background_should_yield(&other));
+        let first = runtime.acquire().await.unwrap();
+        let second = runtime.acquire().await.unwrap();
+        assert!(path("test.holder").in_scope(|| background_should_yield(&runtime)));
+        first.close().await.unwrap();
+        second.close().await.unwrap();
+        assert!(!background_should_yield(&runtime));
+        let burst = health_json(Some(&runtime));
+        assert_eq!(burst["pool_samples"], json!([]));
+        assert_eq!(
+            burst["last_yield"]["open_paths"],
+            json!([["test.holder", 1]])
+        );
+
+        tokio::time::pause();
+        sampling_pool_while(&runtime, tokio::time::sleep(SAMPLE_PERIOD / 2)).await;
+        tokio::time::resume();
+        let sampled = health_json(Some(&runtime));
+        assert_eq!(sampled["pool_samples"].as_array().map(Vec::len), Some(1));
+        assert_eq!(sampled["last_yield"], burst["last_yield"]);
+
+        assert!(background_should_yield(&other));
+        let after = health_json(Some(&runtime));
+        assert_eq!(after["pool_samples"], sampled["pool_samples"]);
+        assert_eq!(after["last_yield"], burst["last_yield"]);
+        assert!(health_json(Some(&other))["last_yield"].is_null());
+        held.close().await.unwrap();
+        other.close().await;
+        runtime.close().await;
     }
 
     #[test]

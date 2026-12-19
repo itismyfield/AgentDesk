@@ -1,7 +1,9 @@
 <!-- doc-path-refs: removed src/services/discord/router/herdr_consent/admission.rs src/services/discord/router/herdr_consent/admission_tests.rs src/services/discord/router/herdr_consent/worker_handoff.rs src/services/discord/turn_presence/activity/unbound/completed_scheduled.rs src/services/scheduled_messages.rs -->
+<!-- doc-path-refs: removed src/services/discord/relay_recovery/apply.rs src/services/discord/relay_recovery/decision.rs src/services/discord/relay_recovery/tests/host_deferred.rs -->
 <!-- doc-path-refs: removed src/services/discord/router/herdr_consent/admission.rs src/services/discord/router/herdr_consent/admission_tests.rs src/services/discord/router/herdr_consent/worker_handoff.rs -->
 <!-- doc-path-refs: removed src/services/auto_queue/runtime.rs src/services/auto_queue/runtime/slot_reset_host_pg_tests.rs src/services/auto_queue/runtime/verified_reset_pg_tests.rs -->
 <!-- doc-path-refs: removed src/services/discord/router/message_handler/intake_turn/route_claim_tests.rs -->
+<!-- doc-path-refs: removed src/services/discord/tmux_watcher/codex_replacement_tests.rs -->
 # 세션 호스트·표면·진입점 통합 설계 — #8118·#8125·#8128·#8122
 
 조사 기준은 main `4e0db0cccd59169a09f25fe162d8cc1b2755e96e`, 작성·r2 개정일은 2026-11-12 KST다. 코드 좌표는 별도 표기가 없으면 이 SHA의 좌표다. 코드·이슈를 읽은 설계이며 운영 상태 재측정, Rust 변경, cargo/build/test/clippy, TLC 실행은 하지 않았다. 이슈에 적힌 실측은 이슈 작성자의 관측이지 이 레인의 실행 증거가 아니다.
@@ -31,12 +33,12 @@
 | API turn/deliver | preflight→inject/start/queue | **busy Herdr inject는 이미 있음**, idle start는 위 거절 | target 403 | target 403; direct endpoint로 Herdr leaf 누락 | owner/execution ID를 분리해 기존 경로 재사용 | #8125 T1→T2 | injected/queued/unconfirmed, origin obligation 유지. `R=agents_turn_deliver.rs:192,236`, `D=health/turn_deliver/inject/herdr.rs:41,79` |
 | API no-session thread | 해당 없음 | 해당 없음 | 403 | 403 | Discord 첫 thread 메시지와 같은 bootstrap·placement 후 시작 | #8115 뒤 #8125 T2 | capacity preferred fallback은 #8115 책임, 무제한 overflow 금지 |
 | iMessage 답장 | GUID 원본 identity로 owner 입력 | start 거절; busy deliver는 기존 경로 있음 | API 거부로 본 채널 우회(이슈 실측) | 동일 | 발신 세션의 child/native target에 1회 전달 | #8125 T1/T2 뒤 외부 스킬 | 스킬 예외 제거는 저장소 밖. `D=router/turn_start.rs:27`, `D=queue_io/input_owner/start.rs:18`, `R=agents_turn_deliver.rs:236` |
-| 루틴 primary/fallback/retry | agent_executor→start_turn | channel headless 거절 | thread 생성/재사용, parent metadata 및 owner-channel starter 이미 있음 | child host를 tmux로 오판 | 동일 정책 resolver·공통 external start 사용 | #8118 H1, #8125 T1/T2, #8117 | process fresh 실행을 TUI로 강제하지 않음. `S=routines/agent_executor.rs:129,268,582,731`, `agent_executor/launch.rs:72,144,198` |
+| 루틴 primary/fallback/retry | agent_executor→start_turn | channel headless 거절 | thread 생성/재사용, parent metadata 및 owner-channel starter 이미 있음 | child host를 tmux로 오판 | 동일 정책 resolver·공통 external start 사용 | #8118 H1, #8125 T1/T2, #8117 | process fresh 실행을 TUI로 강제하지 않음. `S=routines/agent_executor.rs`, `agent_executor/launch.rs:72,144,198` |
 | scheduled agent fire | pinned target 또는 primary | headless 거절 | parent metadata 있음 | host 상속 누락 | 예약의 original/commit fence를 유지하고 child 실행 | #8118 H1, #8125 T1/T2 | `D=scheduled_messages.rs:287,308,379,390`의 snapshot scope 불변 |
 | `/restart` | cancel→PreserveSession stop→reset→완료 seed | cancel 전 managed_reset_refusal | target name 기반 경로 | child direct 판정으로 tmux 처리 가능 | cancel→exact pane 종료 확인→동일 native session resume→완료 seed 1회 | #8128 R **첫 관리 조각** | #8119 S8b1 뒤, #8125 T1 seed 시작 경계 선행. `D=commands/restart.rs:150,216,218,293` |
 | `/model` Claude | 저장하고 동일 세션 재기동 | 저장만, 현재 pane 미적용 | feature parent와 actual child 구별 필요 | 재기동 skip 가능 | 현재 실행에 즉시 적용. 기본안은 R의 resume 재기동 재사용 | #8128 M | #8119 S8b1 뒤. `D=commands/config/provider_settings.rs:103,214`, `commands/control.rs:245`, `control/relaunch.rs:343` |
 | `/compact` | legacy tmux 확인 뒤 전달 | host guard 거절 | actual tmux target 전달 | child endpoint 누락·legacy 확인 결과 의존 | 기존 host input operation에 `/compact` 전달 | #8128 C | #8119 S8b1 뒤. `D=commands/tui_passthrough.rs:157,176` |
-| reset 필요한 설정(모델·fast·Codex goals) | pending flag→managed reset | provider 그대로 둠/재실행 skip | 부모 설정과 child 실행 ID 분리 필요 | raw endpoint 판정 불일치 | pending flag를 실제 적용·확인한 뒤 소거, R 재사용 | #8128 M/S, #8109 | Codex goals는 코드상 reset pending 확정. `D=commands/goals.rs:68`, `config/provider_settings.rs:378`, `control.rs:234,334`, `control/provider_reset.rs:16` |
+| reset 필요한 설정(모델·fast·Codex goals) | pending flag→managed reset | provider 그대로 둠/재실행 skip | 부모 설정과 child 실행 ID 분리 필요 | raw endpoint 판정 불일치 | pending flag를 실제 적용·확인한 뒤 소거, R 재사용 | #8128 M/S, #8109 | 기존에 저장된 Codex goals의 reset pending 소비는 유지한다. `src/services/discord/commands/control.rs`, `src/services/discord/commands/control/provider_reset.rs` |
 | Claude `/effort`·`/fast` | 기존 설정 적용 | 살아 있는 pane 직접 적용 구현됨 | actual target 증거 필요 | H 상속 소비만 남음 | 직접 적용 경로 보존, 이 묶음에서 재시작으로 교체하지 않음 | #8109, #8118 H2 | live pane 없을 때 H 거절/T 저장 차이는 §5. `D=commands/tui_passthrough/herdr_settings.rs:183,282`, `commands/fast_mode.rs:107` |
 | Codex effort·ultra | 현재 공통 미지원, #8109 예정 | 재기동 capability 필요 | 동일 | 동일 | #8109 S5가 R operation 사용 | #8128 R→#8109 S5 | 새 effort 구현을 본 묶음에 섞지 않음 |
 | `/status`·`/inflight`·`/queue`·`/health` | reports의 tmux 상태 label | unsupported-host label, 본문은 나옴 | tmux 상태 조회 | raw child 판정/unsupported 차이 | 실제 host 상태 label·cwd/source 읽기 | #8128 D | `reports.rs`는 화면 capture 자체가 아님. `D=commands/diagnostics/reports.rs:37,46`, `diagnostics/session_details.rs:11,40` |
@@ -49,11 +51,11 @@
 | `!clear`·`/clear` 세션 종료 | stop·기록·selector clear, 다음 입력에서 새 실행 | end_herdr 전용 경로 이미 있음 | child 기록·locator | child가 부모 pane에 매핑되면 안 됨 | 현재 clear 의미 유지, child exact 실행 종료 | #8118 H2, #8128 E | #8119 뒤. `D=commands/control/clear_teardown.rs:70,81,115`, `commands/control/herdr_recovery.rs:28` |
 | `!clear` 이전 세션 종료 기록 | Claude/Codex tmux capture/기록 | 일부 기록 수집·Codex capture skip | tmux 기록 | host 판정 불일치 | 이미 보유한 native history/usage로 같은 결과 기록 | #8128 E | tmux 화면을 Herdr로 합성하지 않음. `D=commands/control/clear_teardown/clear_end_record.rs:45`, `codex_end_record.rs:15` |
 | 부팅·restore·cleanup·reaper·turn_presence | row/inflight/marker 실제 대상 | configured guard+hosted record | 복원마다 parent lookup 코드 있음 | raw child endpoint는 H 누락 | 정책 상속 복원 후 actual child locator 검증 | #8118 H2/H3, #8119 S8b2 뒤 | `D=recovery_engine/restore_inflight.rs:677,722,949`, `watchers/lifecycle/restore.rs:198`, `session_idle_cleanup.rs:75`, `turn_presence/activity/unbound.rs:305` |
-| selector clear SQL | configured T는 기존 clear | configured H 부모 행은 목록으로 보호 | child ID가 부모 목록에 없어 보호 누락 | H 부모 child의 selector clear 가능 | child의 검증된 policy parent가 configured인지 공통 SQL/bind에서 판정 | #8118 H2 | `src/config/session_hosts.rs:354`, `src/db/dispatched_sessions.rs:1457,1491`; H child clear0, unknown도 no-clear |
+| selector clear SQL | configured T는 기존 clear | configured H 부모 행은 목록으로 보호 | child ID가 부모 목록에 없어 보호 누락 | H 부모 child의 selector clear 가능 | child의 검증된 policy parent가 configured인지 공통 SQL/bind에서 판정 | #8118 H2 | `src/config/session_hosts.rs:354`, `src/db/dispatched_sessions.rs` (`clear_stale_session_id_pg`, `clear_session_id_by_key_pg`); H child clear0, unknown도 no-clear |
 | thread_gc DB 행·child store 은퇴 | occupancy+tmux owner/probe+조건부 delete | Bound/unknown은 hosted SQL 보호 | thread 자신의 exact row만 delete | 현재 tmux ProbeFailed/hosted predicate로 보호 | 같은 GC 성공 증거로 child store 은퇴 요청; O 부채 정산·writer 종료 뒤 논리 은퇴, 물리 삭제0 | O-a 계약/O-b lifecycle, H2/H3 host 적응 | `S=dispatched_sessions/hosted_cleanup/thread_gc.rs:13,54,63`, `src/db/dispatched_sessions/thread_gc.rs:80`, `migrations/postgres/0131_sessions_hosted_execution.sql:7` |
 | 배포·외부 artifact·자동 롤백 | 기존 writer/ledger/spool 가드 | 동일 | 옛 바이너리는 child init을 등록 오류로 봄 | 동일 전체 boot 중단 위험 | child 첫 init 전 floor, 대상 binary capability가 true일 때만 downgrade/교체 허용 | #8118 O-a 가드/O-b capability·floor 활성 | `src/cli/build_info.rs:7`, `scripts/deploy-release.sh:1016,1050,1067,1240,2771`; floor 뒤 O-a/old target 거절 |
 | CLI guard·auth login·agent 수정·dispatched output | marker/row 가드 후 tmux IO | guard 거절 또는 host_unsupported | key/name 기반 | actual child 증거 의존 | 사용자 행위의 host-neutral operation 또는 기존 거절 보존 | #8128 D/R2·#8118 H3 | #8119 해당 조각 뒤. `src/cli/utils.rs`의 `kill_agentdesk_tmux_sessions_local`(퇴역 전), `R=provider_auth_profiles.rs:511`, `R=agents_crud.rs:1037`, `S=dispatched_sessions/output.rs:171` |
-| 배포 스모크 초기화 | cell reset 실행 | configured Herdr reset skip | 시나리오 범위에 따라 미실행 | 동일 | 같은 전제의 reset과 시나리오 양 host 실행 | #8120 (#8128 추적) | `scripts/deploy-release.sh:4514` headless E-1 N/A도 #8125 후 제거. 이 레그는 실행 안 함 |
+| 배포 스모크 초기화 | cell reset 실행 | configured Herdr reset skip | 시나리오 범위에 따라 미실행 | 동일 | 같은 전제의 reset과 시나리오 양 host 실행 | #8120 (#8128 추적) | `scripts/e2e/post_deploy_smoke.sh`의 `_post_deploy_smoke_check_relay_round_trip` headless E-1 N/A도 #8125 후 제거. 이 레그는 실행 안 함 |
 | `!herdr consent retry/return` | 해당 없음 | 사용자 Herdr 서버 동의/복귀 | 정책 부모·실행 child 구별 필요 | 현재 직접 endpoint | 동의 capability는 endpoint 정책에서 읽고 target은 child | #8118 H3, #8128 추적 | 사용자 소유 Herdr 동의는 불가피한 차이 (§5). `D=router/herdr_consent.rs:34`, `herdr_consent/return_input.rs:14` |
 | `/pwd`·`/system-prompt`·`/skill`·`/sidecar`·`/tool-call`·`/usage`·`/node`·`/adk`·`/help`·`/allowall`·`/cancel-queued` | 일반 handler | 직접 host 분기 없음 | 일반 handler | 일반 handler | 동일 계약 실물은 #8120에서 확인 | #8128 추적·#8123 | host 분기가 없다는 조사이지 E2E 통과 아님. `/adk` 진단 backend literal은 위 D에 포함 |
 | 옛 `!shell`·`!start`·`!sessions`·`!machine-flip`·`!down`·`!meeting`·`!metrics`·`!receipt` | 폐지/교체 안내 | 동일 | 동일 | 동일 | **재구현하지 않음: 이미 main 충족** | #8128 전수 완료 항목 | `D=commands/command_policy.rs:80,88,90,91,92,93,96,99`, `text_commands.rs:76` |
@@ -79,7 +81,7 @@
 
 `SurfacePolicy`에는 `destination_id`, `policy_channel_id`, `runtime_kind`, `desired_host`(endpoint 포함), `output_selection`(O 여부·site·boot kind), 판정 provenance를 둔다. 일반 채널은 두 ID가 같고 실제 thread는 `policy_channel_id=verified parent`, `destination_id=child`다. 부모의 role/workspace/memory 상속 `thread_inherit`(`agentdesk_config.rs:240`)와 host/output 상속은 다른 정책이다. 이 이슈의 host/output 상속을 live role flag에 묶지 않는다. provider/runtime이 부모 O kind와 맞지 않으면 기존 KindMismatch처럼 보류하며 잘못된 provider로 강제 전환하지 않는다.
 
-**설정은 다음 새 launch를 고르는 정책, actual row/marker/inflight는 현재 I/O 권한**이다. 실제 target은 기존 `session_host/resolve.rs:239-260 resolve_session_target`과 #8114 InputTarget/InputTransport operation으로 구한다. `SurfacePolicy`로 `ResolvedSessionTarget`·HostedExecution nonce·physical writer·native source 증거를 대체하지 않는다. 설정 H로 바뀌어도 살아 있는 옛 tmux child는 계속 그 actual host로 처리하고, 다음 자연 새 실행부터 Herdr다. 자동 migration·rename·kill은 추가하지 않는다. #8077 명시 migration 경로는 그대로다.
+**설정은 다음 새 launch를 고르는 정책, actual row/marker/inflight는 현재 I/O 권한**이다. 실제 target은 기존 `session_host/resolve.rs:239-260 resolve_session_target`과 `InputTarget`·`AuthorizedHostTarget`을 거치는 `InteractiveSessionHost::submit`으로 구한다. `SurfacePolicy`로 `ResolvedSessionTarget`·HostedExecution nonce·physical writer·native source 증거를 대체하지 않는다. 설정 H로 바뀌어도 살아 있는 옛 tmux child는 계속 그 actual host로 처리하고, 다음 자연 새 실행부터 Herdr다. 자동 migration·rename·kill은 추가하지 않는다. #8077 명시 migration 경로는 그대로다.
 
 Discord의 실제 Public/Private/NewsThread만 parent로 인정한다. category parent는 상속 근거가 아니다(`session_runtime/channel_routing.rs:212-217`). **첫 Discord intake·dispatch·routine TUI thread 생성/재사용·terminal binding·API target의 생산 경계에서 한 번 검증해 기록**하고 이후는 그 기록을 우선한다. 신뢰하는 것은 서버가 기록한 exact child/provider/owner scope의 parent 관계다. raw HTTP metadata·클라이언트 context JSON/경로·표시 이름·손상/상충 기록은 증거가 아니다. 현재 agent가 그 parent에 바인딩되어 있는지는 요청마다 기존 agent binding으로 별도 확인한다. 기록이 없는 옛 child에만 `checked_thread_parent:296-303`의 Err를 보존하는 REST를 쓰며, best-effort `resolve_thread_parent:276`의 None을 권한·host fallback으로 쓰지 않는다. 이미 확인된 parent는 같은 요청의 target에 전달해 안쪽에서 다시 검증하지 않는다.
 
@@ -97,7 +99,7 @@ Discord의 실제 Public/Private/NewsThread만 parent로 인정한다. category 
 
    **site 전수표 요약(b3 1레그).** body site(`BodySite` 39개)마다 gate 안에서 기다렸다 한 번 보내는 안을 확인했다. 불가 7곳: W13(전역 `outbox_worker` custody drain 루프, 기다리면 전 채널 outbox 정지), W33(전 채널 공유 watchdog 안의 sync raw claim `health/recovery.rs:599`), W30·W30a·W31·W32·W35(부팅 restore 순차 루프). 나머지 async site도 같은 흐름의 sync peek가 claim보다 먼저 `ChildHeld`를 받아 대부분 건너뛰거나(`tmux_watcher.rs:944`의 `unwrap_or(true)` 등) 버린다. 그래서 부팅 보류의 소유자를 gate로 둘 수 없고, 보류 지점을 본문이 생기기 전인 placement로 옮긴다.
 6. **late adoption의 시점**을 고정한다. 이미 committed init이면 own Committed/Held 복원이며 새 reservation을 만들지 않는다. init 없는 child를 BOOT 공개 전 **또는 watcher·turn_bridge 개방 전 child 분류 단계**에 발견했고 `late_adopt_capable`이면 `Candidate::reserved_late()`를 쓴다(`adoption.rs:137`, `host/first_init.rs:68`). 이후 처음 보는 child는 생산 경계가 **과거 legacy 실행·부채 없음까지 확인한 runtime fresh**일 때 Pending이며 등록 전 legacy send0이다(조회 실패는 placement 보류). 늦게 발견한 기존/불명 child는 late 분류를 유지한다. 부팅에서 late 예약된 child는 다음 placement가 기록해도 reserved_late로 이어진다. **인계는 진행 중 Legacy 전송과 late 턴이 끝난 뒤**다: placement가 late 턴 도중에 기록하더라도 child init 확정은 그 Legacy 전송의 정산을 기다리고, 다음 턴부터 O가 한 번 보낸다(상태 차트 `WriterThreadActive` `NoWait`). fresh Pending도 init/adoption 결정 전에 gate·placement·body에 노출해 take()가 Released로 바꾸는 통로를 열지 않고 §2-7의 완전 활성 경계와 묶는다. `channel_policy.rs:35` 불변식 범위를 이 두 초기 단계로 명시 확장한다. 일반 Pending의 body claim은 Released로 넘어갈 수 있어(`adoption.rs:286-294`) boot late child에 쓰면 안 된다. 같은 Candidate Arc·LateBoundary/send counter를 writer 재spawn에도 유지한다. 기존 late fence/custody·진행 중 legacy body claim이 끝난 경계에서 O가 인수하며 legacy/O 동시 body0이다. RED는 legacy 이력+재시작을 가로지르는 inflight tmux thread→O body1회, 일반 Pending·Candidate 재생성 뮤턴트 RED다.
-7. O-b 활성화는 parent 판정·child membership만 열지 않는다. `cutover.rs:30` boot_ownership, `owner_execution.rs:70,233` prepare/refresh, `o_writer_host.rs:429,796,868`, `writer/host.rs:530,684` start_managed, child source binding·checkpoint·ready wake를 한 계약으로 연결한다. parent ready는 child ready가 아니다. **`scripts/check_tui_o_writer_census.py`의 각 CENSUS site × child ID fixture에서 실제 gate 판정=O**를 확인하며 EXPECTED_GATES와 기존 장부를 재사용한다. O snapshot.channels() 직접 소비 5파일은 아래 표대로 shared view를 읽는다. Discord intake뿐 아니라 dispatch·routine TUI·terminal thread 등록을 RED에 포함한다. source-not-bound는 O 전환만으로 해결됐다고 보지 않고 각 생산자의 child history watermark/native source 선등록을 검증한다(`history/v2.rs:395,545`).
+7. O-b 활성화는 parent 판정·child membership만 열지 않는다. `cutover.rs:30` boot_ownership, `owner_execution.rs:70,233` prepare/refresh, `o_writer_host.rs:429,796,868`, `writer/host.rs:530,684` start_managed, child source binding·checkpoint·ready wake를 한 계약으로 연결한다. parent ready는 child ready가 아니다. **현역 O gate 소비 지점 × child ID fixture에서 실제 판정=O**를 확인한다. [과거 census 목록](https://github.com/itismyfield/AgentDesk/blob/05998258db65ea9bd609f1bdd1ec6638d1eba0fe/scripts/check_tui_o_writer_census.py)은 역사 자료다. O snapshot.channels() 직접 소비 5파일은 아래 표대로 shared view를 읽는다. Discord intake뿐 아니라 dispatch·routine TUI·terminal thread 등록을 RED에 포함한다. source-not-bound는 O 전환만으로 해결됐다고 보지 않고 각 생산자의 child history watermark/native source 선등록을 검증한다(`history/v2.rs:395,545`).
 8. 종료/clear/restart는 actual child execution·nonce에만 I/O하며 parent·sibling을 건드리지 않는다. 설정 H지만 live T인 child도 actual-target operation을 쓴다. child store 은퇴는 아래 existing thread_gc 성공 경계에만 연결하며 host cleanup 권한·TTL을 넓히지 않는다.
 
 ### O-b 활성화 분할(b3a·b3b)
@@ -130,20 +132,20 @@ GC의 **실제 row delete 성공** 뒤 같은 child/init provenance·row/nonce/g
 
 ### 판정 소비 좌표와 A 첫 기준선
 
-부록 A는 요구된 네 패턴의 **254개 Rust 텍스트 hit/142파일 전체**다(정의·import·문자열·시험 포함). 전체 tracked 검색은 287 hit/152파일이며 Rust 밖의 smoke N/A 분기도 조사했다. 이것을 254 production 호출이라고 세지 않는다. 단순 파일명 시험 제외도 98 hit/69파일로 inline cfg(test)·import가 섞인다. #8122 A의 scanner가 실제 cfg/test·정의·alias를 판별해 production site 기준선을 생성해야 한다. r2의 추가 `configured_channel_ids`·`with_boot`·raw boot.channels() 전수와 thread_gc는 부록 A2에 보존한다. O output accessor 검사는 새 A 중복 rule을 만들지 않고 기존 `scripts/check_tui_o_writer_census.py` CENSUS/EXPECTED_GATES로 대신한다.
+부록 A는 요구된 네 패턴의 **254개 Rust 텍스트 hit/142파일 전체**다(정의·import·문자열·시험 포함). 전체 tracked 검색은 287 hit/152파일이며 Rust 밖의 smoke N/A 분기도 조사했다. 이것을 254 production 호출이라고 세지 않는다. 단순 파일명 시험 제외도 98 hit/69파일로 inline cfg(test)·import가 섞인다. #8122 A의 scanner가 실제 cfg/test·정의·alias를 판별해 production site 기준선을 생성해야 한다. r2의 추가 `configured_channel_ids`·`with_boot`·raw boot.channels() 전수와 thread_gc는 부록 A2에 보존한다. 현역 출력은 O gate fixture로 확인한다. 0320의 `scripts/check_tui_o_admission.py`는 실행 전 인가·직접 claim 금지와 기존 복구 경계를 확인하며 출력 실증을 대체하지 않는다.
 
 | 소유·소비 묶음 | 대표 좌표와 전수 범위 | 공통 함수/operation으로 가는 조각 |
 |---|---|---|
 | boot 원천·host factory | `config/session_hosts.rs:158,349,350`, `herdr_launch.rs:59,65`, `turn_host.rs:157,186` | 원천은 경계 내부로 한정, policy resolver를 통과. H1 |
 | launch·absence | `claude.rs:2607`, `claude/tui_session_launch.rs:38,53`, `codex.rs:1426,1527`, `codex/absence_launch.rs:78,294`, `codex/tui_session_launch/{first_input.rs:216,launch_policy.rs:70}`, `discord/codex_absence.rs:30` | H1; 기존 admission/refusal 유지 |
 | intake·queue·actual source | `discord/router/intake_gate/busy_inject.rs:86`, `router/message_handler/intake_turn.rs:1110,1754`, `queue_dispatch.rs:253`, `queue_io/input_owner/claude_handoff.rs:219`, `router/message_handler/tui_followup/nameless_gate.rs:79`, `session_runtime.rs:433` | #8114가 없앨 중복 재구현 금지. H1 |
-| synthetic source·O actor·notice | `discord/tui_prompt_relay.rs:757`, `tui_prompt_relay/synthetic_start/admission_fence.rs:168`, `tui_prompt_dedupe/hosted_source.rs:64`, `tui_o/writer/actor.rs:423`, `tui_o/writer/input_notices/admission.rs:104`, `tui_prompt_dedupe/runtime_binding/codex_policy/absent_open.rs:67` | O 조각은 필요한 output adapter만, 나머지 H2. actual source pin 유지 |
+| synthetic source·O actor·notice | `src/services/discord/tui_prompt_relay.rs`의 `owner_channel_for_tmux_session`, `tui_prompt_relay/synthetic_start/admission_fence.rs:168`, `tui_prompt_dedupe/hosted_source.rs:64`, `tui_o/writer/actor.rs:423`, `tui_o/writer/input_notices/admission.rs:104`, `tui_prompt_dedupe/runtime_binding/codex_policy/absent_open.rs:67` | O 조각은 필요한 output adapter만, 나머지 H2. actual source pin 유지 |
 | API 주입·presence | `discord/health/turn_deliver/inject.rs:312`, `inject/herdr.rs:48`, `turn_presence/activity/unbound.rs:305,525`, `unbound/completed_scheduled.rs:162`, `unbound/herdr_bound.rs:18` | API T1/T2와 H2 |
 | 명령 설정·clear | `discord/commands/config/provider_settings.rs:117,190,326`, `control.rs:466`, `control/clear_teardown.rs:70,81,115`, `clear_end_record.rs:45`, `codex_end_record.rs:15`, `control/herdr_recovery.rs:28`, `fast_mode.rs:108`, `tui_passthrough.rs:128` | H2 판정만, 기능 차이는 #8128 R/M/C/E; #8119 뒤 |
 | consent·exact recovery | `discord/router/herdr_consent.rs:34`, `herdr_consent/return_input.rs:14`, `herdr_terminate/root_replaced.rs:249`, `root_replaced/preclaim.rs:22`, `admin_host_guard.rs:95` | H3; stored exact endpoint와 current policy를 혼동하지 않음 |
 | admin guard 소비자 | 부록의 `admin_host_guard` 전부: cli·agents API·auth·auto_queue·restart·tmux_recreate·diagnostics·health/recovery·inflight·stale_turn·idle_cleanup·tmux_watcher·dispatched output·provider guard·routines·session_activity/resume | 설정/실행 판정 중복은 H3로, 관리 기능 개방은 R/R2/D. guard 호출 자체가 저수준 endpoint 직접 사용인 것은 아님 |
-| SQL selector 정책 | `config/session_hosts.rs:354`, `src/db/dispatched_sessions.rs:1457,1491` | **H2**: configured 부모+검증된 child 관계를 공통 SQL/bind로 전달. H child selector clear0·unknown no-clear, child predicate 제거 mutant RED |
-| raw boot inventory·consent | `discord/router/herdr_consent.rs:32,395`, `herdr_consent/return_input.rs:171`, `herdr_consent/startup.rs:27`, `src/cli/doctor/orchestrator/managed_herdr_config.rs:19,30`, `src/server/routes/health_api/runtime_profile.rs:20,61` | H3: child 정책은 shared view, 전역 endpoint inventory는 boot owner 안. registry/maintenance/policy diagnostics 내부 원천은 허용 owner(부록 A2) |
+| SQL selector 정책 | `config/session_hosts.rs:354`, `src/db/dispatched_sessions.rs` (`clear_stale_session_id_pg`, `clear_session_id_by_key_pg`) | **H2**: configured 부모+검증된 child 관계를 공통 SQL/bind로 전달. H child selector clear0·unknown no-clear, child predicate 제거 mutant RED |
+| raw boot inventory·consent | `discord/router/herdr_consent.rs:32,395`, `herdr_consent/return_input.rs:171`, `herdr_consent/startup.rs:27`, [은퇴한 doctor 접근](https://github.com/itismyfield/AgentDesk/blob/e7cd90cf22c13bb05f2e0e4e3fa630dfb843ed1f/src/cli/doctor/orchestrator/managed_herdr_config.rs#L19-L30), `src/server/routes/health_api/runtime_profile.rs:20,61` | H3: child 정책은 shared view, 전역 endpoint inventory는 boot owner 안. registry/maintenance/policy diagnostics 내부 원천은 허용 owner(부록 A2) |
 | O 직접 membership 5파일 | `tui_o/topology.rs:35`, `discord/runtime_bootstrap/owner_execution.rs:80,157`, `discord/runtime_bootstrap/o_writer_host.rs:447`, `tui_o/cutover/channel_gate.rs:442,449`, `tui_o/cutover.rs:35,59,73,132,136` | O-a shared enumeration 준비/O-b gate 활성. 값 clone의 직접 channels() 대신 shared child view. CENSUS·EXPECTED_GATES site×child fixture |
 | thread GC·store lifecycle | `dispatched_sessions/hosted_cleanup/thread_gc.rs:13,54,63`, `src/db/dispatched_sessions/thread_gc.rs:80`, `tui_o/store/mod.rs:162`, `writer/host.rs:493,499` | H2/H3 host 판정·기존 delete 보호, O-a/O-b 은퇴 계약/실행. directory 삭제0·exact child만 tombstone |
 | legacy 삭제 예정 | `discord/relay_recovery/apply.rs:100`, `tmux_watcher/host_gate.rs:153` 등 부록의 legacy caller | #7651 삭제 쪽에 귀속. 동작 수리 금지; 살아 있는 O 경계가 이 좌표를 우회하는지는 O 시험으로 검증 |
@@ -182,7 +184,7 @@ GC의 **실제 row delete 성공** 뒤 같은 child/init provenance·row/nonce/g
 
 #7651 자체 관문(업무 채널50턴 이상·재시작1회·무트래픽0 금지)에 **thread 생산자 4종(Discord intake/dispatch/routine TUI/terminal) × provider 2종(Claude/Codex) × 부모 host 2종(T/H)=16칸**을 더한다. 각 칸은 0 아닌 실제 턴 수·실제 child/답 게시·legacy send 수를 기록한다. 미실행/등록 누락/0분모 칸은 PASS가 아니며 삭제 관문을 열지 않는다. cohort 전체 parent 범위 집계에 synthetic API thread producer를 포함할 때는 T2 배포 후로 추가하고 이 16칸을 축소하지 않는다. 표본 thread 하나의 성공으로 미관측 child를0으로 추정하지 않는다.
 
-O RED에는 dispatch·routine TUI의 thread 등록과 모든 `check_tui_o_writer_census.py` CENSUS site×child ID의 실제 gate=O를 포함한다. source-not-bound는 Discord/dispatch/routine/terminal 시작과 기존 내부 owner-channel starter의 API-origin fixture로 native binding/history 선등록·busy inject를 확인한다. 공개 turn/start·deliver thread 실증은 T2 뒤의 별도 수용이며 O를 기다리는 순환을 만들지 않는다. 이 레그는 이 실증을 수행하지 않았다.
+O RED에는 dispatch·routine TUI의 thread 등록과 현역 O gate 소비 지점×child ID의 실제 판정=O를 포함한다. source-not-bound는 Discord/dispatch/routine/terminal 시작과 기존 내부 owner-channel starter의 API-origin fixture로 native binding/history 선등록·busy inject를 확인한다. 공개 turn/start·deliver thread 실증은 T2 뒤의 별도 수용이며 O를 기다리는 순환을 만들지 않는다. 이 레그는 이 실증을 수행하지 않았다.
 
 ### #8125 권한·입력 보존
 
@@ -232,7 +234,7 @@ B는 if/else-if·match guard·bool let/closure의 조건을 lexical token으로 
 
 부록 A/A2에서 확인한 host 중복(예: intake_turn:1110,1754·queue_dispatch:253·inject:312)과 이름/반응 정책의 positive·negative 군집을 고정 seed 정답표로 둔다. main hit 군집 TP/FP/불명으로 **precision=TP/(TP+FP)**와 **seed recall=검출 positive/전체 seed positive**를 mode별로 함께 보고한다. 단일 accessor·macro 등 놓친 seed는 FN/미지원으로 표시하고 분모를 줄이지 않는다. 그 결과로 B 기본 정규화 범위와 hard gate 채택 여부를 판단한다. r2는 scanner 미실행이라 수치는 없음이다. threshold4·alpha/receiver 옵션 제거·&& 순서 정렬·seed 누락 뮤턴트가 해당 fixture/recall 계약에서 RED여야 한다.
 
-첫 묶음 순서는 ① **host 판정**(§2·부록 A, H1/H2/H3) ② **이름 의미 해석**(#8119 뒤) ③ **반응 표시 정책**(#8113 뒤)다. 이름 접근자 후보는 `domain/provider/naming.rs:7,44`(owner), `domain/session_identity/naming.rs:4,10`(owner), `cli/doctor/orchestrator.rs`, `src/cli/utils.rs`의 `kill_agentdesk_tmux_sessions_local`(퇴역), `services/cluster/session_matcher.rs:49,365,519`, `discord/health/o_transition/codex_census.rs:47`, `health/watcher_respawn.rs:167`, `recovery_engine/state_extractors.rs:139`, `relay_recovery/decision.rs:252`(삭제 대상), `tmux_reaper/host_guard.rs:155`, `turn_presence/activity/unbound.rs:463`, `unbound/completed_scheduled.rs:116`, `unbound/hold_leaf.rs:70`, `maintenance/jobs/worktree_orphan_sweep.rs:634`다. 정의/import/inline 시험을 뺀 최종 baseline은 #8119 후 생성한다.
+첫 묶음 순서는 ① **host 판정**(§2·부록 A, H1/H2/H3) ② **이름 의미 해석**(#8119 뒤) ③ **반응 표시 정책**(#8113 뒤)다. 이름 접근자 후보는 `domain/provider/naming.rs:7,44`(owner), `domain/session_identity/naming.rs:4,10`(owner), `cli/doctor/orchestrator.rs`, `src/cli/utils.rs`의 `kill_agentdesk_tmux_sessions_local`(퇴역), `services/cluster/session_matcher.rs:49,365,519`, `discord/health/o_transition/codex_census.rs:47`, `health/watcher_respawn.rs:167`, `recovery_engine/state_extractors.rs:139`, `relay_recovery/decision.rs:252`(삭제 대상), `turn_presence/activity/unbound.rs:463`, `unbound/completed_scheduled.rs:116`, `unbound/hold_leaf.rs:70`, `maintenance/jobs/worktree_orphan_sweep.rs:634`다. 정의/import/inline 시험을 뺀 최종 baseline은 #8119 후 생성한다.
 
 직접 reaction 호출은 main에서 이미 `discord/reaction_lifecycle.rs:145,149`, `turn_view_reconciler/apply.rs:230,235` owner에 모여 있다. 이를 다시 고치지 않는다. #8113 이후에는 표시 정책의 인라인 복사를 모은다. **정책 호출 자체가 빠진 경로는 A/B 모두 잡지 못한다.** 진입점 표·공통 정책·E2E가 담당한다.
 
@@ -285,7 +287,7 @@ r2 처분은 코디네이터 지시로 확정되어 추가 제품 결정은 없�
 
 ## 부록 A — 네 패턴 원시 전수 검색
 
-다음은 조사 SHA에서 실행한 `git grep -n -E 'herdr_endpoint\(|herdr_configured_for_tui_launch|admin_host_guard|executor_not_wired' -- '*.rs'` 전체다. 정의·import·inline/file 시험·문자열까지 보존한 누락 점검용으로, A production baseline이 아니다. 원시 로그는 레인 `logs/host-call-census.txt`에 보존한다. 전체 tracked 검색에서는 금지 설정 파일을 제외했고 `scripts/deploy-release.sh:4514`의 headless N/A 및 `tests/test_deploy_smoke_turn_scenarios_6561.sh:82` fixture도 포함됐다.
+다음은 조사 SHA에서 실행한 `git grep -n -E 'herdr_endpoint\(|herdr_configured_for_tui_launch|admin_host_guard|executor_not_wired' -- '*.rs'` 전체다. 정의·import·inline/file 시험·문자열까지 보존한 누락 점검용으로, A production baseline이 아니다. 원시 로그는 레인 `logs/host-call-census.txt`에 보존한다. 전체 tracked 검색에서는 금지 설정 파일을 제외했고 `scripts/e2e/post_deploy_smoke.sh`의 `_post_deploy_smoke_check_relay_round_trip`의 headless N/A 및 `tests/test_deploy_smoke_turn_scenarios_6561.sh`의 `e1_herdr` fixture도 포함됐다.
 
 ```text
 src/cli/utils.rs (kill_agentdesk_tmux_sessions_local):        let refusal = crate::services::discord::admin_host_guard::marker_refusal;
@@ -404,29 +406,17 @@ src/services/discord/router/intake_gate/busy_inject.rs:86:    let herdr = crate:
 https://github.com/itismyfield/AgentDesk/blob/4e0db0cccd59169a09f25fe162d8cc1b2755e96e/src/services/discord/router/intake_gate/stale_turn.rs#L191     let refusal = crate::services::discord::admin_host_guard::turn_release_refusal;
 https://github.com/itismyfield/AgentDesk/blob/4e0db0cccd59169a09f25fe162d8cc1b2755e96e/src/services/discord/router/intake_gate/stale_turn_host_tests.rs#L9 use crate::services::discord::admin_host_guard::tests::{Host, ModeTmux, Tmux};
 src/services/discord/router/message_handler/attachments.rs:261:        use crate::services::discord::admin_host_guard::tests::Recorder;
-src/services/discord/router/message_handler/goal_lifecycle.rs:282:    use crate::services::discord::admin_host_guard::tests::{Recorder, api_child, process};
 src/services/discord/router/message_handler/headless_turn/replay_start_tests.rs:4:use crate::services::discord::admin_host_guard::tests::{api_child, intake_replay_rt};
 src/services/discord/router/message_handler/intake_turn.rs:834:                let restore = super::super::super::admin_host_guard::return_intake_input;
 src/services/discord/router/message_handler/intake_turn/host_refusal.rs:37:        let restore = super::super::super::super::admin_host_guard::return_intake_input;
 src/services/discord/router/message_handler/intake_turn/host_refusal.rs:60:    let restore = super::super::super::super::admin_host_guard::return_intake_input;
-src/services/discord/router/message_handler/intake_turn/replay_start_tests.rs:271:        crate::services::discord::admin_host_guard::tests::intake_replay_rt().block_on(Box::pin(async {
-src/services/discord/router/message_handler/intake_turn/replay_start_tests.rs:271:        crate::services::discord::admin_host_guard::tests::intake_replay_rt().block_on(Box::pin(async {
-src/services/discord/router/message_handler/intake_turn/replay_start_tests.rs:271:        crate::services::discord::admin_host_guard::tests::intake_replay_rt().block_on(Box::pin(async {
-src/services/discord/router/message_handler/intake_turn/replay_start_tests.rs:271:        crate::services::discord::admin_host_guard::tests::intake_replay_rt().block_on(Box::pin(async {
-src/services/discord/router/message_handler/intake_turn/replay_start_tests.rs:271:        crate::services::discord::admin_host_guard::tests::intake_replay_rt().block_on(Box::pin(async {
-src/services/discord/router/message_handler/intake_turn/replay_start_tests.rs:271:        crate::services::discord::admin_host_guard::tests::intake_replay_rt().block_on(Box::pin(async {
-src/services/discord/router/message_handler/intake_turn/replay_start_tests.rs:271:        crate::services::discord::admin_host_guard::tests::intake_replay_rt().block_on(Box::pin(async {
-src/services/discord/router/message_handler/intake_turn/replay_start_tests.rs:    crate::services::discord::admin_host_guard::tests::intake_replay_rt().block_on(async {
-src/services/discord/router/message_handler/intake_turn/replay_start_tests.rs:    crate::services::discord::admin_host_guard::tests::intake_replay_rt().block_on(async {
-src/services/discord/router/message_handler/intake_turn/replay_start_tests.rs:    crate::services::discord::admin_host_guard::tests::intake_replay_rt().block_on(async {
-src/services/discord/router/message_handler/intake_turn/replay_start_tests.rs:    crate::services::discord::admin_host_guard::tests::intake_replay_rt().block_on(async {
 src/services/discord/router/message_handler/intake_turn/route_claim_tests.rs:17:    crate::services::discord::admin_host_guard::tests::api_child(test)
 src/services/discord/router/message_handler/intake_turn/route_claim_tests.rs:    let api = crate::services::discord::admin_host_guard::tests::Recorder::start_with(Arc::new(
 src/services/discord/router/message_handler/intake_turn/start_placeholder_tests.rs:6:use crate::services::discord::admin_host_guard::tests::api_child;
 system_prompt_tests (시험 정리로 삭제됨):    crate::services::discord::admin_host_guard::tests::intake_replay_rt().block_on(async {
-src/services/discord/router/message_handler/intake_turn/worker_entry/goal_fresh_pg_tests.rs:21:    let api = crate::services::discord::admin_host_guard::tests::Recorder::start_with(Arc::new(
-src/services/discord/router/message_handler/intake_turn/worker_entry/preserve_cancel_tests.rs:5:use crate::services::discord::admin_host_guard::tests::api_child;
-src/services/discord/router/message_handler/provider_dispatch.rs (configured_herdr_turn_reaches_no_tmux_or_process_driver_until_an_executor_is_wired_pg):            "herdr turn refused: executor_not_wired"
+goal_fresh_pg_tests (AgentDesk /goal 은퇴로 삭제됨):    let api = crate::services::discord::admin_host_guard::tests::Recorder::start_with(Arc::new(
+preserve_cancel_tests (시험 정리로 삭제됨): use crate::services::discord::admin_host_guard::tests::api_child;
+provider_dispatch::tests (시험 정리로 삭제됨): "herdr turn refused: executor_not_wired"
 src/services/discord/router/message_handler/provider_dispatch/owner_input_codex_tests.rs:    crate::services::discord::admin_host_guard::tests::api_child(test)
 src/services/discord/router/message_handler/provider_dispatch/owner_input_rollback_tests.rs:54:    _api: discord::admin_host_guard::tests::Recorder,
 src/services/discord/router/message_handler/provider_dispatch/owner_input_rollback_tests.rs:183:        let api = discord::admin_host_guard::tests::Recorder::start().await;
@@ -443,7 +433,7 @@ src/services/discord/router/message_handler/root_replaced_recovery_tests.rs:    
 legacy_clear_tests (시험 정리로 삭제됨):    let endpoint = crate::config::session_hosts::herdr_endpoint(CHANNEL);
 legacy_clear_tests (시험 정리로 삭제됨):    let endpoint = crate::config::session_hosts::herdr_endpoint(CHANNEL).unwrap();
 legacy_clear_tests (시험 정리로 삭제됨):    assert!(crate::config::session_hosts::herdr_endpoint(CHANNEL).is_none());
-src/services/discord/router/message_handler/root_replaced_recovery_tests/policy_tests.rs:97:        let configured = crate::config::session_hosts::herdr_endpoint(CHANNEL).unwrap();
+src/services/discord/router/message_handler/root_replaced_recovery_tests.rs:        let configured = crate::config::session_hosts::herdr_endpoint(CHANNEL).unwrap();
 src/services/discord/router/message_handler/root_replaced_recovery_tests/preclaim_tests.rs:108:    let endpoint = crate::config::session_hosts::herdr_endpoint(CHANNEL).unwrap();
 src/services/discord/router/message_handler/root_replaced_recovery_tests/preclaim_tests.rs:    let endpoint = crate::config::session_hosts::herdr_endpoint(CHANNEL).unwrap();
 recheck_tests (시험 정리로 삭제됨):    let endpoint = crate::config::session_hosts::herdr_endpoint(CHANNEL).unwrap();
@@ -472,7 +462,7 @@ src/services/discord/session_idle_cleanup.rs:75:        let configured = super::
 src/services/discord/session_runtime.rs:433:    if crate::config::session_hosts::herdr_endpoint(thread_channel_id.get()).is_some() {
 src/services/discord/tmux_watcher/codex_replacement_tests.rs:13:use crate::services::discord::admin_host_guard::tests::Recorder;
 src/services/discord/tmux_watcher/host_gate.rs:153:    let configured = crate::services::discord::admin_host_guard::configured_refusal;
-src/services/discord/tui_prompt_relay.rs:757:            if crate::config::session_hosts::herdr_endpoint(channel).is_some() =>
+src/services/discord/tui_prompt_relay.rs (당시 owner_channel_for_tmux_session):            if crate::config::session_hosts::herdr_endpoint(channel).is_some() =>
 src/services/discord/tui_prompt_relay/relay_e2e/prompt_identity_e2e_tests.rs:128:        crate::config::session_hosts::herdr_endpoint(super::CHANNEL_ID).is_some(),
 src/services/discord/tui_prompt_relay/relay_e2e/prompt_identity_e2e_tests.rs:    let endpoint = crate::config::session_hosts::herdr_endpoint(super::CHANNEL_ID).unwrap();
 src/services/discord/tui_prompt_relay/relay_e2e/prompt_identity_e2e_tests.rs:    let endpoint = crate::config::session_hosts::herdr_endpoint(super::CHANNEL_ID).unwrap();
@@ -516,16 +506,18 @@ src/services/turn_host.rs:157:    let Some(endpoint) = session_hosts::herdr_endp
 src/services/turn_host.rs:186:    session_hosts::herdr_endpoint(channel_id)?;
 ```
 
+[삭제 전 intake replay 시작 시험의 공용 호스트 픽스처](https://github.com/itismyfield/AgentDesk/blob/fa3e396cd8f5b10df7e3fa783baa4d58e577370f/src/services/discord/router/message_handler/intake_turn/replay_start_tests.rs#L271)는 이 감사의 역사적 근거이며 현재 검증 경로가 아니다.
+
 
 ### 부록 A2 — r2 추가 접근자·출력 소비·thread GC
 
-r1의 네 패턴 254줄은 바이트 동일하게 보존한다. 아래 첫 블록은 같은 소스 SHA의 `git grep -n -E 'configured_channel_ids\(|with_boot\(|boot\.channels\(' -- '*.rs'` 추가 원시 검색이다. 정의·시험도 포함하며 production baseline 수치가 아니다. boot endpoint inventory를 읽는 내부 owner와 child 정책 소비자를 §2에서 구별했다. with_boot 전체를 ‘5파일’로 잘라 세지 않는다. **5파일은 두 번째 블록의 O snapshot.channels() 직접 소비자**이며 모두 shared child view 이관 대상이다. 출력 판정 전수는 기존 census CENSUS/EXPECTED_GATES를 정본으로 사용한다. 마지막 블록은 별도 thread_gc 경계다.
+r1의 네 패턴 254건의 원시 hit 본문은 보존한다. TUI prompt의 옛 줄 좌표 한 건은 [조사 SHA의 Herdr 예외](https://github.com/itismyfield/AgentDesk/blob/4e0db0cccd59169a09f25fe162d8cc1b2755e96e/src/services/discord/tui_prompt_relay.rs#L757)로 고정했다. 아래 첫 블록은 같은 소스 SHA의 `git grep -n -E 'configured_channel_ids\(|with_boot\(|boot\.channels\(' -- '*.rs'` 추가 원시 검색이다. 정의·시험도 포함하며 production baseline 수치가 아니다. boot endpoint inventory를 읽는 내부 owner와 child 정책 소비자를 §2에서 구별했다. with_boot 전체를 ‘5파일’로 잘라 세지 않는다. **5파일은 두 번째 블록의 O snapshot.channels() 직접 소비자**이며 모두 shared child view 이관 대상이다. 출력 판정 전수는 기존 census CENSUS/EXPECTED_GATES를 정본으로 사용한다. 마지막 블록은 별도 thread_gc 경계다.
 
 추가 host/boot 접근자 (`logs/r2-extra-host-accessors.txt`):
 
 ```text
-src/cli/doctor/orchestrator/managed_herdr_config.rs:19:    with_boot(|boot| boot.is_some())
-src/cli/doctor/orchestrator/managed_herdr_config.rs:30:    if let Some(boot) = config::session_hosts::with_boot(|boot| boot.cloned()) {
+https://github.com/itismyfield/AgentDesk/blob/e7cd90cf22c13bb05f2e0e4e3fa630dfb843ed1f/src/cli/doctor/orchestrator/managed_herdr_config.rs#L19    with_boot(|boot| boot.is_some())
+https://github.com/itismyfield/AgentDesk/blob/e7cd90cf22c13bb05f2e0e4e3fa630dfb843ed1f/src/cli/doctor/orchestrator/managed_herdr_config.rs#L30    if let Some(boot) = config::session_hosts::with_boot(|boot| boot.cloned()) {
 src/config/session_hosts.rs:350:    with_boot(|boot| boot.and_then(|boot| boot.herdr_endpoint(channel)).cloned())
 src/config/session_hosts.rs:354:pub(crate) fn configured_channel_ids() -> Vec<String> {
 src/config/session_hosts.rs:355:    let ids = |boot: &BootSessionHosts| boot.channels().keys().map(u64::to_string).collect();
@@ -540,13 +532,13 @@ src/config/session_hosts_tests.rs:45:        boot.channels().keys().copied().col
 src/config/session_hosts_tests.rs:94:    assert!(boot.channels().is_empty());
  src/config/writer_channels_tests.rs:128:        boot.channels().iter().copied().collect::<Vec<_>>(),
  src/config/writer_channels_tests.rs:233:    let channels: Vec<u64> = boot.channels().iter().copied().collect();
-src/db/dispatched_sessions.rs:1457:    .bind(crate::config::session_hosts::configured_channel_ids())
-src/db/dispatched_sessions.rs:1491:        .bind(crate::config::session_hosts::configured_channel_ids())
+src/db/dispatched_sessions.rs (clear_stale_session_id_pg):    .bind(crate::config::session_hosts::configured_channel_ids())
+src/db/dispatched_sessions.rs (clear_session_id_by_key_pg):        .bind(crate::config::session_hosts::configured_channel_ids())
 src/server/routes/health_api/runtime_profile.rs:20:            let channels: Vec<String> = boot.channels().keys().map(u64::to_string).collect();
 src/server/routes/health_api/runtime_profile.rs:61:        with_boot(|boot| match boot {
 src/server/routes/health_api/runtime_profile.rs:143:        live.session_hosts = with_boot(|b| b.unwrap().config().clone());
 src/server/routes/health_api/runtime_profile.rs:173:        booted.session_hosts = with_boot(|boot| boot.unwrap().config().clone());
-src/server/routes/health_api/runtime_profile/managed_herdr_tests.rs:94:    live.session_hosts = with_boot(|boot| boot.unwrap().config().clone());
+https://github.com/itismyfield/AgentDesk/blob/e7cd90cf22c13bb05f2e0e4e3fa630dfb843ed1f/src/server/routes/health_api/runtime_profile/managed_herdr_tests.rs#L94    live.session_hosts = with_boot(|boot| boot.unwrap().config().clone());
 src/services/discord/commands/control/codex_clear_relaunch_tests.rs:182:            crate::config::session_hosts::with_boot(|boot| boot.unwrap().config().clone());
 src/services/discord/commands/control/codex_clear_retirement_tests.rs:372:                crate::config::session_hosts::with_boot(|boot| boot.unwrap().config().clone());
 src/services/discord/router/herdr_consent.rs:32:    session_hosts::with_boot(|boot| {
@@ -564,9 +556,9 @@ src/services/discord/turn_presence/activity/unbound/herdr_bound_tests.rs:117:   
 src/services/discord/turn_presence/activity/unbound/stale_binding_tests.rs:54:            crate::config::session_hosts::with_boot(|boot| boot.unwrap().config().clone());
 src/services/discord/turn_presence/activity/unbound/stale_binding_tests.rs:655:                    crate::config::session_hosts::with_boot(|boot| boot.unwrap().config().clone());
 src/services/discord/watchers/lifecycle/resume_companion_restore_tests.rs:719:            crate::config::session_hosts::with_boot(|boot| boot.unwrap().config().clone());
-src/services/session_host/herdr/managed_config/maintenance.rs:279:    if let Some(boot) = with_boot(|boot| boot.cloned()) {
-src/services/session_host/herdr/managed_config/maintenance.rs:286:    let Some(boot) = with_boot(|boot| boot.cloned()) else {
-src/services/session_host/herdr/managed_config_real_tests.rs:157:    crate::config::session_hosts::with_boot(|boot| {
+https://github.com/itismyfield/AgentDesk/blob/e7cd90cf22c13bb05f2e0e4e3fa630dfb843ed1f/src/services/session_host/herdr/managed_config/maintenance.rs#L279    if let Some(boot) = with_boot(|boot| boot.cloned()) {
+https://github.com/itismyfield/AgentDesk/blob/e7cd90cf22c13bb05f2e0e4e3fa630dfb843ed1f/src/services/session_host/herdr/managed_config/maintenance.rs#L286    let Some(boot) = with_boot(|boot| boot.cloned()) else {
+https://github.com/itismyfield/AgentDesk/blob/e7cd90cf22c13bb05f2e0e4e3fa630dfb843ed1f/src/services/session_host/herdr/managed_config_real_tests.rs#L157    crate::config::session_hosts::with_boot(|boot| {
 src/services/session_host/herdr/policy/diagnostics.rs:213:    with_boot(|boot| checker_evidence(boot.map_or(&config.session_hosts, |boot| boot.config())))
 src/services/session_host/herdr/policy/diagnostics_tests.rs:    config.session_hosts = session_hosts::with_boot(|boot| boot.unwrap().config().clone());
 src/services/session_host/herdr_gate/missing_marker_rig_tests.rs:107:                crate::config::session_hosts::with_boot(|boot| HerdrRegistry::build(boot.unwrap()));
@@ -602,3 +594,439 @@ src/services/dispatched_sessions/hosted_cleanup/thread_gc.rs:63:        if delet
 ```
 
 <!-- doc-path-refs: removed src/services/discord/tui_prompt_relay/relay_e2e/prompt_identity_e2e_tests/herdr_direct_roundtrip_tests.rs src/services/discord/tui_prompt_relay/relay_e2e/thread_guard_host_e2e_tests.rs src/services/discord/tui_prompt_relay/tests/synthetic_bridge_handoff_pg_tests/herdr_synthetic_identity_pg_tests.rs -->
+
+<!-- doc-path-refs: removed agent_executor/launch.rs src/services/routines/session_control.rs -->
+
+## #7583 잔존 경로 실측: 호스트 우회와 Process 표식
+
+기준: **`f7730305c88e98c3e8879ed352bd9e93346e7056`**. 아래 표는 이 커밋의 소스 좌표다. **운영 코드에서 trait를 통하지 않는 세션 호출이 남는다.** 예를 들어 유휴 복구는 `src/services/discord/destructive_cancel_gate/idle_tmux_readiness.rs:38`에서 직접 화면을 얻는다. Process spawner가 없어졌어도 저장된 Process 종류는 여전히 `ProcessHost`를 선택한다. 계약 기준은 `src/services/session_host/traits.rs:9–80`의 create/submit/send_text/send_keys, presence/liveness/capture_screen, interrupt/terminate/recover다. Windows CI 통과·전환은 이 조사에서 확인하지 않았다. 두 DoD 모두 완료가 아니다.
+
+**우회**는 해당 동작이 `InteractiveSessionHost`를 지나지 않는다는 뜻이다. 권한 검사가 없다는 뜻도, 배포 중에 실제 실행됐다는 뜻도 아니다. **T**는 #8118의 모든 provider 스레드 전환 후 #8709 tmux 은퇴, **H**는 소유권·동일 서버/실행 증거를 유지한 Herdr 경계 이관, **P**는 Process 소비자와 Windows 전환 확인, **운영도구**는 provider 세션과 별도인 서버·인증·배포 경로를 뜻한다. hc 인수는 #7438 실측 전까지 미확인이다.
+
+| 조사 집합 | 확인한 제품 잔존 | 시험 전용·예외 |
+|---|---|---|
+| tmux 자동 검출 | provider 동작 50, 관리 세션 10 | 시험 제외; 나머지 9는 가용성/진단 |
+| tmux 추가 직접 호출 | 제품 15 | 시험 1 |
+| 구체 TmuxHost 수신자 | trait 밖 51, trait 통과 30(직접 16·위임 13·내부 cleanup 1) | 시험 7 |
+| 구체 Herdr 관찰·인가 | trait 밖 53 (키 전송/종료 횟수 아님) | 시험·로컬 lookup·trait 경유는 이 수에서 제외 |
+| Process 정확 문자열 | 제품 47 (어댑터·값·분기 포함) | 시험 10, 주석 5 |
+
+### 1. 자동 결과: 여섯 tmux 경계 범주의 좌표
+
+이 변경의 읽기 전용 모드: `python3 scripts/check_destructive_call_site_ratchet.py --tmux-census`. 반환은 상대경로·1부터 시작하는 줄/열·범주·대상 단어의 JSON 배열이다. 기준선 쓰기·검사는 하지 않는다. 위 SHA의 `src/**/*.rs`에서 기존의 시험 코드·tmux 어댑터 제외, production 마스킹, 명령 리터럴 판정과 동일한 조건으로 **69좌표 / 47개 (파일, 범주) 쌍**이다. 관찰 45, 명령어 리터럴 16, 종료 3, 입력/옵션 3, 생성 2, bounded runner 0. 정렬된 좌표가 같고 범주·파일별 합이 원래 검출식의 집계와 일치한다. 아래 동작/용도는 해당 줄을 읽어 분류한 것이다.
+
+69는 우회 건수가 아니다. provider 세션 동작 50개 단어 좌표(각 직접 호출 경계 기준), 관리용 프로세스/인증 세션 10개, 실행 파일 가용성 2개, **실행되지 않는 진단 문자열 7개**다. 한 명령에도 둘 이상의 단어가 있을 수 있다. 자동 범위에는 스크립트와 별칭·동적 명령·Herdr RPC가 없으며, 아래 수동 표에서 별도로 센다.
+
+| 호출 좌표 | 함수 | 동작 → 대상 | trait / 구분·선행 |
+|---|---|---|---|
+| `src/cli/dcserver.rs:109` | `is_tmux_fallback_session_loaded` | 관찰 → `has_session` | 아니오 · 운영도구 |
+| `src/cli/dcserver.rs:715` | `handle_restart_dcserver` | 종료 → `kill_session` | 아니오 · 운영도구 |
+| `src/cli/dcserver.rs:723` | `handle_restart_dcserver` | 생성 → `create_session` | 아니오 · 운영도구 |
+| `src/cli/dcserver.rs:727` | `handle_restart_dcserver` | 진단 문자열 → `new-session` | 해당 없음 · 데이터 |
+| `src/cli/dcserver.rs:731` | `handle_restart_dcserver` | 관찰 → `has_session` | 아니오 · 운영도구 |
+| `src/cli/doctor/orchestrator/service_manager.rs:47` | `check_service_manager` | 진단 문자열 → `has-session` | 해당 없음 · 데이터 |
+| `src/server/routes/provider_auth_profiles.rs:330` | `remove_profile` | 관찰 → `has_session` | 아니오 · 운영도구 |
+| `src/server/routes/provider_auth_profiles.rs:332` | `remove_profile` | 종료 → `kill_session` | 아니오 · 운영도구 |
+| `src/server/routes/provider_auth_profiles.rs:445` | `spawn_login_tmux` | 관찰 → `has_session` | 아니오 · 운영도구 |
+| `src/server/routes/provider_auth_profiles.rs:447` | `spawn_login_tmux` | 종료 → `kill_session` | 아니오 · 운영도구 |
+| `src/server/routes/provider_auth_profiles.rs:453` | `spawn_login_tmux` | 생성 → `create_session_with_identity` | 아니오 · 운영도구 |
+| `src/server/routes/provider_auth_profiles.rs:468` | `spawn_login_tmux` | 세션 옵션 → `set_option` | 아니오 · 운영도구 |
+| `src/services/claude/session_handoff/pinned_tmux.rs:41` | `attach_with` | 제어 연결 → `attach-session` | 아니오 · T |
+| `src/services/claude.rs:1312` | `is_tmux_available` | 바이너리 가용성 → `is_available` | 해당 없음 · 도구 확인 |
+| `src/services/claude.rs:1484` | `execute_streaming_local_tui_tmux` | 세션 옵션 → `set_option` | 아니오 · T |
+| `src/services/claude_tui/input.rs:305` | `ensure_tmux_success` | 진단 문자열 → `paste-buffer` | 해당 없음 · 데이터 |
+| `src/services/claude_tui/tui_relay.rs:236` | `handle_send_with_backend` | 진단 문자열 → `load-buffer` | 해당 없음 · 데이터 |
+| `src/services/claude_tui/tui_relay.rs:251` | `handle_send_with_backend` | 진단 문자열 → `paste-buffer` | 해당 없음 · 데이터 |
+| `src/services/claude_tui/tui_relay.rs:260` | `handle_send_with_backend` | 진단 문자열 → `send-keys` | 해당 없음 · 데이터 |
+| `src/services/cluster/readiness.rs:652` | `collect` | 바이너리 가용성 → `is_available` | 해당 없음 · 도구 확인 |
+| `src/services/codex/tui_session_launch/first_input.rs:132` | `create` | 세션 옵션 → `set_option` | 아니오 · T |
+| `src/services/codex.rs:959` | `wire_cancel_token_to_tmux_session` | 관찰 → `pane_pid` | 아니오 · T |
+| `src/services/codex_tui/execution_end/capture.rs:30` | `capture_under` | 관찰 → `session_presence` | 아니오 · T |
+| `src/services/codex_tui/execution_end/capture.rs:70` | `capture_under` | 관찰 → `pane_pid` | 아니오 · T |
+| `src/services/codex_tui/execution_end/confirm.rs:28` | `observe` | 관찰 → `session_presence` | 아니오 · T |
+| `src/services/codex_tui/execution_end/producer.rs:47` | `new` | 관찰 → `session_presence` | 아니오 · T |
+| `src/services/codex_tui/execution_end/producer.rs:57` | `new` | 관찰 → `pane_pid` | 아니오 · T |
+| `src/services/codex_tui/host_input.rs:75` | `success` | 진단 문자열 → `paste-buffer` | 해당 없음 · 데이터 |
+| `src/services/discord/commands/control/clear_teardown/clear_end_record.rs:74` | `capture_under` | 관찰 → `session_presence` | 아니오 · T |
+| `src/services/discord/commands/control/clear_teardown/clear_end_record.rs:89` | `capture_under` | 관찰 → `pane_pid` | 아니오 · T |
+| `src/services/discord/commands/control/clear_teardown/clear_end_record.rs:134` | `vacant` | 관찰 → `session_presence` | 아니오 · T |
+| `src/services/discord/commands/control/clear_teardown/execution_cleanup.rs:162` | `run_with` | 관찰 → `session_presence` | 아니오 · T |
+| `src/services/discord/commands/control/clear_teardown/execution_cleanup.rs:392` | `inflight_ready` | 관찰 → `session_presence` | 아니오 · T |
+| `src/services/discord/commands/control/managed_reset.rs:130` | `end_process` | 관찰 → `session_presence` | 아니오 · T |
+| `src/services/discord/commands/tmux_recreate.rs:20` | `recreate_channel_tmux` | 관찰 → `has_session` | 아니오 · T |
+| `src/services/discord/commands/tmux_recreate.rs:112` | `end_channel_tmux_keeping_session` | 관찰 → `has_session` | 아니오 · T |
+| `src/services/discord/destructive_cancel_gate/idle_tmux_readiness.rs:38` | `idle_tmux_repair_pane_ready_for_input` | 관찰 → `capture_pane` | 아니오 · T |
+| `src/services/discord/health/o_transition/codex_census.rs:41` | `host_inventory` | 관찰 → `list_session_names` | 아니오 · T |
+| `src/services/discord/recovery_engine/restore_inflight/output_paths.rs:11` | `tmux_pane_pid` | 관찰 → `display-message` | 아니오 · T |
+| `src/services/discord/router/message_handler/provider_dispatch/owner_input.rs:107` | `read_as` | 관찰 → `pane_liveness` | 아니오 · T |
+| `src/services/discord/router/message_handler/provider_dispatch/owner_input.rs:1173` | `native_read` | 관찰 → `pane_liveness` | 아니오 · T |
+| `src/services/discord/router/message_handler/tui_followup.rs:276` | `claude_session_launch_mtime_cutoff` | 관찰 → `pane_pid` | 아니오 · T |
+| `src/services/discord/router/turn_start.rs:439` | `log_session_strategy_diagnostic` | 관찰 → `has_session` | 아니오 · T |
+| `src/services/discord/session_runtime.rs:230` | `auto_restore_session_force` | 관찰 → `pane_current_path` | 아니오 · T |
+| `src/services/discord/tmux_watcher/liveness.rs:313` | `pane_streaming` | 관찰 → `capture_pane` | 아니오 · T |
+| `src/services/discord/tmux_watcher/post_stream_exit.rs:197` | `run_post_stream_exit` | 관찰 → `capture_pane` | 아니오 · T |
+| `src/services/discord/tui_prompt_relay/claude_source.rs:187` | `other_session_claimed_transcripts` | 관찰 → `list_session_names` | 아니오 · T |
+| `src/services/discord/turn_stop/process_table.rs:29` | `provider_cli_pid_in_tmux` | 관찰 → `pane_pid` | 아니오 · T |
+| `src/services/discord/turn_stop/process_table.rs:45` | `pane_foreground_is_provider_wrapper` | 관찰 → `pane_pid` | 아니오 · T |
+| `src/services/discord/watchers/codex_tui_restore.rs:409` | `codex_resume_session_id_from_tmux_pane` | 관찰 → `pane_pid` | 아니오 · T |
+| `src/services/herdr_launch/runtime_marker.rs:102` | `clear_owned` | 관찰 → `session_presence` | 아니오 · T |
+| `src/services/provider.rs:807` | `tmux_session_fallback_ready_for_input` | 관찰 → `capture_pane` | 아니오 · T |
+| `src/services/termination_audit.rs:183` | `record_termination_for_tmux` | 관찰 → `capture_pane` | 아니오 · T |
+| `src/services/tmux_common.rs:347` | `sniff_background_agent_pending` | 관찰 → `capture_pane` | 아니오 · T |
+| `src/services/tmux_turn_liveness.rs:106` | `provider_session_is_proven_idle_under_authority` | 관찰 → `capture_pane_timeout` | 아니오 · T |
+| `src/services/tui_input/submission_tmux/guarded.rs:95` | `pin_guarded` | 관찰 → `display-message` | 아니오 · T |
+| `src/services/tui_input/submission_tmux/guarded.rs:140` | `capture_guarded` | 관찰 → `display-message` | 아니오 · T |
+| `src/services/tui_input/submission_tmux/guarded.rs:146` | `capture_guarded` | 관찰 → `capture-pane` | 아니오 · T |
+| `src/services/tui_input/submission_tmux/guarded.rs:204` | `observe` | 관찰 → `display-message` | 아니오 · T |
+| `src/services/tui_input/submission_tmux.rs:20` | `pane_size` | 관찰 → `display-message` | 아니오 · T |
+| `src/services/tui_input/submission_tmux.rs:42` | `capture_raw` | 관찰 → `capture-pane` | 아니오 · T |
+| `src/services/tui_input/submission_tmux.rs:59` | `pane_alive` | 관찰 → `display-message` | 아니오 · T |
+| `src/services/tui_prompt_dedupe/runtime_binding/codex_policy/absent_open.rs:94` | `target_absent` | 관찰 → `session_presence` | 아니오 · T |
+| `src/services/tui_prompt_dedupe/runtime_binding/codex_policy/absent_open.rs:96` | `target_absent` | 관찰 → `pane_liveness` | 아니오 · T |
+| `src/services/tui_prompt_dedupe/runtime_binding/codex_policy/clear_relaunch.rs:121` | `dead` | 관찰 → `session_presence` | 아니오 · T |
+| `src/services/turn_lifecycle.rs:421` | `stop_turn_with_policy` | 관찰 → `has_session` | 아니오 · T |
+| `src/services/turn_lifecycle.rs:511` | `stop_turn_with_policy` | 관찰 → `has_session` | 아니오 · T |
+| `src/services/turn_lifecycle.rs:515` | `stop_turn_with_policy` | 관찰 → `has_session` | 아니오 · T |
+| `src/services/turn_lifecycle.rs:546` | `stop_turn_with_policy` | 관찰 → `has_session` | 아니오 · T |
+
+### 2. tmux 수동 대조: 어댑터·별칭·제어 스트림·실행 도구
+
+직접 생성/입력/관찰/중단/종료는 `platform::tmux`뿐 아니라 import 별칭·전달한 함수값·어댑터 메서드·조립된 argv·제어 스트림에서 찾았다. 아래에는 §1과 중복되지 않는 **제품 15좌표 / 시험 1좌표**가 있다. `pinned_tmux.rs:41`의 attach는 이미 §1에 있으므로 다시 더하지 않는다. `src/services/platform/tmux/session_identity.rs:24,39–52`의 show-environment와 pinned stop은 입력 전 신원/종료 권한을 보호한다. T 이전에 단순 삭제할 수 없다.
+
+| 호출 좌표 | 함수 | 동작 → 대상 | trait / 구분·선행 |
+|---|---|---|---|
+| `src/services/dispatched_sessions/hosted_cleanup/thread_gc.rs:79` | `probe_locally_owned_tmux` | 관찰 → `session_presence` | 아니오 · T |
+| `src/services/dispatched_sessions/tmux_cleanup.rs:29` | `kill_tmux_session_impl` | 관찰 → `session_presence` | 아니오 · T |
+| `src/services/tmux_turn_liveness.rs:366` | `independent_tmux_readiness` | 관찰 → `session_presence` | 아니오 · T |
+| `src/services/discord/turn_stop/native_stop.rs:46` | `confirmed_missing_session` | 관찰 → `session_presence` | 아니오 · T |
+| `src/services/discord/turn_presence/activity.rs:1124` | `session_present` | 관찰 → `session_presence` | 아니오 · 시험 전용 |
+| `src/services/cluster/session_discovery.rs:686` | `run_single_tick` | 관찰 → `list_sessions_with_pane_command` | 아니오 · T |
+| `src/services/maintenance/jobs/worktree_orphan_sweep/live_owners.rs:59` | `probe` | 관찰 → `observe_inventory` | 아니오 · T |
+| `src/services/discord/turn_presence/activity/unbound/live.rs:487` | `pair` | 관찰 → `observe_inventory` | 아니오 · T |
+| `src/services/discord/turn_presence/activity/unbound/live_publication.rs:115` | `local_poll_unchanged` | 관찰 → `observe_inventory` | 아니오 · T |
+| `src/services/discord/session_locator.rs:327` | `observe_old` | 관찰 → `observe_inventory` | 아니오 · T |
+| `src/services/discord/session_locator.rs:388` | `discover` | 관찰 → `observe_inventory` | 아니오 · T |
+| `src/services/discord/session_locator.rs:538` | `publish` | 관찰 → `observe_inventory` | 아니오 · T |
+| `src/services/provider/session_source.rs:22` | `tmux_session_provider` | 관찰 → `managed_identity → show-environment` | 아니오 · T |
+| `src/services/claude/session_handoff/pinned_tmux.rs:318` | `end_with` | 관찰 → `display-message (핀 최초 확인)` | 아니오 · T |
+| `src/services/claude/session_handoff/pinned_tmux.rs:337` | `end_with` | 관찰 → `display-message (같은 pane 재확인)` | 아니오 · T |
+| `src/services/claude/session_handoff/pinned_tmux.rs:359` | `end_with` | 종료 → `kill-pane (인가·생성 시각 재확인 뒤 종료)` | 아니오 · T |
+
+**유휴 readiness는 실제 제품 분기인가?** `src/services/discord/runtime_bootstrap/shared_data.rs:11–12,62,271`이 production 함수 포트를 장착한다. `src/services/discord/destructive_cancel_gate.rs:227,347`의 stale/복구 판정 및 `src/services/turn_lifecycle.rs:71,441,449` → `src/services/discord/health/recovery/stop_judgement/turn_stop_port.rs:69–75` → `src/services/discord/health/recovery/runtime_stop.rs:25–39,144–149`의 stop 판정이 같은 helper로 들어간다. `src/services/discord/destructive_cancel_gate/idle_tmux_readiness.rs:8–18,45–102`는 Claude의 행 없음이나 구조화된 Busy/Unknown을 곧장 Ready로 치지 않는다. 조건부 fallback에서만 :38의 `tmux::capture_pane(name,-80)`을 직접 실행한다. 상위 TurnStopPort는 세션 호스트 trait가 아니다. 발생 빈도 미측정.
+
+**구체 수신자.** 다음은 `TmuxHost.method`, 지역 변수/참조로 바뀐 호출 및 직접 trait 사용의 합집합이다. 관찰·상태 확인은 `src/services/session_host/tmux_host.rs:101–144,167–177` 또는 `src/services/session_host/tmux_host/input.rs:45–108` → 플랫폼/실행기, kill은 `src/services/session_host/tmux_host.rs:144–156`, interrupt_keys는 :96 → send_keys. 반대로 create/respawn은 :69,86에서 trait create, busy_input/load_busy_text/platform_input은 `src/services/session_host/tmux_host/input.rs:109–125,146–165`에서 trait submit을 거친다. `discard_busy_buffer`(:168)은 이 submit을 거치지 않는다. `run_submission`(:106,407–419)은 인자를 받아 직접 subprocess를 쓰며 상위 argv는 §1과 같은 경로다. `kill_output_timeout`은 `src/services/session_host/traits.rs:28`의 cleanup_idle 구현 안에서 쓰인다. 수신자 타입만으로 전부를 우회로 세지 않았다.
+
+수신자 단위 결과: 시험 전용 7, 예 · 직접 trait 16, 예 · create/submit 위임 13, 아니오 · T 51, 예 · trait 내부 cleanup 1. 이는 하위 wire/어휘 수에 가산하지 않는다.
+
+| 호출 좌표 | 함수 | 동작 → 대상 | trait / 구분·선행 |
+|---|---|---|---|
+| `src/config/test_instance/environment_tests.rs:1441` | `instance_owner_paste_uses_logical_outer_target_and_preserves_pinned_action` | 입력 → `pinned_input_for_test` | 시험 전용 |
+| `src/server/routes/health_api/session_repair.rs:114` | `tmux_present` | 관찰 → `presence` | 예 · 직접 trait |
+| `src/services/claude/host_gate.rs:84` | `session_exists` | 관찰 → `presence` | 예 · 직접 trait |
+| `src/services/claude/tui_session_launch.rs:218` | `prepare_and_create_claude_tui_session` | 생성 → `respawn_dead_pane` | 예 · create/submit 위임 |
+| `src/services/claude/tui_session_launch.rs:220` | `prepare_and_create_claude_tui_session` | 생성 → `create_session` | 예 · create/submit 위임 |
+| `src/services/claude/tui_session_launch/first_writer_end.rs:156` | `session_missing` | 관찰 → `presence` | 예 · 직접 trait |
+| `src/services/claude/tui_session_launch/first_writer_end.rs:169` | `capture` | 관찰 → `execution_pid` | 예 · 직접 trait |
+| `src/services/claude/tui_session_launch/first_writer_end.rs:177` | `capture` | 관찰 → `liveness` | 예 · 직접 trait |
+| `src/services/claude_tui/activity/processes.rs:32` | `process_table` | 관찰 → `execution_pid` | 예 · 직접 trait |
+| `src/services/claude_tui/activity/processes.rs:51` | `process_table` | 관찰 → `execution_pid` | 예 · 직접 trait |
+| `src/services/claude_tui/busy_inject.rs:288` | `lost` | 관찰 → `busy_gone` | 아니오 · T |
+| `src/services/claude_tui/busy_inject.rs:339` | `capture_live` | 관찰 → `busy_property` | 아니오 · T |
+| `src/services/claude_tui/busy_inject.rs:344` | `capture_live` | 관찰 → `busy_capture` | 아니오 · T |
+| `src/services/claude_tui/busy_inject.rs:358` | `before_paste_by` | 관찰 → `busy_property` | 아니오 · T |
+| `src/services/claude_tui/busy_inject/stash.rs:40` | `submit_control` | 입력 → `busy_input` | 예 · create/submit 위임 |
+| `src/services/claude_tui/busy_inject/stash.rs:80` | `submit_with_keys` | 입력 → `load_busy_text` | 예 · create/submit 위임 |
+| `src/services/claude_tui/busy_inject/stash.rs:105` | `submit_with_keys` | 입력 → `busy_input` | 예 · create/submit 위임 |
+| `src/services/claude_tui/busy_inject/stash.rs:135` | `submit_with_keys` | 버퍼 정리 → `discard_busy_buffer` | 아니오 · T |
+| `src/services/claude_tui/busy_inject/stash.rs:152` | `key` | 입력 → `busy_input` | 예 · create/submit 위임 |
+| `src/services/claude_tui/host_input.rs:656` | `capture_draft_with` | 관찰 → `capture_draft_with` | 아니오 · T |
+| `src/services/claude_tui/host_input.rs:684` | `observe_legacy` | 관찰 → `capture_raw` | 아니오 · T |
+| `src/services/claude_tui/host_input.rs:701` | `legacy_present` | 관찰 → `legacy_has_session` | 아니오 · T |
+| `src/services/claude_tui/host_input.rs:719` | `legacy_retire` | 종료 → `kill` | 아니오 · T |
+| `src/services/claude_tui/host_input/busy/tmux.rs:83` | `loads` | 입력 → `load_busy_text` | 예 · create/submit 위임 |
+| `src/services/claude_tui/host_input/busy/tmux.rs:85` | `loads` | 버퍼 정리 → `discard_busy_buffer` | 아니오 · T |
+| `src/services/claude_tui/input/draft_hold.rs:170` | `confirm_workspace_trust` | 관찰 → `capture_bounded` | 아니오 · T |
+| `src/services/codex.rs:946` | `cleanup_existing_codex_tui_session` | 종료 → `kill` | 아니오 · T |
+| `src/services/codex.rs:1087` | `resolve_codex_tui_tail_result` | 종료 → `kill` | 아니오 · T |
+| `src/services/codex/tui_session_launch/first_input.rs:110` | `create` | 생성 → `create_session` | 예 · create/submit 위임 |
+| `src/services/codex/tui_session_launch/first_input.rs:186` | `spawn_owned` | 생성 → `create_session` | 예 · create/submit 위임 |
+| `src/services/codex_tui/busy_inject.rs:177` | `key` | 입력 → `busy_input` | 예 · create/submit 위임 |
+| `src/services/codex_tui/busy_inject.rs:191` | `composer_proof` | 관찰 → `busy_property` | 아니오 · T |
+| `src/services/codex_tui/busy_inject.rs:193` | `composer_proof` | 관찰 → `busy_capture` | 아니오 · T |
+| `src/services/codex_tui/busy_inject.rs:199` | `composer_proof` | 관찰 → `busy_property` | 아니오 · T |
+| `src/services/codex_tui/busy_inject.rs:313` | `inject_locked` | 입력 → `load_busy_text` | 예 · create/submit 위임 |
+| `src/services/codex_tui/busy_inject.rs:316` | `inject_locked` | 버퍼 정리 → `discard_busy_buffer` | 아니오 · T |
+| `src/services/codex_tui/host_input.rs:289` | `observe_legacy` | 관찰 → `capture_ansi` | 아니오 · T |
+| `src/services/codex_tui/host_input.rs:324` | `capture_bounded` | 관찰 → `capture_bounded` | 아니오 · T |
+| `src/services/codex_tui/host_input.rs:331` | `legacy_pane_alive` | 관찰 → `legacy_has_live_pane` | 아니오 · T |
+| `src/services/codex_tui/host_input.rs:353` | `kill_and_confirm_stopped` | 관찰 → `execution_pid` | 예 · 직접 trait |
+| `src/services/codex_tui/host_input.rs:371` | `kill_and_confirm_stopped` | 종료 → `kill` | 아니오 · T |
+| `src/services/codex_tui/readiness.rs:254` | `judge_in` | 관찰 → `pane_liveness` | 아니오 · T |
+| `src/services/codex_tui/startup_dialog.rs:29` | `check` | 관찰 → `capture_bounded` | 아니오 · T |
+| `src/services/discord/commands/control/managed_reset.rs:138` | `end_process` | 종료 → `kill` | 아니오 · T |
+| `src/services/discord/commands/restart/herdr.rs:537` | `resume_inner` | 관찰 → `presence` | 예 · 직접 trait |
+| `src/services/discord/commands/tmux_recreate.rs:57` | `kill_and_clean` | 종료 → `kill` | 아니오 · T |
+| `src/services/discord/health/thread_turn.rs:243` | `live_tmux` | 관찰 → `liveness_within` | 아니오 · T |
+| `src/services/discord/host_liveness.rs:37` | `observe_liveness` | 관찰 → `liveness` | 예 · 직접 trait |
+| `src/services/discord/host_liveness.rs:45` | `observe_presence` | 관찰 → `presence` | 예 · 직접 trait |
+| `src/services/discord/queue_io/input_owner/effect/codex.rs:206` | `idle_codex` | 입력 → `load_busy_text` | 예 · create/submit 위임 |
+| `src/services/discord/queue_io/input_owner/effect/codex.rs:211` | `idle_codex` | 버퍼 정리 → `discard_busy_buffer` | 아니오 · T |
+| `src/services/discord/queue_io/input_owner/hold_bound/witness.rs:222` | `read_tmux` | 관찰 → `pane_liveness` | 아니오 · T |
+| `src/services/discord/router/message_handler/provider_isolation.rs:566` | `reconcile_managed_tmux_runtime_kind_for_config` | 종료 → `kill` | 아니오 · T |
+| `src/services/discord/tmux_watcher/post_stream_exit.rs:223` | `run_post_stream_exit` | 종료 → `kill` | 아니오 · T |
+| `src/services/discord/tmux_watcher/pre_emit_guard.rs:333` | `run_pre_emit_guard` | 종료 → `kill` | 아니오 · T |
+| `src/services/discord/tmux_watcher/terminal_abort_exits.rs:149` | `handle_terminal_abort_exits` | 종료 → `kill` | 아니오 · T |
+| `src/services/discord/tmux_watcher/terminal_token_update.rs:119` | `run_watcher_terminal_token_update` | 입력 → `platform_input` | 예 · create/submit 위임 |
+| `src/services/discord/tui_prompt_relay/rehydration.rs:41` | `claude_session_names` | 관찰 → `list_session_names` | 아니오 · T |
+| `src/services/discord/tui_prompt_relay/rehydration.rs:177` | `codex_pass_tmux_session_names` | 관찰 → `list_session_names` | 아니오 · T |
+| `src/services/discord/tui_prompt_relay/rehydration.rs:1037` | `codex_tui_rehydrate_observations` | 관찰 → `pane_current_path` | 아니오 · T |
+| `src/services/discord/tui_prompt_relay/rehydration.rs:1267` | `rehydrated_codex_tui_binding_for_tmux_session` | 관찰 → `pane_current_path` | 아니오 · T |
+| `src/services/discord/turn_bridge/retry_state.rs:262` | `kill_session_before_retry` | 종료 → `kill` | 아니오 · T |
+| `src/services/discord/turn_stop/claude_stop_foreground.rs:93` | `observe` | 관찰 → `capture_screen` | 예 · 직접 trait |
+| `src/services/discord/turn_stop/claude_stop_foreground.rs:110` | `recheck` | 관찰 → `capture_screen` | 예 · 직접 trait |
+| `src/services/discord/turn_stop/claude_stop_foreground.rs:130` | `send` | 입력 → `send_escape` | 예 · 직접 trait |
+| `src/services/discord/turn_stop/mod.rs:192` | `interrupt_on` | 중단 → `interrupt_keys` | 아니오 · T |
+| `src/services/discord/turn_stop/tests.rs:23` | `provider_interrupt_on_keeps_the_session_and_uses_only_the_planned_key` | 관찰 → `legacy_has_session_for_test` | 시험 전용 |
+| `src/services/discord/watchers/lifecycle/restore.rs:22` | `restore_tmux_watchers` | 관찰 → `list_session_names` | 아니오 · T |
+| `src/services/discord/watchers/lifecycle/restore.rs:806` | `clean_dead_startup_session` | 종료 → `kill` | 아니오 · T |
+| `src/services/dispatched_sessions/tmux_cleanup.rs:235` | `kill_tmux_session_impl` | 종료 → `kill` | 아니오 · T |
+| `src/services/maintenance/jobs/worktree_orphan_sweep/live_owners.rs:66` | `probe` | 관찰 → `list_session_names` | 아니오 · T |
+| `src/services/provider/cancel_token_cleanup/executor.rs:403` | `kill_tmux_session_guarded` | 종료 → `kill` | 아니오 · T |
+| `src/services/provider_teardown.rs:92` | `kill_tmux_preserving_claude_end` | 종료 → `kill` | 아니오 · T |
+| `src/services/session_host/create.rs:336` | `herdr_create_sends_the_admitted_request_once_and_keeps_every_reply_distinct` | 생성 → `create` | 시험 전용 |
+| `src/services/session_host/create.rs:600` | `a_relay_create_naming_another_server_owner_or_host_never_reaches_the_host` | 생성 → `create` | 시험 전용 |
+| `src/services/session_host/host_decision.rs:284` | `tmux_presence` | 관찰 → `presence` | 예 · 직접 trait |
+| `src/services/session_host/idle_cleanup.rs:50` | `cleanup` | 종료 → `kill_output_timeout` | 예 · trait 내부 cleanup |
+| `src/services/session_host/legacy_collapse.rs:59` | `has_live_pane_bool` | 관찰 → `legacy_has_live_pane` | 아니오 · T |
+| `src/services/session_host/legacy_collapse.rs:64` | `tmux_present_bool` | 관찰 → `presence` | 예 · 직접 trait |
+| `src/services/stale_turn_reconciler/host_repair.rs:130` | `observe_session_host` | 관찰 → `liveness_within` | 아니오 · T |
+| `src/services/tmux_diagnostics.rs:13` | `tmux_session_has_live_pane` | 관찰 → `legacy_has_live_pane` | 아니오 · T |
+| `src/services/tmux_diagnostics.rs:22` | `tmux_session_pane_liveness` | 관찰 → `pane_liveness` | 아니오 · T |
+| `src/services/tmux_diagnostics.rs:110` | `tmux_session_pane_cwd` | 관찰 → `pane_current_path` | 아니오 · T |
+| `src/services/tui_input/submission_tmux.rs:13` | `run` | argv 실행 → `run_submission` | 아니오 · T |
+| `src/services/tui_input/writer_lease_tests.rs:34` | `WRITERS[legacy literal]` | 입력 → `send_literal` | 시험 전용 |
+| `src/services/tui_input/writer_lease_tests.rs:46` | `WRITERS[session host text]` | 입력 → `send_text` | 시험 전용 |
+| `src/services/tui_o/writer/late_adopt_host_tests.rs:210` | `late_claude_first_output_after_failed_first_session` | 관찰 → `presence` | 시험 전용 |
+| `src/services/tui_prompt_dedupe/binding_context.rs:482` | `finish_spawn` | 종료 → `kill` | 아니오 · T |
+
+**스크립트(실행하지 않음).** Rust ratchet 밖이다. 이 표의 운영도구와 dev/E2E 계정은 provider의 제품 우회 수에 포함하지 않는다.
+
+| 호출 좌표 | 함수 | 동작 → 대상 | trait / 구분·선행 |
+|---|---|---|---|
+| `scripts/deploy-release.sh:422,423` | start_release_tmux_fallback | 종료/생성 → release dcserver | 아니오 · 배포 서버 대체가 선행 |
+| `scripts/deploy-release.sh:1342,2452` | _rollback_release_binary / _spawn_detached_helper | 종료/생성 → release 또는 배포 helper | 아니오 · 운영도구 |
+| `scripts/dev_instance/resources.py:246,251–253,264` | create_herdr / _start_tmux | dev 전용 Herdr 또는 tmux 서버 기동 | 아니오 · 격리 시험 |
+| `scripts/e2e/tui_relay/tmux.py:47,65,96,104,115,137` | has_session / list_panes / send_keys / capture_pane / kill_pane / kill_session | 셀 세션·pane 관찰/입력/종료 | 아니오 · E2E |
+| `scripts/e2e/tui_relay/midturn_kill.py:142,148`; `scripts/e2e/tui_relay/surface_assertions.py:312` | _panes / _tmux_server_pid / probe_hosts | 관찰 → pane 목록·서버 PID·시험 세션 존재 | 아니오 · E2E |
+| `scripts/e2e/tui_relay/herdr.py:65–85` | key_argv / send_key_sequence | 관찰/입력 → 셀 workspace·agent로 정한 pane에만 Herdr 키/리터럴 | 아니오 · E2E |
+
+`scripts/e2e/run_tui_relay.py:1285,1462,1592,1600,3070,3130,4402,4418,4422,4462,4491,4496`은 위 helper를 호출하는 셀 드라이버다. 종료, 신원/화면 읽기, 키 전송의 상위 진입선이지 별도의 wire가 아니다. `scripts/e2e/tui_relay/herdr_restart.py:133–164`의 mark/verify 관측과 강제 종료를 구별한다. 스크립트의 grep에서도 규칙 파일의 검출 단어, fixture 문자열, 생산자가 아닌 중복 참조는 별도 세션 호출로 합치지 않았다.
+
+### 3. Herdr: 실제 wire와 호출자를 구분
+
+`src/services/session_host/herdr/model.rs:246–298`의 13종 요청(읽기 5/변경 8)은 `src/services/session_host/herdr/transport.rs:181`에 모인다. 13종을 호출자 13곳으로 세지 않는다. `src/services/session_host/herdr_registry.rs:143–178`은 Unix의 등록 endpoint에만 transport를 만든다. 확인한 동작별 진입은 다음과 같다.
+
+| 위치 |함수 및 실제 효과 | 분류 / 전제 |
+|---|---|---|
+| src/services/session_host/herdr/transport.rs:294,296 | 소켓 hello/ping → exchange | 공통 제어면; Unix 소켓 peer/프로토콜. create/submit/observe와 별개 handshake |
+| src/services/session_host/herdr_host.rs:117,122,129,134,159,163 | observe_pane/observe → SessionSnapshot/PaneProcessInfo | presence/liveness trait 및 구체 observe. 현재 pane, snapshot/process witness 일치 필요 |
+| src/services/session_host/herdr_host.rs:189,195–207; src/services/session_host/herdr/contract.rs:243,248,259 | capture_screen/current_working_dir/execution_pid → PaneRead/PaneGet/PaneProcessInfo | trait; pane 참조만 확보한 읽기, 쓰기 증명 아님 |
+| src/services/session_host/herdr_host.rs:167–186; src/services/session_host/herdr_gate.rs:666–686 | trait send_text/interrupt는 거부; send_keys는 고정 pane의 Escape만 target.interrupt → PaneSendKeys | 일반 키/텍스트를 trait의 레거시 메서드로 넣는 건 불가 |
+| src/services/session_host/submit.rs:80–98,300–315; src/services/session_host/herdr_gate.rs:629–669,689–721,1179–1204 | submit → target send_text/send_paste/send_keys; LoadText 예외는 submit_plan에서 소비되어 trait까지 가지 않음. PaneSendText, PaneSendKeys | ownership/nonce/witness/occupant, pinned gate. raw text/keys와 bracketed payload 구별 |
+| src/services/session_host/herdr_gate.rs:725–751,818–825,901–935 | capture(_checked/_ansi), present, execution process/read → PaneRead/SessionSnapshot/PaneProcessInfo | 구체 target/view, trait 밖 읽기. view는 저장 위치를 관찰하고 mutation authority를 부여하지 않음 |
+| src/services/session_host/create.rs:186–195; src/services/session_host/herdr/launch_host.rs:597–704,746,783 | trait create → HerdrLaunchHost → create_checked → WorkspaceCreate(:622), WorkspaceReportMetadata(:652), WorkspaceRename(:665), PaneSendInput(:676) | nonce + cwd + endpoint/witness + 개인/전용 서버 정책. 네 개 wire write가 같은 create 경계이며 명령 입력은 확정 응답 후에만 |
+| src/services/session_host/herdr/launch_host.rs:584–589 | read_processes → PaneProcessInfo | HerdrLaunchHost의 evidence/scan 경계. create 응답은 bind 아님 |
+| src/services/termination_audit/host_terminate.rs:52; src/services/session_host/termination.rs:15–58; src/services/session_host/herdr_gate.rs:782–800 | trait terminate → recorded/placed unwind, close_call/deliver_close → PaneClose | close warrant + pin, ack와 종료 관찰 별개. close_call은 launch residue 경로에서도 쓰임 |
+| src/services/session_host/herdr_gate.rs:1250–1274 | dispose_create_residue → PaneProcessInfo 및 close helper | create 잔여물; 별도 identity/witness, 일반 강제 종료 아님 |
+| src/services/session_host/herdr_registry.rs:197–250 | read_pane_census/live_working_dirs → visit_panes → SessionSnapshot | endpoint 단위 관리 읽기, 전체 endpoint 열거는 trait 밖; live_working_dirs의 개별 cwd 조회는 trait. Discord O-transition census(src/services/discord/health/o_transition/codex_census.rs:23) |
+| src/services/session_host/herdr_registry.rs:328–352; src/services/session_host/herdr_host.rs:218–269; src/services/session_host/herdr_gate.rs:1306,1322 | sweep_idle_channel → sweep_idle_workspaces → snapshot_on (전후), idle_pane_terminal(PaneProcessInfo), close_workspace_on(WorkspaceClose) | trait 밖 workspace 관리, dispatch 진행 없음, witness/재관찰 동일 workspace·pane, shell foreground·TTY idle |
+| src/services/session_host/recover.rs:291–333; src/services/discord/recovery_engine/host_reconcile.rs:66; src/services/tui_o/writer/agy_delivery/boot_recovery.rs:100,producer.rs:111; src/services/turn_host.rs:319 | trait recover → read_herdr → evidence-reader read_pane; RestartReader(src/services/discord/recovery_engine/herdr_reader.rs:586–595), Recorded(src/services/discord/tui_prompt_relay/herdr_source.rs:43–48) 등 | unix, stored endpoint+expected evidence 필수. 없는 pane/미확정/교체를 구별; 새 입력/생성/종료 없음 |
+| src/services/session_host/herdr/autostart/spawn.rs:57,73,89,129,254–266,360; src/services/session_host/herdr/autostart/candidate.rs:122 | ensure/demand → 서버 후보 version 관찰, locked_start/spawn_server → Command(binary) server | trait/create와 별개 관리. socket·profile·presence·lock·재시도 제한·readiness. 직접 `hc`가 아님 |
+| src/services/discord/recovery_engine/herdr_server_replaced.rs:41,48,244,250; src/services/discord/router/herdr_consent.rs:278; src/services/session_host/herdr/launch_host.rs:732–733 | autostart and observe_policy | 새 입력 준비/교체/동의에서 독립 관리 호출; 등록 endpoint/policy |
+| src/services/discord/herdr_terminate/root_replaced.rs:480,root_replaced/preclaim.rs:78 | prepare_existing_policy | 교체 서버의 기존 실행을 위한 정책 사전증명; 임의 pane mutation 아님 |
+| src/cli/herdr.rs:132–145,191,207,233,277–282; src/cli/herdr_probe.rs:30 | Status/Retire → registry view/행 관찰, Terminate는 서버 위임, user-default probe는 진단 | 로컬 PG/노드 범위; status/probe를 tty 제어나 pane kill로 계수하지 않음 |
+
+`src/services/session_host/herdr_gate.rs:647–659`의 send_line은 src/crates에서 정의만 찾았다. 반면 `src/services/session_host/herdr/launch_host.rs:676`의 PaneSendInput은 검증된 생성 경로다. `src/services/termination_audit/host_terminate.rs:52`가 종료 권한을 trait terminate에 전달하는 것과 `src/services/session_host/herdr_gate.rs:1250–1274`가 새로 만든 잔여물만 닫는 것은 다른 계약이다. `src/services/session_host/herdr_registry.rs:197–250,328–352`의 endpoint 전체 census/sweep을 한 세션의 trait 호출로 잘못 세면 안 된다.
+
+**소유권 검증과는 별개인 trait 밖 관찰.** 다음은 `capture(_checked/_ansi)`, `present/execution_alive/execution_confirmed`, `read_execution`, `provider_absent` 및 재검증·핀에서 구체 Herdr 실행을 직접 관찰하는 소비자 표다. local PID를 확인할 때도 있고 RPC를 보낼 때도 있다. 실제 읽기 전제는 해당 node/서버·기록된 pane와 기대 실행이다. 아래 H는 필요한 신원 검사를 없애지 않고 이관한다는 뜻이다.
+
+이 구체 판독·인가 집합: **53개 소비자 줄**. 아래 입력/종료/registry 대조군은 이 수에 넣지 않는다.
+
+| 호출 좌표 | 함수 | 동작 → 대상 | trait / 구분·선행 |
+|---|---|---|---|
+| `src/cli/herdr.rs:192` | `read_pane` | 관찰 → `read_execution` | 아니오 · H |
+| `src/services/claude/herdr_return.rs:156` | `liveness` | 관찰 → `read_execution` | 아니오 · H |
+| `src/services/claude/herdr_return.rs:158` | `liveness` | 관찰 → `provider_absent` | 아니오 · H |
+| `src/services/claude/herdr_stop_restored.rs:76` | `capture` | 관찰 → `capture_ansi` | 아니오 · H |
+| `src/services/claude/herdr_turn.rs:219` | `provider_exited` | 관찰 → `provider_absent`, `execution_alive` | 아니오 · H |
+| `src/services/claude/herdr_turn/composer.rs:179` | `run_ready` | 관찰 → `capture_ansi` | 아니오 · H |
+| `src/services/claude/herdr_turn/composer.rs:307` | `run_exit` | 관찰 → `capture_ansi` | 아니오 · H |
+| `src/services/claude/herdr_turn/first_input.rs:679` | `held_input_screen` | 관찰 → `capture_ansi` | 아니오 · H |
+| `src/services/claude/herdr_turn/hold_resolve.rs:33` | `confirmed` | 관찰 → `execution_confirmed` | 아니오 · H |
+| `src/services/claude/herdr_turn/hold_resolve.rs:36` | `capture` | 관찰 → `capture_ansi` | 아니오 · H |
+| `src/services/claude/herdr_turn/terminal_replay.rs:297` | `ended_tail` | 관찰 → `provider_absent`, `execution_alive` | 아니오 · H |
+| `src/services/claude_tui/host_input.rs:153` | `readmit` | 판독 및 쓰기 재인가 → `pin_after_write` | 아니오 · H |
+| `src/services/claude_tui/host_input.rs:171` | `admit_as` | 입력 전 검사 → `HerdrTarget::pin` | 아니오 · H (키 송신 아님) |
+| `src/services/claude_tui/host_input/busy/herdr.rs:57` | `prepare` | 관찰 → `present`, `execution_alive` | 아니오 · H |
+| `src/services/claude_tui/host_input/busy/herdr.rs:63` | `prepare` | 관찰 → `capture_ansi` | 아니오 · H |
+| `src/services/claude_tui/host_input/busy/herdr.rs:68` | `prepare` | 관찰 → `capture_ansi` | 아니오 · H |
+| `src/services/claude_tui/host_input/busy/herdr.rs:118` | `send` | 입력 전 검사 → `HerdrTarget::pin` | 아니오 · H (키 송신 아님) |
+| `src/services/claude_tui/host_input/busy/herdr.rs:352` | `bound_source` | 관찰 → `execution_alive` | 아니오 · H |
+| `src/services/claude_tui/host_input/busy/herdr.rs:363` | `source_matches_before_key` | 관찰 → `execution_alive` | 아니오 · H |
+| `src/services/claude_tui/host_input/busy/herdr/observation.rs:6` | `read` | 관찰 → `execution_alive` | 아니오 · H |
+| `src/services/claude_tui/host_input/busy/herdr/observation.rs:10` | `read` | 관찰 → `present` | 아니오 · H |
+| `src/services/claude_tui/host_input/busy/herdr/observation.rs:34` | `read_host` | 관찰 → `execution_alive` | 아니오 · H |
+| `src/services/claude_tui/host_input/busy/herdr/observation.rs:83` | `idle_ready` | 관찰 → `execution_alive` | 아니오 · H |
+| `src/services/claude_tui/input/compact.rs:122` | `send_herdr` | 관찰 → `capture_checked` | 아니오 · H |
+| `src/services/codex/herdr_turn.rs:490` | `composer_ready` | 관찰 → `capture` | 아니오 · H |
+| `src/services/codex/herdr_turn.rs:540` | `owned_composer` | 관찰 → `capture_ansi` | 아니오 · H |
+| `src/services/codex/herdr_turn.rs:939` | `read_reply` | 관찰 → `provider_absent`, `execution_alive` | 아니오 · H |
+| `src/services/codex/herdr_turn.rs:950` | `read_reply` | 관찰 → `execution_alive` | 아니오 · H |
+| `src/services/codex/herdr_turn/busy.rs:47` | `composer` | 관찰 → `capture_ansi` | 아니오 · H |
+| `src/services/discord/commands/tui_passthrough/herdr_settings.rs:124` | `screen` | 관찰 → `capture_checked` | 아니오 · H |
+| `src/services/discord/health/thread_turn.rs:190` | `check_live` | 관찰 → `execution_alive` | 아니오 · H |
+| `src/services/discord/health/turn_deliver/inject/herdr.rs:130` | `judge` | 관찰 → `capture` | 아니오 · H |
+| `src/services/discord/herdr_terminate.rs:257` | `read_end` | 관찰 → `read_execution` | 아니오 · H |
+| `src/services/discord/herdr_terminate.rs:261` | `read_end` | 관찰 → `provider_absent` | 아니오 · H |
+| `src/services/discord/herdr_terminate.rs:775` | `end_recorded` | 관찰 → `revalidate_termination_reads` | 아니오 · H |
+| `src/services/discord/herdr_terminate.rs:783` | `end_recorded` | 관찰 → `read_execution` | 아니오 · H |
+| `src/services/discord/herdr_terminate.rs:921` | `close_target_execution` | 관찰 → `revalidate_termination_reads` | 아니오 · H |
+| `src/services/discord/herdr_terminate/restart_recovery.rs:91` | `recover_ended_with_transition` | 관찰 → `execution_confirmed` | 아니오 · H |
+| `src/services/discord/queue_io/input_owner/effect/codex.rs:149` | `leaf` | 관찰 → `capture_ansi` | 아니오 · H |
+| `src/services/discord/recovery_engine/herdr_row_end.rs:693` | `idle_read` | 관찰 → `read_execution` | 아니오 · H |
+| `src/services/discord/recovery_engine/herdr_row_end.rs:711` | `idle_read` | 관찰 → `capture` | 아니오 · H |
+| `src/services/discord/recovery_engine/herdr_row_end.rs:728` | `idle_read` | 관찰 → `read_execution` | 아니오 · H |
+| `src/services/discord/recovery_engine/herdr_row_end.rs:743` | `codex_idle_read` | 관찰 → `capture_ansi` | 아니오 · H |
+| `src/services/discord/recovery_engine/herdr_row_end.rs:763` | `codex_idle_read` | 관찰 → `read_execution` | 아니오 · H |
+| `src/services/discord/recovery_engine/herdr_row_end.rs:771` | `codex_idle_read` | 관찰 → `read_execution` | 아니오 · H |
+| `src/services/discord/recovery_engine/herdr_server_replaced.rs:403` | `rebooted_pending` | 관찰 → `read_execution` | 아니오 · H |
+| `src/services/discord/router/message_handler/intake_turn/owned_busy/dead_bound.rs:30` | `execution_alive` | 관찰 → `read_execution` | 아니오 · H |
+| `src/services/discord/router/message_handler/intake_turn/owned_busy/missing_watch.rs:49` | `guard` | 관찰 → `read_execution` | 아니오 · H |
+| `src/services/discord/turn_stop/codex_stop_delivery.rs:771` | `deliver` | 관찰 → `capture` | 아니오 · H |
+| `src/services/discord/turn_stop/codex_stop_delivery.rs:798` | `deliver` | 관찰 → `capture_ansi` | 아니오 · H |
+| `src/services/discord/turn_stop/codex_stop_delivery.rs:808` | `deliver` | 입력 전 검사 → `HerdrTarget::pin` | 아니오 · H (키 송신 아님) |
+| `src/services/herdr_launch/retire.rs:54` | `prove` | 관찰 → `read_execution` | 아니오 · H |
+| `src/services/tui_prompt_dedupe/hosted_source.rs:424` | `execution_current` | 관찰 → `execution_alive` | 아니오 · H |
+
+| 대조 좌표 | 함수·행동 → 실제 대상 | trait / 구분·선행 |
+|---|---|---|
+| `src/services/discord/admin_host_guard.rs:61`, `src/services/discord/commands/tui_passthrough/herdr_settings.rs:98`, `src/services/dispatched_sessions/output.rs:279` | diagnostic_pane → execution_presence, target_at → working_dir, capture_hosted → capture_execution | 예 · registry가 일치하는 host의 trait 메서드에 읽기를 위임 |
+| `src/services/discord/turn_stop/codex_stop_delivery.rs:771,798,808,828` | deliver → target 캡처·인가 후 pinned_key_host로 같은 pane에 키 전달 | 캡처/인가는 아니오(위 표), 실제 송신은 예. 이 네 줄을 4회 중단으로 세지 않음 |
+| `src/server/routes/herdr_terminate.rs:92`, `src/services/discord/herdr_terminate.rs:689,696,912`, `src/services/termination_audit/host_terminate.rs:52` | terminate → verified_by_pane·termination_fence → owner → terminate | 마커/로컬 fence는 wire 아님. 실제 종료는 trait. pin·재검증과 범위 보호 유지 |
+| `src/services/discord/router/message_handler/provider_dispatch.rs:696,747,806,860` | attach/confirmed의 GateReader → read_pane에서 execution_confirmed | 복구/attach 증거 제공. 진입과 그 안의 판독을 중복 집계하지 않음 |
+| `src/services/discord/health/o_transition/codex_census.rs:23`, `src/services/maintenance/jobs/worktree_orphan_sweep/live_owners.rs:99`, `src/services/session_host/idle_workspaces.rs:85` | host_inventory / fold_pane_paths / sweep_channel → 전체 inventory/cwd/idle workspace 정리 | endpoint 전체 관리는 세션 trait 밖, 각 pane cwd는 trait. 일반 사용자 세션 종료와 구분 |
+| `src/services/discord/recovery_engine/herdr_server_replaced.rs:41,48,111,244,250`, `src/services/discord/herdr_terminate/root_replaced.rs:480`, `src/services/discord/herdr_terminate/root_replaced/preclaim.rs:78` | 서버 demand/ensure, grant 관찰, observe_policy, prepare_existing_policy | 서버 수명/권한 준비. 세션 create와 구별 · H |
+| `src/services/session_host/herdr_gate.rs:425,459,515`, `src/services/claude_tui/host_input.rs:157` | verified_by_pane / termination_fence / writes_sent → 로컬 표식·잠금·카운터 | 세션 I/O 아님 |
+| `src/services/session_host/herdr_registry.rs:143–178`, `src/domain/host_observation.rs:5–20`, `src/services/tui_prompt_dedupe/pending_tests.rs:665–666` | off-Unix 등록 없음; host 종류 Tmux/Process/Herdr; 정확한 hc 어휘는 시험 지역 변수 | hc 세션 인수/Windows 가동을 보장하지 않음. #7438 실측·Windows 전환 선행 |
+
+### 4. Process의 이름·레지스트리·실제 PID를 분리
+
+세 심벌의 **고유 파일:줄**을 센다. 타입/정의·저장 형식·분기를 포함하므로 47은 운영 우회 횟수가 아니다. 아래 표는 각 분류 결과 및 삭제 선행을 구별한다.
+
+| 정확 문자열 | 제품 줄 | 시험 전용 줄 | 주석 줄 |
+|---|---:|---:|---:|
+| `ProcessBackend` | 20 | 8 | 5 |
+| `ProcessHost` | 5 | 0 | 0 |
+| `HostKind::Process` | 23 | 2 | 0 |
+| 합집합(중복 제거) | 47 | 10 | 5 |
+
+`resolve.rs:60`은 두 문자열을 포함한다. 동일 줄의 반복까지 세면 제품 `ProcessBackend` 21회, `ProcessHost` 6회(각각 선언/표시 이름, static 타입/값 중복). 시험 10줄은 `src/cli/args.rs:945`, `turn_bridge/status_panel_tests.rs:465`, `delivery_epilogue_tests.rs:154,163,167`, `rowless_receipt_tests.rs:197,552,562`, `pane_state.rs:80`, `resolve.rs:490`이다. `"process"` 및 `"process_backend"`만 쓰는 호환 코드는 정확 문자열 집계에서 빠진다. 아래는 그 보완이며 행 수를 우회 건수로 해석하지 않는다. 아래 요약표의 상대경로는 별도 표시가 없으면 `src/services/` 아래다.
+
+| 분류 | 근거 | 실제 역할 / 삭제 전 남는 계약 |
+|---|---|---|
+| 어댑터: trait 구현 1개 | `session_host/process_host.rs:17–80`; `session_host/resolve.rs:447–456` | `InteractiveSessionHost for ProcessHost`. 정상 키도 Missing/DeadOrAbsent, 입력은 transport 오류, 키·interrupt·capture는 거부, cwd/PID 없음. 프로세스를 띄우거나 레지스트리를 보지 않는다. 예전 식별자가 이 구현으로 가는 정적 선택과 함께 정리할 대상이다. |
+| 레지스트리: fixture / no-op | `session_backend.rs:44–97,127–134`; `provider/session_probe.rs:181–200,241–261` | 기록·삭제·가짜 alive 변경은 `test/test-support` 전용. 일반 제품의 PID/생존값은 None/false, stopped-by-PID는 빌드 종류와 무관하게 빈 Vec. ProbeTarget 변환과 probe closure를 공급하지만 호스트 trait 구현은 아니다. 일반 파일 판독·스트림 파서는 이 레지스트리가 아니다. |
+| 제품: 레지스트리 읽는 정책 | `claude/tui_session_launch/first_writer_end.rs:35,157`; `codex_tui/execution_end/confirm.rs:26–30`; `discord/admin_host_guard.rs:347–359`; `discord/commands/tui_passthrough.rs:214–238`; `discord/commands/control/clear_teardown/{clear_end_record.rs:133–136,execution_cleanup.rs:163,321}`; `herdr_launch/runtime_marker.rs:72,101`; `tui_prompt_dedupe/runtime_binding/codex_policy/{absent_open.rs:93–95,clear_relaunch.rs:120–122}` | 종료/부재 판정, 레거시 판정, passthrough·marker 정리·재개를 막는 가짜 PID 증거. trait 호출이 아닌 직접 조회. fixture를 없앨 때 실제 Herdr/tmux 증거와 부재·해결 불능의 구분은 유지한다. |
+| 제품: 호스트 수거/관찰 | `discord/health/recovery/live_agent_recovery.rs:170,186–205`; `discord/turn_presence/activity/unbound/{live.rs:35,67,../unbound.rs:261,520}`; `session_host/{idle_cleanup.rs:77,96–109,140,resolve.rs:28–60,379–424}`; `dispatched_sessions/hosted_cleanup/thread_gc.rs:19,43–44` | 복구 fence, host 증거 및 충돌 투표, idle/GC 판정. 레지스트리 투표만 없는 운영 빌드와 달리 명시적 durable Process 증거는 남으므로, Process를 단순히 Tmux로 떨어뜨리면 안 된다. |
+| 제품: 저장 형식과 복구/분리 | `src/domain/host_observation.rs:5–20`; `agent_protocol.rs:65–96`; `discord/inflight/{model/serde_adapters.rs:25,finalizer_identity.rs:22,model.rs:1033–1049,host_recovery_guard.rs:30}`; `discord/recovery_engine.rs:458`; `discord/recovery_engine/{rebind_runtime.rs:36,restore_inflight.rs:203,manual_rebind/mod.rs:199}`; `discord/watchers/lifecycle/restore.rs:260,451`; `discord/router/message_handler/provider_isolation.rs:595`; `discord/tmux_watcher/completion_gate.rs:97`; `discord/turn_presence/activity/unbound/live_scope.rs:91,221`; `tui_turn_state.rs:245,328,348` | 예전 wire 식별자 해석, 레거시 정책, 복구 거절/배제, 종료 신호의 범위. trait가 아닌 값과 분기. 기록이 없는 레거시 row에도 `runtime_kind_for_recovery`가 ProcessBackend를 만들어내므로 과거 데이터 해석/거절을 보존한 뒤 제거 여부를 결정한다. |
+| 제품: 현재 replay·headless·thread | `discord/router/message_handler/provider_dispatch/replay_scope.rs:10–48`; `discord/replay_policy/live/tap.rs:39–58`; `discord/inflight/{process_driver_start.rs:17–43,host_locator.rs:100–154,191–208}`; `tui_o/cutover/channel_gate.rs:203,623–651` | replay scope는 tmux 키가 있지만 capability가 없을 때 현재도 문자열을 붙인다(래퍼 실행 아님); 파일 tap은 claim 가능성을 따진다. headless/capability 없는 agy는 배너와 drain 정책에 영향. ProcessThread는 저장 payload로 복구될 수 있어 setter 직접 호출 0만으로 죽었다고 단정하지 않는다. trait 구현 아님. |
+| 제품: 실제 PID 정리 별도 유지 | `discord/turn_stop/mod.rs:165,488,647`; `discord/turn_stop/process_backend_cancel.rs:9–62,114–144`; `provider/cancel_token_cleanup/executor.rs:316–331`; `session_backend.rs:102–125` | 실제 추적 PID 및 CLI 그룹 정리. 옛 레지스트리 알림은 no-op이나 OS 동작은 no-op이 아니다. trait 구현이 아니며 레지스트리 또는 ProcessHost 삭제의 근거로 같이 지우면 안 된다. |
+| 시험: fixture 소비자 | `src/server/routes/agents_crud.rs:998,1134,1201`; `discord/admin_host_guard_tests.rs:142,226,665`; `discord/admin_host_guard_verified_reset_tests.rs:151,289`; `discord/commands/control/{clear_end_tests.rs:118,150,clear_persist_failure_tests.rs:387,462,codex_clear_relaunch_tests.rs:363,574,819,codex_verified_clear_tests.rs:72,163}`; `discord/turn_presence/activity/unbound/live_review_tests.rs:233,245`; `discord/turn_stop/stop_host_tests.rs:52,71`; `discord/commands/control/managed_reset.rs:121–125` | 가짜 PID로 수거·보호·재기동·stop 범위를 시험한다. managed_reset은 제품 함수 안의 시험 지원 분기만 해당. fixture를 걷더라도 외부 계약/회귀 테스트를 같은 근거로 없애지 않는다. |
+
+
+**정확 문자열 좌표 전수(합집합).** 같은 줄에 두 심벌이 있으면 한 행이다. 함수 밖 이름은 선언·재수출이며, 아래 “제품”은 소스 범위이지 런타임에 실행한 횟수가 아니다.
+
+| 호출 좌표 | 함수 | 동작 → 대상 | trait / 구분·선행 |
+|---|---|---|---|
+| `src/cli/args.rs:945` | `provider_wrappers_accept_process_backend_pipe_arguments` | `ProcessBackend` | 시험 전용 |
+| `src/services/agent_protocol.rs:70` | `선언` | `ProcessBackend` | 제품 · P |
+| `src/services/agent_protocol.rs:81` | `from_label` | `ProcessBackend` | 제품 · P |
+| `src/services/agent_protocol.rs:91` | `label` | `ProcessBackend` | 제품 · P |
+| `src/services/agent_protocol.rs:96` | `is_retired_pipe` | `ProcessBackend` | 제품 · P |
+| `src/services/discord/inflight/host_locator.rs:105` | `pin_process_thread` | `ProcessBackend` | 제품 · P |
+| `src/services/discord/inflight/host_locator.rs:122` | `process_thread_scope` | `ProcessBackend` | 제품 · P |
+| `src/services/discord/inflight/host_recovery_guard.rs:30` | `locator_witness` | `HostKind::Process` | 제품 · P |
+| `src/services/discord/inflight/model.rs:1049` | `runtime_kind_for_recovery` | `ProcessBackend` | 제품 · P |
+| `src/services/discord/inflight/model/serde_adapters.rs:25` | `deserialize_runtime_kind_tolerant` | `ProcessBackend` | 제품 · P |
+| `src/services/discord/inflight/process_driver_start.rs:27` | `stamp_process_driver_start` | `ProcessBackend` | 제품 · P |
+| `src/services/discord/recovery_engine.rs:458` | `runtime_handoff_for_recovery` | `ProcessBackend` | 제품 · P |
+| `src/services/discord/replay_policy/live/tap.rs:44` | `for_file` | `ProcessBackend` | 제품 · P |
+| `src/services/discord/router/message_handler/provider_isolation.rs:591` | `apply_prelaunch_runtime_kind` | `ProcessBackend` | 주석 (미실행) |
+| `src/services/discord/router/message_handler/provider_isolation.rs:595` | `apply_prelaunch_runtime_kind` | `ProcessBackend` | 제품 · P |
+| `src/services/discord/tmux_watcher/completion_gate.rs:97` | `jsonl_terminal_can_confirm_completion` | `ProcessBackend` | 제품 · P |
+| `src/services/discord/turn_bridge/status_panel_tests.rs:465` | `confirmed_tui_footer_refresh_leaves_existing_body_alone` | `ProcessBackend` | 시험 전용 |
+| `src/services/discord/turn_bridge/terminal_outcome_delivery/delivery_epilogue_tests.rs:154` | `o_delegated_cancelled_partial_body_is_not_replaced` | `ProcessBackend` | 시험 전용 |
+| `src/services/discord/turn_bridge/terminal_outcome_delivery/delivery_epilogue_tests.rs:163` | `o_delegated_cancelled_partial_body_is_not_replaced` | `ProcessBackend` | 시험 전용 |
+| `src/services/discord/turn_bridge/terminal_outcome_delivery/delivery_epilogue_tests.rs:167` | `o_delegated_cancelled_partial_body_is_not_replaced` | `ProcessBackend` | 시험 전용 |
+| `src/services/discord/turn_bridge/terminal_outcome_delivery/delivery_epilogue_tests/rowless_receipt_tests.rs:197` | `exact_receipt_rowless_terminal_custody_long_partial_ack_survives_retry_5521` | `ProcessBackend` | 시험 전용 |
+| `src/services/discord/turn_bridge/terminal_outcome_delivery/delivery_epilogue_tests/rowless_receipt_tests.rs:552` | `o_delegated_foreign_custody_follows_destination_membership` | `ProcessBackend` | 시험 전용 |
+| `src/services/discord/turn_bridge/terminal_outcome_delivery/delivery_epilogue_tests/rowless_receipt_tests.rs:562` | `o_delegated_foreign_custody_follows_destination_membership` | `ProcessBackend` | 시험 전용 |
+| `src/services/discord/turn_finalizer/completion_signal.rs:18` | `선언` | `ProcessBackend` | 주석 (미실행) |
+| `src/services/discord/turn_presence/activity/unbound/live_scope.rs:91` | `historical_scope` | `ProcessBackend` | 제품 · P |
+| `src/services/discord/turn_presence/activity/unbound/live_scope.rs:221` | `scope` | `ProcessBackend` | 제품 · P |
+| `src/services/dispatched_sessions/hosted_cleanup/thread_gc.rs:43` | `gc_stale_fixed_working_sessions_filtered_pg` | `HostKind::Process` | 제품 · P |
+| `src/services/platform/tmux/availability.rs:6` | `선언` | `ProcessBackend` | 주석 (미실행) |
+| `src/services/provider/session_probe.rs:181` | `from_resolution` | `HostKind::Process` | 제품 · P |
+| `src/services/provider/session_probe.rs:191` | `host_kind` | `HostKind::Process` | 제품 · P |
+| `src/services/session_host.rs:127` | `선언` | `ProcessHost` | 제품 · P |
+| `src/services/session_host/idle_cleanup.rs:99` | `idle_cleanup_support` | `HostKind::Process` | 제품 · P |
+| `src/services/session_host/idle_cleanup.rs:108` | `idle_cleanup_support` | `HostKind::Process` | 제품 · P |
+| `src/services/session_host/idle_cleanup.rs:109` | `idle_cleanup_support` | `HostKind::Process` | 제품 · P |
+| `src/services/session_host/model.rs:23` | `process` | `HostKind::Process` | 제품 · P |
+| `src/services/session_host/model.rs:38` | `legacy_name` | `HostKind::Process` | 제품 · P |
+| `src/services/session_host/operation_policy.rs:23` | `historical_execution_liveness` | `HostKind::Process` | 제품 · P |
+| `src/services/session_host/pane_state.rs:80` | `host_kind_marker_reports_every_on_disk_state_without_a_tmux_default` | `HostKind::Process` | 시험 전용 |
+| `src/services/session_host/process_host.rs:8` | `선언` | `ProcessHost` | 제품 · P |
+| `src/services/session_host/process_host.rs:12` | `refused` | `HostKind::Process` | 제품 · P |
+| `src/services/session_host/process_host.rs:17` | `선언` | `ProcessHost` | 제품 · P |
+| `src/services/session_host/process_host.rs:19` | `kind` | `HostKind::Process` | 제품 · P |
+| `src/services/session_host/process_host.rs:68` | `capture_screen` | `HostKind::Process` | 제품 · P |
+| `src/services/session_host/recover.rs:297` | `recover` | `HostKind::Process` | 제품 · P |
+| `src/services/session_host/resolve.rs:6` | `선언` | `ProcessHost` | 제품 · P |
+| `src/services/session_host/resolve.rs:43` | `resolve_host_kind` | `HostKind::Process` | 제품 · P |
+| `src/services/session_host/resolve.rs:60` | `kind_hint` | `ProcessBackend`, `HostKind::Process` | 제품 · P |
+| `src/services/session_host/resolve.rs:168` | `with_host_marker` | `HostKind::Process` | 제품 · P |
+| `src/services/session_host/resolve.rs:230` | `legacy_ref` | `HostKind::Process` | 제품 · P |
+| `src/services/session_host/resolve.rs:249` | `resolve_session_target` | `HostKind::Process` | 제품 · P |
+| `src/services/session_host/resolve.rs:355` | `witnessed_host` | `HostKind::Process` | 제품 · P |
+| `src/services/session_host/resolve.rs:364` | `witnessed_host` | `HostKind::Process` | 제품 · P |
+| `src/services/session_host/resolve.rs:402` | `host_votes` | `HostKind::Process` | 제품 · P |
+| `src/services/session_host/resolve.rs:447` | `선언` | `ProcessHost` | 제품 · P |
+| `src/services/session_host/resolve.rs:455` | `host_for` | `HostKind::Process` | 제품 · P |
+| `src/services/session_host/resolve.rs:490` | `durable_tmux_with_registry_hit_is_a_conflict` | `HostKind::Process` | 시험 전용 |
+| `src/services/tmux_wrapper.rs:10` | `선언` | `ProcessBackend` | 주석 (미실행) |
+| `src/services/tmux_wrapper.rs:72` | `선언` | `ProcessBackend` | 주석 (미실행) |
+| `src/services/tui_o/cutover/channel_gate.rs:203` | `runtime_kind` | `ProcessBackend` | 제품 · P |
+| `src/services/tui_turn_state.rs:245` | `provider_runtime_has_structured_jsonl_turn_state` | `ProcessBackend` | 제품 · P |
+| `src/services/tui_turn_state.rs:328` | `runtime_binding_ready_for_input` | `ProcessBackend` | 제품 · P |
+| `src/services/tui_turn_state.rs:348` | `runtime_binding_turn_state` | `ProcessBackend` | 제품 · P |
+
+`src/services/discord/turn_stop/process_backend_cancel.rs:78,80,146`의 provider 프로세스 신호/자식 종료, `src/services/provider/cancel_token_cleanup/executor.rs:316–331`의 추적 PID 정리는 운영 OS 효과다. registry가 비었다고 이 둘을 지우면 안 된다. `src/services/discord/turn_stop/process_table.rs:163,253–271`의 전경 PID 증거·신호와 wrapper 전용 FIFO 경로(`src/services/discord/turn_stop/claude_stop_delivery.rs:428–432`, #8705)도 별개의 동작이다. `src/services/stream_json_cli/runner.rs:118`, `src/services/codex_tmux_wrapper.rs:245`, `src/services/agy_acp/child.rs:43–49,72` 및 `src/services/agy_acp/relay/mod.rs:251–255`는 각 provider 자식 프로세스의 실행/관리다. `src/services/discord/turn_stop/pid_exit.rs:165,203`의 SIGKILL은 두 테스트가 만든 자식 수거다. 단어 process나 신호 이름만 보고 운영 우회에 더하지 않는다.
+
+### 재현·판정의 경계
+
+이 변경의 스크립트로 §1을 다시 출력한다. 이 절과 출력 모드가 함께 추가된 커밋은 기준 SHA의 제품 소스를 바꾸지 않았다. 훗날 수치를 재현하려면 그 커밋의 체크아웃에서 실행한다. 최신 트리에서 실행한 결과는 최신 좌표다. 기본 ratchet의 허용 파일·숫자·반환 타입은 바꾸지 않았다. 별칭, 함수 인수, 조립된 명령은 자동으로 증명할 수 없으므로 다음 좁은 검색에서 정의·상위 호출자/테스트 cfg·어댑터를 대조했다.
+
+```sh
+python3 scripts/check_destructive_call_site_ratchet.py --tmux-census
+git grep -nE 'ProcessBackend|ProcessHost|HostKind::Process' -- src crates
+git grep -nE 'process_backend|process_registry_hit|process_session_(pid|is_alive|probe)|mark_process_sessions_stopped_by_pid|owned_cli_groups' -- src crates
+git grep -nE 'TmuxHost|session_presence|observe_inventory|list_sessions_with_pane_command|managed_identity|input_command|kill-pane|display-message' -- src crates
+git grep -nE 'HerdrRequest::|HerdrExecutionReader|HerdrTarget|HerdrLaunchHost|pinned_key_host|read_execution|execution_alive|execution_confirmed|capture_ansi|read_pane_census|sweep_idle_channel|dispose_create_residue' -- src crates
+git grep -nE '(^|[^[:alnum:]_])hc([^[:alnum:]_]|$)|herdrctl' -- src crates
+git grep -nE 'new-session|has-session|kill-pane|send-keys|capture-pane|display-message|list-sessions|kill-session|list-panes|send-text|tmux_bin|HERDR_BIN|herdr_bin' -- 'scripts/*.sh' 'scripts/*.bash' 'scripts/*.py' 'scripts/*.ps1'
+```
+
+이 SHA에서 `crates/`의 추적 Rust 파일은 build.rs 두 개와 adk-failure-policy의 lib.rs다. 실제 crate로 컴파일되는 공용 소스는 `src/`에 있어 양쪽을 대조했다. 런타임에 준비된 것만 찾을 수 있는 endpoint, 실제 Windows 실행 결과, 외부 실행 파일과 구성으로 선택된 분기는 이 표로 확인하지 못한다. 자동 69, 구체 수신자, Herdr wire, 저장 식별자, 시험 전용·운영 도구는 서로 다른 단위이므로 합산하지 않는다. 저수준 타입이 나타났다는 이유로 호스트 구현을 추가하거나, 미확인 경로를 0이라고 처리하지 않는다.
+
+<!-- doc-path-refs: removed src/services/discord/queue_io/input_owner/hold_bound/witness.rs -->

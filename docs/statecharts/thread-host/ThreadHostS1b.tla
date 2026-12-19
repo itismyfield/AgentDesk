@@ -454,13 +454,13 @@ Settle == /\ UNCHANGED vars /\ UNCHANGED w2vars /\ receipt = "Sent" /\ receipt' 
                          idle, slot, judged, unsent>>
 \* Process restart: rows and panes stay; a sent, unsettled input is kept Unconfirmed
 \* (retained.rs:77). MutS2ReplayResubmit replays a submitted input.
-Restart2 == /\ UNCHANGED vars /\ UNCHANGED w2vars /\ entry # "StaleBound" /\ restarts2 = 0 /\ restarts2' = 1
+Restart2 == /\ UNCHANGED vars /\ UNCHANGED w2vars /\ entry # "StaleBound" /\ restarts2 = 0 /\ restarts2' = IF S2Like THEN 2 ELSE 1
             /\ inq' = IF Mode = "MutS2ReplayResubmit" /\ inq = "Submitted" /\ exec = "Bound"
                       THEN "Queued" ELSE inq
             /\ receipt' = IF receipt = "Sent" THEN "Unconfirmed" ELSE receipt
             \* JUDGED is process memory (thread_host.rs:87); S2 seeds a Bound row before any reader
             \* starts (design C9, runtime_bootstrap.rs:302-311).
-            /\ judged' = IF S2Like /\ exec = "Bound" THEN "Herdr" ELSE "None"
+            /\ judged' = "None"
             /\ UNCHANGED <<exec, made, tabs, tmuxs, submits, oready, late, epoch, idle, slot,
                            unsent>>
 \* The turn ended and the thread stayed idle past thread_gc's hour (db/.../thread_gc.rs:69).
@@ -489,6 +489,14 @@ SlotReset == /\ UNCHANGED vars /\ UNCHANGED w2vars /\ idle /\ slot = "Bound"
              /\ slot' = "Reset"
              /\ UNCHANGED <<exec, made, tabs, tmuxs, inq, submits, oready, late, epoch, restarts2,
                             idle, judged, unsent, receipt>>
+
+RecoverThread == /\ restarts2 = 2 /\ restarts2' = 1
+                 /\ judged' = IF exec = "Bound" THEN "Herdr" ELSE "None"
+                 /\ UNCHANGED <<vars, w2vars, relationState, exec, made, tabs, tmuxs, inq,
+                                submits, oready, late, epoch, idle, slot, unsent, receipt>>
+ReplayHeld == /\ (restarts2 = 2 ~> restarts2 = 1)
+              /\ [][restarts2 = 2 => UNCHANGED <<inq, submits, receipt, tabs, tmuxs>>]_allvars
+SeedBeforeInput == restarts2 = 1 /\ exec = "Bound" => judged = "Herdr"
 
 PlacementS2 == Launch \/ OrdinaryReady \/ GateRefused \/ ReadRecovers \/ ReadRefused \/ Create
           \/ Resolve \/ Bind \/ Rejudge \/ Reserve \/ SubmitHerdr \/ SubmitTmux \/ Settle
@@ -525,8 +533,8 @@ Q14RelationshipIndependent == entry \in Q14Cases =>
     /\ (relationState.writerCandidate <=> entry \in {"Q14Selected", "Q14Reserved"}
         /\ relationState.status = "Child")
 
-NextS2 == IF entry \in Q14Cases THEN Q14Next ELSE PlacementS2 /\ UNCHANGED relationState
-SpecS2 == Init /\ [][NextS2]_allvars
+NextS2 == IF entry \in Q14Cases THEN Q14Next ELSE IF restarts2 = 2 THEN RecoverThread ELSE PlacementS2 /\ UNCHANGED relationState
+SpecS2 == WF_allvars(RecoverThread) /\ Init /\ [][NextS2]_allvars
           /\ WF_allvars(Launch /\ UNCHANGED relationState) /\ WF_allvars(OrdinaryReady /\ UNCHANGED relationState) /\ WF_allvars(ReadRecovers /\ UNCHANGED relationState)
           /\ WF_allvars(Create /\ UNCHANGED relationState) /\ WF_allvars(Resolve /\ UNCHANGED relationState) /\ WF_allvars(Bind /\ UNCHANGED relationState)
           /\ WF_allvars(SubmitHerdr /\ UNCHANGED relationState) /\ WF_allvars(SubmitTmux /\ UNCHANGED relationState) /\ WF_allvars(Settle /\ UNCHANGED relationState)

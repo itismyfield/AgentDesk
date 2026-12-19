@@ -53,10 +53,19 @@ fn rig_child_with(
     name: &str,
     provider_alive: bool,
 ) -> Option<(herdr::P11TerminationRig, tokio::runtime::Runtime)> {
-    if !herdr::in_child(&format!("{}::{name}", module_path!()), CHANNEL) {
+    test_rig(module_path!(), CHANNEL, name, provider_alive)
+}
+
+pub(super) fn test_rig(
+    module: &str,
+    channel: u64,
+    name: &str,
+    provider_alive: bool,
+) -> Option<(herdr::P11TerminationRig, tokio::runtime::Runtime)> {
+    if !herdr::in_child(&format!("{module}::{name}"), channel) {
         return None;
     }
-    let rig = herdr::P11TerminationRig::boot_with(CHANNEL, provider_alive);
+    let rig = herdr::P11TerminationRig::boot_with(channel, provider_alive);
     rig.thread_installer()();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -73,6 +82,20 @@ fn channel() -> ChannelId {
 /// A probe that records it ran; a test asserts the flag so a probe never passes unrun.
 fn ran() -> Arc<AtomicBool> {
     Arc::new(AtomicBool::new(false))
+}
+
+fn observe_restart_launch() -> (Arc<AtomicBool>, impl Drop) {
+    let launched = ran();
+    let reached = launched.clone();
+    let guard = crate::services::discord::router::message_handler::install_root_recovery_launch(
+        channel(),
+        Box::new(move |owner, _| {
+            reached.store(true, Ordering::SeqCst);
+            owner.defer_before_submit("fixture_stop");
+            Err("NotSent(\"fixture_stop\")".into())
+        }),
+    );
+    (launched, guard)
 }
 
 /// The bound execution's row on a throwaway PG, its runtime registered and the switch on.
@@ -100,8 +123,21 @@ impl Node {
         state: Option<herdr::HostedState>,
         dispatch: Option<&str>,
     ) -> Self {
+        Self::bind_for(rig, state, dispatch, &ProviderKind::Claude).await
+    }
+
+    async fn bind_for(
+        rig: &herdr::P11TerminationRig,
+        state: Option<herdr::HostedState>,
+        dispatch: Option<&str>,
+        provider: &ProviderKind,
+    ) -> Self {
         let root = crate::config::runtime_root().unwrap();
-        let context = format!("runtime/binding_contexts/claude/{}.json", herdr::EXECUTION);
+        let context = format!(
+            "runtime/binding_contexts/{}/{}.json",
+            provider.as_str(),
+            herdr::EXECUTION
+        );
         let _ = std::fs::remove_file(root.join(context));
         let _ = std::fs::remove_dir_all(runtime_store::discord_pending_queue_root().unwrap());
         let db = TestPostgresDb::create().await;
@@ -110,15 +146,55 @@ impl Node {
             crate::services::discord::host_teardown_fixture_test_host::shared_on(&pool).await;
         let registry = Arc::new(HealthRegistry::new());
         Arc::get_mut(&mut shared).unwrap().health_registry = (&registry).into();
-        registry.register("claude".into(), shared.clone()).await;
+        registry
+            .register(provider.as_str().into(), shared.clone())
+            .await;
         let (key, _switches) = match state {
             Some(state) => {
+                let logical = if *provider == ProviderKind::Claude {
+                    "AgentDesk-claude-e07".to_string()
+                } else {
+                    provider.build_tmux_session_name("e07")
+                };
                 let key = format!(
-                    "claude/{}/{}:AgentDesk-claude-e07",
+                    "{}/{}/{}:{logical}",
+                    provider.as_str(),
                     shared.token_hash,
                     herdr::NODE
                 );
-                let switches = rig.bind(&pool, &shared.token_hash, &key, state).await;
+                let switches = if *provider == ProviderKind::Claude {
+                    rig.bind(&pool, &shared.token_hash, &key, state).await
+                } else {
+                    use crate::services::tui_prompt_dedupe::binding_context::{
+                        BindingContext, PreparedIncarnation,
+                    };
+                    let prepared = PreparedIncarnation::create(BindingContext {
+                        schema: 1,
+                        provider: provider.as_str().into(),
+                        created_at: chrono::Utc::now(),
+                        execution_nonce: herdr::EXECUTION.into(),
+                        tmux_session: logical,
+                        channel_id: Some(CHANNEL),
+                        owner_runtime_root:
+                            crate::services::session_host::current_tmux_owner_marker(),
+                        host: None,
+                        expected_native_session_id: None,
+                        launch_mode: "fresh".into(),
+                        provider_root: None,
+                        first_prompt_digest: None,
+                        source_policy: None,
+                        resume_start: None,
+                    })
+                    .unwrap();
+                    rig.bind_as(
+                        &pool,
+                        (&shared.token_hash, &key),
+                        state,
+                        provider.as_str(),
+                        &prepared.path,
+                    )
+                    .await
+                };
                 (key, switches)
             }
             None => {
@@ -203,6 +279,11 @@ impl Node {
         let mut row = inflight::load_inflight_state(&ProviderKind::Claude, CHANNEL).unwrap();
         row.dispatch_id = dispatch.map(str::to_string);
         inflight::save_inflight_state(&row).unwrap();
+    }
+
+    async fn start_with_waiting_input(&self) {
+        self.start(51, "turn-a", Some(DISPATCH)).await;
+        test_queue::queue_original(&self.shared, channel()).await;
     }
 
     /// Queues user message `id` behind whatever the channel holds.
@@ -367,8 +448,7 @@ fn e07_force_retires_then_applies_effects_once_pg() {
         let (status, reply) = node.post("/dispatched-sessions/webhook", marker).await;
         assert!(status.is_success(), "{status}: {reply}");
         assert_eq!(node.effects(&rig).await.session, active(Some(DISPATCH)));
-        node.start(51, "turn-a", Some(DISPATCH)).await;
-        test_queue::queue_original(&node.shared, channel()).await;
+        node.start_with_waiting_input().await;
         let before = cancelled_events();
 
         let (status, reply) = node.cancel().await;
@@ -444,14 +524,12 @@ fn force_terminal_failure_matrix_pg() {
         // An execution another node owns is never closed from here.
         let node = Node::bind(&rig, herdr::HostedState::Bound, Some(DISPATCH)).await;
         node.sql("UPDATE sessions SET hosted_execution = jsonb_set(jsonb_set(hosted_execution, '{owner,owner_node}', '\"other-node\"'), '{location,execution_node}', '\"other-node\"') WHERE session_key = $1 AND $2::TEXT IS NULL", None).await;
-        node.start(51, "turn-a", Some(DISPATCH)).await;
-        test_queue::queue_original(&node.shared, channel()).await;
+        node.start_with_waiting_input().await;
         refused_case(&node, conflict("refused", "execution identity differs"), 0).await;
 
         // A transition held by someone else past the wait is a refusal.
         let node = Node::bind_again(node, &rig).await;
-        node.start(51, "turn-a", Some(DISPATCH)).await;
-        test_queue::queue_original(&node.shared, channel()).await;
+        node.start_with_waiting_input().await;
         let held = node.shared.session_transition_locks.lock(channel()).lock_owned().await;
         refused_case(&node, conflict("refused", "transition busy"), 0).await;
         drop(held);
@@ -479,8 +557,7 @@ fn force_terminal_failure_matrix_pg() {
         // A successor taking the row before the retire leaves it the successor's.
         let closed = node.effects(&rig).await.closes();
         let node = Node::bind_again(node, &rig).await;
-        node.start(51, "turn-a", Some(DISPATCH)).await;
-        test_queue::queue_original(&node.shared, channel()).await;
+        node.start_with_waiting_input().await;
         let (flag, pool, key) = (ran(), node.pool.clone(), node.key.clone());
         let probe_flag = flag.clone();
         probe_after_close(Box::new(move || {
@@ -500,8 +577,7 @@ fn force_terminal_failure_matrix_pg() {
 
         // The retire landed but the turn's settlement failed: past the retire, still no postlude.
         let node = Node::bind_again(node, &rig).await;
-        node.start(51, "turn-a", Some(DISPATCH)).await;
-        test_queue::queue_original(&node.shared, channel()).await;
+        node.start_with_waiting_input().await;
         test_turn::arm_settlement_panic();
         let (status, reply) = node.cancel().await;
         let (status, termination) = termination(status, &reply);
@@ -563,8 +639,7 @@ fn force_duplicate_abort_restart_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     runtime.block_on(async {
         let node = Node::bind(&rig, herdr::HostedState::Bound, Some(DISPATCH)).await;
-        node.start(51, "turn-a", Some(DISPATCH)).await;
-        test_queue::queue_original(&node.shared, channel()).await;
+        node.start_with_waiting_input().await;
         let mut hold = rig.hold_next_write();
         let request = node.spawn_cancel();
         tokio::time::timeout(Duration::from_secs(10), &mut hold.reached)
@@ -595,8 +670,7 @@ fn force_duplicate_abort_restart_pg() {
 
         // Two requests at once on a live row whose pane already ended: one retire, one refusal.
         let node = Node::bind(&rig, herdr::HostedState::Bound, Some(DISPATCH)).await;
-        node.start(51, "turn-a", Some(DISPATCH)).await;
-        test_queue::queue_original(&node.shared, channel()).await;
+        node.start_with_waiting_input().await;
         // Both requests must capture the live turn before either may retire it.
         let overlap = Arc::new(tokio::sync::Barrier::new(2));
         let first_overlap = overlap.clone();

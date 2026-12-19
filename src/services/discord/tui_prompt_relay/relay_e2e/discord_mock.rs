@@ -10,18 +10,15 @@ use axum::body::Body;
 use axum::extract::{Query, State, WebSocketUpgrade};
 use axum::http::{Method, Request, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
-use poise::serenity_prelude as serenity;
+use axum::routing::any;
 use serde_json::{Value, json};
-use serenity::{ChannelId, MessageId, UserId};
 use tokio::sync::Notify;
 
-pub(in crate::services::discord) use crate::services::discord::test_fixtures::{
-    BOT_ID, discord_user_json, gateway_context_for_test as serenity_context_over, serenity_context,
-};
+pub(crate) use super::mock_support::*;
 
-pub(in crate::services::discord) const CHANNEL_ID: u64 = 940_487_400_000_001;
-pub(in crate::services::discord) const USER_ID: u64 = 940_487_400_000_002;
+pub(crate) const CHANNEL_ID: u64 = 940_487_400_000_001;
+pub(crate) const USER_ID: u64 = 940_487_400_000_002;
+pub(crate) const GUILD_ID: u64 = 940_487_400_000_009;
 const FIRST_RESPONSE_MESSAGE_ID: u64 = 940_487_400_000_021;
 
 /// Minted message id to `(reply_to, latest content)`.
@@ -30,7 +27,7 @@ type HeldEdit = Arc<Mutex<Option<(u64, String)>>>;
 
 /// How the mock answers a non-placeholder POST.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::services::discord::tui_prompt_relay) enum NoteAnswer {
+pub(crate) enum NoteAnswer {
     Create,
     /// 403: Discord refused it, so no message exists.
     Refuse,
@@ -48,12 +45,12 @@ pub(in crate::services::discord::tui_prompt_relay) enum NoteAnswer {
 /// production call the mock cannot answer fails an assertion instead of
 /// silently degrading a scenario into a weaker one.
 #[derive(Clone)]
-pub(in crate::services::discord) struct DiscordMockState {
+pub(crate) struct DiscordMockState {
     pub(super) placeholder_posts: Arc<AtomicUsize>,
-    pub(in crate::services::discord) local_note_posts: Arc<AtomicUsize>,
+    pub(crate) local_note_posts: Arc<AtomicUsize>,
     pub(super) first_placeholder_arrived: Arc<Notify>,
     pub(super) release_first_placeholder: Arc<Notify>,
-    pub(in crate::services::discord) park_first_placeholder: Arc<AtomicBool>,
+    pub(crate) park_first_placeholder: Arc<AtomicBool>,
     pub(super) note_answer: Arc<Mutex<NoteAnswer>>,
     /// When set, the next non-placeholder POST waits for `release_held_note`
     /// after signalling `note_held`, then answers with `note_answer`.
@@ -61,16 +58,24 @@ pub(in crate::services::discord) struct DiscordMockState {
     pub(super) note_held: Arc<Notify>,
     pub(super) release_held_note: Arc<Notify>,
     pub(super) hold_edit: HeldEdit,
-    pub(in crate::services::discord) unconfirmed_write: HeldEdit,
+    pub(crate) unconfirmed_write: HeldEdit,
     pub(super) edit_held: Arc<Notify>,
     pub(super) release_held_edit: Arc<Notify>,
-    pub(in crate::services::discord) unhandled: Arc<Mutex<Vec<String>>>,
+    pub(crate) unhandled: Arc<Mutex<Vec<String>>>,
+    pub(crate) dispatch: tokio::sync::broadcast::Sender<Value>,
+    pub(crate) ready: Arc<AtomicUsize>,
+    pub(crate) queued: Arc<Mutex<std::collections::HashSet<u64>>>,
+    pub(crate) resumed: Arc<AtomicBool>,
+    sessions: Arc<Mutex<std::collections::HashMap<String, u64>>>,
+    pub(crate) gateway_reply: Arc<Mutex<Option<Value>>>,
+    gateway: Option<String>,
+    pub(crate) events: Arc<Mutex<Option<std::fs::File>>>,
     transport_probes: Arc<AtomicUsize>,
     /// Channel history `GET /messages` pages over. Empty until a scenario
     /// seeds it, which is the "nothing to catch up" answer.
     pub(super) history: Arc<Mutex<Vec<Value>>>,
     pub(super) history_queries: Arc<Mutex<Vec<HistoryQuery>>>,
-    reject_next_history: Arc<AtomicBool>,
+    pub(super) reject_next_history: Arc<AtomicBool>,
     /// When set, the next history `GET` waits for `release_held_history`
     /// after signalling `history_held`, then pages over the history as it is then.
     pub(super) hold_next_history: Arc<AtomicBool>,
@@ -80,26 +85,25 @@ pub(in crate::services::discord) struct DiscordMockState {
     pub(super) messages: Arc<Mutex<MintedMessages>>,
     pub(super) channel_posts: Arc<Mutex<Vec<(u64, String)>>>,
     /// Every message id a `DELETE` named, in order.
-    deleted: Arc<Mutex<Vec<u64>>>,
-    delete_refusals: Arc<AtomicUsize>,
-    forbid_deletes: Arc<AtomicBool>,
+    pub(super) deleted: Arc<Mutex<Vec<u64>>>,
+    pub(super) delete_refusals: Arc<AtomicUsize>,
+    pub(super) forbid_deletes: Arc<AtomicBool>,
     /// Messages a single-message `GET` answers until deleted; any other id stays unhandled.
-    seeded: Arc<Mutex<std::collections::HashMap<u64, String>>>,
+    pub(super) seeded: Arc<Mutex<std::collections::HashMap<u64, String>>>,
     extra_channels: Arc<Mutex<std::collections::HashSet<u64>>>,
     /// Guild threads by id, with their parent channel and wire kind.
     threads: Arc<Mutex<std::collections::HashMap<u64, (u64, u8)>>>,
     /// Guild text channels a channel `GET` names, by channel id.
-    named: Arc<Mutex<std::collections::HashMap<u64, String>>>,
+    pub(super) named: Arc<Mutex<std::collections::HashMap<u64, String>>>,
     /// Channels whose `GET` fails, and how many such `GET`s failed.
-    failing: Arc<Mutex<std::collections::HashSet<u64>>>,
-    failed_reads: Arc<AtomicUsize>,
-    write_refusals: Arc<Mutex<(bool, Vec<String>)>>,
+    pub(super) failing: Arc<Mutex<std::collections::HashSet<u64>>>,
+    pub(super) failed_reads: Arc<AtomicUsize>,
     next_response_id: Arc<AtomicU64>,
     pub(super) admission_probe: Arc<Mutex<Option<Arc<super::pending_admission_e2e::EffectProbe>>>>,
 }
 
 impl DiscordMockState {
-    pub(in crate::services::discord) fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             placeholder_posts: Arc::new(AtomicUsize::new(0)),
             local_note_posts: Arc::new(AtomicUsize::new(0)),
@@ -115,6 +119,14 @@ impl DiscordMockState {
             edit_held: Arc::new(Notify::new()),
             release_held_edit: Arc::new(Notify::new()),
             unhandled: Arc::new(Mutex::new(Vec::new())),
+            dispatch: tokio::sync::broadcast::channel(64).0,
+            ready: Arc::default(),
+            resumed: Arc::default(),
+            queued: Arc::default(),
+            sessions: Arc::default(),
+            gateway_reply: Arc::default(),
+            gateway: None,
+            events: Arc::default(),
             transport_probes: Arc::new(AtomicUsize::new(0)),
             history: Arc::new(Mutex::new(Vec::new())),
             history_queries: Arc::new(Mutex::new(Vec::new())),
@@ -133,40 +145,13 @@ impl DiscordMockState {
             named: Arc::new(Mutex::new(std::collections::HashMap::new())),
             failing: Arc::new(Mutex::new(std::collections::HashSet::new())),
             failed_reads: Arc::new(AtomicUsize::new(0)),
-            write_refusals: Arc::default(),
             next_response_id: Arc::new(AtomicU64::new(FIRST_RESPONSE_MESSAGE_ID)),
             admission_probe: Arc::new(Mutex::new(None)),
         }
     }
 
-    /// Every text the mock received, as posted and as last edited.
-    pub(in crate::services::discord) fn written_texts(&self) -> Vec<String> {
-        let posts = self.channel_posts.lock().expect("channel posts").clone();
-        let minted = self.messages.lock().expect("messages").clone();
-        posts
-            .into_iter()
-            .map(|(_, text)| text)
-            .chain(minted.into_values().map(|(_, text)| text))
-            .collect()
-    }
-
-    pub(in crate::services::discord) fn fail_next_history_read(&self) {
-        self.reject_next_history.store(true, Ordering::SeqCst);
-    }
-
-    pub(in crate::services::discord) fn history_reads(&self) -> usize {
-        self.history_queries
-            .lock()
-            .expect("mock history queries")
-            .len()
-    }
-
-    pub(in crate::services::discord) fn seed_history_message(&self, message: Value) {
+    pub(crate) fn seed_history_message(&self, message: Value) {
         self.history.lock().expect("mock history").push(message);
-    }
-
-    pub(in crate::services::discord) fn refuse_message_writes(&self, refuse: bool) {
-        self.write_refusals.lock().expect("write refusals").0 = refuse;
     }
 
     fn lose_response(&self, id: u64, content: &str) -> bool {
@@ -177,115 +162,30 @@ impl DiscordMockState {
             .is_some()
     }
 
-    pub(in crate::services::discord) fn post_count(&self, channel: u64, text: &str) -> usize {
-        self.channel_posts
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|(id, content)| *id == channel && content == text)
-            .count()
-    }
-
-    pub(in crate::services::discord) fn refused_texts(&self) -> Vec<String> {
-        self.write_refusals
-            .lock()
-            .expect("write refusals")
-            .1
-            .clone()
-    }
-
-    pub(in crate::services::discord) fn delivered_texts(&self) -> Vec<String> {
-        self.messages
-            .lock()
-            .expect("messages")
-            .values()
-            .map(|(_, text)| text.clone())
-            .collect()
-    }
-
-    fn refuses_write(&self, content: &str) -> bool {
-        let mut refusals = self.write_refusals.lock().expect("write refusals");
-        if refusals.0 {
-            refusals.1.push(content.to_owned());
-        }
-        refusals.0
-    }
-
-    pub(in crate::services::discord) fn reply_targets(&self) -> Vec<u64> {
-        self.messages
-            .lock()
-            .expect("messages")
-            .values()
-            .filter_map(|message| message.0)
-            .collect()
-    }
-
-    /// A message the bot posted before, as a single-message `GET` answers it.
-    pub(in crate::services::discord) fn seed_message(&self, id: u64, content: &str) {
-        let mut seeded = self.seeded.lock().expect("seeded");
-        seeded.insert(id, content.to_string());
-    }
-
-    /// Every message id a `DELETE` named, in order.
-    pub(in crate::services::discord) fn deleted(&self) -> Vec<u64> {
-        self.deleted.lock().expect("deleted").clone()
-    }
-
-    pub(in crate::services::discord) fn forbid_deletes(&self) {
-        self.forbid_deletes.store(true, Ordering::SeqCst);
-    }
-
-    pub(in crate::services::discord) fn delete_refusals(&self) -> usize {
-        self.delete_refusals.load(Ordering::SeqCst)
-    }
-
-    pub(in crate::services::discord) fn visible_delivery_count(&self, text: &str) -> usize {
-        let deleted = self.deleted();
-        self.messages
-            .lock()
-            .expect("messages")
-            .iter()
-            .filter(|(id, (_, content))| content == text && !deleted.contains(id))
-            .count()
-    }
-
-    pub(in crate::services::discord) fn allow_channel(&self, channel_id: u64) {
+    pub(crate) fn allow_channel(&self, channel_id: u64) {
         self.extra_channels
             .lock()
             .expect("allowed channels")
             .insert(channel_id);
     }
 
+    pub(crate) fn allow_guild_channel(&self, channel: u64, name: &str) {
+        self.allow_channel(channel);
+        self.name_channel(channel, name);
+    }
+
     /// Answers a channel `GET` for `channel` as a guild text channel named `name`.
-    pub(in crate::services::discord) fn name_channel(&self, channel: u64, name: &str) {
+    pub(crate) fn name_channel(&self, channel: u64, name: &str) {
         let mut named = self.named.lock().expect("named channels");
         named.insert(channel, name.to_string());
     }
 
-    /// Answers a channel `GET` for `channel` without a name again.
-    pub(in crate::services::discord) fn unname_channel(&self, channel: u64) {
-        self.named.lock().expect("named channels").remove(&channel);
-    }
-
-    /// Fails every channel `GET` for `channel` until `heal_channel`.
-    pub(in crate::services::discord) fn fail_channel(&self, channel: u64) {
-        self.failing.lock().expect("failing").insert(channel);
-    }
-
-    pub(in crate::services::discord) fn heal_channel(&self, channel: u64) {
-        self.failing.lock().expect("failing").remove(&channel);
-    }
-
-    pub(in crate::services::discord) fn failed_channel_reads(&self) -> usize {
-        self.failed_reads.load(Ordering::SeqCst)
-    }
-
     /// Answers `thread` as a guild thread under `parent`.
-    pub(in crate::services::discord) fn add_thread(&self, thread: u64, parent: u64) {
+    pub(crate) fn add_thread(&self, thread: u64, parent: u64) {
         self.add_thread_kind(thread, parent, 11);
     }
 
-    pub(in crate::services::discord) fn add_thread_kind(&self, thread: u64, parent: u64, kind: u8) {
+    pub(crate) fn add_thread_kind(&self, thread: u64, parent: u64, kind: u8) {
         self.threads
             .lock()
             .expect("threads")
@@ -307,27 +207,26 @@ impl DiscordMockState {
 /// not deserialize, so a query the mock cannot page reaches the 404 fallback.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(in crate::services::discord::tui_prompt_relay) struct HistoryQuery {
-    pub(in crate::services::discord::tui_prompt_relay) limit: Option<usize>,
-    pub(in crate::services::discord::tui_prompt_relay) before: Option<u64>,
-    pub(in crate::services::discord::tui_prompt_relay) after: Option<u64>,
+pub(crate) struct HistoryQuery {
+    pub(crate) limit: Option<usize>,
+    pub(crate) before: Option<u64>,
+    pub(crate) after: Option<u64>,
 }
 
-fn private_channel_json() -> Value {
-    json!({
-        "id": CHANNEL_ID.to_string(),
-        "last_message_id": null,
-        "last_pin_timestamp": null,
-        "type": 1,
-        "recipients": [discord_user_json(USER_ID, "queue-user", false)]
-    })
+pub(crate) fn guild_channel_json(id: u64, name: &str) -> Value {
+    json!({"id": id.to_string(), "type": 0, "guild_id": GUILD_ID.to_string(), "name": name})
+}
+
+pub(crate) fn empty_active_threads(path: &str) -> Option<Value> {
+    (path == format!("/api/v10/guilds/{GUILD_ID}/threads/active"))
+        .then(|| json!({"threads": [], "members": [], "has_more": false}))
 }
 
 fn thread_channel_json(id: u64, parent: u64, kind: u8) -> Value {
     json!({
         "id": id.to_string(),
         "type": kind,
-        "guild_id": "940487400000009",
+        "guild_id": GUILD_ID.to_string(),
         "parent_id": parent.to_string(),
         "name": "busy-thread"
     })
@@ -375,11 +274,7 @@ pub(super) fn discord_message_json(id: u64, content: &str) -> Value {
 
 /// A history entry as `catch_up` phase 2 sees it: bot posts anchor the "last
 /// answered" boundary, user posts are the unanswered candidates ahead of it.
-pub(in crate::services::discord) fn history_message_json(
-    id: u64,
-    content: &str,
-    bot: bool,
-) -> Value {
+pub(crate) fn history_message_json(id: u64, content: &str, bot: bool) -> Value {
     let mut message = discord_message_json(id, content);
     if !bot {
         message["author"] = discord_user_json(USER_ID, "queue-user", false);
@@ -427,8 +322,10 @@ fn mint_message(
     payload: &Value,
     content: &str,
     channel_id: u64,
+    bot: u64,
 ) -> Response {
-    let id = state.next_response_id.fetch_add(1, Ordering::SeqCst);
+    let content = adk_runtime::services::tui_o::writer::confirm::echo_text(content);
+    let id = state.message_id();
     let reply_to = payload
         .pointer("/message_reference/message_id")
         .and_then(Value::as_str)
@@ -440,11 +337,63 @@ fn mint_message(
         .insert(id, (reply_to, content.to_string()));
     let mut message = discord_message_json(id, content);
     message["channel_id"] = json!(channel_id.to_string());
+    message["author"] = discord_user_json(bot, "queue-bot", true);
+    message["components"] = payload
+        .get("components")
+        .cloned()
+        .unwrap_or_else(|| json!([]));
+    message["timestamp"] = json!(chrono::Utc::now());
+    state.record(json!({"post":payload,"channel":channel_id,"id":id,"bot":bot}));
+    if state.events.lock().unwrap().is_some() {
+        state.seed_history_message(message.clone());
+    }
     (StatusCode::OK, Json(message)).into_response()
+}
+
+impl DiscordMockState {
+    fn reject(&self, reason: String) {
+        self.record(json!({"unhandled":reason}));
+        self.unhandled.lock().unwrap().push(reason);
+    }
+
+    fn resolve_bot(&self, token: Option<&str>) -> Option<u64> {
+        match token {
+            Some("fake-claude") => Some(BOT_ID),
+            Some("fake-codex") => Some(BOT_ID + 1),
+            Some("fake-announce") => Some(BOT_ID + 2),
+            Some("fake-notify") => Some(BOT_ID + 3),
+            _ if self.events.lock().unwrap().is_none() => Some(BOT_ID),
+            _ => None,
+        }
+    }
 }
 
 async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Body>) -> Response {
     let method = request.method().clone();
+    let path = request.uri().path();
+    let public = (method == Method::GET && matches!(path, "/" | "/api/v10/gateway"))
+        || (method == Method::POST && path == "/api/v10/interactions/9379/fixture/callback");
+    let auth = request.headers().get("authorization");
+    let bot = if public && auth.is_none() {
+        BOT_ID
+    } else if let Some(bot) =
+        state.resolve_bot(auth.and_then(|h| h.to_str().ok()?.strip_prefix("Bot ")))
+    {
+        bot
+    } else {
+        state.reject(format!("{method} {path}"));
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    state.record(json!({"method":method.as_str(),"uri":request.uri().to_string(),"bot":bot}));
+    if method == Method::GET && request.uri().path() == "/api/v10/gateway" {
+        if let Some(reply) = state.gateway_reply.lock().unwrap().clone() {
+            if reply.is_null() {
+                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+            }
+            return Json(reply).into_response();
+        }
+        return Json(json!({"url":state.gateway})).into_response();
+    }
     let path = request.uri().path().to_string();
     // Host port discovery sends an unauthenticated Go root probe. Reject and
     // record it separately so authenticated production misses still fail.
@@ -468,40 +417,49 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
     if let Some(probe) = probe {
         probe.observe(&method, &path).await;
     }
+    if method == Method::GET && path == "/api/v10/oauth2/applications/@me" {
+        return Json(json!({"id":bot.to_string(),"name":"fixture","description":"","bot_public":false,
+            "bot_require_code_grant":false,"verify_key":"fixture","rpc_origins":[],"integration_types_config":{},
+            "owner":discord_user_json(USER_ID,"queue-user",false)})).into_response();
+    }
+    if (method == Method::GET && path == format!("/api/v10/applications/{bot}/commands"))
+        || (method == Method::PUT
+            && path == format!("/api/v10/applications/{bot}/guilds/{GUILD_ID}/commands"))
+    {
+        return Json(json!([])).into_response();
+    }
+    if method == Method::POST && path == "/api/v10/interactions/9379/fixture/callback" {
+        return StatusCode::NO_CONTENT.into_response();
+    }
     let route_channel = path
         .strip_prefix("/api/v10/channels/")
         .and_then(|rest| rest.split('/').next())
         .and_then(|id| id.parse::<u64>().ok());
     let channel_allowed = route_channel.is_some_and(|id| state.accepts_channel(id));
-    let named = route_channel.and_then(|id| state.named.lock().expect("named").get(&id).cloned());
     if method == Method::GET
         && let Some(id) = route_channel
         && path == format!("/api/v10/channels/{id}")
-        && state.failing.lock().expect("failing").contains(&id)
     {
-        state.failed_reads.fetch_add(1, Ordering::SeqCst);
-        let failed = json!({"message": "channel lookup failed", "code": 0});
-        return (StatusCode::INTERNAL_SERVER_ERROR, Json(failed)).into_response();
-    }
-    if method == Method::GET
-        && let (Some(id), Some(name)) = (route_channel, named)
-        && path == format!("/api/v10/channels/{id}")
-    {
-        let channel = json!({"id": id.to_string(), "type": 0, "guild_id": "940487400000009",
-            "name": name});
-        return Json(channel).into_response();
-    }
-    if method == Method::GET
-        && channel_allowed
-        && route_channel.is_some_and(|id| path == format!("/api/v10/channels/{id}"))
-    {
-        let id = route_channel.unwrap();
+        if state.failing.lock().expect("failing").contains(&id) {
+            state.failed_reads.fetch_add(1, Ordering::SeqCst);
+            let failed = json!({"message": "channel lookup failed", "code": 0});
+            return (StatusCode::INTERNAL_SERVER_ERROR, Json(failed)).into_response();
+        }
+        if let Some(name) = state.named.lock().expect("named").get(&id) {
+            return Json(guild_channel_json(id, name)).into_response();
+        }
         if let Some((parent, kind)) = state.threads.lock().expect("threads").get(&id).copied() {
             return Json(thread_channel_json(id, parent, kind)).into_response();
         }
-        let mut channel = private_channel_json();
-        channel["id"] = json!(id.to_string());
-        return Json(channel).into_response();
+        if channel_allowed {
+            let unknown = json!({"message": "Unknown Channel", "code": 10003});
+            return (StatusCode::NOT_FOUND, Json(unknown)).into_response();
+        }
+    }
+    if method == Method::GET
+        && let Some(threads) = empty_active_threads(&path)
+    {
+        return Json(threads).into_response();
     }
     let message_channel = path
         .strip_prefix("/api/v10/channels/")
@@ -527,13 +485,6 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_string();
-        if state.refuses_write(&content) {
-            return (
-                StatusCode::FORBIDDEN,
-                Json(json!({"message":"Missing Access","code":50001})),
-            )
-                .into_response();
-        }
         state
             .channel_posts
             .lock()
@@ -564,12 +515,12 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
                 return (StatusCode::FORBIDDEN, Json(refusal)).into_response();
             }
             if answer == NoteAnswer::Stall {
-                let created = mint_message(&state, &payload, &content, channel_id);
+                let created = mint_message(&state, &payload, &content, channel_id, bot);
                 tokio::time::sleep(std::time::Duration::from_secs(3)).await;
                 return created;
             }
         }
-        let created = mint_message(&state, &payload, &content, channel_id);
+        let created = mint_message(&state, &payload, &content, channel_id, bot);
         if state.lose_response(channel_id, &content) {
             return StatusCode::OK.into_response();
         }
@@ -600,12 +551,32 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
                 state.release_held_history.notified().await;
             }
             let history = state.history.lock().expect("mock history");
-            if let Some(page) = history_page(&history, &query) {
+            let scoped;
+            let history = if state.events.lock().unwrap().is_some() {
+                scoped = history
+                    .iter()
+                    .filter(|m| m["channel_id"] == channel_id.to_string())
+                    .cloned()
+                    .collect::<Vec<_>>();
+                &scoped
+            } else {
+                &*history
+            };
+            if let Some(page) = history_page(history, &query) {
                 return Json(Value::Array(page)).into_response();
             }
         }
     }
-    if method == Method::PATCH && channel_allowed && path.contains("/messages/") {
+    let message_id = route_channel
+        .filter(|_| channel_allowed)
+        .and_then(|channel| {
+            path.strip_prefix(&format!("/api/v10/channels/{channel}/messages/"))?
+                .parse::<u64>()
+                .ok()
+        });
+    if method == Method::PATCH
+        && let Some(id) = message_id
+    {
         let body = axum::body::to_bytes(request.into_body(), 1024 * 1024)
             .await
             .unwrap_or_default();
@@ -614,15 +585,6 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
             .get("content")
             .and_then(Value::as_str)
             .unwrap_or_default();
-        if state.refuses_write(content) {
-            return (
-                StatusCode::FORBIDDEN,
-                Json(json!({"message":"Missing Access","code":50001})),
-            )
-                .into_response();
-        }
-        let id = path.rsplit('/').next().and_then(|tail| tail.parse().ok());
-        let id = id.unwrap_or(FIRST_RESPONSE_MESSAGE_ID);
         if state.deleted.lock().unwrap().contains(&id) {
             let missing = json!({"message": "Unknown Message", "code": 10008});
             return (StatusCode::NOT_FOUND, Json(missing)).into_response();
@@ -643,16 +605,34 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
             state.edit_held.notify_one();
             state.release_held_edit.notified().await;
         }
-        let edited = content.to_string();
-        state
-            .messages
-            .lock()
-            .expect("mock messages")
-            .entry(id)
-            .or_default()
-            .1 = edited;
+        state.record(json!({"edit":payload,"id":id}));
+        if payload.get("content").is_some() {
+            state
+                .messages
+                .lock()
+                .expect("mock messages")
+                .entry(id)
+                .or_default()
+                .1 = content.to_string();
+        }
         if state.lose_response(id, content) {
             return StatusCode::OK.into_response();
+        }
+        if let Some(m) = state
+            .history
+            .lock()
+            .unwrap()
+            .iter_mut()
+            .find(|m| history_message_id(m) == id)
+        {
+            if let Some(components) = payload.get("components") {
+                m["components"] = components.clone();
+            }
+            if payload.get("content").is_some() {
+                m["content"] = json!(content);
+            }
+            m["edited_timestamp"] = json!(chrono::Utc::now());
+            return Json(m.clone()).into_response();
         }
         return Json(discord_message_json(id, content)).into_response();
     }
@@ -665,16 +645,20 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
 
     if (method == Method::PUT || method == Method::DELETE)
         && channel_allowed
-        && path.contains("/messages/")
-        && path.contains("/reactions/")
+        && let Some(channel) = route_channel
+        && let Some(rest) = path.strip_prefix(&format!("/api/v10/channels/{channel}/messages/"))
+        && let Some((message, reaction)) = rest.split_once("/reactions/")
+        && let Ok(message) = message.parse::<u64>()
+        && let Some((emoji, user)) = reaction.split_once('/')
+        && !emoji.is_empty()
+        && (user == "@me" || user.parse::<u64>().is_ok())
     {
+        if method == Method::PUT && user == "@me" && emoji.eq_ignore_ascii_case("%F0%9F%93%AC") {
+            state.queued.lock().unwrap().insert(message);
+        }
         return StatusCode::NO_CONTENT.into_response();
     }
-    let message_id = path
-        .rsplit('/')
-        .next()
-        .and_then(|id| id.parse::<u64>().ok());
-    if method == Method::DELETE && channel_allowed && path.contains("/messages/") {
+    if method == Method::DELETE && message_id.is_some() {
         if state.forbid_deletes.load(Ordering::SeqCst) {
             state.delete_refusals.fetch_add(1, Ordering::SeqCst);
             return (
@@ -684,9 +668,27 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
                 .into_response();
         }
         state.deleted.lock().expect("deleted").extend(message_id);
+        state
+            .history
+            .lock()
+            .unwrap()
+            .retain(|m| Some(history_message_id(m)) != message_id);
         return StatusCode::NO_CONTENT.into_response();
     }
     // A seeded message reads back until it is deleted.
+    if method == Method::GET
+        && channel_allowed
+        && let (Some(channel), Some(id)) = (route_channel, message_id)
+        && path == format!("/api/v10/channels/{channel}/messages/{id}")
+        && let Some(m) = state
+            .history
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|m| history_message_id(m) == id && m["channel_id"] == channel.to_string())
+    {
+        return Json(m.clone()).into_response();
+    }
     let seeded = message_id.and_then(|id| state.seeded.lock().expect("seeded").get(&id).cloned());
     if method == Method::GET
         && channel_allowed
@@ -704,10 +706,19 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
     // `catch_up` resolves the bot identity here and skips every candidate whose
     // author matches it, so `/users/@me` must not answer with the human.
     if method == Method::GET && path == "/api/v10/users/@me" {
-        return Json(discord_user_json(BOT_ID, "queue-bot", true)).into_response();
+        return Json(discord_user_json(bot, "queue-bot", true)).into_response();
     }
-    if method == Method::GET && path.starts_with("/api/v10/users/") {
-        return Json(discord_user_json(USER_ID, "queue-user", false)).into_response();
+    if method == Method::GET
+        && let Some(user) = path
+            .strip_prefix("/api/v10/users/")
+            .and_then(|id| id.parse::<u64>().ok())
+    {
+        if (BOT_ID..=BOT_ID + 3).contains(&user) {
+            return Json(discord_user_json(user, "queue-bot", true)).into_response();
+        }
+        if user == USER_ID || state.events.lock().unwrap().is_none() {
+            return Json(discord_user_json(USER_ID, "queue-user", false)).into_response();
+        }
     }
 
     state
@@ -722,21 +733,126 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
         .into_response()
 }
 
-async fn gateway_socket(ws: WebSocketUpgrade) -> impl IntoResponse {
-    ws.on_upgrade(|mut socket| async move { while socket.recv().await.is_some() {} })
+impl DiscordMockState {
+    pub(crate) fn message_id(&self) -> u64 {
+        if self.events.lock().unwrap().is_some() {
+            self.next_response_id.fetch_max(
+                (chrono::Utc::now().timestamp_millis() as u64 - 1420070400000) << 22,
+                Ordering::SeqCst,
+            );
+        }
+        self.next_response_id.fetch_add(1, Ordering::SeqCst)
+    }
+
+    pub(crate) fn record(&self, event: Value) {
+        use std::io::Write;
+        if let Some(file) = self.events.lock().unwrap().as_mut() {
+            writeln!(file, "{}", json!({"at":chrono::Utc::now(),"event":event})).unwrap();
+        }
+    }
 }
 
-pub(in crate::services::discord) async fn start(
+async fn gateway_socket(
+    State(state): State<DiscordMockState>,
+    method: Method,
+    ws: Result<WebSocketUpgrade, axum::extract::ws::rejection::WebSocketUpgradeRejection>,
+) -> Response {
+    let Ok(ws) = ws else {
+        state.reject(format!("{method} /gateway"));
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    use axum::extract::ws::Message;
+    ws.on_upgrade(move |mut socket| async move {
+        let mut events = state.dispatch.subscribe();
+        let mut seq = 0;
+        let mut identity = None;
+        let hello = json!({"op":10,"d":{"heartbeat_interval":1000}});
+        if socket
+            .send(Message::Text(hello.to_string().into()))
+            .await
+            .is_err()
+        {
+            return;
+        }
+        loop {
+            let mut frame = tokio::select! {
+                incoming=socket.recv()=>{
+                    let text=match incoming {
+                        Some(Ok(Message::Text(text)))=>text,
+                        Some(Ok(Message::Ping(_) | Message::Pong(_)))=>continue,
+                        Some(Ok(Message::Binary(_)))=>{state.reject("malformed Gateway frame".into());break},
+                        _=>break,
+                    };
+                    let Ok(data)=serde_json::from_str::<Value>(&text) else {
+                        state.reject("malformed Gateway frame".into());break
+                    };
+                    let token=data["d"]["token"].as_str().map(|s|s.strip_prefix("Bot ").unwrap_or(s));
+                    match data["op"].as_u64(){
+                        Some(2)=>{
+                            let Some(bot)=state.resolve_bot(token) else {state.reject("invalid IDENTIFY".into());break};
+                            identity=Some(bot);
+                            let session=uuid::Uuid::new_v4().to_string();
+                            state.sessions.lock().unwrap().insert(session.clone(),bot);
+                            json!({"op":0,"t":"READY","d":{
+                            "v":10,"user":discord_user_json(bot,"queue-bot",true),"guilds":[{"id":GUILD_ID.to_string(),"unavailable":true}],
+                            "session_id":session,"resume_gateway_url":state.gateway,
+                            "application":{"id":bot.to_string(),"flags":0},"shard":[0,1]}})},
+                        Some(6)=>{
+                            let d=&data["d"];
+                            let expected=d["session_id"].as_str().and_then(|id|state.sessions.lock().unwrap().get(id).copied());
+                            let Some(last)=d["seq"].as_u64().filter(|n| *n<u64::MAX && expected.is_some() && expected==state.resolve_bot(token)) else {
+                                state.reject("invalid RESUME".into());break
+                            };
+                            identity=expected;
+                            seq=last;
+                            json!({"op":0,"t":"RESUMED","d":{}})
+                        },
+                        Some(1)=>json!({"op":11}),
+                        Some(3)=>continue,
+                        op=>{state.unhandled.lock().unwrap().push(format!("gateway {op:?}"));break}
+                    }
+                },
+                event=events.recv(), if identity.is_some()=> {
+                    let Ok(event)=event else {break};
+                    if event["t"]=="INTERACTION_CREATE" && event["d"]["application_id"]!=identity.unwrap().to_string(){continue}
+                    event
+                }
+            };
+            if frame["op"] == 0 {
+                seq += 1;
+                frame["s"] = json!(seq);
+            }
+            if socket
+                .send(Message::Text(frame.to_string().into()))
+                .await
+                .is_err()
+            {
+                break;
+            }
+            state.record(frame.clone());
+            if frame["t"]=="RESUMED"{state.resumed.store(true,Ordering::SeqCst);}
+            if frame["t"] == "READY" || frame["t"] == "RESUMED" {
+                state.ready.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+    })
+}
+
+pub(crate) async fn start(
     state: DiscordMockState,
 ) -> (String, String, tokio::task::JoinHandle<()>) {
-    let app = Router::new()
-        .route("/gateway", get(gateway_socket))
-        .fallback(discord_rest)
-        .with_state(state);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind mock Discord");
     let address = listener.local_addr().expect("mock Discord address");
+    let state = DiscordMockState {
+        gateway: Some(format!("ws://{address}/gateway")),
+        ..state
+    };
+    let app = Router::new()
+        .route("/gateway", any(gateway_socket))
+        .fallback(discord_rest)
+        .with_state(state);
     let server = tokio::spawn(async move {
         axum::serve(listener, app)
             .await
@@ -747,16 +863,4 @@ pub(in crate::services::discord) async fn start(
         format!("ws://{address}/gateway"),
         server,
     )
-}
-
-/// An inbound user message on the fixture's private channel.
-pub(in crate::services::discord) fn user_message(id: u64, text: &str) -> serenity::Message {
-    let mut message = serenity::Message::default();
-    message.id = MessageId::new(id);
-    message.channel_id = ChannelId::new(CHANNEL_ID);
-    message.author.id = UserId::new(USER_ID);
-    message.author.name = "queue-user".to_string();
-    message.content = text.to_string();
-    message.timestamp = message.id.created_at();
-    message
 }

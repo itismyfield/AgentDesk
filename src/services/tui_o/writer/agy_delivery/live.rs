@@ -1,0 +1,636 @@
+use std::future::Future;
+use std::num::NonZeroU64;
+use std::path::Path;
+
+use chrono::{DateTime, Utc};
+use sha2::{Digest, Sha256};
+use uuid::Uuid;
+
+use super::plan::{FAILED_FOOTER, STEERING_NOTICE};
+use super::{
+    Error, Evidence, Piece, Plan, Post, Progress, Replay, Transport, confirm_piece, guarded, hash,
+    hash_echo, history_floor,
+};
+use crate::services::agy_acp::relay::output::{
+    Activity, RecordedPrompt, RecordedTerminal, RenderedActivity, StopReason, TurnOutput,
+};
+use crate::services::cluster::intake_router_hook::owner_record::output::Origin;
+use crate::services::tui_o::ownership::OwnershipGate;
+use crate::services::tui_o::store::agy_delivery::{
+    Attempt, Card, CardWrite, Journal, Receipt, Seal, State, Terminal, TranscriptSource, TurnLease,
+};
+use crate::services::tui_o::store::damage;
+use crate::services::tui_o::store::tool_card_switch::{self, ToolCardSwitch as Display};
+use crate::services::turn_summary_line::quota::Quota;
+
+pub trait LiveTransport: Transport + Sync {
+    fn activity(
+        &self,
+        channel: u64,
+        id: NonZeroU64,
+    ) -> impl Future<Output = Result<Option<Evidence>, String>> + Send;
+
+    fn edit_activity(
+        &self,
+        channel: u64,
+        id: NonZeroU64,
+        previous: &Piece,
+        next: &Piece,
+    ) -> impl Future<Output = Post> + Send;
+}
+
+pub struct LiveReplay<'a> {
+    gate: &'a OwnershipGate,
+    epoch: u64,
+    lease: TurnLease,
+    execution: Uuid,
+    origin: Option<&'a Origin>,
+    journal: Journal<'a>,
+}
+
+impl<'a> LiveReplay<'a> {
+    #[cfg(feature = "test-support")]
+    pub fn reserve_for_test(
+        root: &Path,
+        gate: &'a OwnershipGate,
+        epoch: u64,
+        lease: TurnLease,
+        execution: Uuid,
+        transcript: Option<&TranscriptSource>,
+    ) {
+        Self::reserve_recorded(root, gate, epoch, lease, (execution, &[], transcript), None)
+            .unwrap();
+    }
+
+    pub(super) fn reserve_recorded(
+        root: &Path,
+        gate: &'a OwnershipGate,
+        epoch: u64,
+        lease: TurnLease,
+        (execution, inputs, transcript): (Uuid, &[String], Option<&TranscriptSource>),
+        origin: Option<&'a Origin>,
+    ) -> Result<Self, Error> {
+        Self::start(gate, epoch, lease, execution, origin, || {
+            Journal::live_recorded(root, lease, (execution, inputs, transcript), origin, true)
+        })
+    }
+
+    pub(super) fn open_recorded(
+        root: &Path,
+        gate: &'a OwnershipGate,
+        epoch: u64,
+        lease: TurnLease,
+        execution: Uuid,
+        origin: Option<&'a Origin>,
+    ) -> Result<Self, Error> {
+        Self::start(gate, epoch, lease, execution, origin, || {
+            Journal::live_recorded(root, lease, (execution, &[], None), origin, false)
+        })
+    }
+
+    fn start(
+        gate: &'a OwnershipGate,
+        epoch: u64,
+        lease: TurnLease,
+        execution: Uuid,
+        origin: Option<&'a Origin>,
+        open: impl FnOnce() -> Result<Journal<'a>, crate::services::tui_o::store::StoreError>,
+    ) -> Result<Self, Error> {
+        let journal = gate
+            .admit(|now| (now == epoch).then(open))
+            .flatten()
+            .ok_or(Error::Authority)??;
+        Ok(Self {
+            gate,
+            epoch,
+            lease,
+            execution,
+            origin,
+            journal,
+        })
+    }
+
+    pub(super) fn capture(
+        &mut self,
+        root: &Path,
+        output: &TurnOutput,
+        terminal: Option<&(u64, RecordedTerminal)>,
+    ) -> Result<(), Error> {
+        let finished = matches!(
+            terminal,
+            Some((
+                _,
+                RecordedTerminal::Stop(
+                    StopReason::EndTurn | StopReason::MaxTokens | StopReason::MaxTurnRequests
+                )
+            ))
+        );
+        let cards = output.render_activity(finished);
+        if cards.is_empty() {
+            return Ok(());
+        }
+        let visible = |display: Display| {
+            tool_card_switch::effective(
+                display.global_enabled(),
+                &display.status(root, self.lease.key.destination.get()),
+            )
+        };
+        let tools = visible(Display::Tool);
+        let thoughts = visible(Display::Thinking);
+        for card in cards {
+            let show = match &output.activity[card.ordinal].1 {
+                Activity::Thought(_) => thoughts,
+                Activity::Tool(_) => tools,
+            };
+            self.queue(card, show)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn queue(
+        &mut self,
+        activity: RenderedActivity,
+        show: bool,
+    ) -> Result<Progress, Error> {
+        if self.journal.state().sealed() {
+            return Err(damage("agy activity cannot change a sealed turn").into());
+        }
+        if activity.payload.trim().is_empty() || activity.payload.encode_utf16().count() > 2000 {
+            return Err(damage("invalid agy activity payload").into());
+        }
+        let live = self
+            .journal
+            .state()
+            .live
+            .as_ref()
+            .expect("open live journal");
+        let card = live
+            .cards
+            .iter()
+            .position(|card| card.ordinal == activity.ordinal && card.piece == activity.piece);
+        if card.is_none() {
+            if live
+                .hidden_through
+                .is_some_and(|end| activity.ordinal <= end)
+            {
+                return Ok(Progress::Complete);
+            }
+            if !show {
+                return self.commit(|state| {
+                    state
+                        .live
+                        .as_mut()
+                        .expect("open live journal")
+                        .hidden_through = Some(activity.ordinal);
+                });
+            }
+        }
+        let write = CardWrite {
+            payload: activity.payload,
+            attempt: Attempt::Prepared,
+        };
+        if let Some(index) = card {
+            let old = &live.cards[index];
+            if old.body_offset != activity.body_offset {
+                return Err(damage("agy activity moved within its turn").into());
+            }
+            if let Some(pending) = &old.pending {
+                let desired = (pending.payload != write.payload).then_some(write.payload);
+                if old.desired == desired {
+                    return Ok(Progress::Complete);
+                }
+                return self.commit(|state| {
+                    state.live.as_mut().expect("open live journal").cards[index].desired = desired;
+                });
+            }
+            if old.payload == write.payload {
+                return Ok(Progress::Complete);
+            }
+        }
+        self.commit(|state| {
+            let live = state.live.as_mut().expect("open live journal");
+            match card {
+                Some(index) => live.cards[index].pending = Some(write),
+                None => live.cards.push(Card {
+                    ordinal: activity.ordinal,
+                    piece: activity.piece,
+                    body_offset: activity.body_offset,
+                    payload: String::new(),
+                    receipt: None,
+                    pending: Some(write),
+                    desired: None,
+                }),
+            }
+        })
+    }
+
+    pub(crate) fn seal(
+        &mut self,
+        prompt: &RecordedPrompt,
+        times: Option<(DateTime<Utc>, DateTime<Utc>)>,
+        members: &[String],
+        quota: Option<Quota>,
+    ) -> Result<Plan, Error> {
+        if self.journal.state().sealed() {
+            return self.journal.state().restore_plan().map_err(Into::into);
+        }
+        if prompt.ownership() != (self.lease.key, self.execution) {
+            return Err(damage("agy prompt differs from activity custody").into());
+        }
+        let Some((last_seq, terminal)) = &prompt.terminal else {
+            return Err(Error::Unconfirmed("agy prompt is not terminal".into()));
+        };
+        let refused = members.iter().any(|message| {
+            message
+                .parse::<u64>()
+                .map_or(true, |message| !prompt.steered.contains(&message))
+        });
+        let with_notice = |mut footer: String| {
+            if prompt.context_lost {
+                footer.push_str(
+                    "\n-# 이전 Antigravity 세션을 이어갈 수 없어 새 세션을 시작했습니다.",
+                );
+            }
+            if refused {
+                footer.push_str("\n-# ");
+                footer.push_str(STEERING_NOTICE);
+            }
+            footer
+        };
+        let stop = match terminal {
+            RecordedTerminal::Stop(stop) => stop,
+            RecordedTerminal::Refused | RecordedTerminal::Exited => &StopReason::Refusal,
+        };
+        let mut body = prompt.output.body.clone();
+        if !body.trim().is_empty()
+            && matches!(stop, StopReason::MaxTokens | StopReason::MaxTurnRequests)
+        {
+            body.push_str("\n\n(agy 응답이 길이 한도에서 잘렸습니다.)");
+        }
+        let (terminal, footer) = match stop {
+            StopReason::EndTurn | StopReason::MaxTokens | StopReason::MaxTurnRequests
+                if !body.trim().is_empty() =>
+            {
+                let footer = prompt.output.completed_footer_with_quota(
+                    times.and_then(|(started, ended)| {
+                        (ended - started).num_milliseconds().try_into().ok()
+                    }),
+                    times.map(|(started, _)| started),
+                    times.map(|(_, ended)| ended),
+                    quota,
+                );
+                (
+                    Terminal::Done {
+                        conversation: prompt.conversation,
+                        sha256: hash(&body),
+                        body,
+                        split_version: 1,
+                    },
+                    footer,
+                )
+            }
+            StopReason::Other(_) => {
+                return Err(Error::Unconfirmed("agy stop reason not recognized".into()));
+            }
+            _ => (Terminal::Failed, FAILED_FOOTER.into()),
+        };
+        let registered = members
+            .iter()
+            .filter_map(|id| id.parse::<u64>().ok())
+            .collect::<std::collections::BTreeSet<_>>();
+        let steered = prompt.steered.intersection(&registered).copied().collect();
+        self.save_seal(*last_seq, terminal, with_notice(footer), steered)
+    }
+
+    pub(super) fn discard_unsent(self) -> Result<(), Error> {
+        self.gate
+            .admit(|now| (now == self.epoch).then(|| self.journal.discard_unsealed()))
+            .flatten()
+            .ok_or(Error::Authority)??;
+        Ok(())
+    }
+
+    pub(super) fn seal_unsent(&mut self) -> Result<Plan, Error> {
+        if self.journal.state().sealed() {
+            let plan = self.journal.state().restore_plan()?;
+            if plan.last_seq != 0 {
+                return Err(damage("agy sent custody cannot be sealed unsent").into());
+            }
+            return Ok(plan);
+        }
+        if self.slots() != 0 {
+            return Err(damage("agy observed custody cannot be sealed unsent").into());
+        }
+        self.save_seal(0, Terminal::Failed, FAILED_FOOTER.into(), Vec::new())
+    }
+
+    fn save_seal(
+        &mut self,
+        last_seq: u64,
+        terminal: Terminal,
+        footer: String,
+        steered: Vec<u64>,
+    ) -> Result<Plan, Error> {
+        let plan = Plan::record(
+            Seal {
+                steered,
+                key: self.lease.key,
+                last_seq,
+                terminal,
+            },
+            self.origin,
+            Some(footer),
+        )
+        .map_err(damage)?;
+        self.gate
+            .admit(|now| (now == self.epoch).then(|| self.journal.seal(plan.stamp())))
+            .flatten()
+            .ok_or(Error::Authority)??;
+        Ok(plan)
+    }
+
+    pub(super) fn may_recover(&self) -> bool {
+        !self.journal.state().sealed() && self.slots() == 0
+    }
+
+    pub(crate) fn slots(&self) -> usize {
+        self.journal
+            .state()
+            .live
+            .as_ref()
+            .map_or(0, |live| live.cards.len())
+    }
+
+    pub(super) async fn drain_all(
+        &mut self,
+        port: &impl LiveTransport,
+        delivery: &impl crate::services::tui_o::writer::DeliveryLease,
+    ) -> Result<Progress, Error> {
+        for index in 0..self.slots() {
+            for _ in 0..3 {
+                match self.advance(index, port, delivery).await? {
+                    Progress::More => {}
+                    Progress::Complete => break,
+                    held @ Progress::Held(_) => return Ok(held),
+                }
+            }
+        }
+        Ok(if self.journal.state().cards_settled() {
+            Progress::Complete
+        } else {
+            Progress::Held("agy activity remains in custody".into())
+        })
+    }
+
+    pub(super) async fn drain_sealed(
+        replay: Replay<'a>,
+        port: &impl LiveTransport,
+        delivery: &impl crate::services::tui_o::writer::DeliveryLease,
+    ) -> Result<(Progress, Replay<'a>), Error> {
+        let Replay {
+            gate,
+            epoch,
+            lease,
+            plan,
+            journal,
+        } = replay;
+        let execution = journal
+            .state()
+            .live
+            .as_ref()
+            .ok_or_else(|| damage("recorded activity journal has no execution custody"))?
+            .execution_nonce;
+        let mut live = Self {
+            gate,
+            epoch,
+            lease,
+            execution,
+            origin: plan.stamp().recorded.output_origin.as_ref(),
+            journal,
+        };
+        let progress = live.drain_all(port, delivery).await?;
+        Ok((
+            progress,
+            Replay {
+                gate,
+                epoch,
+                lease,
+                plan,
+                journal: live.journal,
+            },
+        ))
+    }
+
+    pub(crate) async fn advance(
+        &mut self,
+        index: usize,
+        port: &impl LiveTransport,
+        lease: &impl crate::services::tui_o::writer::DeliveryLease,
+    ) -> Result<Progress, Error> {
+        let state = self.journal.state();
+        let Some(card) = state.live.as_ref().and_then(|live| live.cards.get(index)) else {
+            return Ok(Progress::Complete);
+        };
+        let Some(pending) = card.pending.as_ref() else {
+            return Ok(Progress::Complete);
+        };
+        let Some(bot) = port.bot().filter(|bot| {
+            card.receipt
+                .as_ref()
+                .is_none_or(|receipt| receipt.bot == *bot)
+        }) else {
+            return Ok(Progress::Held("agy activity bot identity changed".into()));
+        };
+        let channel = self.lease.key.destination.get();
+        let serial = u64::try_from(index).map_err(|_| Error::Authority)?;
+        let Some(hold) = lease.try_acquire(channel, (1 << 62) + serial) else {
+            return Ok(Progress::Held("agy delivery lease busy".into()));
+        };
+        let next = self.piece(card, &pending.payload);
+        let previous = self.piece(card, &card.payload);
+        let attempt = pending.attempt;
+        let receipt = card.receipt.clone();
+        let message = if let Some(receipt) = receipt {
+            match self
+                .edit(
+                    (index, attempt),
+                    port,
+                    receipt.message,
+                    bot,
+                    (&previous, &next),
+                )
+                .await?
+            {
+                Some(message) => message,
+                None => {
+                    return Ok(Progress::Held(
+                        "agy activity edit awaits confirmation".into(),
+                    ));
+                }
+            }
+        } else {
+            match attempt {
+                Attempt::Prepared => {
+                    let floor =
+                        guarded(self.gate, self.epoch, history_floor(port, channel), || {
+                            Ok(())
+                        })
+                        .await?
+                        .map_err(Error::Unconfirmed)?;
+                    let posted = guarded(self.gate, self.epoch, port.post(channel, &next), || {
+                        Ok(self.journal.commit(|state| {
+                            activity_write(state, index).attempt =
+                                Attempt::HandedOffWithHistory { floor, bot };
+                        })?)
+                    });
+                    match tokio::time::timeout(
+                        crate::services::tui_o::writer::deliver::POST_TIMEOUT,
+                        posted,
+                    )
+                    .await
+                    .unwrap_or_else(|error| Ok(Post::Unknown(error.to_string())))?
+                    {
+                        Post::Created(message) if !self.journal.state().has_receipt(message) => {
+                            message
+                        }
+                        Post::Created(_) => {
+                            return Ok(Progress::Held(
+                                "agy receipt belongs to an earlier piece".into(),
+                            ));
+                        }
+                        Post::NotSent(reason) => {
+                            self.commit(|state| {
+                                activity_write(state, index).attempt = Attempt::Prepared
+                            })?;
+                            return Ok(Progress::Held(reason));
+                        }
+                        Post::Unknown(reason) => {
+                            return Ok(Progress::Held(format!(
+                                "agy activity POST awaits confirmation: {reason}"
+                            )));
+                        }
+                    }
+                }
+                Attempt::HandedOffWithHistory { floor, bot: saved } if saved == bot => {
+                    match confirm_piece(
+                        (self.gate, self.epoch),
+                        port,
+                        &next,
+                        bot,
+                        (floor, true),
+                        self.journal.state(),
+                    )
+                    .await
+                    {
+                        Ok(message) => message,
+                        Err(Error::Unconfirmed(reason)) => return Ok(Progress::Held(reason)),
+                        Err(error) => return Err(error),
+                    }
+                }
+                Attempt::HandedOff | Attempt::HandedOffWithHistory { .. } => {
+                    return Ok(Progress::Held(
+                        "agy activity has no compatible send witness".into(),
+                    ));
+                }
+            }
+        };
+        let result = self.commit(|state| {
+            let card = &mut state.live.as_mut().expect("open live journal").cards[index];
+            card.payload = card.pending.take().expect("open activity").payload;
+            card.receipt = Some(Receipt { message, bot });
+            card.pending = card
+                .desired
+                .take()
+                .filter(|payload| payload != &card.payload)
+                .map(|payload| CardWrite {
+                    payload,
+                    attempt: Attempt::Prepared,
+                });
+        });
+        drop(hold);
+        result
+    }
+
+    async fn edit(
+        &mut self,
+        (index, attempt): (usize, Attempt),
+        port: &impl LiveTransport,
+        message: NonZeroU64,
+        bot: NonZeroU64,
+        (previous, next): (&Piece, &Piece),
+    ) -> Result<Option<NonZeroU64>, Error> {
+        let channel = self.lease.key.destination.get();
+        let read = super::super::confirm::bounded(port.activity(channel, message));
+        let Some(evidence) = guarded(self.gate, self.epoch, read, || Ok(()))
+            .await?
+            .map_err(Error::Unconfirmed)?
+        else {
+            return Ok(None);
+        };
+        if evidence.id != message || evidence.channel != channel || evidence.bot != bot.get() {
+            return Ok(None);
+        }
+        let current = hash_echo(&evidence.content);
+        if current == hash_echo(&next.payload) {
+            return Ok(Some(message));
+        }
+        if current != hash_echo(&previous.payload) || attempt != Attempt::Prepared {
+            return Ok(None);
+        }
+        let request = guarded(
+            self.gate,
+            self.epoch,
+            port.edit_activity(channel, message, previous, next),
+            || {
+                Ok(self.journal.commit(|state| {
+                    activity_write(state, index).attempt = Attempt::HandedOff;
+                })?)
+            },
+        );
+        match tokio::time::timeout(
+            crate::services::tui_o::writer::deliver::POST_TIMEOUT,
+            request,
+        )
+        .await
+        .unwrap_or_else(|error| Ok(Post::Unknown(error.to_string())))?
+        {
+            Post::Created(id) if id == message => Ok(Some(message)),
+            Post::NotSent(_) => {
+                self.commit(|state| activity_write(state, index).attempt = Attempt::Prepared)?;
+                Ok(None)
+            }
+            _ => Ok(None),
+        }
+    }
+
+    fn piece(&self, card: &Card, text: &str) -> Piece {
+        let digest = Sha256::new()
+            .chain_update(b"agy-live-v1")
+            .chain_update(self.lease.key.destination.get().to_be_bytes())
+            .chain_update(self.lease.key.id.get().to_be_bytes())
+            .chain_update(self.lease.key.nonce.as_bytes())
+            .chain_update((card.ordinal as u64).to_be_bytes())
+            .chain_update((card.piece as u64).to_be_bytes());
+        Piece::new(
+            digest,
+            card.body_offset..card.body_offset,
+            text.to_owned(),
+            self.origin,
+        )
+    }
+
+    fn commit(&mut self, update: impl FnOnce(&mut State)) -> Result<Progress, Error> {
+        self.gate
+            .admit(|now| (now == self.epoch).then(|| self.journal.commit(update)))
+            .flatten()
+            .ok_or(Error::Authority)??;
+        Ok(Progress::More)
+    }
+}
+
+fn activity_write(state: &mut State, index: usize) -> &mut CardWrite {
+    state.live.as_mut().expect("open live journal").cards[index]
+        .pending
+        .as_mut()
+        .expect("open activity")
+}

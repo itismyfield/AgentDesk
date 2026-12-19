@@ -2,8 +2,6 @@ use super::super::runtime_store::worktrees_root;
 use super::restore_cwd::restore_thread_worktree_path_from_db;
 use super::*;
 use crate::services::git::GitCommand;
-use crate::services::git::worktree_cleanup::{Removal, cleanup, log_preserved};
-use std::path::Path;
 
 pub use crate::services::discord::health::state::session::WorktreeInfo;
 
@@ -131,15 +129,6 @@ fn git_upstream_base_ref(repo_path: &str) -> String {
     "main".to_string()
 }
 
-fn worktree_has_local_changes(wt_info: &WorktreeInfo) -> Result<bool, String> {
-    let status = GitCommand::new()
-        .repo(&wt_info.worktree_path)
-        .args(["status", "--porcelain"])
-        .run_output()
-        .map_err(|e| format!("git status failed: {e}"))?;
-    Ok(!status.stdout.is_empty())
-}
-
 fn git_command_output(repo_path: &str, args: &[&str]) -> Result<std::process::Output, String> {
     GitCommand::new()
         .repo(repo_path)
@@ -155,188 +144,6 @@ fn git_command_stdout(repo_path: &str, args: &[&str]) -> Result<String, String> 
         return Err(format!("git {:?} failed: {stderr}", args));
     }
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
-}
-
-fn patch_id_from_diff(diff: &[u8]) -> Result<Option<String>, String> {
-    if diff.is_empty() {
-        return Ok(None);
-    }
-
-    let output = GitCommand::new()
-        .args(["patch-id", "--stable"])
-        .run_output_with_stdin(diff)
-        .map_err(|e| format!("git patch-id failed: {e}"))?;
-
-    Ok(String::from_utf8_lossy(&output.stdout)
-        .split_whitespace()
-        .next()
-        .map(str::to_string))
-}
-
-fn branch_diff_patch_id(
-    repo_path: &str,
-    from_ref: &str,
-    to_ref: &str,
-) -> Result<Option<String>, String> {
-    let range = format!("{from_ref}..{to_ref}");
-    let diff = git_command_output(repo_path, &["diff", "--binary", "--no-ext-diff", &range])?;
-    if !diff.status.success() {
-        let stderr = String::from_utf8_lossy(&diff.stderr).trim().to_string();
-        return Err(format!("git diff {range} failed: {stderr}"));
-    }
-    patch_id_from_diff(&diff.stdout)
-}
-
-fn commit_patch_id(repo_path: &str, commit_sha: &str) -> Result<Option<String>, String> {
-    let show = git_command_output(
-        repo_path,
-        &[
-            "show",
-            "--format=",
-            "--patch",
-            "--binary",
-            "--no-ext-diff",
-            commit_sha,
-        ],
-    )?;
-    if !show.status.success() {
-        let stderr = String::from_utf8_lossy(&show.stderr).trim().to_string();
-        return Err(format!("git show {commit_sha} failed: {stderr}"));
-    }
-    patch_id_from_diff(&show.stdout)
-}
-
-fn worktree_is_squash_merged(
-    repo_path: &str,
-    base_ref: &str,
-    branch_name: &str,
-) -> Result<bool, String> {
-    let merge_base = git_command_stdout(repo_path, &["merge-base", base_ref, branch_name])?;
-    if merge_base.is_empty() {
-        return Ok(false);
-    }
-
-    let Some(branch_patch_id) = branch_diff_patch_id(repo_path, &merge_base, branch_name)? else {
-        return Ok(false);
-    };
-
-    let commit_range = format!("{merge_base}..{base_ref}");
-    let base_commits = git_command_stdout(repo_path, &["rev-list", "--no-merges", &commit_range])?;
-    for commit_sha in base_commits
-        .lines()
-        .map(str::trim)
-        .filter(|sha| !sha.is_empty())
-    {
-        if commit_patch_id(repo_path, commit_sha)?.as_deref() == Some(branch_patch_id.as_str()) {
-            tracing::info!(
-                "Detected squash-merged worktree branch {branch_name} via patch-id match on {commit_sha}"
-            );
-            return Ok(true);
-        }
-    }
-
-    Ok(false)
-}
-
-fn disconnect_sessions_for_worktree_path(pg_pool: Option<&sqlx::PgPool>, worktree_path: &str) {
-    if let Some(pool) = pg_pool {
-        let worktree_path_owned = worktree_path.to_string();
-        match crate::utils::async_bridge::block_on_pg_result(
-            pool,
-            move |bridge_pool| async move {
-                let updated = sqlx::query(
-                    "UPDATE sessions
-                     SET cwd = NULL,
-                         status = 'disconnected',
-                         active_dispatch_id = NULL,
-                         claude_session_id = NULL
-                     WHERE cwd = $1",
-                )
-                .bind(&worktree_path_owned)
-                .execute(&bridge_pool)
-                .await
-                .map_err(|err| {
-                    format!(
-                        "disconnect pg sessions for removed worktree {worktree_path_owned}: {err}"
-                    )
-                })?
-                .rows_affected();
-                Ok(updated)
-            },
-            |error| error,
-        ) {
-            Ok(updated) if updated > 0 => tracing::info!(
-                "Disconnected {updated} PG session(s) referencing removed worktree {}",
-                worktree_path
-            ),
-            Ok(_) => {}
-            Err(err) => tracing::warn!(
-                "Failed to disconnect PG sessions for removed worktree {}: {}",
-                worktree_path,
-                err
-            ),
-        }
-    }
-}
-
-fn worktree_has_unmerged_commits(wt_info: &WorktreeInfo) -> Result<bool, String> {
-    let base_ref = git_upstream_base_ref(&wt_info.original_path);
-    let range = format!("{base_ref}..{}", wt_info.branch_name);
-    let diff = git_command_output(
-        &wt_info.original_path,
-        &["log", "--oneline", range.as_str()],
-    )?;
-    if !diff.status.success() {
-        let stderr = String::from_utf8_lossy(&diff.stderr).trim().to_string();
-        return Err(format!("git log failed: {stderr}"));
-    }
-    if diff.stdout.is_empty() {
-        return Ok(false);
-    }
-
-    if worktree_is_squash_merged(&wt_info.original_path, &base_ref, &wt_info.branch_name)? {
-        return Ok(false);
-    }
-
-    Ok(true)
-}
-
-/// Clean up a git worktree after session ends.
-pub fn cleanup_git_worktree(pg_pool: Option<&sqlx::PgPool>, wt_info: &WorktreeInfo) {
-    let path = Path::new(&wt_info.worktree_path);
-    let has_changes = match worktree_has_local_changes(wt_info) {
-        Ok(value) => value,
-        Err(_) => {
-            log_preserved(path, "status_failed");
-            return;
-        }
-    };
-
-    let has_commits = match worktree_has_unmerged_commits(wt_info) {
-        Ok(value) => value,
-        Err(_) => {
-            log_preserved(path, "merge_check_failed");
-            return;
-        }
-    };
-
-    if has_changes || has_commits {
-        log_preserved(path, if has_changes { "dirty" } else { "unmerged" });
-        return;
-    }
-    let repo = Path::new(&wt_info.original_path);
-    if cleanup(path, Removal::Git(repo, false, Some(&wt_info.branch_name))).is_err() {
-        return;
-    }
-    let branch_delete = GitCommand::new()
-        .repo(repo)
-        .args(["branch", "-D"])
-        .arg(&wt_info.branch_name)
-        .run_output();
-    disconnect_sessions_for_worktree_path(pg_pool, &wt_info.worktree_path);
-    if let Err(error) = branch_delete {
-        tracing::warn!(branch = %wt_info.branch_name, %error, "could not remove worktree branch");
-    }
 }
 
 /// True when `worktree_path` exists, is a git worktree, and shares the same
@@ -355,12 +162,6 @@ pub(super) fn restored_worktree_belongs_to_parent(parent_path: &str, worktree_pa
     if !std::path::Path::new(worktree_path).is_dir() {
         return false;
     }
-    // Only accept a *distinct linked* worktree. If a previous
-    // `create_git_worktree` failure persisted the fallback `parent_path` (the
-    // shared parent checkout) as this thread's cwd, restoring it would record
-    // the main checkout as `session.worktree`, defeating isolation and exposing
-    // it to worktree idle-cleanup. A linked worktree's per-worktree git dir
-    // differs from its shared common dir; the main checkout's do not.
     if !is_linked_worktree(worktree_path) {
         return false;
     }
@@ -556,7 +357,7 @@ pub(super) fn sync_inflight_worktree_context(
     worktree_branch: Option<String>,
     base_commit: Option<String>,
 ) {
-    if let Some(mut inflight) = super::super::inflight::load_inflight_state(provider, channel_id) {
+    if let Some(mut inflight) = super::super::inflight::legacy_channel_state(provider, channel_id) {
         inflight.set_worktree_context(worktree_path, worktree_branch, base_commit);
         let _ = super::super::inflight::save_inflight_state_if_identity_unchanged(
             &inflight,

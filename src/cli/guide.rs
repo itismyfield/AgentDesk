@@ -1,0 +1,285 @@
+use std::fmt::Write;
+
+use serde::Serialize;
+use serde_json::Value;
+
+use crate::{
+    domain::bot_role::UtilityBotRole,
+    server::routes::docs::{
+        EndpointDoc, GROUP_NAMES, all_endpoints, api_friction_markers_body, categories_for_group,
+        category_description, category_to_group, endpoints_for_category, group_description,
+    },
+};
+
+const TOPICS: [(&str, &str); 8] = [
+    (
+        "commands",
+        "Session controls in your own channel (alias: session)",
+    ),
+    (
+        "bots",
+        "Who can start a turn, and which bot is notification-only",
+    ),
+    (
+        "send-to-agent",
+        "Message another agent and state whether a reply is expected",
+    ),
+    ("queue", "Queued inputs, holds, and restart recovery"),
+    ("formatting", "Discord formatting and KST timestamps"),
+    (
+        "api-friction",
+        "Report a missing or misleading API contract",
+    ),
+    ("ops", "Keep orchestration state under its normal owner"),
+    ("files", "Send files using the installed CLI contract"),
+];
+
+#[derive(Serialize)]
+struct Entry {
+    topic: String,
+    description: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    count: Option<usize>,
+}
+
+#[derive(Serialize)]
+struct Guide<'a> {
+    topic: &'a str,
+    title: &'static str,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    sections: Vec<Entry>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    endpoints: Vec<&'static EndpointDoc>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    body: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    marker_contract: Option<Value>,
+}
+
+fn operation(topic: &str, provider_bot: &str) -> Option<String> {
+    let body = match topic {
+        "commands" | "session" => {
+            "Only suggest these controls in your own channel when the user requests them. Send `!clear` by itself to start fresh, `!restart` to restart the session, or `!stop` to stop the active turn. Do not offer to operate another agent's channel.\n\nExample: “이 채널에서 새 대화를 시작하려면 `!clear`만 보내 주세요.”"
+        }
+        "bots" => {
+            return Some(format!(
+                "- `{}` sends actionable messages and can start a turn for an eligible target.\n- `{}` sends notifications only and cannot start a turn.\n- The primary provider bot is `{provider_bot}` on this installation; the channel guide shows the active bot. A provider bot's own messages are rejected as `SelfAuthored` so its output cannot trigger another turn.",
+                UtilityBotRole::Announce.alias(),
+                UtilityBotRole::Notify.alias(),
+            ));
+        }
+        "send-to-agent" => {
+            "Use `agentdesk send-to-agent --help` for the target and message options. Always set `--expect-reply <true|false>`: `true` requests a reply; `false` explicitly does not. Ordinary handoffs post an actionable announce message; `--start-turn` reserves a headless turn instead and can be refused when the mailbox is busy.\n\nExample: “회신이 필요한 요청으로 전달했습니다.”"
+        }
+        "queue" => {
+            "Queued input was accepted without starting immediately. A hold delays delivery while its prerequisite is unresolved, including during restart recovery. After a restart, rely on the recorded status; do not replay an accepted message just because it has not appeared yet. Check its delivery before resending.\n\nExample: “재시작 뒤 기존 요청의 처리 여부를 확인하겠습니다.”"
+        }
+        "formatting" => {
+            "Use KST when presenting times. Keep Discord Markdown readable: short bullets and inline code for identifiers, fenced blocks for commands or logs, and no wide tables.\n\nExample: “12월 17일 21:30 KST에 확인했습니다.”"
+        }
+        "api-friction" => {
+            "If the API documentation is missing or misleading, add an `API_FRICTION:` JSON line to your normal answer. Report one marker per distinct gap and redact secrets or private content."
+        }
+        "ops" => {
+            "Use the documented orchestration workflow and API. Never change lane, campaign, or card status manually, including through direct database writes. Check canonical status before retrying an operation."
+        }
+        "files" => {
+            "Use `agentdesk discord-sendfile --help` for the attachment and channel options. Use the send-file key indicated by your channel's runtime guide. Never paste tokens into the conversation. Routed `send` does not carry attachments."
+        }
+        _ => return None,
+    };
+    Some(body.into())
+}
+
+fn api_sections(group: Option<&str>) -> Vec<Entry> {
+    if let Some(group) = group {
+        return categories_for_group(all_endpoints(), group)
+            .into_iter()
+            .map(|(category, count)| Entry {
+                topic: format!("api/{group}/{category}"),
+                description: category_description(category),
+                count: Some(count),
+            })
+            .collect();
+    }
+    GROUP_NAMES
+        .into_iter()
+        .map(|group| Entry {
+            topic: format!("api/{group}"),
+            description: group_description(group),
+            count: None,
+        })
+        .collect()
+}
+
+fn api_index() -> impl Iterator<Item = Entry> {
+    api_sections(None).into_iter().chain(
+        GROUP_NAMES
+            .into_iter()
+            .flat_map(|group| api_sections(Some(group))),
+    )
+}
+
+fn guide<'a>(topic: Option<&'a str>, provider_bot: &str) -> Result<Guide<'a>, String> {
+    let topic = topic.unwrap_or("");
+    let mut page = Guide {
+        topic,
+        title: "AgentDesk guide",
+        sections: Vec::new(),
+        endpoints: Vec::new(),
+        body: None,
+        marker_contract: None,
+    };
+    if topic.is_empty() {
+        page.sections
+            .extend(TOPICS.map(|(topic, description)| Entry {
+                topic: topic.into(),
+                description,
+                count: None,
+            }));
+        page.sections.push(Entry {
+            topic: "api".into(),
+            description: "API groups and categories",
+            count: None,
+        });
+        page.sections.extend(api_index());
+    } else if topic == "api" {
+        page.sections.extend(api_index());
+    } else if let Some(group) = topic
+        .strip_prefix("api/")
+        .filter(|group| GROUP_NAMES.contains(group))
+    {
+        page.title = group_description(group);
+        page.sections = api_sections(Some(group));
+    } else {
+        let category = match topic.strip_prefix("api/") {
+            Some(path) => path
+                .split_once('/')
+                .filter(|(group, category)| {
+                    GROUP_NAMES.contains(group) && category_to_group(category) == *group
+                })
+                .map(|(_, category)| category),
+            None if !topic.contains('/') => Some(topic),
+            None => None,
+        };
+        if let Some(category) = category {
+            page.body = operation(topic, provider_bot);
+            page.endpoints = endpoints_for_category(all_endpoints(), category);
+            if topic == "api-friction" {
+                page.marker_contract = Some(api_friction_markers_body());
+            }
+            if page.body.is_none() {
+                page.title = category_description(category);
+            }
+        }
+        if page.endpoints.is_empty() && page.body.is_none() {
+            return Err(format!(
+                "Unknown guide topic: {topic}. Run `agentdesk guide` to list topics."
+            ));
+        }
+    }
+    Ok(page)
+}
+
+fn markdown(page: &Guide<'_>) -> String {
+    let mut output = if page.topic.is_empty() {
+        format!("# {}\n", page.title)
+    } else {
+        format!("# AgentDesk guide: `{}`\n", page.topic)
+    };
+    if page.title != "AgentDesk guide" {
+        writeln!(output, "\n{}", page.title).unwrap();
+    }
+    if let Some(body) = &page.body {
+        writeln!(output, "\n{body}").unwrap();
+    }
+    if let Some(contract) = &page.marker_contract {
+        writeln!(
+            output,
+            "\n```text\n{}\n```",
+            contract["example"].as_str().unwrap_or_default()
+        )
+        .unwrap();
+        for required in ["required", "optional"] {
+            writeln!(output, "\n{required}:").unwrap();
+            if let Some(fields) = contract["schema"][required].as_object() {
+                for (field, description) in fields {
+                    writeln!(
+                        output,
+                        "- `{field}`: {}",
+                        description
+                            .as_str()
+                            .map(str::to_owned)
+                            .unwrap_or_else(|| description.to_string())
+                    )
+                    .unwrap();
+                }
+            }
+        }
+    }
+    for entry in &page.sections {
+        write!(
+            output,
+            "\n- `agentdesk guide {}`: {}",
+            entry.topic, entry.description
+        )
+        .unwrap();
+        if let Some(count) = entry.count {
+            write!(output, " ({count})").unwrap();
+        }
+    }
+    for endpoint in &page.endpoints {
+        writeln!(
+            output,
+            "\n## `{} {}`\n\n{}",
+            endpoint.method, endpoint.path, endpoint.description
+        )
+        .unwrap();
+        for (name, param) in &endpoint.params {
+            let required = if param.required {
+                "required"
+            } else {
+                "optional"
+            };
+            write!(
+                output,
+                "- `{name}` (`{}`, `{}`, {required}): {}",
+                param.location, param.kind, param.description
+            )
+            .unwrap();
+            if let Some(values) = &param.enum_values {
+                write!(output, " Enum: `{}`.", serde_json::json!(values)).unwrap();
+            }
+            if let Some(default) = &param.default {
+                write!(output, " Default: `{default}`.").unwrap();
+            }
+            output.push('\n');
+        }
+    }
+    output
+}
+
+pub(crate) fn render(
+    topic: Option<&str>,
+    json: bool,
+    provider_bot: &str,
+) -> Result<String, String> {
+    let page = guide(topic, provider_bot)?;
+    if json {
+        serde_json::to_string_pretty(&page).map_err(|error| error.to_string())
+    } else {
+        Ok(markdown(&page))
+    }
+}
+
+pub(super) fn run(topic: Option<&str>, json: bool) -> Result<(), String> {
+    let provider_bot = if topic == Some("bots") {
+        crate::config::runtime_config_optional()
+            .and_then(|config| config.discord.provider_bot(false).map(|(key, _)| key))
+            .unwrap_or("provider")
+    } else {
+        "provider"
+    };
+    println!("{}", render(topic, json, provider_bot)?);
+    Ok(())
+}

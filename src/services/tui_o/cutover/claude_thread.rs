@@ -3,11 +3,14 @@
 use crate::services::tui_o::writer::binding::{
     BindingEvent, BindingEvents, BindingRecord, ChannelBindingLog,
 };
-use crate::services::tui_o::{channel_policy::BootChannels, shadow::ShadowProvider};
+use crate::services::tui_o::{
+    channel_policy::BootChannels,
+    shadow::{ShadowProvider, SourceId, capture::same_file},
+};
 use crate::services::tui_prompt_dedupe::binding_context::{
     BindingContext, SpawnNonceMarker, execution_context, observe_spawn_nonce_marker,
 };
-use crate::services::tui_prompt_dedupe::binding_events::claude_fold;
+use crate::services::tui_prompt_dedupe::binding_events::{self as p5, claude_fold};
 use crate::services::{agent_protocol::RuntimeHandoffKind, session_host};
 
 #[cfg(unix)]
@@ -17,8 +20,8 @@ pub fn launch_policy(channel: u64) -> Option<String> {
         let child = snapshot?.child(channel)?.ok()?;
         (child.kind == RuntimeHandoffKind::ClaudeTui
             && child.candidate.late_adopt_origin()
-            && (child.candidate.peek() == Adoption::Deferred || child.candidate.child_parked()))
-        .then(|| BindingContext::claude_thread_writer_policy(child.parent))
+            && child.candidate.peek() == Adoption::Deferred)
+            .then(|| BindingContext::claude_thread_writer_policy(child.parent))
     })
 }
 
@@ -149,6 +152,34 @@ fn tmux_context(channel: u64, session: &str) -> Option<BindingContext> {
     .then_some(context)
 }
 
+pub(crate) fn reserve_herdr_child(
+    channel: u64,
+    parent: u64,
+    session: &str,
+    reserve: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    use crate::services::tui_o::channel_policy::Adoption;
+    let child = super::test_override::with_channels(|boot| boot?.child(channel)?.ok())
+        .filter(|child| child.parent == parent && child.kind == RuntimeHandoffKind::ClaudeTui)
+        .ok_or("child delivery policy changed")?;
+    let _body_fence = child.candidate.lock_thread_body();
+    let adoption = child.candidate.lock();
+    if !matches!(*adoption, Adoption::Committed)
+        && !(*adoption == Adoption::Deferred && child.candidate.late_adopt_origin())
+    {
+        return Err("child writer unavailable".into());
+    }
+    session_host::with_tmux_source_authority(session, |_| {
+        let (started, finished) = child.candidate.sends();
+        if started != finished
+            || crate::services::tui_prompt_dedupe::terminal_custody::retains_channel(channel)?
+        {
+            return Err("previous child delivery still held".into());
+        }
+        reserve()
+    })
+}
+
 pub async fn accept_held_body(channel: u64) -> bool {
     use crate::services::tui_o::channel_policy::Adoption;
     let Some(child) = super::test_override::with_channels(|boot| boot?.child(channel)?.ok()) else {
@@ -193,6 +224,132 @@ fn own_context(channel: u64, session: &str, nonce: &str) -> Option<BindingContex
         && context.tmux_session == session
         && context.owner_runtime_root == session_host::current_tmux_owner_marker())
     .then_some(context)
+}
+
+pub(in crate::services::tui_o) fn owns_binding_context(event: &BindingEvent) -> bool {
+    event.provider == ShadowProvider::Claude
+        && own_context(
+            event.channel_id,
+            &event.tmux_session,
+            &event.execution_nonce,
+        )
+        .is_some()
+}
+
+fn matches_marker(event: &BindingEvent) -> bool {
+    match observe_spawn_nonce_marker(&event.tmux_session) {
+        SpawnNonceMarker::Known(current) => current == event.execution_nonce,
+        SpawnNonceMarker::Absent => true,
+        SpawnNonceMarker::Unreadable => false,
+    }
+}
+
+pub(in crate::services::tui_o) fn matches_startup(event: &BindingEvent) -> bool {
+    use crate::services::tui_prompt_dedupe::binding_context::{ContextPresence, context_presence};
+    matches_marker(event)
+        && match context_presence("claude", &event.execution_nonce) {
+            ContextPresence::Absent => true,
+            ContextPresence::Present => owns_binding_context(event),
+            ContextPresence::Unknown => false,
+        }
+}
+
+pub(in crate::services::tui_o) fn matches_prelaunch_source(
+    event: &BindingEvent,
+    native: &str,
+) -> bool {
+    !native.is_empty() && owns_binding_context(event) && matches_marker(event)
+}
+
+pub(in crate::services::tui_o) fn hook_verified(event: &BindingEvent, source: &SourceId) -> bool {
+    event.provider == ShadowProvider::Claude && !event.tmux_session.is_empty() && !event.execution_nonce.is_empty()
+        && p5::claude_fold::verified_claude_sources(event.channel_id).is_ok_and(|events| {
+            events.iter().any(|proof| {
+                proof.seq == event.seq && proof.tmux_session == event.tmux_session
+                    && proof.execution_nonce.as_deref() == Some(event.execution_nonce.as_str())
+                    && matches!(&proof.new,
+                        p5::BindingTarget::Source(bound) | p5::BindingTarget::Resolved { source: bound, .. }
+                        if bound == source)
+            })
+        })
+}
+
+pub(in crate::services::tui_o) fn empty_pending(path: &std::path::Path) -> bool {
+    !path.as_os_str().is_empty()
+        && match std::fs::symlink_metadata(path) {
+            Ok(meta) => meta.is_file() && meta.len() == 0,
+            Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+        }
+}
+
+fn empty_expected_transcript(context: &BindingContext) -> bool {
+    use std::{fs, io::ErrorKind};
+    let (Some(root), Some(native)) = (&context.provider_root, &context.expected_native_session_id)
+    else {
+        return false;
+    };
+    if !root.is_absolute() || uuid::Uuid::parse_str(native).is_err() {
+        return false;
+    }
+    match fs::symlink_metadata(root) {
+        Err(error) if error.kind() == ErrorKind::NotFound => return true,
+        Ok(meta) if meta.is_dir() => {}
+        _ => return false,
+    }
+    let Ok(mut projects) = fs::read_dir(root) else {
+        return false;
+    };
+    let name = format!("{native}.jsonl");
+    projects.all(|entry| {
+        entry.is_ok_and(|entry| {
+            entry.file_type().is_ok_and(|kind| {
+                !kind.is_symlink() && (!kind.is_dir() || empty_pending(&entry.path().join(&name)))
+            })
+        })
+    })
+}
+
+pub(in crate::services::tui_o) fn superseded_before_binding(
+    binding: &BindingEvent,
+    source: &SourceId,
+    ended: &str,
+    installing: Option<&str>,
+) -> bool {
+    let channel = binding.channel_id;
+    let pane = &binding.tmux_session;
+    if ended == binding.execution_nonce || !owns_binding_context(binding) {
+        return false;
+    }
+    let Some(context) = own_context(channel, pane, ended) else {
+        return false;
+    };
+    let marker = observe_spawn_nonce_marker(pane);
+    let marker_owned = match (installing, marker) {
+        (None, SpawnNonceMarker::Absent) => true,
+        (None, SpawnNonceMarker::Known(marker)) => marker == ended,
+        (Some(new), SpawnNonceMarker::Known(marker)) => {
+            marker == new
+                && new != ended
+                && new != binding.execution_nonce
+                && own_context(channel, pane, new).is_some()
+        }
+        _ => false,
+    };
+    marker_owned
+        && p5::claude_history(channel, pane, Some(&binding.execution_nonce)).is_ok_and(
+            |(pin, history)| {
+                pin.as_ref().is_some_and(|pin| {
+                    same_file(source, pin)
+                        && hook_verified(binding, pin)
+                        && history.complete
+                        && history.awaiting.is_none()
+                        && history
+                            .current
+                            .is_some_and(|current| current.pin.as_ref() == Some(pin))
+                })
+            },
+        )
+        && empty_expected_transcript(&context)
 }
 
 pub(crate) fn protected_launch(event: &BindingEvent) -> Option<BindingContext> {
@@ -274,36 +431,6 @@ pub(super) fn resume_fenced(channel: u64, session: Option<&str>, parent: Option<
                 && session.is_none_or(|session| session == entry.tmux)
         })
     })
-}
-
-pub(super) fn names_legacy_turn(
-    channel: u64,
-    candidate: &super::channel_policy::Candidate,
-    nonce: Option<[u8; 32]>,
-    source: Option<[u8; 32]>,
-) -> bool {
-    let (Some(nonce), Some(source)) = (nonce, source) else {
-        return false;
-    };
-    let fingerprint = super::channel_policy::first_nonce_id;
-    let Ok(resumes) = claude_fold::read_thread_resumes(channel) else {
-        return false;
-    };
-    candidate
-        .legacy_run()
-        .into_iter()
-        .chain(candidate.owed_runs())
-        .any(|run| {
-            let (Some(turn), Some(delivery)) = (run.turn, run.delivery) else {
-                return false;
-            };
-            turn.4.as_deref().map(fingerprint) == Some(nonce)
-                && delivery.source_path.to_str().map(fingerprint) == Some(source)
-                && resumes.iter().all(|entry| {
-                    entry.source.path != delivery.source_path
-                        || turn.3.is_some_and(|start| start < entry.offset)
-                })
-        })
 }
 
 pub fn record_restored(destination: &poise::serenity_prelude::GuildChannel, session: &str) {

@@ -255,7 +255,7 @@ fn decision_of(result: &CancelActiveTurnResult) -> StopCancel {
 }
 
 fn inflight_name(provider: &ProviderKind, channel: ChannelId) -> Result<Option<String>, String> {
-    let row = inflight::load_inflight_state_read_only_result(provider, channel.get())?;
+    let row = inflight::legacy_channel_state_result(provider, channel.get())?;
     Ok(row.and_then(|row| row.tmux_session_name))
 }
 
@@ -399,6 +399,19 @@ async fn begin_judged_stop(
         let stop = super::codex_stop_delivery::herdr_command_stop;
         return CommandStop::Herdr(stop(shared, provider, channel, token, reason).await);
     }
+    #[cfg(unix)]
+    if reason.is_some() && matches!(judgement, Ok(None)) && *provider == ProviderKind::Antigravity {
+        match crate::services::discord::inflight::removal::boot_reaper::recorded_recovery::cancel_restarted(
+            shared, channel.get(),
+        ).await {
+            Ok(Some(sent)) => return CommandStop::Observed(sent),
+            Ok(None) => {}
+            Err(error) => {
+                tracing::warn!(channel_id = channel.get(), %error, "agy recorded command stop held");
+                return CommandStop::HostRefused;
+            }
+        }
+    }
     #[cfg(not(unix))]
     let _ = reason;
     if matches!(judgement, Ok(None))
@@ -411,6 +424,18 @@ async fn begin_judged_stop(
     if matches!(judgement, Ok(None))
         && crate::services::tui_o::turn_mode::transcript_turns(channel.get())
     {
+        #[cfg(unix)]
+        if reason.is_some()
+            && matches!(provider, ProviderKind::Claude | ProviderKind::Codex)
+            && crate::services::session_host::thread_host::runs_herdr(channel.get())
+        {
+            use super::codex_stop_delivery::{RestartedStop, stop_restarted};
+            return match stop_restarted(shared, provider, channel).await {
+                RestartedStop::Refused => CommandStop::HostRefused,
+                RestartedStop::Idle => CommandStop::NoActiveTurn,
+                RestartedStop::Observed(sent) => CommandStop::Observed(sent),
+            };
+        }
         let session = super::SessionStop::judge(shared, provider, channel).await;
         return match (reason, session) {
             (Some(reason), CommandStop::Session(stop)) if *provider == ProviderKind::Claude => {

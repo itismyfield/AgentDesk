@@ -15,7 +15,6 @@ export {
   patchSettingsConfig,
   getStats,
   getDispatchedSessions,
-  assignDispatchedSession,
   getAgentCron,
   getAgentDispatchedSessions,
   getAgentTurn,
@@ -29,15 +28,10 @@ export {
   getCachedSkillRanking,
   getDiscordBindings,
   getDiscordChannelInfo,
-  getCronJobs,
-  getGitHubIssues,
-  closeGitHubIssue,
-  getCachedGitHubRepos,
-  getGitHubRepos,
   getSkillCatalog,
   getCachedSkillCatalog,
   getRuntimeConfig,
-  saveRuntimeConfig,
+  patchRuntimeConfig,
   getOperatorConnectors,
   getAgentTimeline,
   onApiError,
@@ -46,13 +40,13 @@ export {
   // #2050 P3 finding 16 — surface helpers some components were importing
   // from "../api/client" directly. Re-exporting here lets the dashboard
   // converge on a single import path.
-  getHomeKpiTrends,
   getRoutines,
   getRoutineRuns,
   getRoutineMetrics,
   pauseRoutine,
   resumeRoutine,
 } from "./client";
+export type { RoutingDecisionTrace } from "../types/routingDecision";
 export type {
   CronJob,
   CronSchedule,
@@ -70,14 +64,10 @@ export type {
   SkillRankingResponse,
   DiscordBinding,
   DiscordChannelInfo,
-  CronJobGlobal,
-  GitHubIssue,
-  GitHubIssuesResponse,
-  GitHubRepoOption,
-  GitHubReposResponse,
   CachedApiSnapshot,
   AgentSetupRequest,
   AgentSetupResponse,
+  AgentDuplicateResponse,
   DuplicateAgentRequest,
   RuntimeConfigMap,
   RuntimeConfigResponse,
@@ -90,12 +80,6 @@ export type {
   PromptManifestRetentionStatus,
   TokenAnalyticsResponse,
   TimelineEvent,
-
-  // #2050 P3 finding 16 — type companions to getHomeKpiTrends.
-  HomeKpiTrendsResponse,
-  HomeKpiSeries,
-  HomeKpiRateLimit,
-  HomeKpiRateLimitProvider,
   RoutineRecord,
   RoutineRunRecord,
   RoutineStatus,

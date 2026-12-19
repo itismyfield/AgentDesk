@@ -489,9 +489,12 @@ pub async fn reading_now(
     provider: &ProviderKind,
     channel: ChannelId,
 ) -> Reading {
+    let label = crate::logging::pg_census::PRESENCE_READER
+        .try_with(|&name| name)
+        .unwrap_or("turn_presence.read");
     // Bound callers' future sizes as the observation's database paths grow.
     Box::pin(read_now(shared, provider, channel, false))
-        .instrument(crate::logging::pg_census::path("turn_presence.read"))
+        .instrument(crate::logging::pg_census::path(label))
         .await
 }
 
@@ -552,8 +555,8 @@ async fn read_now(
             let watch = lock(&WATCHES).entry(channel.get()).or_default().clone();
             #[cfg(unix)]
             {
-                let (observed, stamp) =
-                    unbound::live::read(shared, provider, channel, watch.clone()).await;
+                let read = unbound::live::read(shared, provider, channel, watch.clone());
+                let (observed, stamp) = Box::pin(read).await;
                 return Reading {
                     observed,
                     notice: stamp.notice.clone(),

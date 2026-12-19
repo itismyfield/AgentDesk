@@ -418,38 +418,6 @@ async fn o_ownership_and_unknown_identity_suppress_summary_without_consuming_leg
     assert_eq!(gateway.posts(), ["-# ✅ 완료"]);
 }
 
-#[cfg(unix)]
-#[tokio::test(flavor = "current_thread")]
-async fn process_thread_summary_reuses_verified_output_scope_without_halting_writer() {
-    use crate::services::tui_o::{
-        alarm::health_reasons,
-        cutover::{record_thread_child, test_override},
-    };
-
-    let _isolation = Isolation::new();
-    let (parent, channel) = (586_008, 586_009);
-    let _boot = test_override::force_channels(&[(parent, RuntimeHandoffKind::CodexTui)]);
-    let thread = serde_json::from_value(serde_json::json!({
-        "id": channel.to_string(), "parent_id": parent.to_string(), "type": 11, "name": "result"
-    }))
-    .unwrap();
-    assert!(record_thread_child(&thread, false));
-    let mut state = row(channel, 1, "verified-process-turn");
-    state.provider = "codex".into();
-    state.pin_process_thread(parent).unwrap();
-    let gateway = Gateway::default();
-    let summary = LiveSummary::bridge(ChannelId::new(channel), &state, 0, Outcome::Completed, None);
-    post_live(&gateway, &ProviderKind::Codex, summary.clone()).await;
-    post_live(&gateway, &ProviderKind::Codex, summary).await;
-    assert_eq!(gateway.posts(), ["-# ✅ 완료"]);
-    assert!(!health_reasons().contains(&format!("tui_o:halted:{channel}")));
-
-    state.turn_nonce = Some("unrelated-turn".into());
-    let summary = LiveSummary::bridge(ChannelId::new(channel), &state, 0, Outcome::Completed, None);
-    post_live(&gateway, &ProviderKind::Codex, summary).await;
-    assert_eq!(gateway.posts(), ["-# ✅ 완료"]);
-}
-
 #[test]
 fn native_terminal_outcome_uses_cancel_then_failure_without_treating_tool_failure_as_turn_failure()
 {

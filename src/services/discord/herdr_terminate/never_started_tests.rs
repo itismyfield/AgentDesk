@@ -45,16 +45,11 @@ fn with_waited(
     stored: Stored,
     body: impl AsyncFnOnce(&herdr::P11TerminationRig, &Node, &FrontClaim),
 ) {
-    let Some((rig, runtime)) = rig_child(&format!("never_started_tests::{name}")) else {
-        return;
-    };
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    runtime.block_on(async {
-        let node = Node::store(&rig, None, stored).await;
-        waited(&node).await;
-        let claim = claim(&node).await;
-        body(&rig, &node, &claim).await;
-        node.finish().await;
+    let path = format!("never_started_tests::{name}");
+    with_node(&path, stored, async move |rig, node| {
+        waited(node).await;
+        let claim = claim(node).await;
+        body(rig, node, &claim).await;
     });
 }
 
@@ -166,6 +161,17 @@ impl HerdrLaunchHost for UnprovenLaunch {
 struct LaunchPorts(Arc<UnprovenLaunch>);
 
 impl HerdrTurnPorts for LaunchPorts {
+    fn child(
+        &self,
+        turn: &crate::services::claude::herdr_turn::HerdrTurn<'_>,
+        nonce: &str,
+    ) -> Result<
+        Option<std::sync::Arc<dyn crate::services::claude::herdr_turn::ChildExecution>>,
+        String,
+    > {
+        crate::services::claude::herdr_turn::child::of(turn, nonce)
+    }
+
     fn launch_host(&self) -> Option<Arc<dyn HerdrLaunchHost>> {
         Some(self.0.clone())
     }
@@ -283,7 +289,7 @@ fn placed_unproven_pending_recovery_pg() {
         );
         runtime.block_on(async {
             let before = closes(&rig);
-            let node = Node::store(&rig, None, Stored::Legacy).await;
+            let node = Node::store(&rig, Stored::Legacy).await;
             let owner = rig.record(&node.shared.token_hash, &node.key).owner;
             let launcher = Arc::new(UnprovenLaunch::default());
             let refused = launch_unproven(&node.pool, &owner, launcher.clone(), "original input");
@@ -379,7 +385,7 @@ fn placed_unproven_pending_recovery_pg() {
                     assert_eq!(state, Pending);
                     assert_ne!(successor, nonce);
                     assert_eq!(
-                        RetryWaitCause::from_refusal(&refused),
+                        RetryWaitCause::from_refusal(refused.as_str()),
                         Some(RetryWaitCause::PendingUnproven { nonce: successor })
                     );
                 }
@@ -508,13 +514,9 @@ fn auto_terminate_crash_between_close_and_retire_recovers_by_read_end_then_retir
 #[test]
 fn start_idle_closes_the_never_started_pending_before_the_launch_takes_the_original() {
     let name = "start_idle_closes_the_never_started_pending_before_the_launch_takes_the_original";
-    let Some((rig, runtime)) = rig_child(&format!("never_started_tests::{name}")) else {
-        return;
-    };
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    runtime.block_on(async {
-        let node = Node::store(&rig, None, Stored::NeverAttached).await;
-        waited(&node).await;
+    let path = format!("never_started_tests::{name}");
+    with_node(&path, Stored::NeverAttached, async |rig, node| {
+        waited(node).await;
         let (proxy, gateway, _discord) =
             discord_mock::start(discord_mock::DiscordMockState::new()).await;
         let context = discord_mock::serenity_context(proxy, gateway).await;
@@ -531,10 +533,10 @@ fn start_idle_closes_the_never_started_pending_before_the_launch_takes_the_origi
             Err("NotSent(\"fixture_stop\")".to_string())
         });
         let _launch = install_root_recovery_launch(channel(), stop);
-        let front = grant(&node).await;
+        let front = grant(node).await;
         let started = start_idle_for_test(node.shared.clone(), channel(), front.clone()).await;
-        assert_eq!(started, Err("NotSent(\"fixture_stop\")".to_string()));
-        assert_eq!((closes(&rig), state(&node).await), (1, Some(Retired)));
+        assert_eq!(started.unwrap_err().as_str(), "NotSent(\"fixture_stop\")");
+        assert_eq!((closes(rig), state(node).await), (1, Some(Retired)));
         let original = (
             front.0.clone(),
             front.1.message_id,
@@ -548,6 +550,5 @@ fn start_idle_closes_the_never_started_pending_before_the_launch_takes_the_origi
             Ok(owner.snapshot.retry.wait.is_none())
         });
         assert!(read.await.unwrap(), "the wait ended with the close");
-        node.finish().await;
     });
 }

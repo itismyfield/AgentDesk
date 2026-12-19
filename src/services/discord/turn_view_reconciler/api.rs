@@ -103,26 +103,6 @@ pub async fn note_intake_turn_completed(
     .await
 }
 
-pub(in crate::services::discord) async fn note_intake_turn_failed(
-    shared: &Arc<SharedData>,
-    http: &Arc<serenity::http::Http>,
-    channel_id: ChannelId,
-    message_id: MessageId,
-    generation: u64,
-    source: &'static str,
-) -> bool {
-    note_intake_turn_state(
-        shared,
-        channel_id,
-        message_id,
-        generation,
-        TurnViewIdentity::IntakeHttp(http.clone()),
-        TurnViewState::Failed,
-        source,
-    )
-    .await
-}
-
 pub async fn note_intake_turn_cleared(
     shared: &Arc<SharedData>,
     http: &Arc<serenity::http::Http>,
@@ -434,6 +414,31 @@ pub async fn note_tui_anchor_started(
         .turn_view_reconciler
         .note_turn_started(shared, target, owner, TurnViewIdentity::ProviderBot, source)
         .await
+}
+
+pub async fn note_tui_anchor_cleared(
+    shared: &Arc<SharedData>,
+    channel_id: ChannelId,
+    message_id: MessageId,
+    generation: Option<u64>,
+    source: &'static str,
+) -> bool {
+    let Some(generation) = generation else {
+        return shared
+            .turn_view_reconciler
+            .clear_orphan_pending_tui_anchor(shared, channel_id, message_id, &|_, _| false, source)
+            .await;
+    };
+    note_tui_anchor_delivery(
+        shared,
+        channel_id,
+        message_id,
+        generation,
+        TurnViewState::None,
+        source,
+    )
+    .await
+    .delivered()
 }
 
 pub(in crate::services::discord) async fn note_tui_anchor_completed(

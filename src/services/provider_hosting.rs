@@ -505,7 +505,7 @@ mod tests {
             },
         );
         config.agents.push(test_agent_with_claude_channel(
-            "1506295332949196840",
+            "1510420965518000000",
             Some(true),
         ));
         install_provider_hosting_config(&config);
@@ -513,7 +513,7 @@ mod tests {
         let selected_channel = resolve_provider_session_selection_with_channel(
             &ProviderKind::Claude,
             true,
-            Some(1506295332949196840),
+            Some(1510420965518000000),
         );
         assert!(selected_channel.requested_tui_hosting);
         assert_eq!(selected_channel.driver, ProviderSessionDriver::TuiHosting);
@@ -536,7 +536,7 @@ mod tests {
             .unwrap_or_else(|poison| poison.into_inner());
         let mut config = Config::default();
         config.agents.push(test_agent_with_claude_channel(
-            "1506295332949196840",
+            "1510420965518000000",
             Some(false),
         ));
         install_provider_hosting_config(&config);
@@ -544,7 +544,7 @@ mod tests {
         let selected_channel = resolve_provider_session_selection_with_channel(
             &ProviderKind::Claude,
             true,
-            Some(1506295332949196840),
+            Some(1510420965518000000),
         );
         assert!(!selected_channel.requested_tui_hosting);
         assert_eq!(selected_channel.driver, ProviderSessionDriver::LegacyPrompt);
@@ -708,7 +708,7 @@ mod tests {
             },
         );
         config.agents.push(test_agent_with_claude_channel_runtime(
-            "1506295332949196840",
+            "1510420965518000000",
             Some("tui"),
         ));
 
@@ -810,10 +810,9 @@ mod tests {
             ),
             peer_keywords: Vec::new(),
             peer_directory: true,
-            keywords: Vec::new(),
-            department: None,
             avatar_emoji: None,
             preferred_intake_node_labels: None,
+            o_home: None,
             memory_group: None,
             claude: Default::default(),
         }
@@ -835,10 +834,9 @@ mod tests {
             ),
             peer_keywords: Vec::new(),
             peer_directory: true,
-            keywords: Vec::new(),
-            department: None,
             avatar_emoji: None,
             preferred_intake_node_labels: None,
+            o_home: None,
             memory_group: None,
             claude: Default::default(),
         }

@@ -2,21 +2,20 @@
 //! proved it, read before the front's registration is observed.
 use super::*;
 use crate::services::agent_protocol::RuntimeHandoffKind;
-use crate::services::discord::inflight::InflightTurnState;
 
 /// The transcript path and native session a busy front on `session` registers with, owned.
 pub(super) fn live_source(
-    provider: ProviderKind,
+    provider: &ProviderKind,
     host: &TurnHost,
     session: &str,
     row: &InflightTurnState,
 ) -> Option<(String, Option<String>)> {
-    if let Some(bound) = bound_codex_herdr(&provider, host, session) {
+    if let Some(bound) = bound_codex_herdr(provider, host, session) {
         return Some(bound);
     }
     // Claude's prelaunch row has no transcript until its observer hands it back. Its live pane
     // already has the binding that the idle observer used before submitting the first input.
-    let binding = (provider == ProviderKind::Claude
+    let binding = (*provider == ProviderKind::Claude
         && matches!(host, TurnHost::Tmux)
         && row.output_path.is_none())
     .then(|| crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(session))
@@ -38,7 +37,7 @@ pub(super) fn live_source(
 
 /// A Bound Herdr Codex row reads the binding its attach proved names the new source, so a binding
 /// a clear left is never read; its row path stays empty until the turn ends, and tmux keeps it.
-fn bound_codex_herdr(
+pub(super) fn bound_codex_herdr(
     provider: &ProviderKind,
     host: &TurnHost,
     session: &str,

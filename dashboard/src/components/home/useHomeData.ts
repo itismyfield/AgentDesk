@@ -1,21 +1,15 @@
 import { z } from "zod";
 import { createContext, createElement, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { getAgentTurn } from "../../api/agentActivity";
 import { getCampaigns } from "../../api/campaigns";
 import { healthDetailBlocked, noteHealthDetailError } from "../../api/healthDetailAccess";
 import { ApiRequestError, request } from "../../api/httpClient";
 import type { RoutineRecord } from "../../api/routines";
-import {
-  getServerCampaign,
-  getServerCampaignSummaries,
-  type ServerCampaignDocument,
-  type ServerCampaignSummary,
-} from "../../api/serverCampaigns";
-import type { RuntimeConfigResponse } from "../../api/settingsRuntime";
+import { publicHealth, type RuntimeConfigResponse } from "../../api/settingsRuntime";
 import { isTestAgent } from "../../lib/agentHelpers";
 import { pollWhileVisible } from "../../lib/pollWhileVisible";
 import type { Agent } from "../../types";
 import {
-  isOpenServerCampaign,
   type HomeHealth,
   type HomeLegacySummary,
   type HomeMementoStatus,
@@ -61,42 +55,16 @@ export function usePolled<T>(load: () => Promise<T>, intervalMs: number, enabled
   return state;
 }
 
-/** Server campaigns whose stage track is read per poll, those under way first; it bounds the detail requests. */
-export const DETAIL_CAMPAIGNS = 8;
-
 export interface HomeCampaigns {
-  legacy: HomeLegacySummary[] | null;
-  summaries: ServerCampaignSummary[] | null;
-  documents: ServerCampaignDocument[];
-  /** Open server campaigns whose detail read failed, and those past `DETAIL_CAMPAIGNS`: their to-dos are unknown. */
-  detailFailed: number;
-  detailsCut: number;
+  legacy: HomeLegacySummary[];
 }
 
 export async function loadHomeCampaigns(): Promise<HomeCampaigns> {
-  const [legacy, summaries] = await Promise.allSettled([
-    getCampaigns({ view: "home" }).then((result) => result.campaigns),
-    getServerCampaignSummaries(),
-  ]);
-  if (legacy.status === "rejected" && summaries.status === "rejected") throw legacy.reason;
-  const open = summaries.status === "fulfilled"
-    ? summaries.value.filter(isOpenServerCampaign).sort((left, right) => Number(left.view.display === "prepared") - Number(right.view.display === "prepared"))
-    : [];
-  const documents = await Promise.allSettled(open.slice(0, DETAIL_CAMPAIGNS).map((summary) => getServerCampaign(summary.view.campaign_id)));
-  return {
-    legacy: legacy.status === "fulfilled" ? legacy.value : null,
-    summaries: summaries.status === "fulfilled" ? summaries.value : null,
-    documents: documents.flatMap((result) => (result.status === "fulfilled" ? [result.value] : [])),
-    detailFailed: documents.filter((result) => result.status === "rejected").length,
-    detailsCut: Math.max(0, open.length - DETAIL_CAMPAIGNS),
-  };
+  return { legacy: (await getCampaigns({ view: "home" })).campaigns };
 }
 
-/** The campaign side of the to-dos: a failed list fails it, and unread campaign details leave it partial. */
 export function campaignTodoSource({ data, failed }: Loaded<HomeCampaigns>): SourceState {
-  if (failed || (data && !data.summaries)) return "failed";
-  if (!data) return "loading";
-  return data.detailFailed > 0 || data.detailsCut > 0 ? "partial" : "ok";
+  return failed ? "failed" : data ? "ok" : "loading";
 }
 
 function toHealth(raw: unknown): HomeHealth {
@@ -110,12 +78,19 @@ function toHealth(raw: unknown): HomeHealth {
   };
 }
 
-async function readHealth(path: string): Promise<HomeHealth> {
+async function readHealth(path: "/api/health" | "/api/health/detail"): Promise<HomeHealth> {
+  const options = { suppressErrorToast: true };
   try {
-    return toHealth(await request<unknown>(path, { suppressErrorToast: true }));
+    const body = path === "/api/health"
+      ? await request(path, options, publicHealth)
+      : await request(path, options, "DashboardHealthDetail");
+    return toHealth(body);
   } catch (error) {
-    const body = error instanceof ApiRequestError && error.status === 503 ? error.body : null;
-    if (typeof (body as { status?: unknown } | null)?.status === "string") return toHealth(body);
+    if (error instanceof ApiRequestError && error.status === 503) {
+      if (error.body && typeof error.body === "object" && "status" in error.body && typeof error.body.status === "string") {
+        return toHealth(error.body);
+      }
+    }
     throw error;
   }
 }
@@ -142,12 +117,21 @@ export async function loadHealthDetailOnDemand(): Promise<HomeHealth> {
 }
 
 export async function loadHomeRoutines(): Promise<RoutineRecord[]> {
-  const data = await request<{ routines?: RoutineRecord[] }>("/api/routines", { suppressErrorToast: true });
+  const data = await request("/api/routines", { suppressErrorToast: true }, "RoutineListResponse");
   return data.routines ?? [];
 }
 
 export async function loadHomeUsage(): Promise<RawUsageProvider[]> {
-  const data = await request<{ providers?: RawUsageProvider[] }>("/api/rate-limits", { suppressErrorToast: true });
+  const data = await request("/api/rate-limits", { suppressErrorToast: true }, z.object({
+    providers: z.array(z.object({
+      provider: z.string(), profile_id: z.string().optional(), stale: z.boolean(), fetched_at: z.number().nullish(),
+      unsupported: z.boolean().optional(), reason: z.string().nullish(),
+      buckets: z.array(z.object({
+        name: z.string(), limit: z.number(), used: z.number().nullable(), remaining: z.number().nullable(),
+        reset: z.number().nullable(), utilization: z.number().optional(),
+      })),
+    })).optional(),
+  }));
   return data.providers ?? [];
 }
 
@@ -162,6 +146,7 @@ const reconcileSchema = z.object({
 export type ReconcileStaleTurnResponse = z.infer<typeof reconcileSchema>;
 
 export function reconcileStaleSessionTurn(sessionKey: string): Promise<ReconcileStaleTurnResponse> {
+  if (!sessionKey.trim()) return Promise.reject(new Error("Session key unavailable"));
   return request(
     `/api/sessions/${encodeURIComponent(sessionKey)}/reconcile-stale-turn`,
     { method: "POST", maxRetries: 0, suppressErrorToast: true },
@@ -184,6 +169,7 @@ export type KillTmuxSessionResponse = z.infer<typeof killTmuxSchema>;
 export async function cleanupStaleIdleSession(
   sessionKey: string,
 ): Promise<{ disconnected: boolean; reason?: string }> {
+  if (!sessionKey.trim()) throw new Error("Session key unavailable");
   const path = `/api/sessions/${encodeURIComponent(sessionKey)}/kill-tmux`;
   const opts = {
     method: "POST",
@@ -201,24 +187,11 @@ export async function cleanupStaleIdleSession(
   };
 }
 
-export interface StopAgentTurnResponse {
-  ok?: boolean;
-  agent_id?: string;
-  session_key?: string;
-  status?: string;
-  error?: string;
-}
-
-export function stopAgentTurn(agentId: string): Promise<StopAgentTurnResponse> {
-  return request<StopAgentTurnResponse>(
-    `/api/agents/${encodeURIComponent(agentId)}/turn/stop`,
-    { method: "POST", maxRetries: 0, suppressErrorToast: true },
-  );
-}
+export { stopAgentTurn, type StopAgentTurnResponse } from "../../api/agentActivity";
 
 /** Live turns of the given agents; an agent whose read fails is left out and keeps its plain cell. */
 export async function loadAgentTurns(ids: string[]): Promise<Map<string, HomeTurn>> {
-  const reads = await Promise.allSettled(ids.map((id) => request<HomeTurn>(`/api/agents/${encodeURIComponent(id)}/turn`, { suppressErrorToast: true })));
+  const reads = await Promise.allSettled(ids.map((id) => getAgentTurn(id, { suppressErrorToast: true })));
   return new Map(reads.flatMap((read, index) => (read.status === "fulfilled" ? [[ids[index], read.value] as const] : [])));
 }
 
@@ -290,7 +263,7 @@ export function useAgentTurns(ids: string[], intervalMs = 30_000): Map<string, H
 }
 
 export function loadRuntimeConfig(): Promise<RuntimeConfigResponse> {
-  return request<RuntimeConfigResponse>("/api/settings/runtime-config", { suppressErrorToast: true });
+  return request("/api/settings/runtime-config", { suppressErrorToast: true }, "RuntimeConfigResponse");
 }
 
 function pickBoundAuditTargets(agents: ReadonlyArray<Agent>): Array<{ id: string; provider: "claude" | "codex" }> {
@@ -309,9 +282,9 @@ function pickBoundAuditTargets(agents: ReadonlyArray<Agent>): Array<{ id: string
 export async function loadHomeMemento(agents: ReadonlyArray<Agent> = []): Promise<HomeMementoStatus | null> {
   for (const target of pickBoundAuditTargets(agents).slice(0, 2)) {
     try {
-      const data = await request<{ memento?: { status?: string } }>(
+      const data = await request(
         `/api/agents/${encodeURIComponent(target.id)}/anchors?provider=${target.provider}`,
-        { cache: "no-store", suppressErrorToast: true },
+        { cache: "no-store", suppressErrorToast: true }, z.object({ memento: z.object({ status: z.string().optional() }).nullish() }),
       );
       const status = data?.memento?.status;
       if (status === "connected") return { connected: true, status: "connected" };
@@ -323,10 +296,7 @@ export async function loadHomeMemento(agents: ReadonlyArray<Agent> = []): Promis
     }
   }
   try {
-    const response = await request<{ connectors?: Array<{ id?: string; state?: string }> }>(
-      "/api/settings/operator-connectors",
-      { suppressErrorToast: true },
-    );
+    const response = await request("/api/settings/operator-connectors", { suppressErrorToast: true }, "OptionalConnectorsResponse");
     const connector = response.connectors?.find((item) => /memento/i.test(item.id ?? ""));
     if (!connector) return null;
     if (connector.state === "ready") return { connected: true, status: "connected" };

@@ -540,7 +540,7 @@ async fn active_agy_relay_unknown_is_diagnostic_only_pg() {
     assert_eq!(reachability["governs_health_polarity"], false, "{mailbox}");
 }
 
-fn state(
+pub(super) fn state(
     pool: &sqlx::PgPool,
     registry: Option<Arc<HealthRegistry>>,
     config: crate::config::Config,
@@ -592,6 +592,72 @@ async fn registry_body_after(
         serde_json::from_slice(&bytes).unwrap(),
         started.elapsed(),
     )
+}
+
+#[tokio::test]
+async fn empty_registry_requires_a_configured_runner_and_fresh_worker_heartbeat_pg() {
+    use crate::config::ClusterRole::{Auto, Hub, Runner};
+    use crate::services::cluster::node_registry::register_boot_for_tests;
+    use crate::services::tui_o::{alarm::AlarmRouter, cutover::test_override, writer::WriterAlarm};
+
+    if !test_override::isolated_binding_case(concat!(
+        module_path!(),
+        "::empty_registry_requires_a_configured_runner_and_fresh_worker_heartbeat_pg"
+    )) {
+        return;
+    }
+    let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let db = Db::start(Duration::ZERO, 4).await;
+    let registry = Arc::new(HealthRegistry::new());
+    let mut config = standby_config();
+    config.cluster.role = Runner;
+    register_boot_for_tests(&db.seed, &config, Runner)
+        .await
+        .unwrap();
+    let alarms = AlarmRouter::for_process(None, None);
+    for (role, heartbeat, stalled, expected) in [
+        (Auto, true, false, "unhealthy"),
+        (Hub, true, false, "unhealthy"),
+        (Runner, false, false, "unhealthy"),
+        (Runner, true, false, "healthy"),
+        (Runner, true, true, "degraded"),
+    ] {
+        let mut config = config.clone();
+        config.cluster.role = role;
+        if !heartbeat {
+            config.cluster.instance_id = Some("no-heartbeat".into());
+        }
+        if stalled {
+            alarms.raise_at_for_test(
+                8_959_001,
+                &WriterAlarm::Halted {
+                    detail: "fixture".into(),
+                },
+                Instant::now(),
+            );
+        }
+        crate::config_live_reload::install(config.clone());
+        let state = state(&db.pool, Some(registry.clone()), config);
+        let standby_expected = role == Runner && heartbeat;
+        for detailed in [false, true] {
+            let (code, body, _) = registry_body_after(&state, detailed, Duration::ZERO, None).await;
+            assert_eq!(body["status"], expected, "{body}");
+            assert_eq!(code, if standby_expected { 200 } else { 503 });
+            assert_eq!(body["fully_recovered"], standby_expected, "{body}");
+            let marked = body["standby_expected"].as_bool().unwrap_or(false);
+            assert_eq!(marked, standby_expected, "{body}");
+            let faults = reasons(&body);
+            let has = |name: &str| faults.iter().any(|r| r == name);
+            assert_eq!(has("no_providers_registered"), !standby_expected, "{body}");
+            assert_eq!(
+                has("gateway_standby"),
+                heartbeat && role != Runner,
+                "{body}"
+            );
+            assert_eq!(has("tui_o:halted:8959001"), stalled, "{body}");
+        }
+    }
+    db.finish().await;
 }
 
 fn mailbox_rows(body: &Value) -> &Vec<Value> {

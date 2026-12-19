@@ -1,18 +1,17 @@
-import { useEffect, useMemo, useState, type CSSProperties, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useState, type CSSProperties, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
 import { CalendarClock, Hash, Layers, Play, Settings, Terminal } from "lucide-react";
 import { getCampaigns, type Campaign } from "../api/campaigns";
 import { request } from "../api/httpClient";
-import type { RoutineRecord } from "../api/routines";
-import { getServerCampaignSummaries, type ServerCampaignSummary } from "../api/serverCampaigns";
+import { runNowResponse, type RoutineRecord } from "../api/routines";
 import { getSettingsConfig } from "../api/settingsRuntime";
 import type { Agent, DispatchedSession } from "../types";
 import { localeName } from "../i18n";
 import { isTestAgent } from "../lib/agentHelpers";
 import { CommandMenu, type CommandMenuCommand, type CommandMenuGroup, type CommandMenuLabels } from "../kit/pro/command-menu";
 import AgentPersona from "./AgentPersona";
-import { campaignLocationQuery } from "./campaigns/serverCampaignModel";
+import { campaignLocationQuery } from "./campaigns/relationsEditorModel";
 import { filterCommandGroups } from "./commandPaletteSearch";
-import { isOpenServerCampaign, unlinkedSessionTitle } from "./home/homeModel";
+import { unlinkedSessionTitle } from "./home/homeModel";
 import type { Notification } from "./NotificationCenter";
 import { SETTINGS_CATEGORIES, settingKeyMeta } from "./settings/SettingsCopy";
 import type { ConfigEntry } from "./settings/SettingsModel";
@@ -34,7 +33,6 @@ export interface CommandPaletteProps {
   agents: Agent[];
   sessions?: DispatchedSession[];
   campaigns?: Campaign[];
-  serverCampaigns?: ServerCampaignSummary[];
   routines?: RoutineRecord[];
   configEntries?: ConfigEntry[];
   isKo: boolean;
@@ -79,7 +77,6 @@ export default function CommandPalette({
   agents,
   sessions = [],
   campaigns: suppliedCampaigns,
-  serverCampaigns: suppliedServerCampaigns,
   routines: suppliedRoutines,
   configEntries: suppliedConfigEntries,
   isKo,
@@ -89,7 +86,7 @@ export default function CommandPalette({
   onClose,
   routes,
 }: CommandPaletteProps) {
-  const tr = (ko: string, en: string) => (isKo ? ko : en);
+  const tr = useCallback((ko: string, en: string) => (isKo ? ko : en), [isKo]);
   const [query, setQuery] = useState("");
   const [opener] = useState(() => (document.activeElement instanceof HTMLElement ? document.activeElement : null));
   useEffect(() => () => {
@@ -97,7 +94,6 @@ export default function CommandPalette({
   }, [opener]);
 
   const [fetchedCampaigns, setFetchedCampaigns] = useState<Campaign[]>([]);
-  const [fetchedServerCampaigns, setFetchedServerCampaigns] = useState<ServerCampaignSummary[]>([]);
   const [fetchedRoutines, setFetchedRoutines] = useState<RoutineRecord[]>([]);
   const [fetchedConfig, setFetchedConfig] = useState<ConfigEntry[]>([]);
 
@@ -108,13 +104,8 @@ export default function CommandPalette({
         .then((res) => { if (active) setFetchedCampaigns(res.campaigns ?? []); })
         .catch(() => {});
     }
-    if (!suppliedServerCampaigns) {
-      getServerCampaignSummaries()
-        .then((res) => { if (active) setFetchedServerCampaigns(res ?? []); })
-        .catch(() => {});
-    }
     if (!suppliedRoutines) {
-      request<{ routines?: RoutineRecord[] }>("/api/routines", { suppressErrorToast: true })
+      request("/api/routines", { suppressErrorToast: true }, "RoutineListResponse")
         .then((res) => { if (active) setFetchedRoutines(res.routines ?? []); })
         .catch(() => {});
     }
@@ -124,25 +115,24 @@ export default function CommandPalette({
         .catch(() => {});
     }
     return () => { active = false; };
-  }, [suppliedCampaigns, suppliedServerCampaigns, suppliedRoutines, suppliedConfigEntries]);
+  }, [suppliedCampaigns, suppliedRoutines, suppliedConfigEntries]);
 
   const legacyCampaigns = suppliedCampaigns ?? fetchedCampaigns;
-  const serverCampaigns = suppliedServerCampaigns ?? fetchedServerCampaigns;
   const routines = suppliedRoutines ?? fetchedRoutines;
   const configEntries = suppliedConfigEntries ?? fetchedConfig;
 
-  const pick = (run: () => void) => () => {
+  const pick = useCallback((run: () => void) => () => {
     run();
     onClose();
-  };
+  }, [onClose]);
 
-  const runRoutineNow = (routine: RoutineRecord) => () => {
+  const runRoutineNow = useCallback((routine: RoutineRecord) => () => {
     onClose();
     void request(`/api/routines/${encodeURIComponent(routine.id)}/run-now`, {
       method: "POST",
       maxRetries: 0,
       suppressErrorToast: true,
-    })
+    }, runNowResponse)
       .then(() => {
         onNotify?.(tr(`${routine.name} 루틴을 지금 실행했어요.`, `Started routine ${routine.name}.`), "success");
       })
@@ -152,7 +142,7 @@ export default function CommandPalette({
           "error",
         );
       });
-  };
+  }, [onClose, onNotify, tr]);
 
   const hasQuery = query.trim().length > 0;
 
@@ -160,15 +150,6 @@ export default function CommandPalette({
     const realAgents = agents.filter(
       (agent) => !agent.id.startsWith("dispatched:") && (hasQuery || !isTestAgent(agent) || agent.status === "working"),
     );
-
-    const openServer = serverCampaigns.filter(isOpenServerCampaign).map((summary): CommandMenuCommand => ({
-      id: `server-campaign:${summary.view.campaign_id}`,
-      label: summary.definition.title,
-      hint: tr("서버 캠페인", "Server campaign"),
-      icon: <Layers />,
-      keywords: searchTerms(summary.view.campaign_id, summary.definition.title, summary.definition.goal, summary.definition.repository),
-      onSelect: pick(() => onNavigate(`/campaigns${campaignLocationQuery({ mode: "server", campaign: summary.view.campaign_id, node: null })}`)),
-    }));
 
     const openLegacy = legacyCampaigns
       .filter((campaign) => campaign.status === "active" || campaign.status === "paused" || campaign.status === "planned")
@@ -293,7 +274,7 @@ export default function CommandPalette({
         id: "campaigns",
         label: tr("캠페인", "Campaigns"),
         recommended: false,
-        commands: limitIdle([...openServer, ...openLegacy]),
+        commands: limitIdle(openLegacy),
       },
       {
         id: "tasks",
@@ -314,7 +295,7 @@ export default function CommandPalette({
         commands: limitIdle(settingCommands),
       },
     ].filter((group) => group.commands.length > 0);
-  }, [agents, configEntries, hasQuery, isKo, legacyCampaigns, routes, routines, serverCampaigns, sessions]);
+  }, [agents, configEntries, hasQuery, isKo, legacyCampaigns, onNavigate, onSelectAgent, pick, routes, routines, runRoutineNow, sessions, tr]);
 
   const labels: Partial<CommandMenuLabels> = {
     launch: tr("명령 팔레트 열기", "Open command palette"),

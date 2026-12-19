@@ -28,14 +28,12 @@ pub trait RuntimeHealth: Any + ChannelRuntimeLookup {
         provider: &'a ProviderKind,
     ) -> BoxFuture<'a, Vec<String>>;
 
-    fn provider_bot_http<'a>(&'a self, bot: &'a str) -> BoxFuture<'a, Option<Arc<Http>>>;
-
-    fn dm_default_agent_authorizes_private_channel<'a>(
+    fn all_shared_for_provider<'a>(
         &'a self,
-        channel_id: ChannelId,
-        is_private_channel: bool,
-        source: &'a str,
-    ) -> BoxFuture<'a, bool>;
+        provider: &'a ProviderKind,
+    ) -> BoxFuture<'a, Vec<Arc<SharedData>>>;
+
+    fn provider_bot_http<'a>(&'a self, bot: &'a str) -> BoxFuture<'a, Option<Arc<Http>>>;
 
     fn utility_bot_http_clone(&self, role: UtilityBotRole) -> BoxFuture<'_, Option<Arc<Http>>>;
 

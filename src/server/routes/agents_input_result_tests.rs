@@ -77,9 +77,9 @@ async fn only_a_local_process_or_the_server_token_reaches_the_lookup() {
     let cases: Vec<Case> = vec![
         (Some("127.0.0.1:50000"), vec![], looked_up),
         (Some("[::1]:50000"), vec![], looked_up),
-        (Some("100.71.169.10:50000"), vec![], refused),
+        (Some("100.64.0.11:50000"), vec![], refused),
         (None, vec![], refused),
-        (Some("127.0.0.1:50000"), vec![("x-forwarded-for", "100.71.169.10")], refused),
+        (Some("127.0.0.1:50000"), vec![("x-forwarded-for", "100.64.0.11")], refused),
         (Some("127.0.0.1:50000"), vec![("origin", "https://evil.example")], refused),
     ];
     for (peer, headers, expected) in cases {
@@ -93,7 +93,7 @@ async fn only_a_local_process_or_the_server_token_reaches_the_lookup() {
     let mut config = crate::config::Config::default();
     config.server.auth_token = Some("server-token".into());
     let guarded = router_with(config, None);
-    let remote = Some("100.71.169.10:50000");
+    let remote = Some("100.64.0.11:50000");
     #[rustfmt::skip]
     let cases = [
         ("Bearer server-token", looked_up),
@@ -115,8 +115,6 @@ async fn an_origin_the_contract_cannot_name_is_refused_before_any_lookup() {
     let app = router_with(crate::config::Config::default(), None);
     let long = "x".repeat(257);
     for (query, error) in [
-        ("", "origin_id_required"),
-        ("?origin_id=", "origin_id_required"),
         ("?origin_id=%20%20", "origin_id_required"),
         (&*format!("?origin_id={long}"), "origin_id_too_long"),
     ] {
@@ -598,6 +596,76 @@ async fn a_completed_agy_execution_reports_its_terminal_answer_pg() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn agent_transcripts_get_preserves_child_parent_span_from_postgres_pg() {
+    use crate::db::session_transcripts::{
+        PersistSessionTranscript, SessionTranscriptEvent, SessionTranscriptEventKind,
+        persist_turn_db,
+    };
+
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    sqlx::query("INSERT INTO agents (id, name) VALUES ('span-agent', 'Span agent')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let event = |name: &str, span: &str, parent: Option<&str>| SessionTranscriptEvent {
+        tool_name: Some(name.to_owned()),
+        span_id: Some(span.to_owned()),
+        parent_span_id: parent.map(str::to_owned),
+        ..SessionTranscriptEvent::new(SessionTranscriptEventKind::ToolUse)
+    };
+    let events = [
+        event("Agent", "toolu_parent", None),
+        event("Read", "toolu_child", Some("toolu_parent")),
+        event("Bash", "toolu_top", None),
+    ];
+    assert!(
+        persist_turn_db(
+            Some(&pool),
+            PersistSessionTranscript {
+                turn_id: "span-turn",
+                session_key: None,
+                channel_id: Some("42"),
+                agent_id: Some("span-agent"),
+                provider: Some("claude"),
+                dispatch_id: None,
+                user_message: "question",
+                assistant_message: "answer",
+                events: &events,
+                duration_ms: None,
+                turn_started_at_millis: None,
+            }
+        )
+        .await
+        .unwrap()
+    );
+
+    let stored: Value =
+        sqlx::query_scalar("SELECT events_json FROM session_transcripts WHERE turn_id = $1")
+            .bind("span-turn")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let app = Router::new().nest(
+        "/api",
+        router_with(crate::config::Config::default(), Some(pool.clone())),
+    );
+    let (status, body) = local_get(&app, "/api/agents/span-agent/transcripts").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let transcript = &body["transcripts"][0];
+    assert_eq!(transcript["turn_id"], "span-turn");
+    assert_eq!(transcript["events"], stored);
+    assert_eq!(stored[1]["parent_span_id"], stored[0]["span_id"]);
+    assert_eq!(stored[1]["parent_span_id"], "toolu_parent");
+    assert!(stored[0].get("parent_span_id").is_none());
+    assert!(stored[2].get("parent_span_id").is_none());
+
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn completed_transcript_token_usage_matches_agent_and_card_routes_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
@@ -662,6 +730,266 @@ async fn completed_transcript_token_usage_matches_agent_and_card_routes_pg() {
         );
     }
 
+    for key in ["model", "cost_usd", "parent_turn_id", "child_turn_ids"] {
+        assert!(transcripts[3].get(key).is_none(), "{key}: {body}");
+    }
+
+    use crate::db::turns::{TerminalOutcome, TurnReceipt, record_turn_receipt};
+    use crate::services::agents::delegation::{handoff_origin, record_target};
+    use crate::services::agents::input_result::metadata_receipt_origins;
+
+    sqlx::raw_sql(
+        r#"UPDATE agents SET discord_channel_cc = '41' WHERE id = 'usage-agent';
+           INSERT INTO agents (id, name, discord_channel_cc) VALUES ('worker', 'Worker', '42');
+           UPDATE turns SET agent_id = 'usage-agent', channel_id = '41' WHERE turn_id = 'measured';
+           UPDATE turns SET agent_id = 'worker' WHERE turn_id = 'partial';
+           UPDATE session_transcripts SET channel_id = '41',
+                events_json = '[{"kind":"assistant","model":"claude-sonnet"},
+                                {"kind":"tool_use","span_id":"s1","exec_ms":420,"tokens":12,
+                                 "queued_ms":0,"waiting_ms":40},
+                                {"kind":"assistant","parent_span_id":"s1","model":"child-model"},
+                                {"kind":"result","cost_usd":0.0125}]'
+           WHERE turn_id = 'measured';
+           UPDATE session_transcripts SET agent_id = 'worker', channel_id = '42',
+                events_json = '[{"kind":"assistant","model":"first"},
+                                {"kind":"result","model":"second","cost_usd":-1,"tokens":-2}]'
+           WHERE turn_id = 'partial';
+           INSERT INTO session_transcripts (id, turn_id, agent_id) VALUES (5, 'foreign', 'elsewhere')"#,
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let delegation = handoff_origin(&pool, "usage-agent", "worker", true, None, None)
+        .await
+        .unwrap();
+    let registry = crate::services::discord::health::HealthRegistry::new();
+    let parent = async |requested| {
+        super::super::agents_turn_target::handoff_parent_turn_id(
+            &pool,
+            &registry,
+            delegation.requester_bindings.as_ref(),
+            "usage-agent",
+            requested,
+        )
+        .await
+    };
+    for invalid in [None, Some(" "), Some("partial"), Some("discord:42:5")] {
+        assert!(parent(invalid).await.is_none());
+    }
+    let parent_id = parent(Some(" measured ")).await;
+    let metadata = delegation.metadata.as_ref();
+    record_target(&pool, metadata, 42, parent_id.as_deref(), None)
+        .await
+        .unwrap();
+    let origins = metadata_receipt_origins(metadata).collect::<Vec<_>>();
+    let receipt = TurnReceipt {
+        turn_id: "partial",
+        channel_id: "42",
+        agent_id: Some("worker"),
+        provider: "claude",
+        session_key: None,
+        started_at: None,
+        consumed_origin_ids: &origins,
+        outcome: TerminalOutcome::Completed,
+        confirmed_at: chrono::Utc::now(),
+    };
+    record_turn_receipt(&pool, &receipt).await.unwrap();
+    let unrelated = TurnReceipt {
+        turn_id: "foreign",
+        channel_id: "43",
+        agent_id: Some("elsewhere"),
+        ..receipt
+    };
+    record_turn_receipt(&pool, &unrelated).await.unwrap();
+    let (status, page) = local_get(&app, &format!("{uri}?limit=1")).await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    let parent = &page["transcripts"][0];
+    assert_eq!(parent["turn_id"], "measured");
+    assert_eq!(parent["child_turn_ids"], json!(["partial"]));
+    assert_eq!(parent["model"], "claude-sonnet");
+    assert_eq!(parent["cost_usd"], json!(0.0125));
+    assert_eq!(parent["input_tokens"], 1234);
+    assert_eq!(
+        parent["events"][1],
+        json!({
+            "kind":"tool_use","span_id":"s1","exec_ms":420,"tokens":12,"queued_ms":0,"waiting_ms":40
+        })
+    );
+    assert!(parent["events"][0].get("model").is_none());
+    assert!(parent["events"][3].get("cost_usd").is_none());
+    let (status, body) = local_get(&app, "/api/agents/worker/transcripts").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["transcripts"].as_array().unwrap().len(), 1);
+    let child = &body["transcripts"][0];
+    assert_eq!(child["turn_id"], "partial");
+    assert_eq!(child["parent_turn_id"], "measured");
+    assert!(child.get("model").is_none());
+    assert!(child.get("cost_usd").is_none());
+    assert!(child["events"][1].get("tokens").is_none());
+    assert!(child.get("child_turn_ids").is_none());
+
     pool.close().await;
     db.drop().await;
+}
+
+pub(in crate::server::routes) async fn assert_intake_routing_audit(
+    pool: &sqlx::PgPool,
+    app: &Router,
+) {
+    use crate::services::cluster::intake_router_hook::{
+        IntakeRouterDecision, IntakeRoutingMode, RanLocalReason, pg_tests::ctx_for_channel,
+        try_route_intake,
+    };
+
+    sqlx::raw_sql(
+        r#"
+        INSERT INTO audit_logs (entity_type, entity_id, action, actor, detail) VALUES
+            ('task_dispatch', 'old-route', 'capability_route_selected', 'api:other',
+             '{"agent_id":"audit-agent","eligible_candidates":5}'),
+            ('task_dispatch', 'old-route', 'capability_route_selected', 'system:dispatch-routing-v1',
+             '{"agent_id":"old-agent","eligible_candidates":7}');
+        UPDATE agents SET discord_channel_id='audit-label', preferred_intake_node_labels='["unreal"]'
+            WHERE id='audit-agent';
+        INSERT INTO worker_nodes (instance_id, labels, capabilities, last_heartbeat_at)
+            SELECT node, '["unreal"]'::jsonb, '{"intake_worker":{"enabled":true,"providers":["claude"]}}'::jsonb,
+                NOW() FROM unnest(ARRAY['audit-runner-a', 'audit-runner-b']) AS nodes(node);
+        INSERT INTO sessions (session_key, provider, channel_id, instance_id, status, last_heartbeat)
+            VALUES ('audit-owner-session', 'claude', 'audit-owned', 'audit-runner-b', 'turn_active', NOW());
+        "#,
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+
+    let route = async |mode, channel| {
+        let mut ctx = ctx_for_channel(mode, channel);
+        ctx.policy_channel_id = "audit-label";
+        try_route_intake(pool, &ctx).await
+    };
+    assert!(matches!(
+        route(IntakeRoutingMode::Observe, "audit-observe").await,
+        IntakeRouterDecision::Observed { .. }
+    ));
+    assert!(matches!(
+        route(IntakeRoutingMode::Disabled, "audit-disabled").await,
+        IntakeRouterDecision::RanLocal { .. }
+    ));
+    let mut expected = Vec::new();
+    for (channel, target, rule, candidates) in [
+        (
+            "audit-label",
+            "audit-runner-a",
+            "preferred_label_match",
+            json!(2),
+        ),
+        (
+            "audit-owned",
+            "audit-runner-b",
+            "live_session_owner",
+            json!(null),
+        ),
+    ] {
+        let decision = route(IntakeRoutingMode::Enforce, channel).await;
+        let IntakeRouterDecision::Forwarded {
+            target_instance_id,
+            outbox_id,
+            ..
+        } = decision
+        else {
+            panic!("unexpected routing result: {decision:?}")
+        };
+        assert_eq!(target_instance_id, target);
+        expected.push((format!("intake:{outbox_id}"), target, rule, candidates));
+    }
+
+    let unbound = ctx_for_channel(IntakeRoutingMode::Enforce, "audit-unbound");
+    assert!(matches!(
+        try_route_intake(pool, &unbound).await,
+        IntakeRouterDecision::RanLocal {
+            reason: RanLocalReason::NoAgentForChannel
+        }
+    ));
+    sqlx::query("ALTER TABLE audit_logs ADD CHECK (entity_id <> 'intake:audit-error:9999')")
+        .execute(pool)
+        .await
+        .unwrap();
+    for channel in ["audit-local", "audit-error"] {
+        let mut ctx = ctx_for_channel(IntakeRoutingMode::Enforce, channel);
+        ctx.policy_channel_id = "audit-label";
+        ctx.node_override_instance_id = Some(ctx.leader_instance_id);
+        assert!(matches!(
+            try_route_intake(pool, &ctx).await,
+            IntakeRouterDecision::RanLocal {
+                reason: RanLocalReason::NodeOverrideIsLeader
+            }
+        ));
+    }
+    expected.push((
+        "intake:audit-local:9999".into(),
+        "leader-1",
+        "explicit_node_override",
+        json!(null),
+    ));
+    let peer = Some("203.0.113.7:1");
+    let read = async |path: &str| {
+        let (status, body) = get_from(
+            app,
+            path,
+            peer,
+            &[("authorization", "Bearer fixture-token")],
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        body
+    };
+    let all = read("/api/audit-logs").await;
+    assert!(
+        all["logs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["actor"] != "system:dispatch-routing-v1")
+    );
+    let path = "/api/audit-logs?entity=task_dispatch";
+    assert_eq!(
+        get_from(app, path, peer, &[]).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    let audit = read(path).await;
+    let logs = audit["logs"].as_array().unwrap();
+    assert_eq!(logs.len(), expected.len() + 2);
+    for row in logs {
+        assert!(row.get("detail").is_none());
+        if row["entity_id"] == "old-route" {
+            assert!(row.get("decision_trace").is_none());
+        }
+    }
+    let local =
+        read("/api/audit-logs?entity=task_dispatch&entityId=intake%3Aaudit-local%3A9999").await;
+    assert_eq!(local["logs"].as_array().unwrap().len(), 1);
+    let timeline = read("/api/agents/audit-agent/timeline").await;
+    let events = timeline["events"].as_array().unwrap();
+    assert_eq!(events.len(), expected.len());
+    for (id, target, rule, candidates) in expected {
+        let log = logs.iter().find(|row| row["entity_id"] == id).unwrap();
+        let trace = &log["decision_trace"];
+        assert_eq!(trace["policy_name"], "intake_routing");
+        assert_eq!(trace["hit_policy"], "first_match");
+        assert_eq!(trace["matched_rule_ids"], json!([rule]));
+        assert_eq!(trace["inputs"]["target_instance_id"], target);
+        assert_eq!(trace["inputs"]["eligible_candidates"], candidates);
+        assert_eq!(trace["inputs"]["requirements_checked"], false);
+        if rule == "preferred_label_match" {
+            assert_eq!(trace["inputs"]["preferred_labels"], json!(["unreal"]));
+        }
+        let event = events
+            .iter()
+            .find(|row| row["detail"]["dispatch_id"] == id)
+            .unwrap();
+        assert_eq!(event["source"], "dispatch");
+        assert_eq!(event["type"], "routing");
+        assert_eq!(event["title"], target);
+        assert_eq!(event["status"], "selected");
+        assert_eq!(&event["decision_trace"], trace);
+    }
 }

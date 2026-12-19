@@ -1,5 +1,5 @@
 use crate::db::dispatched_sessions::hosted_execution::HostedOwner;
-use crate::services::agent_protocol::StreamMessage;
+use crate::services::agent_protocol::{CodexTurnError, NativeTerminalKind, StreamMessage};
 use crate::services::codex_tui::rollout_tail::{
     RolloutTailOptions,
     following_source::{TailClock, tests::tail_with_clock},
@@ -81,6 +81,16 @@ fn read_rollout(
     path: &Path,
     token: &Arc<CancelToken>,
     settlement: bool,
+    pane_alive: impl FnMut(Duration, &Receiver<StreamMessage>) -> bool,
+) -> (ReadOutputResult, Vec<StreamMessage>) {
+    read_rollout_with_options(path, token, settlement, Default::default(), pane_alive)
+}
+
+fn read_rollout_with_options(
+    path: &Path,
+    token: &Arc<CancelToken>,
+    settlement: bool,
+    options: RolloutTailOptions,
     mut pane_alive: impl FnMut(Duration, &Receiver<StreamMessage>) -> bool,
 ) -> (ReadOutputResult, Vec<StreamMessage>) {
     use crate::services::provider::cancel_token_claude_interrupt::HERDR_SETTLEMENT_OVERRIDE;
@@ -103,7 +113,7 @@ fn read_rollout(
         &tx,
         Some(token.clone()),
         || pane_alive(clock.elapsed.get(), &frames),
-        RolloutTailOptions::default(),
+        options,
         &clock,
     )
     .unwrap();
@@ -157,12 +167,14 @@ fn a_herdr_codex_turn_ends_only_on_its_own_rollout_terminal() {
         complete_record_end,
         tmux_session_name,
         turn_nonce,
+        error,
         ..
     }) = frames.last()
     else {
         panic!("the abort is the last frame: {frames:?}");
     };
     assert_eq!(*complete_record_end, offset);
+    assert!(error.is_none());
     assert_eq!(tmux_session_name, LOGICAL);
     assert_eq!(Some(turn_nonce.as_str()), token.turn_nonce());
 
@@ -219,4 +231,223 @@ fn a_herdr_reply_never_takes_another_turns_fallback_body() {
     let (result, frames) = read_rollout(&fallback, &token, true, |_, _| true);
     assert!(matches!(result, ReadOutputResult::Completed { .. }));
     assert_eq!(terminal_frames(&frames), ["native:Completed:own partial"]);
+}
+
+fn quota(turn: Option<&str>, message: &str) -> String {
+    record(json!({
+        "type": "event_msg", "payload": {"type": "task_complete", "turn_id": turn,
+        "error": {"message": message, "codex_error_info": "usage_limit_exceeded"}}
+    }))
+}
+
+fn terminal_proof(
+    frames: &[StreamMessage],
+) -> (NativeTerminalKind, u64, &str, Option<&CodexTurnError>) {
+    let mut terminals = frames.iter().filter(|frame| {
+        matches!(
+            frame,
+            StreamMessage::CodexTuiTerminalDone { .. }
+                | StreamMessage::Done { .. }
+                | StreamMessage::Error { .. }
+        )
+    });
+    let Some(StreamMessage::CodexTuiTerminalDone {
+        kind,
+        complete_record_end,
+        result,
+        error,
+        ..
+    }) = terminals.next()
+    else {
+        panic!("expected one typed terminal: {frames:?}");
+    };
+    assert!(terminals.next().is_none(), "{frames:?}");
+    (*kind, *complete_record_end, result, error.as_ref())
+}
+
+#[test]
+fn codex_task_complete_error_has_one_own_live_and_replayed_terminal() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("error.jsonl");
+    let token = herdr_token(false);
+    let completed = NativeTerminalKind::Completed;
+    let expected = CodexTurnError {
+        message: "Usage limit reached.".into(),
+        code: "usage_limit_exceeded".into(),
+    };
+    let pending = record(json!({"type": "response_item", "payload": {
+        "type": "function_call", "call_id": "tool", "name": "test"
+    }}));
+    let distractors = quota(Some("t0"), "foreign") + &quota(None, "anonymous");
+    let ending = quota(Some("t1"), &expected.message);
+    let no_body = event("task_started", Some("t1"));
+    let ordinary = event("task_complete", Some("t1"));
+    for (start, terminal, body, error) in [
+        (running_turn(), ending.as_str(), "partial", Some(&expected)),
+        (
+            running_turn() + &pending,
+            ending.as_str(),
+            "partial",
+            Some(&expected),
+        ),
+        (running_turn(), ordinary.as_str(), "partial", None),
+        (no_body, ending.as_str(), "", Some(&expected)),
+    ] {
+        let accepted = start + &distractors + terminal;
+        let end = accepted.len() as u64;
+        let all = accepted + &event("task_started", Some("t2")) + &reply("next turn");
+        std::fs::write(&path, &all).unwrap();
+        let (read, frames) = read_rollout(&path, &token, true, |_, _| true);
+        assert_eq!(read, ReadOutputResult::Completed { offset: end });
+        assert_eq!(terminal_proof(&frames), (completed, end, body, error));
+        let span = super::RolloutRecordDecoder::replay_herdr_turn(
+            &mut std::fs::File::open(&path).unwrap(),
+            0,
+            all.len() as u64,
+            &token,
+        )
+        .unwrap();
+        assert_eq!(span.kind, completed);
+        assert_eq!(span.end, end);
+        assert_eq!(span.result, body);
+        assert_eq!(span.error.as_ref(), error);
+    }
+
+    std::fs::write(&path, running_turn() + &ending).unwrap();
+    token.cancelled.store(true, Ordering::SeqCst);
+    let (read, frames) = read_rollout(&path, &token, true, |_, _| true);
+    assert_eq!(read, ReadOutputResult::Cancelled { offset: 0 });
+    assert!(frames.is_empty());
+}
+
+#[test]
+fn managed_codex_error_uses_bound_turn_and_stops_before_next_turn() {
+    use crate::services::tui_prompt_dedupe as dedupe;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("managed-error.jsonl");
+    let token = Arc::new(CancelToken::new());
+    let logical = "AgentDesk-codex-terminal-error-managed";
+    let prompt = "[User: test (ID: 42)] run one turn";
+    let lock = dedupe::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let reservation = dedupe::reserve_discord_handoff("codex", logical, prompt);
+    let options = || super::super::discord_handoff_tail_options(logical, Some(prompt));
+    let completed = NativeTerminalKind::Completed;
+    let error = CodexTurnError {
+        message: "quota".into(),
+        code: "usage_limit_exceeded".into(),
+    };
+    let previous = CodexTurnError {
+        message: "old error".into(),
+        code: error.code.clone(),
+    };
+    for (start, expected) in [(None, None), (Some("t0"), Some(&previous))] {
+        let mut old =
+            event("task_started", start) + &reply("old") + &quota(Some("t0"), &previous.message);
+        if start.is_none() {
+            old += &event("task_complete", None);
+        }
+        std::fs::write(&path, &old).unwrap();
+        let (read, frames) =
+            read_rollout_with_options(&path, &token, false, options(), |_, _| true);
+        let end = old.len() as u64;
+        assert_eq!(read, ReadOutputResult::Completed { offset: end });
+        assert_eq!(terminal_proof(&frames), (completed, end, "old", expected));
+    }
+
+    let user = record(json!({"type": "response_item", "payload": {
+        "type": "message", "role": "user",
+        "content": [{"type": "input_text", "text": prompt}],
+        "internal_chat_message_metadata_passthrough": {
+            "turn_id": "t1", "create_time": chrono::Utc::now().timestamp_millis() as f64 / 1000.0,
+        }
+    }}));
+    let accepted = event("task_started", Some("t1"))
+        + &user
+        + &reply("own")
+        + &quota(Some("t0"), "foreign")
+        + &quota(None, "anonymous")
+        + &quota(Some("t1"), &error.message);
+    let end = accepted.len() as u64;
+    let all = accepted + &event("task_started", Some("t2")) + &reply("next turn");
+    std::fs::write(&path, all).unwrap();
+    let (read, frames) = read_rollout_with_options(&path, &token, false, options(), |_, _| true);
+    assert_eq!(read, ReadOutputResult::Completed { offset: end });
+    assert_eq!(
+        terminal_proof(&frames),
+        (completed, end, "own", Some(&error))
+    );
+    drop((reservation, lock));
+}
+
+#[test]
+fn task_complete_error_stops_at_its_own_record_in_live_tail_and_herdr_replay() {
+    use super::RolloutRecordDecoder;
+
+    let fixture =
+        include_str!("../../../../../tests/fixtures/tui_input/codex-task-complete-error.jsonl");
+    let end = fixture
+        .split_inclusive('\n')
+        .take(3)
+        .map(str::len)
+        .sum::<usize>() as u64;
+    let file = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(file.path(), fixture).unwrap();
+    let token = herdr_token(false);
+    let (legacy, frames) = read_rollout(file.path(), &token, false, |_, _| true);
+    assert!(matches!(legacy, ReadOutputResult::Completed { offset } if offset == end));
+    assert!(matches!(
+        frames.as_slice(),
+        [StreamMessage::Error { message, stderr, .. }]
+            if message.contains("Dec 13th, 2026 10:29 AM") && stderr == "usage_limit_exceeded"
+    ));
+
+    let (herdr, frames) = read_rollout(file.path(), &token, true, |_, _| true);
+    assert!(matches!(herdr, ReadOutputResult::Completed { offset } if offset == end));
+    assert!(matches!(
+        frames.as_slice(),
+        [StreamMessage::CodexTuiTerminalDone { complete_record_end, result, .. }]
+            if *complete_record_end == end && result.is_empty()
+    ));
+    let replay = RolloutRecordDecoder::replay_herdr_turn(
+        &mut file.reopen().unwrap(),
+        0,
+        fixture.len() as u64,
+        &token,
+    )
+    .unwrap();
+    assert_eq!(replay.end, end);
+    assert_eq!(replay.error.unwrap().code, "usage_limit_exceeded");
+    assert!(
+        RolloutRecordDecoder::closed_own_herdr_turn(&mut file.reopen().unwrap(), 0, end).is_none()
+    );
+}
+
+#[test]
+fn streaming_decoder_emits_error_not_same_record_done_and_accepts_a_successor() {
+    let fixture =
+        include_str!("../../../../../tests/fixtures/tui_input/codex-task-complete-error.jsonl");
+    let mut lines = fixture
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap());
+    let mut decoder = super::RolloutRecordDecoder::default();
+    let start = lines.next().unwrap();
+    let foreign = lines.next().unwrap();
+    let own = lines.next().unwrap();
+    assert!(decoder.decode(&start).unwrap().is_empty());
+    assert!(decoder.decode(&foreign).unwrap().is_empty());
+    assert!(matches!(
+        decoder.decode(&own).unwrap().as_slice(),
+        [StreamMessage::Error { stderr, .. }] if stderr == "usage_limit_exceeded"
+    ));
+    assert!(decoder.decode(&own).unwrap().is_empty());
+    assert!(decoder.decode(&lines.next().unwrap()).unwrap().is_empty());
+    assert!(
+        decoder
+            .decode(&lines.next().unwrap())
+            .unwrap()
+            .iter()
+            .all(|msg| !matches!(msg, StreamMessage::Error { .. }))
+    );
+    assert!(decoder.reading_started_turn());
 }

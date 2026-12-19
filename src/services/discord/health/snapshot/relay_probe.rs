@@ -229,7 +229,7 @@ mod tests {
             tmux_alive: Some(true),
             watcher_attached: true,
             mailbox_has_cancel_token: true,
-            mailbox_active_user_msg_id: Some(1_550_401_623_417_950_271),
+            mailbox_active_user_msg_id: Some(1_573_221_600_000_000_000),
             mailbox_turn_started_at_ms: Some(1_000_000),
             mailbox_turn_age_secs: turn_age_secs,
             queue_depth: 3,

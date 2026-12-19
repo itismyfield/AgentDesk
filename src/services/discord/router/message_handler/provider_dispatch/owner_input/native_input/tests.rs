@@ -1,9 +1,76 @@
 use super::*;
+use crate::services::discord::adk_session::build_namespaced_session_key;
 use crate::services::discord::inflight::RelayOwnerKind;
 use crate::services::discord::queue_io::input_owner::admission::{AdmissionTicket, admit};
+use crate::services::discord::queue_io::input_owner::effect::Completion;
+use crate::services::discord::queue_io::input_owner::refusal::{Cause, NoKey};
 use crate::services::session_host;
-use crate::services::tui_input::human_frame::history::v2::Registry;
+use crate::services::turn_orchestrator::native_settlement::AttemptPhase;
 use crate::test_support::wait::{WAIT_CAP, await_within};
+
+fn activate(shared: &Shared, root: &std::path::Path) {
+    use crate::services::discord::shared_state::ChannelOwners;
+    use crate::services::turn_orchestrator::native_settlement::boot::ActivationRoot;
+    let root = root.canonicalize().unwrap();
+    let singleton = crate::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
+    let namespace = format!("claude/{}", shared.token_hash);
+    let active = ActivationRoot::activate(&singleton, &root, &namespace, || Ok(())).unwrap();
+    assert!(
+        shared
+            .restart
+            .native_channel_owners
+            .set(ChannelOwners::new(active).unwrap())
+            .is_ok()
+    );
+}
+
+async fn native_owner(
+    shared: &Shared,
+    channel: ChannelId,
+) -> Arc<adk_discord::services::discord::native_owners::ChannelOwner> {
+    shared
+        .restart
+        .native_channel_owners
+        .get()
+        .unwrap()
+        .channel(channel.get())
+        .await
+        .unwrap()
+}
+
+fn row_for_test(
+    shared: &Shared,
+    key: TurnKey,
+    turn_nonce: Option<&str>,
+    logical: &str,
+    execution: &str,
+    path: &std::path::Path,
+) -> crate::services::discord::inflight::InflightTurnState {
+    use crate::services::discord::inflight::InflightTurnState;
+    let mut row = InflightTurnState::new(
+        ProviderKind::Claude,
+        key.channel_id.get(),
+        None,
+        7,
+        key.user_msg_id,
+        key.user_msg_id,
+        "our input".into(),
+        None,
+        Some(logical.into()),
+        Some(path.display().to_string()),
+        None,
+        0,
+    );
+    row.session_key = Some(build_namespaced_session_key(
+        &shared.token_hash,
+        &ProviderKind::Claude,
+        logical,
+    ));
+    row.turn_nonce = turn_nonce.map(str::to_owned);
+    row.born_generation = key.generation;
+    row.hosted_execution_nonce = Some(execution.into());
+    row
+}
 
 #[cfg(unix)]
 #[test]
@@ -67,7 +134,6 @@ fn first_claude_input_after_clear_reaches_the_new_tmux_execution() {
         .restart
         .current_generation = 1;
     let mailbox = shared.mailbox(channel);
-    let key = TurnKey::new(channel, message, shared.restart.current_generation);
     let original = serde_json::from_value(json!({"author_id":7,"message_id":message,
         "channel_id":channel.get(),"source_message_ids":[message],"queued_generation":1,
         "text":prompt}))
@@ -96,7 +162,7 @@ fn first_claude_input_after_clear_reaches_the_new_tmux_execution() {
         WAIT_CAP,
     ));
 
-    let mut registration = Registration::read_as(
+    let registration = Registration::read_as(
         mailbox.clone(),
         ("claude", InputOrigin::Discord, false),
         (&TurnHost::Tmux, name, None),
@@ -104,12 +170,11 @@ fn first_claude_input_after_clear_reaches_the_new_tmux_execution() {
         (None, Some(false)),
     )
     .unwrap();
-    registration.native = Some(Producer::at(shared, key, None));
     let hook = created(
         registration,
         prompt.into(),
         (scope::Lineage::Created, Some(name.into())),
-        (None, reply_once(None)),
+        (None, reply_once(None), LaunchAttempt::default()),
     );
     frame_renderer(
         &fixture,
@@ -166,18 +231,15 @@ fn first_claude_input_after_clear_reaches_the_new_tmux_execution() {
 fn cold_attempt(
     root: &std::path::Path,
     channel: u64,
-    host: &str,
 ) -> (serde_json::Value, std::path::PathBuf, String) {
     use crate::services::tui_prompt_dedupe::{self as dedupe, binding_context};
     let session = uuid::Uuid::new_v4().to_string();
     let nonce = uuid::Uuid::new_v4().simple().to_string();
     let logical = format!("native-prekey-{channel}");
-    let runtime_root = session_host::current_tmux_owner_marker();
-    let tmux = host == "tmux";
     let projects = root.join("projects");
     let path = projects.join("project").join(format!("{session}.jsonl"));
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(&path, "").unwrap();
+    std::fs::write(&path, format!("{}\n", json!({"sessionId": session}))).unwrap();
     binding_context::PreparedIncarnation::create(binding_context::BindingContext {
         schema: 1,
         provider: "claude".into(),
@@ -185,12 +247,8 @@ fn cold_attempt(
         execution_nonce: nonce.clone(),
         tmux_session: logical.clone(),
         channel_id: Some(channel),
-        owner_runtime_root: if tmux {
-            runtime_root.clone()
-        } else {
-            "native-prekey".into()
-        },
-        host: tmux.then(binding_context::stable_host_identity).flatten(),
+        owner_runtime_root: "native-prekey".into(),
+        host: None,
         expected_native_session_id: Some(session.clone()),
         launch_mode: "fresh".into(),
         provider_root: Some(projects),
@@ -224,13 +282,8 @@ fn cold_attempt(
             .is_some_and(dedupe::Persisted::published)
         );
     });
-    let target_root = if tmux {
-        runtime_root.as_str()
-    } else {
-        "/fixture"
-    };
     (
-        json!({"nonce":format!("native-{channel}"),"provider":"claude","target":{"host":host,"owner":logical,"root":target_root,"execution_nonce":nonce},
+        json!({"nonce":format!("native-{channel}"),"provider":"claude","target":{"host":"herdr","owner":logical,"root":"/fixture","execution_nonce":nonce},
         "source":{"kind":"pre_source","expected_session_id":session,"expected_transcript":path,"binding_watermark":null}}),
         path,
         session,
@@ -271,6 +324,7 @@ async fn native_8148_b2b2_created_primary_and_follower_ack_before_key() {
             .unwrap()
             .restart
             .current_generation = if stale { 2 } else { 1 };
+        activate(&shared, guard.path());
         let token = std::sync::Arc::new(CancelToken::from_persisted_turn_nonce(Some(
             "captured-native".into(),
         )));
@@ -318,9 +372,24 @@ async fn native_8148_b2b2_created_primary_and_follower_ack_before_key() {
             .unwrap();
         let item = serde_json::from_value(json!({"author_id":7,"message_id":id,"channel_id":channel.get(),"source_message_ids":[id],"queued_generation":1,"text":"our input"})).unwrap();
         let _ = admit(&mailbox, &item, AdmissionTicket::new()).await;
-        let (attempt, transcript, session_id) = cold_attempt(&root, channel.get(), "herdr");
+        let (mut attempt, transcript, session_id) = cold_attempt(&root, channel.get());
         let meta = std::fs::metadata(&transcript).unwrap();
         let file = crate::services::tui_o::shadow::capture::file_identity(&meta);
+        attempt["source"] = json!({
+            "kind": "existing", "session_id": session_id, "transcript": transcript,
+            "file": [file.0, file.1], "offset": meta.len(),
+        });
+        if primary {
+            let row = row_for_test(
+                &shared,
+                key,
+                token.turn_nonce(),
+                attempt["target"]["owner"].as_str().unwrap(),
+                attempt["target"]["execution_nonce"].as_str().unwrap(),
+                &transcript,
+            );
+            crate::services::discord::inflight::save_inflight_state_create_new(&row).unwrap();
+        }
         if foreign == 3 {
             std::fs::write(&transcript, "partial record").unwrap();
         }
@@ -328,118 +397,88 @@ async fn native_8148_b2b2_created_primary_and_follower_ack_before_key() {
             std::fs::remove_file(&transcript).unwrap();
             std::fs::create_dir(&transcript).unwrap();
         }
-        let shared_leaf = shared.clone();
-        let mailbox_leaf = mailbox.clone();
-        let token_leaf = token.clone();
+        let native = native_owner(&shared, channel).await;
+        let capture_owner = native.clone();
         let leaf: effect::Leaf = Box::new(move |_| {
             assert!(
                 !stale && foreign == 0,
-                "failed registration acknowledgement must prevent the first key"
+                "an unacknowledged reservation must never send"
             );
-            let handle = tokio::runtime::Handle::current();
-            assert_eq!(
-                handle.block_on(shared_leaf.turn_finalizer.native_scope(key, &token_leaf)),
-                Ok(primary),
-                "registration ack precedes the first key"
-            );
+            let (namespace, ticket) =
+                crate::services::tui_input::human_frame::history::v2::scoped_channel_ticket()?;
+            let attempt = serde_json::from_value::<
+                crate::services::turn_orchestrator::queued_head::v2_types::AttemptRef,
+            >(ticket.key.clone())
+            .map_err(|error| error.to_string())?;
+            let id = crate::services::turn_orchestrator::native_settlement::AttemptId {
+                namespace,
+                key: attempt.attempt.nonce,
+            };
+            tokio::runtime::Handle::current().block_on(async {
+                let state = capture_owner.lock().await;
+                let attempt = state.settlement().attempt(&id).unwrap();
+                assert!(matches!(attempt.phase, AttemptPhase::Bound { .. }));
+                assert_eq!(
+                    state.native_ticket(&id).unwrap().owning_episode.is_some(),
+                    primary
+                );
+            });
             assert_eq!(scope::key_attempted(), Some(false));
-            handle
-                .block_on(mailbox_leaf.v2_request(move |slot| {
-                    let owner = slot.as_mut().unwrap();
-                    let key = owner.active_attempt()?;
-                    let history = Registry::runtime()?;
-                    let source = crate::services::tui_input::human_frame::history::v2::Source {
-                        target: serde_json::to_value(&key).unwrap()["attempt"]["target"].clone(),
-                        provider: "claude".into(),
-                        session_id,
-                        transcript,
-                        file: [file.0, file.1],
-                        offset: 0,
-                        binding_watermark: None,
-                    };
-                    owner.bind_source(&key, &source, &history)
-                }))
-                .unwrap();
+            scope::ready_payload().map_err(|error| format!("{error:?}"))?;
+            tokio::runtime::Handle::current().block_on(async {
+                let state = capture_owner.lock().await;
+                assert!(
+                    state
+                        .settlement()
+                        .attempt(&id)
+                        .unwrap()
+                        .phase
+                        .may_have_sent()
+                );
+            });
+            scope::start_payload()?;
             scope::keyed();
             assert_eq!(scope::key_attempted(), Some(true));
             Ok(Completion::WriteUncertain("after key".into()))
         });
         let producer = Producer::at(shared.clone(), key, primary.then(|| token.clone()));
-        let intent = producer.intent.clone();
         let prepared = PreparedPayload {
             frame: "our input".into(),
             sources: vec![id.to_string()],
             attempt,
         };
         let result = await_within(
-            pump::submit_native_front(
-                &mailbox,
-                None,
-                prepared,
-                intent,
-                std::sync::Arc::new(|| 10_000),
-                producer.wrap(leaf),
-            ),
+            producer.submit_front(&mailbox, None, prepared, Arc::new(|| 10_000), leaf),
             WAIT_CAP,
         )
         .await;
-        if foreign >= 3 {
-            assert!(matches!(result, Ok(Completion::NotSent(_))), "{result:?}");
-            assert!(mailbox.snapshot().await.cancel_token.is_none());
-            assert!(token.is_completion_cleanup());
-            continue;
-        }
+        let state = native.lock().await;
+        let attempts: Vec<_> = state.settlement().attempts().collect();
+        assert_eq!(attempts.len(), 1);
+        let (_, attempt) = attempts[0];
         if stale || foreign != 0 {
             assert!(matches!(result, Ok(Completion::NotSent(_))), "{result:?}");
-            let history = Registry::runtime().unwrap().json().unwrap();
-            let settlements: Vec<_> = ["planned", "live", "passive"]
-                .into_iter()
-                .flat_map(|section| history[section].as_array().into_iter().flatten())
-                .map(|record| {
-                    if record["registration"].is_object() {
-                        &record["registration"]
-                    } else {
-                        record
-                    }
-                })
-                .map(|record| &record["native_settlement"])
-                .filter(|settlement| settlement["ticket"]["channel_id"] == channel.get())
-                .collect();
-            assert_eq!(settlements.len(), 1);
-            assert!(
-                settlements
-                    .iter()
-                    .all(|s| s["any_key"] != true && s["outcome"].is_null())
-            );
-            assert!(std::sync::Arc::ptr_eq(
-                mailbox.snapshot().await.cancel_token.as_ref().unwrap(),
-                &active_token
-            ));
-            assert_eq!(
-                shared
-                    .restart
-                    .global_active
-                    .load(std::sync::atomic::Ordering::SeqCst),
-                1
-            );
+            assert!(matches!(attempt.phase, AttemptPhase::NotSent { .. }));
+            let current = mailbox.snapshot().await.cancel_token;
+            if foreign >= 3 {
+                assert!(current.is_none());
+                assert!(token.is_completion_cleanup());
+            } else {
+                assert!(Arc::ptr_eq(current.as_ref().unwrap(), &active_token));
+                assert_eq!(
+                    shared
+                        .restart
+                        .global_active
+                        .load(std::sync::atomic::Ordering::SeqCst),
+                    1
+                );
+            }
             continue;
         }
         assert_eq!(result, Ok(Completion::WriteUncertain("after key".into())));
-        let history = Registry::runtime().unwrap().json().unwrap();
-        let records: Vec<_> = history["live"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|r| {
-                r["registration"]["native_settlement"]["ticket"]["channel_id"] == channel.get()
-            })
-            .collect();
-        assert_eq!(records.len(), 1);
-        let settlement = &records[0]["registration"]["native_settlement"];
-        assert_eq!(settlement["any_key"], true);
-        assert!(settlement["outcome"].is_null());
-        assert_eq!(settlement["cleanup_complete"], false);
-        assert_eq!(settlement["ticket"]["owning_episode"].is_null(), !primary);
+        assert!(attempt.phase.may_have_sent());
+        assert!(attempt.phase.outcome().is_none());
+        drop(state);
         assert_eq!(
             shared
                 .restart
@@ -457,43 +496,14 @@ async fn native_8148_b2b2_created_primary_and_follower_ack_before_key() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_8148_b2b2_no_key_keeps_original_and_disarms_native_custody() {
-    let result = no_key_round(8148963, "herdr", None, false).await;
-    assert_eq!(result, Completion::NotSent("fixture refusal".into()));
+    let result = no_key_round(8148963).await;
+    assert_eq!(
+        result,
+        Completion::NotSent(NoKey::new(Cause::Other, "fixture refusal"))
+    );
 }
 
-/// A no-key record that meets a brief registry contention still lands, so the input stays held.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn native_no_key_record_outlasts_a_brief_registry_contention() {
-    let hold = std::time::Duration::from_millis(200);
-    let result = no_key_round(8148964, "herdr", Some(hold), false).await;
-    assert_eq!(result, Completion::NotSent("fixture refusal".into()));
-}
-
-/// A busy no-key record still frees the channel; a restart before it lands settles at boot from the
-/// owner's retained or refused proof and ACKs the source pin of a channel already told.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn native_no_key_turn_frees_the_channel_when_its_record_stays_busy() {
-    for (channel, host, due) in [
-        (8148965, "herdr", false),
-        (8148966, "tmux", false),
-        (8148967, "tmux", true),
-    ] {
-        let result = no_key_round(channel, host, Some(WAIT_CAP), due).await;
-        assert!(
-            matches!(&result, Completion::NotSent(r) if r.contains("busy")),
-            "{result:?}"
-        );
-    }
-}
-
-/// One unkeyed native turn on `host`, the registry lock held for `hold` (`WAIT_CAP`: until released
-/// here); `due_passed` gives the original a readiness due the leaf outlives, so the owner refuses it.
-async fn no_key_round(
-    channel: u64,
-    host: &str,
-    hold: Option<std::time::Duration>,
-    due_passed: bool,
-) -> Completion {
+async fn no_key_round(channel: u64) -> Completion {
     let guard = crate::config::TestRuntimeRootGuard::new();
     let _binding_root = native_prepare::BindingRoot::enter(Some(guard.path()));
     let root = guard.path().join("runtime");
@@ -505,6 +515,7 @@ async fn no_key_round(
         .unwrap()
         .restart
         .current_generation = 1;
+    activate(&shared, guard.path());
     let token = std::sync::Arc::new(CancelToken::from_persisted_turn_nonce(Some(
         "no-key".into(),
     )));
@@ -532,96 +543,38 @@ async fn no_key_round(
         &shared.token_hash,
         None,
     );
-    let (queue, namespace) =
-        crate::services::turn_orchestrator::v2_queue(&persistence, channel).unwrap();
-    mailbox.v2_adopt(queue.clone(), namespace).await.unwrap();
-    let item=serde_json::from_value(json!({"author_id":7,"message_id":id,"channel_id":channel.get(),"source_message_ids":[id],"queued_generation":1,"text":"our input"})).unwrap();
+    mailbox
+        .v2_ensure_channel(&persistence, channel)
+        .await
+        .unwrap();
+    let item = serde_json::from_value(json!({"author_id":7,"message_id":id,"channel_id":channel.get(),"source_message_ids":[id],"queued_generation":1,"text":"our input"})).unwrap();
     let _ = admit(&mailbox, &item, AdmissionTicket::new()).await;
-    if due_passed {
-        let due = mailbox.v2_request(|s| {
-            let owner = s.as_mut().ok_or("no owner")?;
-            let front = owner.front().ok_or("no front")?;
-            owner.hold_readiness(&front, "fixture", 0).map(drop)
-        });
-        due.await.unwrap();
-    }
+    let (attempt, transcript, _) = cold_attempt(&root, channel.get());
+    let row = row_for_test(
+        &shared,
+        key,
+        token.turn_nonce(),
+        attempt["target"]["owner"].as_str().unwrap(),
+        attempt["target"]["execution_nonce"].as_str().unwrap(),
+        &transcript,
+    );
+    crate::services::discord::inflight::save_inflight_state_create_new(&row).unwrap();
     let producer = Producer::at(shared.clone(), key, Some(token.clone()));
-    let intent = producer.intent.clone();
-    use crate::services::discord::inflight::{self, InflightTurnState};
-    let (mut attempt, transcript, session) = cold_attempt(&root, channel.get(), host);
-    let tmux = host == "tmux";
-    if tmux {
-        let mut row = InflightTurnState::new(
-            ProviderKind::Claude,
-            channel.get(),
-            None,
-            7,
-            id,
-            0,
-            "our input".into(),
-            None,
-            None,
-            None,
-            None,
-            0,
-        );
-        row.turn_nonce = token.turn_nonce().map(str::to_owned);
-        row.born_generation = key.generation;
-        inflight::save_inflight_state_create_new(&row).unwrap();
-        if !due_passed {
-            attempt["source"]["expected_session_id"] = serde_json::Value::Null;
-            attempt["source"]["expected_transcript"] = serde_json::Value::Null;
-        }
-    }
-    let target = attempt["target"].clone();
     let prepared = PreparedPayload {
         frame: "our input".into(),
         sources: vec![id.to_string()],
         attempt,
     };
-    let (lock, (released, done)) = (
-        root.join("injected_frames.lock"),
-        std::sync::mpsc::channel(),
-    );
-    let (release, release_rx) = std::sync::mpsc::channel::<()>();
     let leaf: effect::Leaf = Box::new(move |_| {
         assert_eq!(scope::key_attempted(), Some(false));
-        if tmux {
-            let row = inflight::load_inflight_state_read_only(&ProviderKind::Claude, channel.get())
-                .unwrap();
-            assert!(row.hosted_execution_nonce.is_none());
-            assert!(row.native_stop_user_pin.is_none());
-            assert_eq!(
-                row.tmux_execution_nonce.as_deref(),
-                target["execution_nonce"].as_str()
-            );
-            assert_eq!(row.tmux_session_name.as_deref(), target["owner"].as_str());
-            assert_eq!(row.session_id.as_deref(), Some(session.as_str()));
-            assert_eq!(row.output_path.as_deref(), transcript.to_str());
-        }
-        if let Some(hold) = hold {
-            let mut file = std::fs::File::options();
-            let file = file.create(true).truncate(false).write(true);
-            let file = file.open(&lock).unwrap();
-            file.lock().unwrap();
-            std::thread::spawn(move || {
-                let _ = release_rx.recv_timeout(hold);
-                drop(file);
-                released.send(()).unwrap();
-            });
-        }
         scope::vetoed("fixture refusal");
-        Ok(Completion::Held("fixture refusal".into()))
+        Ok(Completion::Held(NoKey::new(
+            Cause::Other,
+            "fixture refusal",
+        )))
     });
     let result = await_within(
-        pump::submit_native_front(
-            &mailbox,
-            None,
-            prepared,
-            intent,
-            std::sync::Arc::new(|| 10_000),
-            producer.wrap(leaf),
-        ),
+        producer.submit_front(&mailbox, None, prepared, Arc::new(|| 10_000), leaf),
         WAIT_CAP,
     )
     .await
@@ -635,127 +588,21 @@ async fn no_key_round(
         0
     );
     assert!(token.is_completion_cleanup());
-    assert_eq!(
-        shared.turn_finalizer.native_scope(key, &token).await,
-        Ok(false)
-    );
+    let owner = native_owner(&shared, channel).await;
+    let state = owner.lock().await;
+    let (_, attempt) = state.settlement().attempts().next().unwrap();
+    assert!(matches!(attempt.phase, AttemptPhase::NotSent { .. }));
+    assert!(attempt.phase.outcome().is_none());
     let snapshot = mailbox
         .v2_request(|s| s.as_ref().unwrap().json())
         .await
         .unwrap();
-    assert_eq!(snapshot.to_string().contains("our input"), !due_passed);
-    let refused = snapshot["refused_inputs"].as_array().map_or(0, Vec::len);
-    assert_eq!(refused, usize::from(due_passed));
+    assert!(snapshot.to_string().contains("our input"));
+    assert!(!snapshot.to_string().contains("native_held"));
+    drop(state);
     let next = std::sync::Arc::new(CancelToken::new());
     let user = poise::serenity_prelude::UserId::new(7);
     assert!(mailbox.try_start_turn(next, user, (id + 1).into()).await);
-    let frames = root.join("injected_frames.json");
-    if hold == Some(WAIT_CAP) {
-        // The drive's notice drain has told the person, so no input is owed any more.
-        let entry = &snapshot[if due_passed {
-            "refused_inputs"
-        } else {
-            "retained_inputs"
-        }][0];
-        let key =
-            json!({"identity": entry["input"]["identity"], "attempt": entry["input"]["attempt"]});
-        let told = mailbox.v2_request(move |s| {
-            let key = serde_json::from_value(key).map_err(|e| e.to_string())?;
-            s.as_mut().ok_or("no owner")?.notice_enqueued(&key)
-        });
-        told.await.unwrap();
-    }
-    let crashed = (hold == Some(WAIT_CAP)).then(|| {
-        (
-            std::fs::read(&frames).unwrap(),
-            std::fs::read(&queue).unwrap(),
-        )
-    });
-    release.send(()).ok();
-    let history = Registry::runtime().unwrap().json().unwrap();
-    let settlements: Vec<_> = ["planned", "live", "passive"]
-        .into_iter()
-        .flat_map(|section| history[section].as_array().into_iter().flatten())
-        .map(|record| {
-            if record["registration"].is_object() {
-                &record["registration"]
-            } else {
-                record
-            }
-        })
-        .map(|registration| &registration["native_settlement"])
-        .filter(|settlement| settlement["ticket"]["channel_id"] == channel.get())
-        .collect();
-    assert_eq!(settlements.len(), 1);
-    for settlement in settlements {
-        assert!(settlement["outcome"].is_null());
-        assert_ne!(settlement["any_key"], true);
-    }
-    if hold.is_some() {
-        done.recv_timeout(WAIT_CAP).unwrap();
-    }
-    if let Some((frames_at_crash, queue_at_crash)) = crashed {
-        // In process the deferred record and source ACK land once the lock frees.
-        await_within(
-            async {
-                while !(Registry::runtime()
-                    .unwrap()
-                    .json()
-                    .unwrap()
-                    .to_string()
-                    .contains("\"not_sent\":true")
-                    && !mailbox
-                        .v2_request(|s| s.as_ref().unwrap().json())
-                        .await
-                        .unwrap()
-                        .to_string()
-                        .contains("\"pin\""))
-                {
-                    tokio::task::yield_now().await;
-                }
-            },
-            WAIT_CAP,
-        )
-        .await;
-        // A process that died before that leaves these bytes; the next generation boots on them.
-        std::fs::write(&frames, frames_at_crash).unwrap();
-        std::fs::write(&queue, &queue_at_crash).unwrap();
-        let mut next = crate::services::discord::make_shared_data_for_tests_with_storage(None);
-        std::sync::Arc::get_mut(&mut next)
-            .unwrap()
-            .restart
-            .current_generation = 2;
-        let plan = native_prepare::BootInputs::prepare(&root, 2).unwrap();
-        plan.restore(&next).await.unwrap();
-        assert!(native_prepare::boot_ready(&next, channel).await);
-        assert_eq!(
-            std::fs::read(&queue).unwrap(),
-            queue_at_crash,
-            "the retained original and its notice stay"
-        );
-        let census = crate::services::turn_orchestrator::v2_channels(
-            &ProviderKind::Claude,
-            &next.token_hash,
-        );
-        assert!(
-            census.contains(&channel),
-            "a told channel still owes its source ACK"
-        );
-        super::recover(&next, channel).await;
-        let recovered = std::fs::read_to_string(&queue).unwrap();
-        let recovered: serde_json::Value = serde_json::from_str(&recovered).unwrap();
-        let pins = recovered["source_bindings"].as_array().map_or(0, Vec::len);
-        assert_eq!(pins, 0, "the settled attempt's pin is ACKed: {recovered}");
-        let kept = if due_passed {
-            "refused_inputs"
-        } else {
-            "retained_inputs"
-        };
-        assert_eq!(
-            recovered[kept][0]["notice"]["enqueued"], true,
-            "{recovered}"
-        );
-    }
     result
 }
 
@@ -773,7 +620,12 @@ mod pre_key_row {
 
     const HELD: &str = "NotSent(\"held: PreparationHold { phase: BeforePayload }\")";
 
-    fn row(channel: ChannelId, id: u64, token: &CancelToken) -> InflightTurnState {
+    fn row(
+        channel: ChannelId,
+        id: u64,
+        token: &CancelToken,
+        owner: &crate::db::dispatched_sessions::hosted_execution::HostedOwner,
+    ) -> InflightTurnState {
         let mut row = InflightTurnState::new(
             ProviderKind::Claude,
             channel.get(),
@@ -788,6 +640,11 @@ mod pre_key_row {
             None,
             0,
         );
+        row.session_key = Some(build_namespaced_session_key(
+            &owner.discord_token_hash,
+            &ProviderKind::Claude,
+            &owner.logical_key,
+        ));
         row.turn_nonce = token.turn_nonce().map(str::to_string);
         row
     }
@@ -815,6 +672,7 @@ mod pre_key_row {
             restart
                 .global_active
                 .store(1, std::sync::atomic::Ordering::SeqCst);
+            activate(&shared, guard.path());
             let token = std::sync::Arc::new(CancelToken::new());
             let owner = crate::db::dispatched_sessions::hosted_execution::HostedOwner {
                 provider: "claude".into(),
@@ -843,15 +701,14 @@ mod pre_key_row {
             mailbox.v2_adopt(queue, namespace).await.unwrap();
             let item=serde_json::from_value(json!({"author_id":7,"message_id":id,"channel_id":channel.get(),"source_message_ids":[id],"queued_generation":1,"text":"our input"})).unwrap();
             let _ = admit(&mailbox, &item, AdmissionTicket::new()).await;
-            let attempt = cold_attempt(&root, channel.get(), "herdr").0;
+            let attempt = cold_attempt(&root, channel.get()).0;
             // A Herdr turn's row names the execution its first input goes to.
-            let mut first = row(channel, id, &token);
+            let mut first = row(channel, id, &token, &owner);
             first.hosted_execution_nonce = attempt["target"]["execution_nonce"]
                 .as_str()
                 .map(Into::into);
             inflight::save_inflight_state_create_new(&first).unwrap();
             let producer = Producer::at(shared.clone(), key, Some(token.clone()));
-            let intent = producer.intent.clone();
             let prepared = PreparedPayload {
                 frame: "our input".into(),
                 sources: vec![id.to_string()],
@@ -863,7 +720,10 @@ mod pre_key_row {
                 assert!(state.prepare_input(&mut input));
                 state.finish_input(&mut input, HerdrSubmission::Unsubmitted, true);
                 scope::vetoed("composer running");
-                Ok(Completion::Held("composer running".into()))
+                Ok(Completion::Held(NoKey::new(
+                    Cause::Other,
+                    "composer running",
+                )))
             });
             // The owner's claim goes to the pump as the launch hook hands it on.
             let granted = mailbox.v2_request(|slot| {
@@ -876,12 +736,12 @@ mod pre_key_row {
             let failure =
                 super::super::super::super::start_failure::Failure::claimed(&mailbox, &claim);
             let clock = std::sync::Arc::new(|| 10_000);
-            let wrapped = producer.wrap(leaf);
-            let claim = Some(claim);
-            let submitted =
-                pump::submit_native_front(&mailbox, claim, prepared, intent, clock, wrapped);
+            let submitted = producer.submit_front(&mailbox, Some(claim), prepared, clock, leaf);
             let submitted = await_within(submitted, WAIT_CAP).await.unwrap();
-            assert_eq!(submitted, Completion::NotSent("composer running".into()));
+            assert_eq!(
+                submitted,
+                Completion::NotSent(NoKey::new(Cause::Other, "composer running"))
+            );
             assert!(
                 token.is_completion_cleanup()
                     && token.cancelled.load(std::sync::atomic::Ordering::Acquire)
@@ -892,6 +752,8 @@ mod pre_key_row {
             let watch = row_removed::watch(&ProviderKind::Claude, channel.get());
             let host = TurnHost::Tmux;
             let turn = StreamingTurn {
+                #[cfg(unix)]
+                native_context: None,
                 pool: None,
                 registration_origin: None,
                 agy_foreground: None,
@@ -919,13 +781,14 @@ mod pre_key_row {
                 force_fresh: false,
                 submission: None,
             };
-            assert_eq!(
-                failure.finish(&turn, watch, Err(HELD.into())),
-                Err(HELD.into())
-            );
+            let failure = failure
+                .finish_attempt(&turn, watch, Err(Failure::before_key(HELD)), None)
+                .unwrap_err();
+            assert!(failure.proof().surely_unsent());
+            assert_eq!(failure.as_str(), HELD);
 
             let retry = std::sync::Arc::new(CancelToken::new());
-            let mut next = row(channel, id, &retry);
+            let mut next = row(channel, id, &retry, &owner);
             next.set_followup_requeue_context(None, false, false, Vec::new(), true);
             let create =
                 |state: &mut InflightTurnState| inflight::save_inflight_state_create_new(state);

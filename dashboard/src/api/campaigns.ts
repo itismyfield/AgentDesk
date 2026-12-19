@@ -1,14 +1,19 @@
 import { z } from "zod";
+import type * as Wire from "./generated/dashboardResponses";
+const campaignStatusSchema = z.enum(["planned", "active", "paused", "completed", "cancelled"] satisfies Wire.CampaignStatus[]);
+const campaignNodeStatusSchema = z.enum(["pending", "running", "blocked", "completed", "failed", "skipped"] satisfies Wire.NodeStatus[]);
+const phase = z.enum(["design", "implement", "review", "repair", "landing_prep", "ci", "deploy_check"] satisfies Wire.NodePhase[]).nullable();
+const attempts = z.number().nullable();
 import { ApiRequestError, request } from "./httpClient";
 
-const campaignStatusSchema = z.enum(["planned", "active", "paused", "completed", "cancelled"]);
-const campaignNodeStatusSchema = z.enum(["pending", "running", "blocked", "completed", "failed", "skipped"]);
 const idSchema = z
   .string()
   .min(1)
   .max(128)
   .regex(/^[A-Za-z0-9_.-]+$/);
 const roundSchema = z.number().int().positive().max(4_294_967_295);
+const prioritySlotSchema = z.enum(["0", "0'", "1", "2"]);
+const roiSchema = z.number().int().min(0).max(100);
 const timestampSchema = z.iso.datetime({ offset: true });
 const nullableText = z.string().nullable().default(null);
 const textList = z.array(z.string()).default([]);
@@ -24,6 +29,9 @@ export const campaignEvidenceSchema = z.looseObject({
 });
 
 export const campaignNodeSchema = z.looseObject({
+  phase: phase.optional(),
+  attempts: attempts.optional(),
+  phase_entered_at: timestampSchema.nullable().optional(),
   id: idSchema,
   title: z
     .string()
@@ -53,9 +61,11 @@ export const campaignNodeSchema = z.looseObject({
   summary: nullableText,
   benefit: nullableText,
   post_merge_hold: nullableText,
+  priority: prioritySlotSchema.nullable().optional(),
+  roi: roiSchema.nullable().optional(),
   // Server-owned; PUT ignores them and keeps the stored values.
-  auto_closed_from: z.looseObject({}).optional(),
-  issue_drift: z.looseObject({ reason: z.string() }).optional(),
+  auto_closed_from: z.looseObject({}).nullish(),
+  issue_drift: z.looseObject({ reason: z.string() }).nullish(),
   updated_at: timestampSchema,
   details: z.string().default(""),
   acceptance: textList,
@@ -102,12 +112,36 @@ export const campaignNodeLiveSchema = z.looseObject({
 const nodeLiveMapSchema = z.record(z.string(), campaignNodeLiveSchema);
 
 const campaignListResponseSchema = z.looseObject({
+  stale: z.looseObject({ nodes: z.record(z.string(), z.array(z.unknown())) }).optional(),
   campaigns: z.array(campaignSchema),
   live: z.record(z.string(), nodeLiveMapSchema).default({}),
   limit: z.number().int().positive().max(500),
   offset: z.number().int().nonnegative(),
 });
-const campaignGetResponseSchema = z.looseObject({ campaign: campaignSchema, live: nodeLiveMapSchema.default({}) });
+const launchOrderEntrySchema = z.looseObject({
+  node_id: idSchema,
+  priority: prioritySlotSchema.nullable(),
+  roi: roiSchema.nullable(),
+  newly_unblocked: z.number().int().nonnegative(),
+});
+const priorityStallEntrySchema = launchOrderEntrySchema.extend({
+  priority: prioritySlotSchema.nullable().refine((slot): slot is NonNullable<typeof slot> => slot !== null),
+  issue_url: nullableText,
+  status: campaignNodeStatusSchema,
+  phase: nullableText,
+  due_at: timestampSchema.nullable(),
+  wait: z.looseObject({
+    kind: z.enum(["node", "issue", "deploy", "decision", "time", "human"]),
+    ref: z.string(),
+  }).nullable(),
+  reasons: z.array(z.enum(["wait_satisfied", "overdue", "blocked_without_wait"])).min(1),
+});
+const campaignGetResponseSchema = z.looseObject({
+  campaign: campaignSchema,
+  live: nodeLiveMapSchema.default({}),
+  launch_order: z.array(launchOrderEntrySchema).default([]),
+  priority_stall: z.array(priorityStallEntrySchema).default([]),
+});
 const campaignSaveResponseSchema = z.looseObject({
   campaign: campaignSchema,
 });
@@ -121,52 +155,40 @@ export type CampaignNodeStatus = z.infer<typeof campaignNodeStatusSchema>;
 export type CampaignNode = z.infer<typeof campaignNodeSchema>;
 export type Campaign = z.infer<typeof campaignSchema>;
 export type CampaignNodeLive = z.infer<typeof campaignNodeLiveSchema>;
+export type CampaignLaunchEntry = z.infer<typeof launchOrderEntrySchema>;
+export type CampaignPriorityStall = z.infer<typeof priorityStallEntrySchema>;
 
-export interface HomeCampaignNodeSummary {
-  id: string;
-  title: string;
-  status: CampaignNodeStatus;
-  stage: string;
-  next_action: string | null;
-  blocker: string | null;
-  assignee: string | null;
-  issue_url: string | null;
-  updated_at: string;
-}
-
-export interface HomeLegacyCampaignSummary {
-  id: string;
-  title: string;
-  status: CampaignStatus;
-  auto_queue: boolean;
-  nodes: HomeCampaignNodeSummary[];
-  updated_at: string;
-}
-
-const homeCampaignNodeSummarySchema = z.looseObject({
+const homeNodeSchema = z.object({
   id: z.string().min(1),
   title: z.string().min(1),
-  status: campaignNodeStatusSchema,
-  stage: z.string().nullable().default("").transform((v) => v ?? ""),
-  next_action: nullableText,
-  blocker: nullableText,
   assignee: nullableText,
   issue_url: nullableText,
-  updated_at: z.string(),
 });
-
-const homeCampaignSummarySchema = z.looseObject({
+const nodeCountSchema = z.number().int().nonnegative();
+const homeCampaignDigestSchema = z.object({
   id: z.string().min(1),
   title: z.string().min(1),
   status: campaignStatusSchema,
   auto_queue: z.boolean().default(false),
-  nodes: z.array(homeCampaignNodeSummarySchema).default([]),
   updated_at: z.string(),
+  node_total: nodeCountSchema,
+  node_counts: z.record(campaignNodeStatusSchema, nodeCountSchema),
+  pending_approvals: z.array(homeNodeSchema.extend({ updated_at: z.string() })),
+  running_nodes: z.array(homeNodeSchema.extend({
+    stage: z.string().nullable().default("").transform((stage) => stage ?? ""),
+  })).default([]),
+  running_ledger: z.record(z.string(), z.object({ phase, attempts })).optional(),
 });
 
-const homeCampaignListResponseSchema = z.looseObject({
-  campaigns: z.array(homeCampaignSummarySchema),
+export type HomeLegacyCampaignSummary = z.infer<typeof homeCampaignDigestSchema>;
+
+const homeCampaignListResponseSchema = z.object({
+  campaigns: z.array(homeCampaignDigestSchema),
 });
+type CampaignWireInput<Schema extends z.ZodType, Response extends z.input<Schema>> = Response;
+export type CampaignListInput = CampaignWireInput<typeof campaignListResponseSchema, Wire.CampaignListResponse | Wire.CampaignSummaryList>;
+export type CampaignDetailInput = CampaignWireInput<typeof campaignGetResponseSchema, Wire.CampaignDetailResponse>;
+
 const parsedListPages = new WeakSet<object>();
 const campaignListParser = {
   parse(value: unknown) {
@@ -195,7 +217,7 @@ export async function getCampaigns(options?: { view?: "summary" | "home" }): Pro
     const limit = 100;
     for (let offset = 0; ; offset += limit) {
       const result = await request(
-        `/api/campaigns?limit=${limit}&offset=${offset}&view=summary`,
+        `/api/campaigns?limit=${limit}&offset=${offset}&view=digest`,
         { suppressErrorToast: true },
         homeCampaignListResponseSchema,
       );
@@ -220,9 +242,19 @@ export async function getCampaign(id: string): Promise<Campaign> {
   return (await getCampaignDetail(id)).campaign;
 }
 
-export async function getCampaignDetail(id: string): Promise<{ campaign: Campaign; live: Record<string, CampaignNodeLive> }> {
+export async function getCampaignDetail(id: string): Promise<{
+  campaign: Campaign;
+  live: Record<string, CampaignNodeLive>;
+  launch_order?: CampaignLaunchEntry[];
+  priority_stall?: CampaignPriorityStall[];
+}> {
   const result = await request(`/api/campaigns/${encodeURIComponent(id)}`, { suppressErrorToast: true, shareInflight: false }, campaignGetResponseSchema);
-  return { campaign: result.campaign, live: result.live };
+  return {
+    campaign: result.campaign,
+    live: result.live,
+    launch_order: result.launch_order,
+    priority_stall: result.priority_stall,
+  };
 }
 
 /** A save that stopped before its PUT went out, so the server is unchanged. */

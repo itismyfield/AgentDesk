@@ -4,7 +4,7 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
-eval "$(awk '/^_run_post_deploy_functional_smoke\(\) \{$/ {copy=1} copy {print} copy && /^}$/ {exit}' "$root/scripts/deploy-release.sh")"
+. "$root/scripts/e2e/post_deploy_smoke.sh"
 export ADK_REL="$scratch/runtime"
 export POST_DEPLOY_SMOKE_STAMP=fixture
 POST_DEPLOY_SMOKE_EVIDENCE="$scratch/evidence"
@@ -47,7 +47,6 @@ _run_post_deploy_functional_smoke
 test "$api_calls:$relay_calls:$durable_calls:$turn_calls" = 4:2:2:2
 echo 'PASS: API scope preserves API failures and full/default retain external probes'
 
-eval "$(awk '/^_post_deploy_smoke_optional_accounts_absent\(\) \{$/ {copy=1} copy {print} copy && /^}$/ {exit}' "$root/scripts/deploy-release.sh")"
 POST_DEPLOY_SMOKE_HEALTH_DETAIL_BODY="$scratch/health.json"
 account_body="$scratch/accounts.json"
 printf '%s\n' '{"code":"not_installed"}' > "$account_body"
@@ -63,3 +62,10 @@ for health in '{"providers":[{"name":"claude"}]}' '{"providers":[{"name":"CLAUDE
     if _post_deploy_smoke_optional_accounts_absent /api/claude-accounts 503 "$account_body"; then exit 1; fi
 done
 echo 'PASS: absent optional Claude accounts do not hide configured providers or other API failures'
+
+test "${#POST_DEPLOY_SMOKE_FAILURES[@]}" -eq 0
+_notify_channel() { printf '%s\n' "$1" > "$scratch/alert"; }
+REPO="$root" POST_DEPLOY_SMOKE_CREATE_ISSUE=off _report_post_deploy_smoke_failure
+test -s "$scratch/alert"
+test -f "$ADK_REL/logs/post-deploy-smoke-issue-draft-fixture.md"
+echo 'PASS: nounset handles an empty findings array'

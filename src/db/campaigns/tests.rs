@@ -1,5 +1,9 @@
 use super::*;
 
+fn checkpoint(id: String, input: CampaignInput, previous: Option<&Campaign>) -> Campaign {
+    checkpoint_with_deploy_plan(id, input, previous, Default::default())
+}
+
 fn input() -> CampaignInput {
     serde_json::from_value(serde_json::json!({
         "title": "Session continuity", "status": "active", "round": 2,
@@ -17,40 +21,6 @@ fn input() -> CampaignInput {
         ]
     }))
     .expect("campaign fixture")
-}
-
-#[test]
-fn campaign_validation_rejects_missing_duplicate_and_cyclic_dependencies() {
-    let valid = input();
-    assert!(validate(&valid).is_ok());
-    let mut bad = valid.clone();
-    bad.nodes[0].dependencies = vec!["absent".into()];
-    assert!(
-        validate(&bad)
-            .unwrap_err()
-            .to_string()
-            .contains("missing dependency")
-    );
-    bad.nodes[0].dependencies = vec!["review".into()];
-    assert!(validate(&bad).unwrap_err().to_string().contains("cycle"));
-    bad.nodes[0].dependencies = vec!["implement".into()];
-    assert!(validate(&bad).unwrap_err().to_string().contains("cycle"));
-    bad = valid.clone();
-    bad.nodes[1].dependencies.push("implement".into());
-    assert!(
-        validate(&bad)
-            .unwrap_err()
-            .to_string()
-            .contains("repeats dependency")
-    );
-    bad = valid;
-    bad.nodes[1].id = "implement".into();
-    assert!(
-        validate(&bad)
-            .unwrap_err()
-            .to_string()
-            .contains("duplicate node id")
-    );
 }
 
 #[test]
@@ -89,6 +59,7 @@ fn campaign_validation_preserves_legacy_empty_acceptance_empty_dag_and_skipped_c
 #[test]
 fn campaign_validation_preserves_error_messages_and_node_validation_order() {
     let mut campaign = input();
+    assert!(validate(&campaign).is_ok());
     campaign.nodes[1].id = campaign.nodes[0].id.clone();
     campaign.nodes[0].title.clear();
     assert_eq!(
@@ -113,11 +84,13 @@ fn campaign_validation_preserves_error_messages_and_node_validation_order() {
         "node review repeats dependency implement"
     );
     campaign.nodes[1].dependencies.pop();
-    campaign.nodes[0].dependencies.push("review".into());
-    assert_eq!(
-        validate(&campaign).unwrap_err().to_string(),
-        "campaign dependencies contain a cycle"
-    );
+    for dependency in ["review", "implement"] {
+        campaign.nodes[0].dependencies = vec![dependency.into()];
+        assert_eq!(
+            validate(&campaign).unwrap_err().to_string(),
+            "campaign dependencies contain a cycle"
+        );
+    }
 }
 
 #[test]
@@ -612,10 +585,171 @@ async fn assert_live_status_keeps_older_worker(sidecar_status: &str, working_ses
 
 #[tokio::test]
 async fn postgres_live_status_keeps_older_worker_with_latest_pending_sidecar_pg() {
-    assert_live_status_keeps_older_worker("pending", "turn_active").await;
+    for (sidecar, worker) in [("pending", "turn_active"), ("completed", "awaiting_bg")] {
+        assert_live_status_keeps_older_worker(sidecar, worker).await;
+    }
 }
 
 #[tokio::test]
-async fn postgres_live_status_keeps_older_worker_with_latest_completed_sidecar_pg() {
-    assert_live_status_keeps_older_worker("completed", "awaiting_bg").await;
+async fn ledger_crud_cas_and_issue_sync_create_no_queue_work_pg() {
+    use crate::db::campaigns::{self as legacy, issue_sync};
+    let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = fixture.connect_and_migrate().await;
+    let mut input: legacy::CampaignInput = serde_json::from_value(serde_json::json!({
+        "title": "Legacy", "status": "active", "round": 1, "auto_queue": true,
+        "nodes": [{"id": "a", "title": "A", "status": "pending", "stage": "plan", "round": 1,
+        "issue_url": "https://github.com/itismyfield/AgentDesk/issues/7438"}]
+    }))
+    .unwrap();
+    let created = legacy::create(&pool, "campaign".into(), input.clone())
+        .await
+        .unwrap();
+    input.auto_queue = None;
+    let saved = legacy::replace(&pool, "campaign", created.revision, input.clone())
+        .await
+        .unwrap();
+    assert!(saved.auto_queue);
+    assert!(matches!(
+        legacy::replace(&pool, "campaign", created.revision, input).await,
+        Err(legacy::CampaignError::Conflict)
+    ));
+    let facts = [(
+        7438,
+        issue_sync::IssueFact {
+            open: false,
+            state_reason: Some("NOT_PLANNED".into()),
+            closed_at: Some(chrono::Utc::now()),
+            closing: Some(issue_sync::ClosingEvent {
+                at: chrono::Utc::now(),
+                closer: issue_sync::Closer::Nobody {
+                    actor: Some("fixture".into()),
+                },
+            }),
+            fetched_at: Some(chrono::Utc::now()),
+        },
+    )]
+    .into_iter()
+    .collect();
+    let sync =
+        issue_sync::apply_issue_facts(&pool, "itismyfield/AgentDesk", &facts, &["campaign".into()])
+            .await;
+    assert_eq!(sync.errors, 0);
+    assert_eq!(sync.changed_nodes, 1);
+    let changed = legacy::get(&pool, "campaign").await.unwrap();
+    assert_eq!(changed.nodes[0].input.status, legacy::NodeStatus::Skipped);
+    assert_eq!(legacy::history(&pool, "campaign").await.unwrap().len(), 3);
+    for sql in [
+        "SELECT COUNT(*) FROM auto_queue_entries",
+        "SELECT COUNT(*) FROM task_dispatches",
+        "SELECT COUNT(*) FROM dispatch_outbox",
+    ] {
+        let count: i64 = sqlx::query_scalar(sql).fetch_one(&pool).await.unwrap();
+        assert_eq!(count, 0);
+    }
+    pool.close().await;
+    fixture.drop().await;
+}
+
+#[test]
+fn land_prune_keeps_referenced_recent_unfinished_and_non_land_nodes() {
+    use serde_json::json;
+    let now = Utc::now();
+    let cutoff = now - chrono::Duration::hours(24);
+    let mut ledger = checkpoint("prune".into(), input(), None);
+    let node = ledger.nodes[0].clone();
+    ledger.nodes = ["land-dep","land-wait","land-restore","land-deploy","land-boundary",
+        "land-recent","land-running","land-blocked","issue-done","land-gone","land-skipped","owner"]
+        .into_iter().map(|id| {
+            let mut n = node.clone();
+            n.input.id = id.into();
+            n.updated_at = cutoff - chrono::Duration::seconds(1);
+            n.input.status = match id {
+                "land-running" => NodeStatus::Running,
+                "land-blocked" | "owner" => NodeStatus::Blocked,
+                "land-skipped" => NodeStatus::Skipped,
+                _ => NodeStatus::Completed,
+            };
+            match id {
+                "land-boundary" => n.updated_at = cutoff,
+                "land-recent" => n.updated_at = now,
+                "land-deploy" => n.deploy_verification = Some(serde_json::from_value(json!({
+                    "attempt_id": uuid::Uuid::new_v4(),"stage":"repair","merge_sha":"a".repeat(40),
+                    "deploy_target":"local","targets":["local"],"armed_at":cutoff,
+                    "deployment_deadline":now,"checks":[]
+                })).unwrap()),
+                "owner" => {
+                    n.input.dependencies = vec!["land-dep".into()];
+                    n.input.wait = Some(NodeWait{kind:WaitKind::Node,reference:"land-wait".into()});
+                    n.auto_closed_from = Some(serde_json::from_value(json!({
+                        "status":"blocked","stage":"hold","updated_at":cutoff,"to_status":"completed",
+                        "to_stage":"end","issue_url":"https://github.com/org/repo/issues/1","synced_at":cutoff,
+                        "wait":{"kind":"node","ref":"land-restore"}
+                    })).unwrap());
+                }
+                _ => {}
+            }
+            n
+        }).collect();
+    for status in [
+        CampaignStatus::Planned,
+        CampaignStatus::Paused,
+        CampaignStatus::Completed,
+        CampaignStatus::Cancelled,
+    ] {
+        ledger.status = status;
+        assert!(ledger.prune_land_nodes(now).is_empty());
+        assert_eq!(ledger.nodes.len(), 12);
+    }
+    ledger.status = CampaignStatus::Active;
+    let summaries = ledger.prune_land_nodes(now);
+    assert_eq!(
+        summaries
+            .iter()
+            .map(|n| n["id"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["land-gone", "land-skipped"]
+    );
+    assert_eq!(ledger.nodes.len(), 10);
+    assert!(
+        ledger
+            .nodes
+            .iter()
+            .all(|n| !matches!(n.input.id.as_str(), "land-gone" | "land-skipped"))
+    );
+}
+
+#[tokio::test]
+async fn postgres_idle_campaign_land_prune_advances_history_only_once_pg() {
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    for (id, status) in [
+        ("active", CampaignStatus::Active),
+        ("paused", CampaignStatus::Paused),
+        ("completed", CampaignStatus::Completed),
+    ] {
+        let mut input = input();
+        input.status = status;
+        input.nodes.truncate(1);
+        input.nodes[0].id = "land-old".into();
+        create(&pool, id.into(), input).await.unwrap();
+    }
+    sqlx::query("UPDATE campaigns SET document = jsonb_set(document, '{nodes,0,updated_at}', to_jsonb('2001-01-01T00:00:00Z'::text))")
+        .execute(&pool).await.unwrap();
+    for _ in 0..2 {
+        land_prune::sweep(&pool).await.unwrap();
+    }
+    for (id, revision, nodes) in [("active", 2, 0), ("paused", 1, 1), ("completed", 1, 1)] {
+        let c = get(&pool, id).await.unwrap();
+        assert_eq!((c.revision, c.nodes.len()), (revision, nodes));
+        assert_eq!(history(&pool, id).await.unwrap().len() as i64, revision);
+    }
+    let events: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM observability_events WHERE event_type = 'campaign_land_nodes_pruned'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(events, 1);
+    pool.close().await;
+    db.drop().await;
 }

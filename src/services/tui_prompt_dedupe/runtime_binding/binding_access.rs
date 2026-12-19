@@ -75,7 +75,7 @@ fn observation_allowed(authority: &TmuxSourceAuthority<'_>, binding: &TuiRuntime
         return false;
     }
     match context.source_policy.as_deref() {
-        None | Some("shadow") => true,
+        Some("shadow") => true,
         Some("verified") => {
             let Ok(proof) = codex_verified::proof_for_binding(authority, &context, binding) else {
                 return false;
@@ -90,7 +90,7 @@ fn observation_allowed(authority: &TmuxSourceAuthority<'_>, binding: &TuiRuntime
                         && marker["session_id"].as_str() == Some(&proof.source.session_id)
                 })
         }
-        Some(_) => false,
+        _ => context.codex_herdr_source(),
     }
 }
 

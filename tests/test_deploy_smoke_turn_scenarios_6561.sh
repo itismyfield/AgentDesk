@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The eval'd production functions read the globals each case assigns.
+# The sourced smoke functions read the globals each case assigns.
 # shellcheck disable=SC2034
 # Post-deploy smoke wiring for the E-50/E-51 `!clear` + continuous-turn runs.
 # The production functions run against a fake driver and fake dcserver log; the
@@ -9,29 +9,15 @@ unset AGENTDESK_CONFIG
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-DEPLOY_SH="${DEPLOY_SH_OVERRIDE:-$REPO_ROOT/scripts/deploy-release.sh}"
 SCRIPT_DIR="$REPO_ROOT/scripts"
 TMP_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/agentdesk-smoke-turns-test.XXXXXX")
 trap 'rm -rf "$TMP_ROOT"' EXIT
 
-extract_function() {
-    awk -v start="^${1}[(][)] [{]$" '
-        $0 ~ start { printing = 1 }
-        printing { print }
-        printing && /^}$/ { exit }
-    ' "$DEPLOY_SH"
-}
-for fn in _release_config_path _post_deploy_smoke_note _post_deploy_smoke_fail \
-    _post_deploy_smoke_log_identity_and_size _post_deploy_smoke_log_head_fingerprint \
-    _post_deploy_smoke_check_relay_round_trip _post_deploy_smoke_check_durable_record \
-    _post_deploy_smoke_run_turn_scenario \
-    _post_deploy_smoke_check_turn_scenarios _report_post_deploy_smoke_failure; do
-    body=$(extract_function "$fn")
-    [ -n "$body" ] || { echo "FAIL: $fn missing from $DEPLOY_SH" >&2; exit 1; }
-    eval "$body"
-done
+bash "$REPO_ROOT/tests/fixtures/copy_deploy_smoke.sh" "$TMP_ROOT" "${SMOKE_SH_OVERRIDE:-}"
+. "$TMP_ROOT/e2e/post_deploy_smoke.sh"
+_release_config_path() { printf '%s\n' "$ADK_REL/config/agentdesk.yaml"; }
 
-DISPOSITION=$(sed -n '/^# >>> BEGIN smoke-disposition region/,/^# <<< END smoke-disposition region/p' "$DEPLOY_SH")
+DISPOSITION=$(sed -n '/^# >>> BEGIN smoke-disposition region/,/^# <<< END smoke-disposition region/p' "$TMP_ROOT/e2e/post_deploy_smoke.sh")
 
 FIXTURES="$REPO_ROOT/tests/e2e/tui_relay/fixtures/turn_smoke"
 FAKE_DRIVER="$TMP_ROOT/fake_driver.py"
@@ -50,10 +36,16 @@ for flag in ("--base-url", "--cell", "--channel-id", "--scenarios", "--filter", 
 parser.add_argument("--no-reset-before-each", action="store_true")
 args = parser.parse_args()
 sys.path.insert(0, str(Path(args.scenarios).resolve().parents[3] / "scripts/e2e"))
+from tui_relay import clear_fresh_session
 from tui_relay.wait_timeout import expand_markers
+attempted = Path(os.environ["FAKE_ARGV_LOG"]).with_suffix(f".{args.filter}")
+first = not attempted.exists()
+attempted.touch()
 with open(os.environ["FAKE_ARGV_LOG"], "a", encoding="utf-8") as handle:
     handle.write(" ".join(sys.argv[1:]) + "\n")
 mode = os.environ.get(f"FAKE_MODE_{args.filter.replace('-', '_')}", "clean")
+if mode.startswith("rotate_then_"):
+    mode = "rotated_once" if first else mode.removeprefix("rotate_then_")
 output = Path(args.output)
 output.mkdir(parents=True, exist_ok=True)
 run_id = args.run_id or output.name
@@ -63,7 +55,7 @@ scenario = next(
 )
 counts = {expand_markers(m, run_id): 1 for m in scenario.get("report_marker_counts", [])}
 status, reason = "pass", None
-if mode == "withheld":
+if mode in {"withheld", "rotated_withheld"}:
     counts = {m: (0 if m.endswith(":AFTER_CLEAR]") else 1) for m in counts}
     status, reason = "fail", "assertion: timeout waiting for Discord text"
 row = {"cell": args.cell, "channel_id": args.channel_id, "run_id": run_id, "id": args.filter, "status": status, "reason": reason, "marker_counts": counts}
@@ -81,7 +73,23 @@ if mode in {"e1_gap", "e1_other"}:
         "status": "invalid_target", "error": "herdr turn refused: " + (
             "executor_not_wired" if mode == "e1_gap" else "other")}))
     status = "fail"
+if mode == "rotated_dirty":
+    row["dirty_active_residue"] = True
 row["assertions"] = []
+if args.filter in {"E-50", "E-51"} and status == "pass":
+    idle = {"channel_id": args.channel_id, "provider": args.cell.split("-")[0], "status": "idle", "queue_files_clear": True}
+    row["post_scenario_idle"] = idle
+    plan = clear_fresh_session.plan(scenario, cell=args.cell)
+    row["assertions"] = [{"spec": spec, "passed": True} for spec in expand_markers(plan["assertions"], run_id)]
+    row["assertions"].append({"spec": {"post_scenario_cell_idle": True}, "passed": True, "details": idle})
+if mode == "rotated_unbound":
+    row["run_id"] = run_id + "-stale"
+if mode in {"rotated_no_cleanup", "no_cleanup"}:
+    row.pop("post_scenario_idle")
+if mode == "rotated_missing_assertion":
+    row["assertions"].pop(0)
+if mode == "rotated_bad_assertion":
+    row["assertions"].append({"passed": False})
 if status == "fail":
     row["failure_attribution"] = {"source": "exception" if args.filter == "E-1" else "assertion",
                                   "raw_reason": row["reason"].removeprefix("assertion: ")}
@@ -91,12 +99,16 @@ log = Path(os.environ["FAKE_SERVER_LOG"])
 fixture = Path(os.environ["FIXTURES"]) / (
     "codex-warm-followup-kill.dcserver.log" if mode == "warm_kill" else "turns-clean.dcserver.log"
 )
-if mode == "rotated":
-    log.unlink()
-elif mode == "rewritten":
-    log.write_text("", encoding="utf-8")
-with log.open("a", encoding="utf-8") as handle:
-    handle.write(fixture.read_text(encoding="utf-8"))
+if mode in {"rotated", "rewritten", "rotated_withheld", "rotated_dirty", "rotated_unbound", "rotated_no_cleanup", "rotated_bad_assertion", "rotated_missing_assertion"} or (mode == "rotated_once" and first):
+    if mode != "rewritten":
+        log.unlink()
+    log.write_text(run_id + "\n", encoding="utf-8")
+if mode == "same_prefix":
+    old_log = log.rename(log.with_suffix(".previous"))
+    log.write_bytes(old_log.read_bytes())
+if mode != "empty":
+    with log.open("a", encoding="utf-8") as handle:
+        handle.write(fixture.read_text(encoding="utf-8"))
 sys.exit(0 if status == "pass" else 1)
 PY
 
@@ -119,9 +131,9 @@ run_case() {
         POST_DEPLOY_SMOKE_TMP_DIR="$root/tmp"; POST_DEPLOY_SMOKE_LOG_PATH="$ADK_REL/logs/dcserver.stdout.log"
         POST_DEPLOY_SMOKE_LOG_FINGERPRINT_CAP=4096
         POST_DEPLOY_SMOKE_RELAY_CELL=claude-tui; POST_DEPLOY_SMOKE_RELAY_CHANNEL_ID="$relay_channel"
-        POST_DEPLOY_SMOKE_CODEX_TURNS_CELL=codex-tui
+        POST_DEPLOY_SMOKE_CODEX_TURNS_CELL="codex-tui"
         POST_DEPLOY_SMOKE_CODEX_TURNS_DEADLINE_S=150
-        POST_DEPLOY_SMOKE_FAILURES=(); POST_DEPLOY_SMOKE_KNOWN_GAPS=(); POST_DEPLOY_SMOKE_UNEXPECTED_PASSES=()
+        POST_DEPLOY_SMOKE_FAILURES=()
         POST_DEPLOY_SMOKE_TURN_COVERAGE='not run'
         POST_DEPLOY_SMOKE_CREATE_ISSUE=off
         POST_DEPLOY_SMOKE_WEDGE_COVERAGE=clean; POST_DEPLOY_SMOKE_DURABLE_COVERAGE=evaluated
@@ -137,6 +149,11 @@ run_case() {
                         echo gateway-ready >> "$root/calls"
                         echo "gateway-ready fixture rc=${FAKE_GATEWAY_RC:-0}"; return "${FAKE_GATEWAY_RC:-0}"
                     fi
+                    if [[ "$*" == *"--cell claude-tui"* && -f "$root/argv.E-50" && "${2:-}" = "${DENY_RETRY_GATE:-}" ]]; then
+                        if [ "$2" = quota ]; then echo "exhausted"; return 0; fi
+                        echo "writer not ready"; return 1
+                    fi
+                    if [ "${2:-}" = quota ] && [ -z "${FAKE_REL_PORT:-}" ]; then return 1; fi
                     if [ "${2:-}" = preflight ]; then
                         [ "$preflight_rc" -eq 0 ] && { echo idle; return 0; }
                         echo "busy: mailbox fixture active_turn"; return 1
@@ -149,7 +166,21 @@ run_case() {
         if [ "$name" = no_fingerprint ]; then
             _post_deploy_smoke_log_head_fingerprint() { return 1; }
         fi
-        _notify_channel() { printf '%s\n' "$1" > "$root/alert"; }
+        if [ "$name" = end_unreadable ]; then
+            head() { [ ! -f "$root/argv.E-50" ] || return 1; command head "$@"; }
+        elif [ "$name" = tail_failed ]; then
+            tail() { [ "$1" != -c ] || return 1; command tail "$@"; }
+        elif [ "$name" = rewrite_during_tail ]; then
+            tail() {
+                if [ "$1" = -c ] && [ ! -f "$root/tail-rewritten" ]; then
+                    : > "$root/tail-rewritten"
+                    printf 'rewrite inside pinned file\n' > "$FAKE_SERVER_LOG"
+                    cat "$FIXTURES/turns-clean.dcserver.log" >> "$FAKE_SERVER_LOG"
+                fi
+                command tail "$@"
+            }
+        fi
+        _notify_channel() { echo notify >> "$root/notices"; printf '%s\n' "$1" > "$root/alert"; }
         hostname() { echo fixture-node; }
         rc=0
         if [[ "$name" == e1_* || "$name" == full_* ]]; then
@@ -224,13 +255,68 @@ grep -q '^COVERAGE=E-50=FAIL E-51=pass$' "$root/out" || fail_test "withheld: cov
 grep -q '^FAIL: relay E-50 cell=claude-tui result=FAIL path=tui deliveries T1=1 T2=1 AFTER_CLEAR=0 .*AFTER_CLEAR body withheld after !clear (0 deliveries)' "$root/evidence" \
     || fail_test "withheld: FAIL line missing"
 
-# 4. A log replaced mid-run leaves no excerpt: FAIL, never PASS. A recreated file
-# may reuse the inode (ext4 does) and an in-place rewrite keeps it.
-# No start watermark (log missing, no hash tool) is not evidence either.
-for mode in rotated rewritten log_absent no_fingerprint; do
-    root=$(run_case "$mode" 1000000000000047611 "$two_cells" 0 FAKE_MODE_E_50="$mode")
-    grep -q '^FAIL: relay E-50 .*dcserver log excerpt unavailable' "$root/evidence" || fail_test "$mode: not fail-closed"
-done
+test_rotation_retry() {
+    local mode root scenario runs expected_rc result alerts gate
+    for mode in rotated_once rotated rewritten log_absent no_fingerprint end_unreadable tail_failed same_prefix rewrite_during_tail \
+        rotated_withheld rotated_dirty rotated_unbound rotated_no_cleanup rotated_bad_assertion rotated_missing_assertion bad_config \
+        retry_quota retry_busy retry_binding rotate_then_empty rotate_then_no_cleanup rotate_then_withheld; do
+        result=FAIL; expected_rc=1; alerts=1; runs=1; gate=""
+        case "$mode" in
+            rotated_once|rewrite_during_tail) result=pass; expected_rc=0; alerts=0; runs=2 ;;
+            rotated|rewritten|rotate_then_*) runs=2 ;;
+            retry_quota) gate=quota ;;
+            retry_busy) gate=preflight ;;
+            retry_binding) gate=cell-path ;;
+        esac
+        local first_mode="$mode" second_mode=clean config="$two_cells"
+        if [ "$mode" = bad_config ]; then
+            config="${two_cells/1000000000000047611/1000000000000047612}"
+            first_mode=rotated_once
+        fi
+        [ -z "$gate" ] || first_mode=rotated_once
+        if [ "$mode" = rotated_once ]; then
+            second_mode=rotated_once
+            config="$two_cells
+session_hosts: {herdr: {channels: {1000000000000047611: local}}}"
+        fi
+        root=$(run_case "$mode" 1000000000000047611 "$config" 0 "FAKE_MODE_E_50=$first_mode" "FAKE_MODE_E_51=$second_mode" "DENY_RETRY_GATE=$gate")
+        grep -qx "RC=$expected_rc" "$root/out" || fail_test "$mode: rc"
+        local codex=pass
+        case "$mode" in no_fingerprint|end_unreadable|tail_failed) codex=FAIL ;; esac
+        grep -qx "COVERAGE=E-50=$result E-51=$codex" "$root/out" || fail_test "$mode: coverage"
+        [ "$(grep -c -- '--filter E-50 ' "$root/argv")" -eq "$runs" ] || fail_test "$mode: E-50 attempts"
+        local notices=0
+        [ ! -e "$root/notices" ] || notices=$(wc -l < "$root/notices")
+        [ "$notices" -eq "$alerts" ] || fail_test "$mode: failure notifications"
+        if [ -n "$gate" ]; then grep -q "^FAIL: .*retry" "$root/evidence" || fail_test "$mode: retry denial"; fi
+        if [ "$mode" = rotated_once ]; then
+            [ "$(grep -c -- '--filter E-51 ' "$root/argv")" -eq 2 ] || fail_test "$mode: E-51 attempts"
+            ! grep -q '^FAIL:' "$root/evidence" || fail_test "$mode: premature failure"
+            grep -q '^relay E-50 .*result=RETRY path=herdr .*log fingerprint changed' "$root/evidence" || fail_test "$mode: missing first evidence"
+            cmp -s "$root/tmp/dcserver-E-50-retry.log" "$FIXTURES/turns-clean.dcserver.log" || fail_test "$mode: mixed log generations"
+            for scenario in E-50 E-51; do
+                [ "$(grep -c "^relay $scenario .*result=pass " "$root/evidence")" -eq 1 ] || fail_test "$mode: final $scenario verdict"
+                python3 - "$root/argv" "$scenario" <<'PYTEST' || fail_test "$mode: independent $scenario reports"
+import json, sys
+from pathlib import Path
+calls = [line.split() for line in Path(sys.argv[1]).read_text().splitlines()]
+rows = []
+for call in calls:
+    if call[call.index("--filter")+1] == sys.argv[2]:
+        cell, run, out = (call[call.index(flag)+1] for flag in ("--cell", "--run-id", "--output"))
+        assert json.loads((Path(out) / f"report.{cell}.json").read_text())["run_id"] == run
+        rows.append((run, out))
+assert len(rows) == 2 and all(len(set(column)) == 2 for column in zip(*rows))
+PYTEST
+            done
+        fi
+        case "$mode" in
+            rotated|rewritten|log_absent|no_fingerprint|end_unreadable|tail_failed|same_prefix)
+                grep -q '^FAIL: relay E-50 .*dcserver log excerpt unavailable' "$root/evidence" || fail_test "$mode: not fail-closed" ;;
+        esac
+    done
+}
+test_rotation_retry
 
 # 5. No Codex cell configured: E-51 is a skip note, not a failure.
 root=$(run_case codex_absent 1000000000000047611 "$claude_only" 0)

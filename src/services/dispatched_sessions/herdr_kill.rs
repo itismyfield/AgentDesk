@@ -12,8 +12,6 @@ use crate::services::turn_orchestrator::Expected;
 mod effects;
 use effects::{HERDR_TERMINATE, HerdrKillEffects, KillInput, herdr_force_kill_effects};
 
-/// The answer when the force-kill's read picked a Claude/Codex Herdr execution its row owns, under
-/// the requested key and no other runtime channel, bound to that read's owner and dispatch.
 pub(super) async fn herdr_force_kill<R: crate::services::queue::CancelRegistry + 'static>(
     state: &AppState<R>,
     prepared: &Prepared<'_>,
@@ -21,13 +19,12 @@ pub(super) async fn herdr_force_kill<R: crate::services::queue::CancelRegistry +
 ) -> Option<(StatusCode, Json<Value>)> {
     let hosted = prepared.hosted.as_ref()?;
     let record = herdr_execution(hosted.hosted.as_ref(), &hosted.identity)?;
-    let provider = ProviderKind::from_str(&record.owner.provider);
+    let provider = ProviderKind::from_str(&record.owner.provider)?;
     let named = prepared.provider.as_ref();
     // Only a request that named the row's own primary reaches the terminate service.
     let chosen = hosted.session_key == prepared.requested_key
         && (prepared.runtime_channel_id.as_deref()).is_none_or(|c| c == record.owner.channel_id)
-        && named.is_none_or(|named| Some(named) == provider.as_ref())
-        && matches!(provider, Some(ProviderKind::Claude | ProviderKind::Codex));
+        && named.is_none_or(|named| named == &provider);
     if !chosen {
         return None;
     }

@@ -124,7 +124,6 @@ grandfathered_baseline_paths = [
   "src/services/provider.rs",
   "src/services/routines/agent_executor.rs",
   "src/services/routines/discord_log.rs",
-  "src/services/routines/migrated.rs",
   "src/services/routines/store.rs",
   "src/services/settings.rs",
   "src/services/turn_orchestrator.rs",
@@ -480,3 +479,29 @@ owner = "discord-relay"
 deadline = "2026-10-31"
 decompose_issue = "#4712"
 
+
+[script_line_caps]
+"scripts/_defaults.sh" = 2623
+"scripts/check-ci-runner-hardening.sh" = 1549
+"scripts/check_destructive_call_site_ratchet.py" = 1137
+"scripts/ci/infra-failure-rerun.sh" = 1165
+"scripts/ci/nextest_ci.py" = 943
+"scripts/ci/pg_test_classifier.py" = 1258
+"scripts/ci/rust_test_sources.py" = 1092
+"scripts/crate_split/test_support_codemod.py" = 1061
+"scripts/crate_split/tests/test_vistool.py" = 1574
+"scripts/crate_split/vistool.py" = 1835
+"scripts/deploy-release.sh" = 3776
+"scripts/e2e/run_multi_provider_matrix.py" = 1759
+"scripts/e2e/run_tui_relay.py" = 5544
+"scripts/e2e/tui_relay/assertions.py" = 1035
+"scripts/e2e/tui_relay/test_assertions.py" = 2431
+"scripts/e2e/tui_relay/test_driver_health.py" = 4414
+"scripts/e2e/tui_relay/test_herdr_observe.py" = 1198
+"scripts/e2e/tui_relay/test_matrix_runner.py" = 1088
+"scripts/e2e/tui_relay/test_post_deploy_turn_smoke.py" = 1525
+"scripts/e2e/tui_relay/test_source_compare.py" = 1008
+"scripts/generate_inventory_docs.py" = 2153
+"scripts/main-ci-triage.sh" = 2031
+"scripts/manage_dawn_launchdaemons.py" = 1006
+"scripts/toolchain_update.py" = 1113

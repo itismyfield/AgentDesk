@@ -30,25 +30,31 @@ pub struct PutReleaseNote {
     pub data_model: Value,
 }
 
-type Summary = (
-    i64,
-    NaiveDate,
-    NaiveDate,
-    String,
-    DateTime<Utc>,
-    DateTime<Utc>,
-);
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(serde::Serialize, sqlx::FromRow)]
+struct ReleaseNoteSummary {
+    id: i64,
+    period_start: NaiveDate,
+    period_end: NaiveDate,
+    title: String,
+    created_at: DateTime<Utc>,
+    updated_at: DateTime<Utc>,
+}
 
-fn summary_json(row: &Summary) -> Value {
-    let (id, start, end, title, created_at, updated_at) = row;
-    json!({
-        "id": id,
-        "period_start": start.format("%Y-%m-%d").to_string(),
-        "period_end": end.format("%Y-%m-%d").to_string(),
-        "title": title,
-        "created_at": created_at,
-        "updated_at": updated_at,
-    })
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(serde::Serialize)]
+pub struct ReleaseNoteList {
+    notes: Vec<ReleaseNoteSummary>,
+}
+
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(serde::Serialize, sqlx::FromRow)]
+pub struct ReleaseNote {
+    #[serde(flatten)]
+    #[sqlx(flatten)]
+    summary: ReleaseNoteSummary,
+    messages: Value,
+    data_model: Value,
 }
 
 fn database(error: sqlx::Error) -> AppError {
@@ -144,15 +150,22 @@ pub async fn put(
     .await
     .map_err(database)?;
     tx.commit().await.map_err(database)?;
-    let mut response = summary_json(&(id, start, end, title, created_at, updated_at));
+    let mut response = json!(ReleaseNoteSummary {
+        id,
+        period_start: start,
+        period_end: end,
+        title,
+        created_at,
+        updated_at
+    });
     response["replaced"] = (!inserted).into();
     response["expired_deleted"] = expired.into();
     Ok(Json(response))
 }
 
 /// `GET /api/release-notes` — summaries of the retained issues, newest period first.
-pub async fn list(State(state): State<AppState>) -> AppResult<Json<Value>> {
-    let rows: Vec<Summary> = sqlx::query_as(
+pub async fn list(State(state): State<AppState>) -> AppResult<Json<ReleaseNoteList>> {
+    let notes: Vec<ReleaseNoteSummary> = sqlx::query_as(
         "SELECT id, period_start, period_end, title, created_at, updated_at
          FROM release_notes WHERE period_end >= CURRENT_DATE - $1::int
          ORDER BY period_end DESC, period_start DESC, id DESC",
@@ -161,24 +174,17 @@ pub async fn list(State(state): State<AppState>) -> AppResult<Json<Value>> {
     .fetch_all(state.require_pg_pool()?)
     .await
     .map_err(database)?;
-    let notes: Vec<Value> = rows.iter().map(summary_json).collect();
-    Ok(Json(json!({ "notes": notes })))
+    Ok(Json(ReleaseNoteList { notes }))
 }
 
 /// `GET /api/release-notes/{id}` — one retained issue in full; unknown or expired ids are 404.
-pub async fn get(State(state): State<AppState>, Path(id): Path<String>) -> AppResult<Json<Value>> {
+pub async fn get(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> AppResult<Json<ReleaseNote>> {
     let not_found = || AppError::not_found("release note not found");
     let id: i64 = id.trim().parse().map_err(|_| not_found())?;
-    let row: Option<(
-        i64,
-        NaiveDate,
-        NaiveDate,
-        String,
-        DateTime<Utc>,
-        DateTime<Utc>,
-        Value,
-        Value,
-    )> = sqlx::query_as(
+    let row: Option<ReleaseNote> = sqlx::query_as(
         "SELECT id, period_start, period_end, title, created_at, updated_at, messages, data_model
              FROM release_notes
              WHERE id = $1 AND period_end >= CURRENT_DATE - $2::int",
@@ -188,12 +194,7 @@ pub async fn get(State(state): State<AppState>, Path(id): Path<String>) -> AppRe
     .fetch_optional(state.require_pg_pool()?)
     .await
     .map_err(database)?;
-    let (id, start, end, title, created_at, updated_at, messages, data_model) =
-        row.ok_or_else(not_found)?;
-    let mut note = summary_json(&(id, start, end, title, created_at, updated_at));
-    note["messages"] = messages;
-    note["data_model"] = data_model;
-    Ok(Json(note))
+    Ok(Json(row.ok_or_else(not_found)?))
 }
 
 #[cfg(test)]
@@ -286,7 +287,7 @@ mod tests {
             "code": "database",
             "context": {},
         });
-        for path in ["/campaigns", "/server-campaigns", "/release-notes"] {
+        for path in ["/campaigns", "/release-notes"] {
             let (status, body) = send(&app, Method::GET, path, None).await;
             assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{path}");
             assert_eq!(body, expected, "{path}");

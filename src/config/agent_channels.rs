@@ -198,6 +198,8 @@ impl AgentChannels {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct AgentChannelConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub o_home: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
     /// Discord user authorized to use delegation cards in this channel.
     #[serde(
@@ -260,6 +262,7 @@ impl Default for AgentChannelConfig {
     fn default() -> Self {
         Self {
             id: None,
+            o_home: None,
             owner_id: None,
             name: None,
             prompt_file: None,
@@ -281,7 +284,7 @@ impl Default for AgentChannelConfig {
 }
 
 impl AgentChannelConfig {
-    pub fn target(&self) -> Option<String> {
+    fn target(&self) -> Option<String> {
         self.channel_id()
             .or_else(|| self.channel_name())
             .or_else(|| {
@@ -295,7 +298,7 @@ impl AgentChannelConfig {
         normalized_channel_value(self.id.clone()).filter(|value| value.parse::<u64>().is_ok())
     }
 
-    pub fn channel_name(&self) -> Option<String> {
+    fn channel_name(&self) -> Option<String> {
         normalized_channel_value(self.name.clone())
     }
 

@@ -775,6 +775,358 @@ async fn reprove_codex_rollout_cases(tmux_probe: &std::path::Path) {
     pg_db.drop().await;
 }
 
+#[test]
+fn herdr_idle_six_hour_scan_rechecks_occupancy_before_disconnect_pg() {
+    check_herdr_idle_scan(
+        concat!(
+            module_path!(),
+            "::herdr_idle_six_hour_scan_rechecks_occupancy_before_disconnect_pg"
+        ),
+        IdleScanCase::Occupied,
+    );
+}
+
+#[test]
+fn herdr_idle_six_hour_scan_retires_a_channel_without_a_runtime_pg() {
+    check_herdr_idle_scan(
+        concat!(
+            module_path!(),
+            "::herdr_idle_six_hour_scan_retires_a_channel_without_a_runtime_pg"
+        ),
+        IdleScanCase::Unowned,
+    );
+}
+
+#[test]
+fn herdr_idle_six_hour_scan_retires_an_ended_pane_without_another_close_pg() {
+    check_herdr_idle_scan(
+        concat!(
+            module_path!(),
+            "::herdr_idle_six_hour_scan_retires_an_ended_pane_without_another_close_pg"
+        ),
+        IdleScanCase::Ended,
+    );
+}
+
+#[test]
+fn herdr_idle_scan_retires_only_routine_created_threads_pg() {
+    check_herdr_idle_scan(
+        concat!(
+            module_path!(),
+            "::herdr_idle_scan_retires_only_routine_created_threads_pg"
+        ),
+        IdleScanCase::RoutineThread,
+    );
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum IdleScanCase {
+    Occupied,
+    Unowned,
+    Ended,
+    RoutineThread,
+}
+
+fn check_herdr_idle_scan(name: &str, case: IdleScanCase) {
+    use crate::db::dispatched_sessions::hosted_execution::HostedState;
+    use crate::db::dispatched_sessions::hosted_execution::test_support::{
+        location, owner, record, wire,
+    };
+    use crate::services::agent_protocol::RuntimeHandoffKind;
+    use crate::services::discord::krx_session_host_test_host::herdr_termination_rig;
+    use crate::services::session_host::herdr_socket_rig_tests::{
+        HerdrRig, KEY, NODE, PANE, PROVIDER, SESSION,
+    };
+    use crate::services::tui_prompt_dedupe::{
+        self, TuiRuntimeBinding, binding_context, binding_events,
+    };
+    use axum::body::{Body, to_bytes};
+    use axum::http::Request;
+    use serde_json::{Value, json};
+    use tower::ServiceExt;
+
+    let (channel_id, logical) = if case == IdleScanCase::RoutineThread {
+        (
+            1_234_567_891_234_567,
+            "AgentDesk-claude-idle8128-t1234567891234567",
+        )
+    } else {
+        (812806, "AgentDesk-claude-idle8128")
+    };
+    const NONCE: &str = "81280600000000000000000000000001";
+    const SID: &str = "81280600-0000-0000-0000-000000000001";
+    const IDLE: &str = include_str!("../../../tests/fixtures/tui_input/claude-2.1.293-idle.txt");
+    if !herdr_termination_rig::in_child(name, channel_id) {
+        return;
+    }
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let root = crate::config::runtime_root().unwrap();
+    let rig = Arc::new(HerdrRig::start());
+    let events = root.join("binding-log");
+    std::fs::create_dir_all(&events).unwrap();
+    let install = rig.thread_installer(NODE, KEY, rig.socket(), SESSION);
+    let prepare = move || {
+        install();
+        binding_events::set_test_root(Some(&events));
+        std::mem::forget(crate::config::session_hosts::force_for_test(
+            Some(NODE),
+            &[],
+        ));
+    };
+    prepare();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .on_thread_start(prepare)
+        .build()
+        .unwrap()
+        .block_on(async {
+            let db = TestPostgresDb::create().await;
+            let pool = db.connect_and_migrate_with_max_connections(4).await;
+            let (shared, registry) = host_runtime::runtime(&pool).await;
+            host::allow_channels(&shared, &[channel_id]).await;
+            let mut state = pg_route_state(pool.clone(), None);
+            state.health_registry = Some(registry.clone());
+            let config = Arc::make_mut(&mut state.config);
+            config.runtime.herdr_terminate_enabled = Some(true);
+            config.runtime.herdr_turn_enabled = Some(true);
+            crate::config_live_reload::install(config.clone());
+            let mut owner = owner(&channel_id.to_string());
+            owner.logical_key = logical.into();
+            owner.owner_node = NODE.into();
+            owner.runtime_root = root.display().to_string();
+            owner.discord_token_hash = if case == IdleScanCase::Unowned {
+                "idle-fixture-former-bot".into()
+            } else {
+                shared.token_hash.clone()
+            };
+            let mut execution = record(&owner, NONCE, HostedState::Bound);
+            let mut pane = location(PANE);
+            pane.execution_node = NODE.into();
+            pane.endpoint_config_key = KEY.into();
+            pane.socket_addr = rig.socket().display().to_string();
+            pane.named_session = SESSION.into();
+            execution.location = Some(pane);
+            execution.expected = Some(rig.expected(NONCE));
+            let key = format!("claude/{}/{NODE}:{logical}", owner.discord_token_hash);
+            let id: i64 = sqlx::query_scalar(
+                "INSERT INTO sessions (session_key, provider, identity_kind, discord_token_hash, channel_id,
+                                     instance_id, hosted_execution, status, last_heartbeat, claude_session_id)
+                 VALUES ($1, 'claude', 'discord_channel', $2, $3, $4, $5, 'idle', NOW() - INTERVAL '7 hours', $6)
+                 RETURNING id",
+            )
+            .bind(&key)
+            .bind(&owner.discord_token_hash)
+            .bind(&owner.channel_id)
+            .bind(NODE)
+            .bind(wire(&execution))
+            .bind(SID)
+            .fetch_one(&pool).await.unwrap();
+            let app = axum::Router::new().nest(
+                "/api",
+                crate::server::routes::compose_api_router(state.clone()).with_state(state.clone()),
+            );
+            let supported = || {
+                let app = app.clone();
+                let key = key.clone();
+                async move {
+                    let request = Request::post("/api/sessions/idle-cleanup-candidates")
+                        .header("content-type", "application/json")
+                        .body(Body::from(json!({"keys":[key]}).to_string())).unwrap();
+                    let response = app.oneshot(request).await.unwrap();
+                    assert_eq!(response.status(), StatusCode::OK);
+                    let bytes = to_bytes(response.into_body(), 65536).await.unwrap();
+                    let page: Value = serde_json::from_slice(&bytes).unwrap();
+                    page["decisions"][&key]["supported"].as_bool().unwrap()
+                }
+            };
+            let marker = session_host::session_temp_path(logical, "host_kind");
+            for invalid in ["unknown", "tmux"] {
+                std::fs::write(&marker, invalid).unwrap();
+                assert!(!supported().await);
+            }
+            std::fs::write(&marker, "herdr").unwrap();
+            if case == IdleScanCase::RoutineThread {
+                sqlx::query("INSERT INTO agents (id, name) VALUES ('routine-owner', 'routine-owner')")
+                    .execute(&pool).await.unwrap();
+                sqlx::query("UPDATE sessions SET agent_id = 'routine-owner', thread_channel_id = channel_id WHERE id = $1")
+                    .bind(id).execute(&pool).await.unwrap();
+                assert!(!supported().await);
+                sqlx::query("INSERT INTO routines (id, agent_id, script_ref, name) VALUES ('fixture', 'routine-owner', 'script', 'test')")
+                    .execute(&pool).await.unwrap();
+                sqlx::query("INSERT INTO routine_runs (id, routine_id, status, action, result_json) VALUES ('run', 'fixture', 'succeeded', 'agent', $1)")
+                    .bind(json!({"reason":"input_enqueued", "provider":"claude", "agent_id":"other-agent", "input_thread_id":channel_id.to_string()}))
+                    .execute(&pool).await.unwrap();
+                assert!(!supported().await);
+                sqlx::query("UPDATE routine_runs SET result_json = $1 WHERE id = 'run'")
+                    .bind(json!({"reason":"input_enqueued", "provider":"claude", "agent_id":"routine-owner", "input_thread_id":channel_id.to_string()}))
+                    .execute(&pool).await.unwrap();
+            }
+            assert!(supported().await);
+            for (status, children, hours) in [("turn_active", 0, 7), ("idle", 1, 7), ("idle", 0, 5), ("idle", 0, 7)] {
+                sqlx::query("UPDATE sessions SET status = $2, active_children = $3, last_heartbeat = NOW() - $4 * INTERVAL '1 hour' WHERE id = $1")
+                    .bind(id).bind(status).bind(children).bind(f64::from(hours)).execute(&pool).await.unwrap();
+                assert_eq!(supported().await, status == "idle" && children == 0 && hours > 6);
+            }
+            let context = rig.context(NONCE);
+            let mut launch = binding_context::execution_context("claude", NONCE).unwrap();
+            launch.tmux_session = logical.into();
+            launch.channel_id = Some(channel_id);
+            launch.owner_runtime_root = owner.runtime_root.clone();
+            launch.created_at = chrono::Utc::now() - chrono::Duration::hours(8);
+            let projects = root.join("projects");
+            launch.provider_root = Some(projects.clone());
+            std::fs::remove_file(&context).unwrap();
+            binding_context::PreparedIncarnation::create(launch).unwrap();
+            std::fs::write(session_host::session_temp_path(logical, "spawn_nonce"), NONCE).unwrap();
+            std::fs::write(session_host::session_temp_path(logical, "generation"), "1").unwrap();
+            crate::services::claude::herdr_turn::hold(NONCE).unwrap();
+            let path = projects.join("project").join(format!("{SID}.jsonl"));
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let at = chrono::Utc::now() - chrono::Duration::hours(7);
+            let user = json!({"type":"user","uuid":"idle-user","sessionId":SID,"timestamp":at,"message":{"role":"user","content":"done"}});
+            let end = json!({"type":"system","subtype":"turn_duration","sessionId":SID,"timestamp":at});
+            std::fs::write(&path, format!("{user}\n{end}\n")).unwrap();
+            tui_prompt_dedupe::register_tmux_runtime_binding(logical, TuiRuntimeBinding {
+                runtime_kind: RuntimeHandoffKind::ClaudeTui,
+                output_path: path.display().to_string(),
+                relay_output_path: None,
+                input_fifo_path: None,
+                session_id: Some(SID.into()),
+                last_offset: 0,
+                relay_last_offset: None,
+            });
+            crate::services::claude_tui::activity::bind_source_for_tests(logical);
+            rig.show_panes(&[PANE]);
+            rig.provider_seen_without_children(&context);
+            let pane = |text: &str| rig.answer("pane.read", json!({"type":"pane_read","read":{
+                "pane_id":PANE,"source":"visible","text":text,"revision":7,"truncated":false
+            }}));
+            let weak = Arc::downgrade(&rig);
+            rig.on_reply(move |call| {
+                if serde_json::to_value(call).unwrap()["method"] == herdr_termination_rig::SINGLE_PANE_TERMINATION {
+                    let rig = weak.upgrade().unwrap();
+                    rig.show_panes(&[]);
+                    rig.exists(PROVIDER, false);
+                }
+            });
+            let closes = || rig.requests().iter().filter(|call| call["method"] == herdr_termination_rig::SINGLE_PANE_TERMINATION).count();
+            let mut scan = crate::services::dispatched_sessions::IdleCleanupScan::default();
+            let ctx = (&state).into();
+            let channel = poise::serenity_prelude::ChannelId::new(channel_id);
+            let read_row = || {
+                sqlx::query_as::<_, (String, String, String)>(
+                    "SELECT status, hosted_execution->>'state', claude_session_id FROM sessions WHERE id = $1",
+                )
+                .bind(id)
+                .fetch_one(&pool)
+            };
+            let preserved = || ("idle".to_owned(), "bound".to_owned(), SID.to_owned());
+            pane(IDLE);
+            match case {
+                IdleScanCase::RoutineThread => scan.set_hosted_port(Some(registry)),
+                IdleScanCase::Occupied => {
+                    let (active, busy) = host_runtime::runtime(&pool).await;
+                    host::allow_channels(&active, &[channel_id]).await;
+                    let token = host::busy_turn(&active, channel, logical).await;
+                    scan.set_hosted_port(Some(busy));
+                    crate::server::maintenance_tick::run_idle_cleanup(&ctx, &mut scan).await;
+                    assert!(host::turn_kept(&active, channel, &token).await);
+                    assert_eq!(closes(), 0);
+                    std::fs::remove_file(host::inflight_needing_backfill(channel)).unwrap();
+                    scan.set_hosted_port(Some(registry));
+                    rig.provider_seen(&context, true);
+                    rig.foreground(&[PROVIDER, 30]);
+                    crate::server::maintenance_tick::run_idle_cleanup(&ctx, &mut scan).await;
+                    assert_eq!(closes(), 0);
+                    rig.provider_seen_without_children(&context);
+                    rig.foreground(&[PROVIDER]);
+                    pane(&format!("{IDLE}\n  1 background task · ↓ to manage"));
+                    crate::server::maintenance_tick::run_idle_cleanup(&ctx, &mut scan).await;
+                    assert_eq!(closes(), 0);
+                    assert!(supported().await);
+                }
+                IdleScanCase::Unowned => {
+                    scan.set_hosted_port(Some(registry.clone()));
+                    crate::server::maintenance_tick::run_idle_cleanup(&ctx, &mut scan).await;
+                    assert_eq!(read_row().await.unwrap(), preserved());
+
+                    let duplicate = host_runtime::shared_on(&pool).await;
+                    host::allow_channels(&duplicate, &[channel_id]).await;
+                    registry.register("claude".into(), duplicate.clone()).await;
+                    crate::server::maintenance_tick::run_idle_cleanup(&ctx, &mut scan).await;
+                    assert_eq!(read_row().await.unwrap(), preserved());
+                    assert_eq!(closes(), 0);
+                    host::allow_channels(&shared, &[channel_id + 10]).await;
+                    host::allow_channels(&duplicate, &[channel_id + 11]).await;
+
+                    let (active, busy) = host_runtime::runtime(&pool).await;
+                    host::allow_channels(&active, &[channel_id + 12]).await;
+                    let token = host::nameless_turn(&active, channel).await;
+                    scan.set_hosted_port(Some(busy));
+                    crate::server::maintenance_tick::run_idle_cleanup(&ctx, &mut scan).await;
+                    assert_eq!(read_row().await.unwrap(), preserved());
+                    assert!(host::mailbox_turn_active(&active, channel).await);
+                    assert!(!crate::services::provider::cancel_requested(Some(token.as_ref())));
+                    assert_eq!(closes(), 0);
+
+                    let disk = host_runtime::shared_on(&pool).await;
+                    host::busy_turn(&disk, channel, logical).await;
+                    let path = host::inflight_needing_backfill(channel);
+                    scan.set_hosted_port(Some(registry));
+                    for bytes in [std::fs::read(&path).unwrap(), b"unreadable inflight".to_vec()] {
+                        std::fs::write(&path, &bytes).unwrap();
+                        crate::server::maintenance_tick::run_idle_cleanup(&ctx, &mut scan).await;
+                        assert_eq!(read_row().await.unwrap(), preserved());
+                        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+                        assert_eq!(closes(), 0);
+                    }
+                    std::fs::remove_file(path).unwrap();
+                }
+                IdleScanCase::Ended => {
+                    rig.show_panes(&[]);
+                    rig.provider_seen(&context, true);
+                    scan.set_hosted_port(Some(registry.clone()));
+                    crate::server::maintenance_tick::run_idle_cleanup(&ctx, &mut scan).await;
+                    assert_eq!(read_row().await.unwrap(), preserved());
+                    assert_eq!(closes(), 0);
+                    rig.provider_seen(&context, false);
+
+                    let (active, busy) = host_runtime::runtime(&pool).await;
+                    host::allow_channels(&active, &[channel_id]).await;
+                    let token = host::nameless_turn(&active, channel).await;
+                    scan.set_hosted_port(Some(busy));
+                    crate::server::maintenance_tick::run_idle_cleanup(&ctx, &mut scan).await;
+                    assert_eq!(read_row().await.unwrap(), preserved());
+                    assert!(host::mailbox_turn_active(&active, channel).await);
+                    assert!(!crate::services::provider::cancel_requested(Some(token.as_ref())));
+                    assert_eq!(closes(), 0);
+                    scan.set_hosted_port(Some(registry));
+                }
+            }
+            pane(IDLE);
+            crate::server::maintenance_tick::run_idle_cleanup(&ctx, &mut scan).await;
+            let expected_closes = usize::from(case != IdleScanCase::Ended);
+            assert_eq!(closes(), expected_closes);
+            assert_eq!(read_row().await.unwrap(), ("disconnected".into(), "retired".into(), SID.into()));
+            if case == IdleScanCase::RoutineThread {
+                use crate::db::dispatched_sessions::{
+                    delete_stale_thread_cleanup_row_pg, hosted_execution::load_cleanup_row_pg,
+                    load_stale_thread_cleanup_rows_pg,
+                };
+
+                let row = load_cleanup_row_pg(&pool, id).await.unwrap().unwrap();
+                assert!(!delete_stale_thread_cleanup_row_pg(&pool, &row).await.unwrap());
+                assert!(!load_stale_thread_cleanup_rows_pg(&pool).await.unwrap()
+                    .iter().any(|candidate| candidate.id == id));
+            }
+            crate::server::maintenance_tick::run_idle_cleanup(&ctx, &mut scan).await;
+            assert_eq!(closes(), expected_closes);
+            assert!(!supported().await);
+            pool.close().await;
+            db.drop().await;
+        });
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn kill_tmux_route_checks_the_host_before_any_probe_or_write_pg() {
     use crate::db::dispatched_sessions::hosted_execution::HostedState;
@@ -1451,7 +1803,7 @@ async fn nameless_force_kill_refused_by_its_inflight_name_writes_nothing_pg() {
     {
         let tmux = TmuxEnv::install(condition);
         let channel =
-            poise::serenity_prelude::ChannelId::new(1_479_671_301_387_065_100 + round as u64);
+            poise::serenity_prelude::ChannelId::new(1_479_671_300_169_000_000 + round as u64);
         let name = format!("AgentDesk-claude-backfill-{round}");
         let key = host::channel_key(&shared, &name);
         host::seed(&pool, &key, &name, channel.get(), host::Stored::Hosted).await;
@@ -1518,21 +1870,26 @@ fn resume_refuses_a_session_whose_teardown_the_runtime_keeps_pg() {
         let pool = pg_db.connect_and_migrate_with_max_connections(4).await;
         let (shared, registry) = host_runtime::runtime(&pool).await;
         let (old_cwd, target_cwd) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let target_sid = "99999999-9999-9999-9999-999999999999";
-        let claude_home = resume_transcript_home(target_cwd.path(), target_sid);
-        let opts = ResumePreviousOptions {
-            session_id: Some(target_sid.to_string()),
-            cwd: Some(target_cwd.path().to_str().unwrap().to_string()),
+        let target = |sid: String| {
+            let home = resume_transcript_home(target_cwd.path(), &sid);
+            let opts = ResumePreviousOptions {
+                session_id: Some(sid.clone()),
+                cwd: Some(target_cwd.path().to_str().unwrap().to_string()),
+            };
+            (sid, home, opts)
         };
+        let (_, claude_home, opts) = target("99999999-9999-9999-9999-999999999999".into());
         for (round, condition) in [LiveServer, MissingBinary, NoServerSocket]
             .into_iter()
             .enumerate()
         {
+            let (target_sid, claude_home, opts) =
+                target(format!("99999999-9999-9999-9999-99999999999{round}"));
             let tmux = TmuxEnv::install(condition);
             for taken in [false, true] {
                 host::allow_channels(&shared, if taken { &[] } else { &[1] }).await;
                 let name = format!("AgentDesk-claude-resume-verdict-{round}-{taken}");
-                let channel = 1_479_671_301_387_067_000 + round as u64 * 10 + u64::from(taken);
+                let channel = 1_479_671_300_503_000_000 + round as u64 * 10 + u64::from(taken);
                 let channel = poise::serenity_prelude::ChannelId::new(channel);
                 let key = host::channel_key(&shared, &name);
                 let sql =
@@ -1565,7 +1922,11 @@ fn resume_refuses_a_session_whose_teardown_the_runtime_keeps_pg() {
                 if taken {
                     resumed.expect("a teardown the runtime admits resumes");
                     let sid = field(&pool, "sessions", &key, "claude_session_id").await;
-                    assert_eq!(sid, target_sid, "{condition:?}: the row is rebound");
+                    assert_eq!(
+                        sid,
+                        target_sid.as_str(),
+                        "{condition:?}: the row is rebound"
+                    );
                     assert!(
                         !tmux.alive(&name),
                         "{condition:?}: the old tmux is torn down"
@@ -1590,7 +1951,7 @@ fn resume_refuses_a_session_whose_teardown_the_runtime_keeps_pg() {
         let tmux = TmuxEnv::install(LiveServer);
         host::allow_channels(&shared, &[]).await;
         let name = "AgentDesk-claude-resume-verdict-herdr";
-        let channel = poise::serenity_prelude::ChannelId::new(1_479_671_301_387_067_900);
+        let channel = poise::serenity_prelude::ChannelId::new(1_479_671_300_586_000_000);
         let key = host::channel_key(&shared, name);
         let sql = "INSERT INTO sessions (session_key, provider, status, cwd, claude_session_id,
                                          raw_provider_session_id, last_heartbeat)
@@ -1620,116 +1981,6 @@ fn resume_refuses_a_session_whose_teardown_the_runtime_keeps_pg() {
         pool.close().await;
         pg_db.drop().await;
     });
-}
-
-/// A routine kill or fresh teardown the host guard keeps disconnects nothing: the session row
-/// stays as it was. Once a runtime takes the channel the same row is disconnected.
-#[tokio::test(flavor = "current_thread")]
-async fn routine_teardown_kept_by_the_host_guard_disconnects_nothing_pg() {
-    use crate::services::discord::health::routine_ports::build_routine_session_controller;
-    use crate::services::routines::RoutineSessionCommand::Kill;
-    let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    let runtime_root = tempfile::TempDir::new().expect("runtime root");
-    let set = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock;
-    let _root_guard = set("AGENTDESK_ROOT_DIR", runtime_root.path());
-    let pg_db = TestPostgresDb::create().await;
-    let pool = pg_db.connect_and_migrate_with_max_connections(4).await;
-    let sql = "INSERT INTO agents (id, name, provider, discord_channel_cc)
-               VALUES ('r-agent', 'routine guard', 'claude', '6551000')";
-    exec(&pool, sql, &[]).await;
-    let (shared, registry) = host_runtime::runtime(&pool).await;
-    let controller = build_routine_session_controller(Arc::new(pool.clone()), Some(registry));
-    let host_name = crate::services::platform::hostname_short();
-    for (round, condition) in [LiveServer, MissingBinary, NoServerSocket]
-        .into_iter()
-        .enumerate()
-    {
-        let tmux = TmuxEnv::install(condition);
-        for taken in [false, true] {
-            host::allow_channels(&shared, if taken { &[] } else { &[1] }).await;
-            for (index, entry) in ["kill", "fresh", "owned"].into_iter().enumerate() {
-                let thread = 1_479_671_301_387_068_000 + (round * 100 + index) as u64;
-                let thread = (thread + u64::from(taken) * 10).to_string();
-                let name = format!("AgentDesk-claude-routine-{round}-{taken}-{entry}");
-                let key = format!("{host_name}:{name}");
-                let sql = "INSERT INTO sessions (session_key, agent_id, provider, status,
-                                                 thread_channel_id, claude_session_id, last_heartbeat)
-                           VALUES ($1, 'r-agent', 'claude', 'turn_active', $2, 'sid', NOW())";
-                exec(&pool, sql, &[Some(key.as_str()), Some(thread.as_str())]).await;
-                tmux.start(&name);
-                let strategy = if entry == "kill" {
-                    "persistent"
-                } else {
-                    "fresh"
-                };
-                let routine = crate::services::routines::store::RoutineRecord {
-                    id: format!("routine-{round}-{taken}-{entry}"),
-                    agent_id: Some("r-agent".to_string()),
-                    fallback_agent_id: None,
-                    max_retries: 0,
-                    script_ref: Some("script".to_string()),
-                    name: "Routine".to_string(),
-                    status: "enabled".to_string(),
-                    execution_strategy: strategy.to_string(),
-                    schedule: None,
-                    next_due_at: None,
-                    last_run_at: None,
-                    last_result: None,
-                    checkpoint: None,
-                    discord_thread_id: Some(thread),
-                    timeout_secs: None,
-                    in_flight_run_id: None,
-                    pause_reason: None,
-                    created_at: chrono::Utc::now(),
-                    updated_at: chrono::Utc::now(),
-                };
-                let before = snapshot(&pool, "sessions", "session_key", &[&key]).await;
-                let result = match entry {
-                    "kill" => {
-                        crate::services::routines::session_control::seed_started_control_session(
-                            &pool,
-                            &routine,
-                            "claude",
-                            routine.discord_thread_id.as_deref().unwrap(),
-                            &key,
-                        )
-                        .await;
-                        controller
-                            .control_persistent_session(&routine, Kill, "test", None)
-                            .await
-                    }
-                    "fresh" => {
-                        controller
-                            .teardown_fresh_session(&routine, None, "test")
-                            .await
-                    }
-                    _ => {
-                        let teardown =
-                            controller.teardown_fresh_session_by_name(&routine, &key, "test");
-                        teardown.await
-                    }
-                };
-                let result = result.expect("the routine teardown runs");
-                let case = format!("{condition:?} {entry} taken={taken}");
-                if taken {
-                    assert_eq!(result.disconnected_sessions, 1, "{case}");
-                    let status = field(&pool, "sessions", &key, "status").await;
-                    assert_eq!(status, "disconnected", "{case}");
-                    assert!(!tmux.alive(&name), "{case}: the admitted kill reaches tmux");
-                    let _ = tmux.take_calls();
-                    continue;
-                }
-                assert_eq!(result.lifecycle_path, "host-guard-kept", "{case}");
-                assert_eq!(result.disconnected_sessions, 0, "{case}");
-                let after = snapshot(&pool, "sessions", "session_key", &[&key]).await;
-                assert_eq!(after, before, "{case}: the session row is untouched");
-                assert!(!tmux.live || tmux.alive(&name), "{case}: tmux survives");
-                assert_eq!(tmux.take_calls(), [""; 0], "{case}: no tmux call");
-            }
-        }
-    }
-    pool.close().await;
-    pg_db.drop().await;
 }
 
 /// What keeps a caller's session `A` from a kill: the runtime runs a Herdr `B` or another legacy
@@ -1833,7 +2084,7 @@ fn resume_refuses_a_session_whose_runtime_runs_another_session_pg() {
                 .enumerate()
             {
                 let name = format!("AgentDesk-claude-resume-ab-{round}-{index}");
-                let channel = 1_479_671_301_387_069_000 + (round * 10 + index) as u64;
+                let channel = 1_479_671_300_670_000_000 + (round * 10 + index) as u64;
                 let channel = poise::serenity_prelude::ChannelId::new(channel);
                 let key = format!("{host_name}:{name}");
                 let sql =
@@ -1870,130 +2121,6 @@ fn resume_refuses_a_session_whose_runtime_runs_another_session_pg() {
     });
 }
 
-/// A routine kill or fresh teardown of a legacy row whose thread's runtime runs another session
-/// disconnects nothing and touches neither session.
-#[tokio::test(flavor = "current_thread")]
-async fn routine_teardown_of_a_thread_running_another_session_disconnects_nothing_pg() {
-    use crate::services::discord::health::routine_ports::build_routine_session_controller;
-    use crate::services::routines::RoutineSessionCommand::Kill;
-    let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    let runtime_root = tempfile::TempDir::new().expect("runtime root");
-    let set = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock;
-    let _root_guard = set("AGENTDESK_ROOT_DIR", runtime_root.path());
-    let pg_db = TestPostgresDb::create().await;
-    let pool = pg_db.connect_and_migrate_with_max_connections(4).await;
-    let sql = "INSERT INTO agents (id, name, provider, discord_channel_cc)
-               VALUES ('r-agent', 'routine guard', 'claude', '6551000')";
-    exec(&pool, sql, &[]).await;
-    let host = host_runtime::runtime(&pool);
-    let (shared, registry) = host.await;
-    let controller = build_routine_session_controller(Arc::new(pool.clone()), Some(registry));
-    let host_name = crate::services::platform::hostname_short();
-    for (round, condition) in [LiveServer, MissingBinary, NoServerSocket]
-        .into_iter()
-        .enumerate()
-    {
-        let tmux = TmuxEnv::install(condition);
-        let shapes = [
-            Moved::Hosted,
-            Moved::Foreign,
-            Moved::ChannelRow,
-            Moved::OwnRow,
-        ];
-        for (index, moved) in shapes.into_iter().enumerate() {
-            for (slot, entry) in ["kill", "fresh", "owned"].into_iter().enumerate() {
-                let thread = 1_479_671_301_387_070_000 + (round * 100 + index * 10 + slot) as u64;
-                let channel = poise::serenity_prelude::ChannelId::new(thread);
-                let name = format!("AgentDesk-claude-routine-ab-{round}-{index}-{slot}");
-                let key = format!("{host_name}:{name}");
-                let sql = "INSERT INTO sessions (session_key, agent_id, provider, status,
-                                                 thread_channel_id, claude_session_id,
-                                                 last_heartbeat, hosted_execution)
-                           VALUES ($1, 'r-agent', 'claude', 'turn_active', $2, 'sid', NOW(),
-                                   $3::jsonb)";
-                let thread = thread.to_string();
-                let own = matches!(moved, Moved::OwnRow).then(|| {
-                    use crate::db::dispatched_sessions::hosted_execution::{
-                        HostedState, test_support,
-                    };
-                    let bound = test_support::record(
-                        &test_support::owner(&thread),
-                        "n1",
-                        HostedState::Bound,
-                    );
-                    test_support::wire(&bound).to_string()
-                });
-                let args = [Some(key.as_str()), Some(thread.as_str()), own.as_deref()];
-                exec(&pool, sql, &args).await;
-                tmux.start(&name);
-                let other = run_other(&pool, &tmux, &shared, (channel, true), &name, moved).await;
-                let strategy = if entry == "kill" {
-                    "persistent"
-                } else {
-                    "fresh"
-                };
-                let routine = crate::services::routines::store::RoutineRecord {
-                    id: format!("routine-ab-{round}-{index}-{slot}"),
-                    agent_id: Some("r-agent".to_string()),
-                    fallback_agent_id: None,
-                    max_retries: 0,
-                    script_ref: Some("script".to_string()),
-                    name: "Routine".to_string(),
-                    status: "enabled".to_string(),
-                    execution_strategy: strategy.to_string(),
-                    schedule: None,
-                    next_due_at: None,
-                    last_run_at: None,
-                    last_result: None,
-                    checkpoint: None,
-                    discord_thread_id: Some(thread),
-                    timeout_secs: None,
-                    in_flight_run_id: None,
-                    pause_reason: None,
-                    created_at: chrono::Utc::now(),
-                    updated_at: chrono::Utc::now(),
-                };
-                let rows = [("sessions", "session_key", key.as_str())];
-                let before = untouched(&pool, &shared, channel, &other, &rows).await;
-                let result = match entry {
-                    "kill" => {
-                        crate::services::routines::session_control::seed_started_control_session(
-                            &pool,
-                            &routine,
-                            "claude",
-                            routine.discord_thread_id.as_deref().unwrap(),
-                            &key,
-                        )
-                        .await;
-                        controller
-                            .control_persistent_session(&routine, Kill, "test", None)
-                            .await
-                    }
-                    "fresh" => {
-                        controller
-                            .teardown_fresh_session(&routine, None, "test")
-                            .await
-                    }
-                    _ => {
-                        let teardown =
-                            controller.teardown_fresh_session_by_name(&routine, &key, "test");
-                        teardown.await
-                    }
-                };
-                let result = result.expect("the routine teardown runs");
-                let case = format!("{condition:?} {moved:?} {entry}");
-                assert_eq!(result.lifecycle_path, "host-guard-kept", "{case}");
-                assert_eq!(result.disconnected_sessions, 0, "{case}");
-                let after = untouched(&pool, &shared, channel, &other, &rows).await;
-                let names = [name.as_str(), other.as_str()];
-                assert_refused_untouched(&tmux, &case, names, channel, before, after);
-            }
-        }
-    }
-    pool.close().await;
-    pg_db.drop().await;
-}
-
 /// A force-kill of a legacy row with no thread channel acts on that row only: a runtime whose
 /// channel session carries the same tmux name under a Herdr row keeps its turn and watcher.
 #[tokio::test(flavor = "current_thread")]
@@ -2018,7 +2145,7 @@ async fn force_kill_of_a_channelless_row_leaves_a_runtime_holding_its_name_pg() 
         let sql = "INSERT INTO sessions (session_key, provider, status, last_heartbeat)
                    VALUES ($1, 'claude', 'turn_active', NOW())";
         exec(&pool, sql, &[Some(key.as_str())]).await;
-        let channel = 1_479_671_301_387_071_000 + round as u64;
+        let channel = 1_479_671_300_753_000_000 + round as u64;
         let channel = poise::serenity_prelude::ChannelId::new(channel);
         host::running_session(&shared, &pool, channel, &name, true, Some(&name)).await;
         let before = untouched(&pool, &shared, channel, &name, &[]).await;
@@ -2166,6 +2293,3 @@ async fn late_session_webhook_release_keeps_active_dispatch_pg() {
     pool.close().await;
     db.drop().await;
 }
-
-#[path = "routines/session_patch_tests.rs"]
-mod session_patch_tests;

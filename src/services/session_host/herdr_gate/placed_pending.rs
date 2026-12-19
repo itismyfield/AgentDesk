@@ -1,11 +1,14 @@
-//! Close evidence for a placed Claude Pending whose provider was never observed.
 use super::*;
 use crate::domain::{atomic_write, file_sync};
-use crate::services::herdr_launch::workspace_marker;
+use crate::services::herdr_launch::{relay_inactive, workspace_marker};
 use crate::services::session_host::herdr::model::HerdrWorkspace;
 use crate::services::tui_prompt_dedupe::binding_context::context_path;
 use serde::{Deserialize, Serialize};
-use std::{fs, io, path::PathBuf, time::SystemTime};
+use std::{
+    fs, io,
+    path::PathBuf,
+    time::{Instant, SystemTime},
+};
 
 pub struct PlacedPendingTarget {
     target: HerdrTarget,
@@ -19,12 +22,41 @@ pub struct PlacedPendingClose {
     evidence: CloseEvidence,
 }
 
+pub(crate) struct PlacedPendingRecovery {
+    proof: PlacedPendingClose,
+    admission: Arc<WriteAdmission>,
+}
+
+enum Observation {
+    Ended,
+    Pending(Box<PlacedPendingClose>),
+    RootEndUnconfirmed,
+}
+
+const END_WINDOW: Duration = Duration::from_millis(80);
+const END_POLL: Duration = Duration::from_millis(10);
+
 /// A subsequent owner, including after a restart, must re-observe the same server and root.
 #[derive(Deserialize, Serialize)]
 struct CloseEvidence {
     record: HostedExecution,
     server: ProcessStamp,
     root: ProcessStamp,
+}
+
+impl HerdrTarget {
+    pub fn check_child_close(&self, parent_pane_id: &str) -> Result<(), String> {
+        let gate = &self.0;
+        let witness = gate
+            .restore_witness(Mutation::Terminate)
+            .map_err(|why| format!("{why:?}"))?;
+        let snapshot = residue::snapshot_on(gate.transport.as_ref(), &witness, &gate.next_id)?;
+        let marker = workspace_marker(&gate.logical_key, &gate.nonce);
+        if !snapshot.child_close_safe(&gate.pane, &marker, parent_pane_id) {
+            return Err("child close not proven in shared workspace".into());
+        }
+        Ok(())
+    }
 }
 
 impl PlacedPendingTarget {
@@ -34,7 +66,7 @@ impl PlacedPendingTarget {
         stored: &HostedExecution,
         evidence: Result<ExistingMutationEvidence, Unverified>,
     ) -> Option<Self> {
-        if stored.owner.provider != "claude"
+        if !matches!(stored.owner.provider.as_str(), "claude" | "antigravity")
             || stored.state != HostedState::Pending
             || stored.expected.is_some()
         {
@@ -62,6 +94,30 @@ impl PlacedPendingTarget {
 
     /// A missing pane proves end only when the durable close evidence also proves its root gone.
     pub fn observe(&self, created: SystemTime) -> Result<Option<PlacedPendingClose>, String> {
+        match self.observe_state(created)? {
+            Observation::Ended => Ok(None),
+            Observation::Pending(close) => Ok(Some(*close)),
+            Observation::RootEndUnconfirmed => Err("placed Pending root end unconfirmed".into()),
+        }
+    }
+
+    pub(crate) fn confirm_recovery_end(&self, created: SystemTime) -> Result<(), String> {
+        let deadline = Instant::now() + END_WINDOW;
+        loop {
+            match self.observe_state(created)? {
+                Observation::Ended => return Ok(()),
+                Observation::Pending(_) | Observation::RootEndUnconfirmed => {
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    if remaining.is_zero() {
+                        return Err("placed Pending root end unconfirmed".into());
+                    }
+                    std::thread::sleep(END_POLL.min(remaining));
+                }
+            }
+        }
+    }
+
+    fn observe_state(&self, created: SystemTime) -> Result<Observation, String> {
         let gate = &self.target.0;
         let witness = gate
             .restore_witness(Mutation::Terminate)
@@ -74,7 +130,7 @@ impl PlacedPendingTarget {
             pid: witness.pid,
             start: pane_probe::start_text(witness.start),
         };
-        let path = context_path("claude", &gate.nonce)
+        let path = context_path(&self.record.owner.provider, &gate.nonce)
             .map_err(|error| error.to_string())?
             .with_extension("placed-close");
         let prior: Option<CloseEvidence> = match fs::read(&path) {
@@ -94,9 +150,9 @@ impl PlacedPendingTarget {
                     if pane_probe::recorded_process(gate.os.as_ref(), &old.root)
                         == pane_probe::RecordedProcess::ProvenAbsent =>
                 {
-                    Ok(None)
+                    Ok(Observation::Ended)
                 }
-                _ => Err("placed Pending root end unconfirmed".into()),
+                _ => Ok(Observation::RootEndUnconfirmed),
             };
         };
         if started + pane_probe::START_SLACK < created
@@ -109,16 +165,23 @@ impl PlacedPendingTarget {
             server,
             root,
         };
-        Ok(Some(PlacedPendingClose {
+        Ok(Observation::Pending(Box::new(PlacedPendingClose {
             target: self.target.clone(),
             witness,
             path,
             evidence,
-        }))
+        })))
     }
 }
 
 impl PlacedPendingClose {
+    pub(crate) fn recovery(self, admission: Arc<WriteAdmission>) -> PlacedPendingRecovery {
+        PlacedPendingRecovery {
+            proof: self,
+            admission,
+        }
+    }
+
     /// Prepare the durable proof before the final shell check and the pinned close.
     pub(crate) fn pin(self, fence: &TerminationFence) -> Result<HerdrTarget, HerdrGateRefusal> {
         let gate = &self.target.0;
@@ -157,6 +220,26 @@ impl PlacedPendingClose {
     }
 }
 
+impl PlacedPendingRecovery {
+    pub(crate) fn close(self, fence: &TerminationFence) -> Result<CloseEffect, HerdrGateRefusal> {
+        let Self { proof, admission } = self;
+        let record = proof.evidence.record.clone();
+        if record.owner.provider != "antigravity" {
+            return Err(HerdrGateRefusal::PaneUnverified { transient: false });
+        }
+        let target = proof.pin(fence)?;
+        let admitted = move |write: contract::FrameWrite<'_>| {
+            if !matches!(relay_inactive(&record), Ok(true)) {
+                return Err(contract::HerdrTransportError::NotSent(
+                    "agy relay end unconfirmed".into(),
+                ));
+            }
+            admission(write)
+        };
+        Ok(target.write_pinned_close(PinnedClose::PlacedRecovery(&admitted)))
+    }
+}
+
 impl PaneGate {
     fn placed_shell(
         &self,
@@ -169,15 +252,15 @@ impl PaneGate {
                 || (workspace.label == self.logical_key
                     && workspace.launch_token() == Some(self.nonce.as_str()))
         };
-        if !snapshot.panes.iter().any(|pane| pane.pane_id == self.pane)
+        let absent = !snapshot.panes.iter().any(|pane| pane.pane_id == self.pane);
+        if absent
             && snapshot
                 .workspaces
                 .as_ref()
                 .is_some_and(|spaces| !spaces.iter().any(owns))
         {
             return Ok(None);
-        }
-        if !residue::single_pane(&snapshot, &self.pane, owns) {
+        } else if !residue::single_pane(&snapshot, &self.pane, owns) {
             return Err("placed Pending workspace no longer names its single pane".into());
         }
         let reads = Reads {

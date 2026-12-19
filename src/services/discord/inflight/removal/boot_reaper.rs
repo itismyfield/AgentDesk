@@ -2,10 +2,10 @@
 //! the loader's site strings so existing analysis queries still match.
 
 use super::*;
+use std::collections::BTreeSet;
 use std::time::{Duration, SystemTime};
 
 pub(in crate::services::discord) mod recorded_recovery;
-use recorded_recovery::RecordedVerdict;
 
 const ORPHAN_SIDECAR_RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
@@ -72,63 +72,49 @@ impl BootReapOnce {
     }
 }
 
-/// What boot input preparation reports before the reaper may reserve its pass.
 pub(super) enum BootPreparation {
     Unconfigured,
-    NativePrepared,
     Failed,
 }
 
-async fn prepare_before_reap(
-    provider: &ProviderKind,
-    pg_pool: Option<&sqlx::PgPool>,
-) -> BootPreparation {
+pub(super) async fn prepare_before_reap(provider: &ProviderKind) -> BootPreparation {
     #[cfg(any(test, feature = "test-support"))]
     if let Some(latch) = super::super::store::boot_observation::preparing() {
         let _ = latch.await;
     }
-    if let Err(error) = recorded_recovery::discover_before_reap(pg_pool, provider).await {
-        tracing::warn!(provider = provider.as_str(), %error, "recorded ACP discovery failed; rows preserved");
+    if let Err(error) =
+        crate::services::tui_o::writer::agy_delivery::boot_recovery::scan_before_reap(provider)
+    {
+        tracing::warn!(provider = provider.as_str(), %error, "recorded ACP custody scan failed; rows preserved");
         return BootPreparation::Failed;
     }
-    let Some(root) = crate::services::discord::runtime_store::runtime_root() else {
-        return BootPreparation::Unconfigured;
-    };
-    match super::boot_custody::preserve_native_before_boot_reap(&root, provider) {
-        Ok(true) => BootPreparation::NativePrepared,
-        Ok(false) => BootPreparation::Unconfigured,
-        Err(error) => {
-            tracing::warn!(provider = provider.as_str(), %error, "native boot preparation failed; rows preserved");
-            BootPreparation::Failed
-        }
-    }
+    BootPreparation::Unconfigured
 }
+
+static ONCE: std::sync::OnceLock<BootReapOnce> = std::sync::OnceLock::new();
 
 pub async fn reap_inflight_rows_at_boot_blocking(
     provider: &ProviderKind,
     pg_pool: Option<sqlx::PgPool>,
+    protected: BTreeSet<u64>,
 ) -> BootReapReport {
-    static ONCE: std::sync::OnceLock<BootReapOnce> = std::sync::OnceLock::new();
-    let guard = ONCE.get_or_init(BootReapOnce::default);
-    reap_inflight_rows_at_boot_with_guard(guard, provider, pg_pool).await
+    let prepare = prepare_before_reap(provider);
+    reap_boot_pass(
+        ONCE.get_or_init(BootReapOnce::default),
+        provider,
+        pg_pool.clone(),
+        prepare,
+        protected,
+    )
+    .await
 }
 
-pub(super) async fn reap_inflight_rows_at_boot_with_guard(
-    guard: &BootReapOnce,
-    provider: &ProviderKind,
-    pg_pool: Option<sqlx::PgPool>,
-) -> BootReapReport {
-    let prepare = prepare_before_reap(provider, pg_pool.as_ref());
-    reap_inflight_rows_after_preparation(guard, provider, pg_pool.clone(), prepare).await
-}
-
-/// Every caller settles boot preparation before it may reserve the provider's pass;
-/// the first caller of that pass also starts its custody notice pass.
-pub(super) async fn reap_inflight_rows_after_preparation(
+pub(super) async fn reap_boot_pass(
     guard: &BootReapOnce,
     provider: &ProviderKind,
     pg_pool: Option<sqlx::PgPool>,
     prepare: impl std::future::Future<Output = BootPreparation>,
+    protected: BTreeSet<u64>,
 ) -> BootReapReport {
     if matches!(prepare.await, BootPreparation::Failed) {
         return BootReapReport {
@@ -139,8 +125,8 @@ pub(super) async fn reap_inflight_rows_after_preparation(
     let owned = provider.clone();
     let reap = move || {
         inflight_runtime_root()
-            .inspect(|root| super::boot_custody::preserve_before_boot_reap(root, &owned))
-            .map(|root| reap_inflight_rows_at_boot_in_root(&root, &owned))
+            .inspect(|root| super::boot_custody::preserve_except(root, &owned, &protected))
+            .map(|root| reap_inflight_rows_except(&root, &owned, &protected))
             .unwrap_or_default()
     };
     let report = guard.run_once(provider, reap).await;
@@ -206,6 +192,14 @@ pub(super) fn reap_inflight_rows_at_boot_in_root(
     root: &Path,
     provider: &ProviderKind,
 ) -> BootReapReport {
+    reap_inflight_rows_except(root, provider, &BTreeSet::new())
+}
+
+fn reap_inflight_rows_except(
+    root: &Path,
+    provider: &ProviderKind,
+    protected: &BTreeSet<u64>,
+) -> BootReapReport {
     let mut report = BootReapReport::default();
     let Ok(entries) = fs::read_dir(inflight_provider_dir(root, provider)) else {
         return report;
@@ -215,8 +209,10 @@ pub(super) fn reap_inflight_rows_at_boot_in_root(
     // Check sidecars before retiring any paired JSON rows during this pass.
     for path in entries.flatten().map(|entry| entry.path()) {
         match path.extension().and_then(|ext| ext.to_str()) {
-            Some("json") => rows.push(path),
-            Some("lock") => {
+            Some("json") if !protected.contains(&channel_id_from_path(&path)) => rows.push(path),
+            Some("lock")
+                if !protected.contains(&channel_id_from_path(&path.with_extension(""))) =>
+            {
                 report.reaped_orphan_sidecars += usize::from(reap_orphan_sidecar(&path, cutoff));
             }
             _ => {}
@@ -224,6 +220,9 @@ pub(super) fn reap_inflight_rows_at_boot_in_root(
     }
     let allocation = crate::services::discord::runtime_store::process_generation_binding();
     for path in rows {
+        if crate::services::tui_o::cutover::owns_output(channel_id_from_path(&path)) {
+            continue;
+        }
         let age_secs = inflight_age_secs_for_path(&path);
         let (label, unchanged, locked, _lock, stale) =
             match classify_inflight_row(&path, provider, allocation) {
@@ -273,18 +272,6 @@ pub(super) fn reap_inflight_rows_at_boot_in_root(
         if !unchanged {
             report.changed += 1;
             continue;
-        }
-        let recorded = stale.as_ref().and(locked.as_ref());
-        match recorded.map(|row| recorded_recovery::verdict(root, provider, row)) {
-            Some(RecordedVerdict::Preserve) => {
-                report.kept += 1;
-                continue;
-            }
-            Some(RecordedVerdict::Hold) => {
-                report.incomplete += 1;
-                continue;
-            }
-            Some(RecordedVerdict::Existing) | None => {}
         }
         if let (Some(reason), Some(locked)) = (&stale, &locked) {
             emit_loader_generation_gate_allowed(provider, locked, allocation, &path);

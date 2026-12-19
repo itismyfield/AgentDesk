@@ -290,7 +290,7 @@ pub struct PinnedRuntimeHost {
     pub root: tempfile::TempDir,
     pub claude_home: tempfile::TempDir,
     pub(crate) codex_home: tempfile::TempDir,
-    _guards: [TestEnvVarGuard; 3],
+    _guards: Option<[TestEnvVarGuard; 3]>,
     _env_lock: super::test_env_lock::SharedTestEnvLockGuard,
 }
 
@@ -302,25 +302,32 @@ pub struct PinnedRuntimeHost {
 #[cfg(any(test, feature = "test-support"))]
 #[track_caller]
 pub fn pin_runtime_host_for_test() -> PinnedRuntimeHost {
-    let env_lock = super::test_env_lock::acquire_shared_test_env_lock();
-    let root = tempfile::tempdir().expect("tempdir");
-    let claude_home = tempfile::tempdir().expect("tempdir");
-    let codex_home = tempfile::tempdir().expect("tempdir");
-    let guards = [
-        TestEnvVarGuard::set_path_after_shared_test_env_lock("AGENTDESK_ROOT_DIR", root.path()),
+    pin_runtime_host_with_lock(super::test_env_lock::acquire_shared_test_env_lock())
+}
+
+#[track_caller]
+pub fn pin_runtime_host_with_lock(
+    env_lock: test_env_lock::SharedTestEnvLockGuard,
+) -> PinnedRuntimeHost {
+    let mut host = PinnedRuntimeHost {
+        root: tempfile::tempdir().expect("tempdir"),
+        claude_home: tempfile::tempdir().expect("tempdir"),
+        codex_home: tempfile::tempdir().expect("tempdir"),
+        _guards: None,
+        _env_lock: env_lock,
+    };
+    host._guards = Some([
+        TestEnvVarGuard::set_path_after_shared_test_env_lock(
+            "AGENTDESK_ROOT_DIR",
+            host.root.path(),
+        ),
         TestEnvVarGuard::set_path_after_shared_test_env_lock(
             "CLAUDE_CONFIG_DIR",
-            claude_home.path(),
+            host.claude_home.path(),
         ),
-        TestEnvVarGuard::set_path_after_shared_test_env_lock("CODEX_HOME", codex_home.path()),
-    ];
-    PinnedRuntimeHost {
-        root,
-        claude_home,
-        codex_home,
-        _guards: guards,
-        _env_lock: env_lock,
-    }
+        TestEnvVarGuard::set_path_after_shared_test_env_lock("CODEX_HOME", host.codex_home.path()),
+    ]);
+    host
 }
 
 pub fn assert_test_config_write_within_root(root: &std::path::Path, path: &std::path::Path) {

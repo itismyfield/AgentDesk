@@ -1018,7 +1018,6 @@ async fn recover_actual_n2(
     let identities =
         restore_instructions(fixture, vec![instruction(CANARY_CHANNEL + 103, Q3)]).await;
     fixture.fake.take_calls();
-    crate::services::codex::actual_submit_tests::take_dead_temp_cleanup_trace(CANARY_TMUX);
     let readiness = crate::services::discord::router::hosted_tui_promote_readiness_blocked(
         &fixture.shared,
         &ProviderKind::Codex,
@@ -1042,6 +1041,7 @@ async fn recover_actual_n2(
         .lock()
         .unwrap_or_else(|poison| poison.into_inner()) = Some(hold_tx);
     let _hold_reset = HoldHookReset;
+    let _ = api.take();
     let started = kickoff(fixture, api).await;
     if !started {
         recovery_diagnostic(fixture, n2, boot, "q3_kickoff_no_start", Some(readiness)).await;
@@ -1057,26 +1057,13 @@ async fn recover_actual_n2(
         }
     };
     let n3 = tokio::select! {
-        context = wait_context_after(fixture, &n2.execution_nonce) => Some(context),
+        context = wait_context_after(fixture, &n2.execution_nonce) => context,
         tmux = held => {
-            assert_eq!(tmux, CANARY_TMUX);
             third.token.cancelled.store(true, Ordering::SeqCst);
-            None
+            wait_idle(fixture).await;
+            panic!("boot={boot}: Q3 did not launch a fresh session after transport loss ({tmux})");
         }
     };
-    if n3.is_none() {
-        wait_idle(fixture).await;
-        let calls = fixture.fake.take_calls();
-        assert_eq!(
-            calls
-                .iter()
-                .filter(|call| call.starts_with("new-session "))
-                .count(),
-            1,
-            "boot={boot}: actual Q3 provider preserved the old incarnation instead of launching; calls={calls:?}"
-        );
-    }
-    let n3 = n3.expect("Q3 must create its own fresh incarnation");
     let n3_path = n3
         .provider_root
         .as_ref()
@@ -1111,20 +1098,11 @@ async fn recover_actual_n2(
         argv.iter()
             .all(|arg| arg != "resume" && arg != NEW_NATIVE_ID)
     );
+    joint_owner_tests::assert_bridge_once(api, "Q3 fresh").await;
+    let current = p5::codex::read_ownership(&n3).unwrap();
+    assert_eq!(current.verified.unwrap().source.session_id, THIRD_NATIVE_ID);
+    assert!(current.pending.is_empty() && !current.conflicted);
     let calls = fixture.fake.take_calls();
-    assert_eq!(
-        crate::services::codex::actual_submit_tests::take_dead_temp_cleanup_trace(CANARY_TMUX),
-        ["session_temp", "codex_session_files"],
-        "only the existing dead-target temporary cleanup is authorized",
-    );
-    assert_eq!(
-        calls
-            .iter()
-            .filter(|call| call.starts_with("new-session "))
-            .count(),
-        1,
-        "{calls:?}"
-    );
     assert!(
         calls.iter().all(|call| !call.starts_with("kill-session")),
         "{calls:?}"

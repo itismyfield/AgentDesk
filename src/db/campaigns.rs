@@ -10,6 +10,7 @@ use super::search::{SearchRow, search_rows};
 use crate::domain::lifecycle::STALE_TURN_GRACE;
 use crate::utils::github_links::{normalize_github_issue_url, normalize_github_repo_id};
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum CampaignStatus {
@@ -20,6 +21,7 @@ pub enum CampaignStatus {
     Cancelled,
 }
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum NodeStatus {
@@ -32,6 +34,7 @@ pub enum NodeStatus {
 }
 
 /// Structured workflow step, separate from the free-text `stage` note.
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum NodePhase {
@@ -44,6 +47,7 @@ pub enum NodePhase {
     DeployCheck,
 }
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum WaitKind {
@@ -55,6 +59,7 @@ pub enum WaitKind {
     Human,
 }
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct NodeWait {
     pub kind: WaitKind,
@@ -62,6 +67,7 @@ pub struct NodeWait {
     pub reference: String,
 }
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum CheckKind {
@@ -72,13 +78,17 @@ pub enum CheckKind {
     Human,
 }
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct DeployCheck {
     pub kind: CheckKind,
     pub cmd: String,
     pub due_h: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub probe: Option<String>,
 }
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct EvidenceRecord {
     pub summary: String,
@@ -90,6 +100,7 @@ pub struct EvidenceRecord {
     pub references: Vec<String>,
 }
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct NodeInput {
     pub id: String,
@@ -136,6 +147,14 @@ pub struct NodeInput {
     pub due_at: Option<DateTime<Utc>>,
     #[serde(default)]
     pub checks: Vec<DeployCheck>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deploy_target: Option<String>,
+    #[cfg_attr(feature = "dashboard-ts", ts(as = "Option<priority::Slot>", optional = nullable))]
+    #[serde(default, skip_serializing_if = "priority::Field::is_missing")]
+    pub priority: priority::Field<priority::Slot>,
+    #[cfg_attr(feature = "dashboard-ts", ts(as = "Option<u8>", optional = nullable))]
+    #[serde(default, skip_serializing_if = "priority::Field::is_missing")]
+    pub roi: priority::Field<u8>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -153,11 +172,14 @@ pub struct CampaignInput {
 
 /// Server-owned node fields are absent from `NodeInput`, so a whole-document PUT
 /// can neither drop nor forge them; `checkpoint` carries them over.
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Node {
     #[serde(flatten)]
     pub input: NodeInput,
     pub updated_at: DateTime<Utc>,
+    #[serde(default)]
+    pub phase_entered_at: Option<DateTime<Utc>>,
     /// Repair legs started: each write that moves `phase` into `repair` adds one.
     #[serde(default)]
     pub attempts: Option<u32>,
@@ -165,9 +187,12 @@ pub struct Node {
     pub auto_closed_from: Option<AutoClosedFrom>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub issue_drift: Option<IssueDrift>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deploy_verification: Option<deploy_checks::Verification>,
 }
 
 /// What github-sync replaced when the linked issue closed, so a reopen can put it back.
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct AutoClosedFrom {
     pub status: NodeStatus,
@@ -184,8 +209,11 @@ pub struct AutoClosedFrom {
     pub manually_changed: bool,
     #[serde(default)]
     pub wait: Option<NodeWait>,
+    #[serde(default)]
+    pub due_at: Option<DateTime<Utc>>,
 }
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum DriftReason {
@@ -195,6 +223,7 @@ pub enum DriftReason {
     ChangedAfterAutoClose,
 }
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct IssueDrift {
     pub issue_url: String,
@@ -202,6 +231,7 @@ pub struct IssueDrift {
     pub observed_at: DateTime<Utc>,
 }
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Campaign {
     pub id: String,
@@ -221,6 +251,8 @@ pub struct Campaign {
 pub enum CampaignError {
     #[error("{0}")]
     Validation(String),
+    #[error("{0}")]
+    Unprocessable(String),
     #[error("campaign not found")]
     NotFound,
     #[error("campaign revision conflict; reload before retrying")]
@@ -248,19 +280,28 @@ pub fn validate_id(id: &str) -> Result<(), CampaignError> {
 }
 
 pub fn validate(input: &CampaignInput) -> Result<(), CampaignError> {
+    validate_with_limit(input, MAX_CAMPAIGN_NODES)
+}
+
+fn capacity_error() -> CampaignError {
+    invalid(format!(
+        "campaign exceeds {MAX_CAMPAIGN_NODES} nodes or 64000 description bytes"
+    ))
+}
+
+fn validate_with_limit(input: &CampaignInput, limit: usize) -> Result<(), CampaignError> {
     if input.title.trim().is_empty() || input.title.len() > 512 || input.round == 0 {
         return Err(invalid(
             "title must be 1..512 bytes and round must be positive",
         ));
     }
-    if input.nodes.len() > 1000 || input.description.len() > 64_000 {
-        return Err(invalid(
-            "campaign exceeds 1000 nodes or 64000 description bytes",
-        ));
+    if input.nodes.len() > limit || input.description.len() > 64_000 {
+        return Err(capacity_error());
     }
     let mut ids = HashMap::new();
     for node in &input.nodes {
         validate_id(&node.id)?;
+        priority::validate(node)?;
         crate::utils::dag::insert_node(&mut ids, &node.id).map_err(dag_error)?;
         if node
             .post_merge_hold
@@ -462,10 +503,11 @@ fn carry_server_fields(
     if !old.input.same_issue(input) {
         return (None, None);
     }
-    let auto_closed_from = old.auto_closed_from.clone().map(|mut auto| {
-        auto.manually_changed |= old.input.status != input.status || old.input.stage != input.stage;
-        auto
-    });
+    let mut auto_closed_from = old.auto_closed_from.clone();
+    if let Some(auto) = &mut auto_closed_from {
+        auto.manually_changed = !auto.can_restore(input);
+        auto.due_at = auto.due_at.or(old.input.due_at);
+    }
     let issue_drift = old
         .issue_drift
         .clone()
@@ -473,7 +515,29 @@ fn carry_server_fields(
     (auto_closed_from, issue_drift)
 }
 
-fn checkpoint(id: String, mut input: CampaignInput, previous: Option<&Campaign>) -> Campaign {
+fn phase_transition(
+    old: Option<&Node>,
+    phase: Option<NodePhase>,
+    now: DateTime<Utc>,
+) -> (Option<DateTime<Utc>>, Option<u32>) {
+    let attempts = old.and_then(|node| node.attempts);
+    let Some(phase) = phase else {
+        return (None, attempts);
+    };
+    if let Some(node) = old.filter(|node| node.input.phase == Some(phase)) {
+        return (node.phase_entered_at, attempts);
+    }
+    let increment = u32::from(phase == NodePhase::Repair);
+    let attempts = attempts.unwrap_or(0).saturating_add(increment);
+    (Some(now), Some(attempts))
+}
+
+fn checkpoint_with_deploy_plan(
+    id: String,
+    mut input: CampaignInput,
+    previous: Option<&Campaign>,
+    mut planned: std::collections::BTreeMap<String, deploy_checks::Verification>,
+) -> Campaign {
     for node in &mut input.nodes {
         node.group = trimmed(node.group.as_deref());
         node.post_merge_hold = trimmed(node.post_merge_hold.as_deref());
@@ -496,24 +560,22 @@ fn checkpoint(id: String, mut input: CampaignInput, previous: Option<&Campaign>)
             .map(|mut input| {
                 let old = previous_nodes.get(input.id.as_str());
                 settle_node_plan(&mut input, old.copied(), now);
+                priority::inherit(&mut input, old.copied());
                 let updated_at = old
                     .filter(|old| old.input == input)
                     .map_or(now, |old| old.updated_at);
                 let (auto_closed_from, issue_drift) =
                     old.map_or((None, None), |old| carry_server_fields(old, &input));
-                let old_phase = old.and_then(|old| old.input.phase);
-                let phase_entered = input.phase.filter(|phase| Some(*phase) != old_phase);
-                let repair_started = phase_entered == Some(NodePhase::Repair);
-                let attempts = old
-                    .and_then(|old| old.attempts)
-                    .or(phase_entered.map(|_| 0))
-                    .map(|attempts| attempts.saturating_add(u32::from(repair_started)));
+                let (phase_entered_at, attempts) = phase_transition(old.copied(), input.phase, now);
+                let deploy_verification = planned.remove(&input.id);
                 Node {
                     input,
                     updated_at,
+                    phase_entered_at,
                     attempts,
                     auto_closed_from,
                     issue_drift,
+                    deploy_verification,
                 }
             })
             .collect(),
@@ -571,6 +633,7 @@ pub async fn get(pool: &PgPool, id: &str) -> Result<Campaign, CampaignError> {
 
 /// What the card behind a node's `issue_url` is doing now, read per request and never
 /// stored. A dispatch row can outlive its session, so only `running` claims live work.
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Clone, Debug, Serialize, PartialEq, Eq, sqlx::FromRow)]
 pub struct NodeLiveStatus {
     pub card_id: String,
@@ -716,19 +779,73 @@ async fn prune_revisions(
     .rows_affected())
 }
 
+pub(crate) const MAX_CAMPAIGN_NODES: usize = 1000;
+pub(crate) const NODE_WARN_THRESHOLD: usize = 850;
+const NODE_REARM_THRESHOLD: usize = 750;
+
+#[derive(Deserialize, Serialize)]
+struct StoredCampaign {
+    #[serde(flatten)]
+    campaign: Campaign,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    node_limit_warned_at: Option<DateTime<Utc>>,
+}
+
+pub struct CampaignWrite {
+    pub campaign: Campaign,
+    pub warn_node_limit: bool,
+}
+
+async fn load_locked(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    id: &str,
+) -> Result<StoredCampaign, CampaignError> {
+    sqlx::query_scalar::<_, Json<StoredCampaign>>(
+        "SELECT document FROM campaigns WHERE id = $1 FOR UPDATE",
+    )
+    .bind(id)
+    .fetch_optional(&mut **tx)
+    .await?
+    .map(|value| value.0)
+    .ok_or(CampaignError::NotFound)
+}
+
 pub async fn create(
     pool: &PgPool,
     id: String,
     input: CampaignInput,
 ) -> Result<Campaign, CampaignError> {
+    create_with_deploy_targets(pool, id, input, &deploy_checks::Targets::default()).await
+}
+
+pub async fn create_with_deploy_targets(
+    pool: &PgPool,
+    id: String,
+    input: CampaignInput,
+    targets: &deploy_checks::Targets,
+) -> Result<Campaign, CampaignError> {
+    Ok(create_with_warning(pool, id, input, targets)
+        .await?
+        .campaign)
+}
+
+pub async fn create_with_warning(
+    pool: &PgPool,
+    id: String,
+    input: CampaignInput,
+    targets: &deploy_checks::Targets,
+) -> Result<CampaignWrite, CampaignError> {
     validate_id(&id)?;
     validate(&input)?;
     validate_transitions(&input, None)?;
-    let campaign = checkpoint(id, input, None);
+    let plan = deploy_checks::plan(&input, None, targets, Utc::now())?;
+    let campaign = checkpoint_with_deploy_plan(id, input, None, plan);
     let mut tx = pool.begin().await?;
+    let (stored, warn_node_limit) = StoredCampaign::prepare(campaign, None);
+    let campaign = &stored.campaign;
     let inserted = sqlx::query(
         "INSERT INTO campaigns (id, revision, document, updated_at) VALUES ($1, 1, $2, $3) ON CONFLICT (id) DO NOTHING")
-        .bind(&campaign.id).bind(Json(&campaign)).bind(campaign.updated_at)
+        .bind(&campaign.id).bind(Json(&stored)).bind(campaign.updated_at)
         .execute(&mut *tx).await?.rows_affected();
     if inserted == 0 {
         return Err(CampaignError::Conflict);
@@ -737,11 +854,14 @@ pub async fn create(
         "INSERT INTO campaign_revisions (campaign_id, revision, document) VALUES ($1, 1, $2)",
     )
     .bind(&campaign.id)
-    .bind(Json(&campaign))
+    .bind(Json(campaign))
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
-    Ok(campaign)
+    Ok(CampaignWrite {
+        campaign: stored.campaign,
+        warn_node_limit,
+    })
 }
 
 pub async fn replace(
@@ -750,44 +870,87 @@ pub async fn replace(
     expected_revision: i64,
     input: CampaignInput,
 ) -> Result<Campaign, CampaignError> {
-    validate(&input)?;
+    replace_with_deploy_targets(
+        pool,
+        id,
+        expected_revision,
+        input,
+        &deploy_checks::Targets::default(),
+    )
+    .await
+}
+
+pub async fn replace_with_deploy_targets(
+    pool: &PgPool,
+    id: &str,
+    expected_revision: i64,
+    input: CampaignInput,
+    targets: &deploy_checks::Targets,
+) -> Result<Campaign, CampaignError> {
+    Ok(
+        replace_with_warning(pool, id, expected_revision, input, targets)
+            .await?
+            .campaign,
+    )
+}
+
+pub async fn replace_with_warning(
+    pool: &PgPool,
+    id: &str,
+    expected_revision: i64,
+    input: CampaignInput,
+    targets: &deploy_checks::Targets,
+) -> Result<CampaignWrite, CampaignError> {
     if expected_revision < 1 || expected_revision == i64::MAX {
         return Err(invalid(
             "expected_revision must be a positive incrementable integer",
         ));
     }
     let mut tx = pool.begin().await?;
-    let previous = sqlx::query_scalar::<_, Json<Campaign>>(
-        "SELECT document FROM campaigns WHERE id = $1 FOR UPDATE",
-    )
-    .bind(id)
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or(CampaignError::NotFound)?
-    .0;
+    let StoredCampaign {
+        campaign: previous,
+        node_limit_warned_at,
+    } = load_locked(&mut tx, id).await?;
     if previous.revision != expected_revision {
         return Err(CampaignError::Conflict);
     }
+    let active =
+        previous.status == CampaignStatus::Active && input.status == CampaignStatus::Active;
+    let allowance = if active { previous.nodes.len() } else { 0 };
+    validate_with_limit(&input, MAX_CAMPAIGN_NODES + allowance)?;
     validate_transitions(&input, Some(&previous))?;
-    let campaign = checkpoint(id.to_owned(), input, Some(&previous));
-    store_revision(&mut tx, expected_revision, &campaign).await?;
-    tx.commit().await?;
-    Ok(campaign)
+    let plan = deploy_checks::plan(&input, Some(&previous), targets, Utc::now())?;
+    let mut campaign = checkpoint_with_deploy_plan(id.to_owned(), input, Some(&previous), plan);
+    let pruned = if active {
+        campaign.prune_land_nodes(campaign.updated_at)
+    } else {
+        Vec::new()
+    };
+    if campaign.nodes.len() > MAX_CAMPAIGN_NODES {
+        return Err(capacity_error());
+    }
+    let (stored, warn_node_limit) = StoredCampaign::prepare(campaign, node_limit_warned_at);
+    stored
+        .commit_with_pruned(tx, expected_revision, pruned)
+        .await?;
+    Ok(CampaignWrite {
+        campaign: stored.campaign,
+        warn_node_limit,
+    })
 }
 
 /// Removes a campaign and its revision history, returning how many revisions went with it;
 /// an active campaign is refused as a conflict.
 pub async fn delete(pool: &PgPool, id: &str) -> Result<u64, CampaignError> {
     let mut tx = pool.begin().await?;
-    let current = sqlx::query_scalar::<_, Json<Campaign>>(
-        "SELECT document FROM campaigns WHERE id = $1 FOR UPDATE",
-    )
-    .bind(id)
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or(CampaignError::NotFound)?
-    .0;
-    if current.status == CampaignStatus::Active {
+    let current = load_locked(&mut tx, id).await?.campaign;
+    if current.status == CampaignStatus::Active
+        || current.nodes.iter().any(|node| {
+            node.deploy_verification
+                .as_ref()
+                .is_some_and(deploy_checks::Verification::outstanding)
+        })
+    {
         return Err(CampaignError::Conflict);
     }
     let revisions = sqlx::query("DELETE FROM campaign_revisions WHERE campaign_id = $1")
@@ -807,12 +970,13 @@ pub async fn delete(pool: &PgPool, id: &str) -> Result<u64, CampaignError> {
 async fn store_revision(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     expected_revision: i64,
-    campaign: &Campaign,
+    stored: &StoredCampaign,
 ) -> Result<(), CampaignError> {
+    let campaign = &stored.campaign;
     let id = campaign.id.as_str();
     let affected = sqlx::query(
         "UPDATE campaigns SET revision = $2, document = $3, updated_at = $4 WHERE id = $1 AND revision = $5")
-        .bind(id).bind(campaign.revision).bind(Json(campaign)).bind(campaign.updated_at)
+        .bind(id).bind(campaign.revision).bind(Json(stored)).bind(campaign.updated_at)
         .bind(expected_revision).execute(&mut **tx).await?.rows_affected();
     if affected != 1 {
         return Err(CampaignError::Conflict);
@@ -829,9 +993,12 @@ async fn store_revision(
     Ok(())
 }
 
+pub mod deploy_checks;
 mod digest;
 pub use digest::list_digest;
 pub mod issue_sync;
+pub mod land_prune;
+pub mod priority;
 pub mod stale;
 
 #[cfg(test)]

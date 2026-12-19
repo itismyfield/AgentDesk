@@ -23,9 +23,9 @@ use std::sync::atomic::Ordering;
 const FILTER: &str = "a_restart_settles_admitted_kinds_and_leaves_other_turns_as_before_pg";
 const ACK_FILTER: &str = "an_admitted_ack_outlives_a_stop_before_cleanup_pg";
 const HOLD_FILTER: &str = "restart_preserves_execution_nonce_input_hold_pg";
-const BASE: u64 = 1_479_671_301_387_160_000;
-const ACK_BASE: u64 = 1_479_671_301_387_180_000;
-const HOLD_BASE: u64 = 1_479_671_301_387_190_000;
+const BASE: u64 = 1_479_671_301_254_000_000;
+const ACK_BASE: u64 = 1_479_671_301_838_000_000;
+const HOLD_BASE: u64 = 1_479_671_302_171_000_000;
 /// Set on a reference restart: it restores with settlement off, as production did before it.
 const REFERENCE: &str = "ADK_ACT7_REFERENCE";
 

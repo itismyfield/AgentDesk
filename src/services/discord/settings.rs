@@ -36,14 +36,13 @@ pub use content::{
 };
 pub(in crate::services::discord) use content::{
     load_review_tuning_guidance_with_status, load_role_prompt_with_status,
-    load_shared_prompt_with_bindings, read_profile_prompt,
+    load_shared_prompt_with_bindings, matching_profile_sections, render_profile_prompt_text,
 };
 pub use memory::memory_settings_for_binding;
+pub use read::{load_bot_settings, load_last_session_path_async};
 pub use read::{
-    confirmed_restart_report_candidates, load_discord_bot_launch_configs,
-    resolve_discord_bot_provider, resolve_discord_token_by_hash,
+    load_discord_bot_launch_configs, resolve_discord_bot_provider, resolve_discord_token_by_hash,
 };
-pub use read::{load_bot_settings, load_last_session_path, load_last_session_path_async};
 pub use validation::list_registered_channel_bindings;
 // #2047 Finding 5 — `resolve_role_binding` is exposed crate-wide so the HTTP
 // routes layer (`src/server/routes/discord.rs`) can deny `/api/discord/channels/*`

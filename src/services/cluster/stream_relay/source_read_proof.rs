@@ -202,11 +202,6 @@ impl SourceReadProof {
         })
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn seal_prefix_for_test(&self) -> Option<PrefixSeal> {
-        self.seal_prefix()
-    }
-
     pub(crate) fn seal_prefix(&self) -> Option<PrefixSeal> {
         if self.range.start != 0 || self.range.end == 0 {
             return None;

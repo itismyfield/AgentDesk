@@ -71,6 +71,10 @@ impl RepostHttp {
     }
 
     pub fn new(http: Arc<serenity::Http>) -> Result<Self, Unsupported> {
+        if crate::services::discord_http::is_loopback_override(&http) {
+            let limited = serenity::HttpBuilder::new(http.token()).build();
+            return Self::build(Arc::new(limited), http.proxy.clone());
+        }
         if http.proxy.is_some() {
             return Err(Unsupported::Proxy);
         }
@@ -94,7 +98,13 @@ impl RepostHttp {
         if http.ratelimiter.is_none() {
             return Err(Unsupported::NoRatelimiter);
         }
-        let client = reqwest::Client::builder()
+        let client = reqwest::Client::builder();
+        let client = if base.is_some() {
+            client.no_proxy()
+        } else {
+            client
+        };
+        let client = client
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
             .use_rustls_tls()
@@ -242,80 +252,64 @@ impl BoundedTransport for RepostHttp {
                     return WireOutcome::Withheld(error.to_string());
                 }
             };
-            crate::services::legacy_body_census::request_context::census_scope(
-                None,
-                hold.run(async move {
-                    let started_at = chrono::Utc::now().timestamp_millis();
-                    let body = match body {
-                        Ok(body) => body,
-                        Err(error) => {
-                            return WireOutcome::Unsent(format!("unencodable message: {error}"));
-                        }
-                    };
-                    let Some(limiter) = http.ratelimiter.as_ref() else {
-                        return WireOutcome::Unsent("no shared rate limiter".into());
-                    };
-                    let route = Route::ChannelMessages { channel_id };
-                    let request = Request::new(route, LightMethod::Post).body(Some(body));
-                    // Serenity's global 429 lock is private, so only route buckets are shared with Legacy.
-                    let bucket = Arc::clone(
-                        limiter
-                            .routes()
-                            .write()
-                            .await
-                            .entry(route.ratelimiting_bucket())
-                            .or_default(),
-                    );
-                    loop {
-                        bucket.lock().await.pre_hook(&request, &no_callback).await;
-                        let built =
-                            match request
-                                .clone()
-                                .build(&client, http.token(), base.as_deref())
-                            {
-                                Ok(builder) => builder.build().map_err(|error| error.to_string()),
-                                Err(error) => Err(error.to_string()),
-                            };
-                        let built = match built {
-                            Ok(built) => built,
-                            Err(error) => {
-                                return WireOutcome::Unsent(format!(
-                                    "unbuildable request: {error}"
-                                ));
-                            }
-                        };
-                        if let Err(reason) = guard.begin() {
-                            return WireOutcome::Unsent(reason);
-                        }
-                        let response = match client.execute(built).await {
-                            Ok(response) => response,
-                            Err(error) => return WireOutcome::Uncertain(error.to_string()),
-                        };
-                        if response.status() != StatusCode::TOO_MANY_REQUESTS {
-                            // Bookkeeping only: a malformed rate header never sends the request again.
-                            if hookable(&response) {
-                                let mut hook = bucket.lock().await;
-                                let _ = hook
-                                    .post_hook(&response, &request, &no_callback, false)
-                                    .await;
-                            }
-                            let outcome = settle(response).await;
-                            if let WireOutcome::Created(created) = &outcome {
-                                crate::services::legacy_body_census::transport::record_o_created(
-                                    channel_id.get(),
-                                    created.id,
-                                    Some(started_at),
-                                );
-                            }
-                            return outcome;
-                        }
-                        guard.throttled();
-                        if !wait_out(&response, &bucket, &request).await {
-                            return WireOutcome::Throttled;
-                        }
+            hold.run(async move {
+                let body = match body {
+                    Ok(body) => body,
+                    Err(error) => {
+                        return WireOutcome::Unsent(format!("unencodable message: {error}"));
                     }
-                }),
-            )
+                };
+                let Some(limiter) = http.ratelimiter.as_ref() else {
+                    return WireOutcome::Unsent("no shared rate limiter".into());
+                };
+                let route = Route::ChannelMessages { channel_id };
+                let request = Request::new(route, LightMethod::Post).body(Some(body));
+                let bucket = Arc::clone(
+                    limiter
+                        .routes()
+                        .write()
+                        .await
+                        .entry(route.ratelimiting_bucket())
+                        .or_default(),
+                );
+                loop {
+                    bucket.lock().await.pre_hook(&request, &no_callback).await;
+                    let built = match request
+                        .clone()
+                        .build(&client, http.token(), base.as_deref())
+                    {
+                        Ok(builder) => builder.build().map_err(|error| error.to_string()),
+                        Err(error) => Err(error.to_string()),
+                    };
+                    let built = match built {
+                        Ok(built) => built,
+                        Err(error) => {
+                            return WireOutcome::Unsent(format!("unbuildable request: {error}"));
+                        }
+                    };
+                    if let Err(reason) = guard.begin() {
+                        return WireOutcome::Unsent(reason);
+                    }
+                    let response = match client.execute(built).await {
+                        Ok(response) => response,
+                        Err(error) => return WireOutcome::Uncertain(error.to_string()),
+                    };
+                    if response.status() != StatusCode::TOO_MANY_REQUESTS {
+                        // Bookkeeping only: a malformed rate header never sends the request again.
+                        if hookable(&response) {
+                            let mut hook = bucket.lock().await;
+                            let _ = hook
+                                .post_hook(&response, &request, &no_callback, false)
+                                .await;
+                        }
+                        return settle(response).await;
+                    }
+                    guard.throttled();
+                    if !wait_out(&response, &bucket, &request).await {
+                        return WireOutcome::Throttled;
+                    }
+                }
+            })
             .await
             .unwrap_or_else(WireOutcome::Unsent)
         }

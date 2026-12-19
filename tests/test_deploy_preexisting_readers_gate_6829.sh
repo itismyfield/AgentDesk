@@ -105,14 +105,14 @@ import sys
 
 lines = Path(sys.argv[1]).read_text().splitlines()
 capture = [i for i, line in enumerate(lines) if line == "_capture_deploy_preexisting_reader_alarms"]
-drain = next(i for i, line in enumerate(lines) if line.startswith("if ! request_restart_drain_mode_or_fail "))
+handoff = next(i for i, line in enumerate(lines) if line.startswith("if ! request_restart_handoff_or_fail "))
 stop = next(i for i, line in enumerate(lines) if line == 'echo "▸ Stopping release..."')
-raise SystemExit(0 if len(capture) == 1 and capture[0] < drain < stop else 1)
+raise SystemExit(0 if len(capture) == 1 and capture[0] < handoff < stop else 1)
 PY
 then
-    pass "the real deploy snapshots once before drain and release stop"
+    pass "the real deploy snapshots once before handoff and release stop"
 else
-    fail "the snapshot declaration has no single pre-drain, pre-stop call"
+    fail "the snapshot declaration has no single pre-handoff, pre-stop call"
 fi
 
 echo "§1 failed reads and malformed bodies retain blocking policy"
@@ -221,6 +221,7 @@ rollback_with_body() {
         _rollback_would_revert_o_writer() { return 1; }
         _rollback_would_revert_o_child_store() { return 1; }
         _rollback_would_revert_o_spool() { return 1; }
+        _rollback_would_revert_agy_acp() { return 1; }
         _rollback_would_revert_o_ledger() { return 1; }
         _launchd_domain() { printf 'fixture/domain'; }
         _wait_release_stopped() { return 0; }

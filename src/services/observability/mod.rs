@@ -56,6 +56,34 @@ pub use relay_signal_alert::{
     record_idle_cleanup_preserved, report_relay_signal_threshold_crossings_pg,
 };
 
+pub fn record_campaign_node_limit_near(campaign_id: &str, node_count: usize) {
+    use crate::db::campaigns::{MAX_CAMPAIGN_NODES, NODE_WARN_THRESHOLD};
+
+    tracing::warn!(
+        campaign_id,
+        node_count,
+        node_limit = MAX_CAMPAIGN_NODES,
+        warn_threshold = NODE_WARN_THRESHOLD,
+        "campaign_node_limit_near"
+    );
+    emit::emit_event(
+        "campaign_node_limit_near",
+        None,
+        None,
+        None,
+        None,
+        None,
+        Some("warn"),
+        CounterDelta::default(),
+        serde_json::json!({
+            "campaign_id": campaign_id,
+            "node_count": node_count,
+            "node_limit": MAX_CAMPAIGN_NODES,
+            "warn_threshold": NODE_WARN_THRESHOLD,
+        }),
+    );
+}
+
 pub(super) const EVENT_BATCH_SIZE: usize = 64;
 pub(super) const EVENT_FLUSH_INTERVAL: Duration = Duration::from_secs(1);
 pub(super) const SNAPSHOT_FLUSH_INTERVAL: Duration = Duration::from_secs(15);
@@ -343,7 +371,7 @@ pub(super) struct ObservabilityRuntime {
     pub(super) sweep_running: AtomicBool,
 }
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct CounterValues {
     pub(super) turn_attempts: u64,
     pub(super) guard_fires: u64,
@@ -353,7 +381,7 @@ pub(super) struct CounterValues {
     pub(super) turn_failures: u64,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct SnapshotRow {
     pub(super) provider: String,
     pub(super) channel_id: String,

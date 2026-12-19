@@ -113,6 +113,13 @@ fn select(
         "tui_o":{"writer":{"channels":[channel]}}})).unwrap();
     cutover::test_override::force_boot(BootChannels::validate(&config).unwrap())
 }
+#[cfg(unix)]
+fn native_boot(shared: &SharedData) {
+    crate::services::discord::turn_finalizer::native_prepare::fixtures::activate(
+        shared,
+        &crate::services::discord::runtime_store::agentdesk_root().unwrap(),
+    );
+}
 async fn runtime(
     pool: &sqlx::PgPool,
     provider: ProviderKind,

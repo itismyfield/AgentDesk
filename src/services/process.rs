@@ -1,3 +1,9 @@
+pub(crate) mod child_group;
+pub use child_group::ProcessGroupProbe;
+#[cfg(unix)]
+pub use child_group::process_group_probe;
+#[cfg(unix)]
+pub(crate) use child_group::unix_process_presence;
 pub mod reaping;
 pub mod stream_child;
 
@@ -50,7 +56,7 @@ impl Drop for SimpleCancelWatcher {
 ///
 /// If `cancel_token` is `None`, no thread is spawned and the returned handle
 /// is a no-op.
-pub fn spawn_simple_cancel_watcher(
+pub(crate) fn spawn_simple_cancel_watcher(
     cancel_token: Option<Arc<CancelToken>>,
     child_pid: u32,
 ) -> SimpleCancelWatcher {
@@ -134,13 +140,6 @@ pub struct ProcessIdentity {
 pub enum ProcessIdentityProbe {
     Same,
     GoneOrReused,
-    ProbeError,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ProcessGroupProbe {
-    Live,
-    Gone,
     ProbeError,
 }
 
@@ -296,26 +295,18 @@ impl ProcessIdentity {
 }
 
 #[cfg(unix)]
-#[allow(unsafe_code)]
-fn unix_kill_zero_probe(target: libc::pid_t) -> ProcessGroupProbe {
-    if unsafe { libc::kill(target, 0) } == 0 {
-        return ProcessGroupProbe::Live;
+pub fn recorded_group_gone(
+    pid: u32,
+    pgid: u32,
+    starttime: Option<u128>,
+    macos_lstart_hash: Option<u128>,
+) -> bool {
+    if pid == 0 || pid > i32::MAX as u32 || pgid == 0 || pgid > i32::MAX as u32 {
+        return false;
     }
-    match std::io::Error::last_os_error().raw_os_error() {
-        Some(libc::ESRCH) => ProcessGroupProbe::Gone,
-        Some(libc::EPERM) => ProcessGroupProbe::Live,
-        _ => ProcessGroupProbe::ProbeError,
-    }
-}
-
-#[cfg(unix)]
-pub(crate) fn unix_process_presence(pid: u32) -> ProcessGroupProbe {
-    unix_kill_zero_probe(pid as libc::pid_t)
-}
-
-#[cfg(unix)]
-pub fn process_group_probe(pgid: u32) -> ProcessGroupProbe {
-    unix_kill_zero_probe(-(pgid as libc::pid_t))
+    ProcessIdentity::from_persisted(starttime, macos_lstart_hash).probe(pid)
+        == ProcessIdentityProbe::GoneOrReused
+        && process_group_probe(pgid) == ProcessGroupProbe::Gone
 }
 
 /// Cross-platform starttime reader returning a stable monotonic-ish value

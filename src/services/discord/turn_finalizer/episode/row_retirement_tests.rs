@@ -65,93 +65,96 @@ async fn busy(
 
 #[tokio::test]
 async fn episode_claim_types_and_logs_identity_mismatch() {
-    super::super::tests::with_isolated_runtime_root(|| async {
-        let shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
-        let channel = ChannelId::new(843_501);
-        let actor = busy(&shared, channel, Some("claim-active")).await;
-        let key = TurnKey::new(channel, 123, 1).with_episode_nonce(Some("claim-other"));
-        let (result, logs) = logged(claim_episode(
-            &shared,
-            &ProviderKind::Codex,
-            key,
-            false,
-            Some(actor),
-            None,
-        ))
+    for (channel_id, wrong_nonce) in [(843_501, true), (843_502, false)] {
+        super::super::tests::with_isolated_runtime_root(|| async {
+            let shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
+            let channel = ChannelId::new(channel_id);
+            let own = busy(&shared, channel, Some("claim-active")).await;
+            let (actor, nonce, expected) = if wrong_nonce {
+                (own, "claim-other", ClaimRejection::IdentityMismatch)
+            } else {
+                let other = Arc::new(CancelToken::from_persisted_turn_nonce(Some(
+                    "claim-active".into(),
+                )));
+                (other, "claim-active", ClaimRejection::ActorMiss)
+            };
+            let key = TurnKey::new(channel, 123, 1).with_episode_nonce(Some(nonce));
+            let (result, logs) = logged(claim_episode(
+                &shared,
+                &ProviderKind::Codex,
+                key,
+                false,
+                Some(actor),
+                None,
+            ))
+            .await;
+            assert_eq!(result.err(), Some(expected), "{channel}");
+            if wrong_nonce {
+                let warnings = lines(&logs, "episode_claim_rejected");
+                assert_eq!(warnings.len(), 1, "{logs}");
+                for field in [
+                    "WARN",
+                    "channel_id=843501",
+                    "turn_nonce=\"claim-active\"",
+                    "reason=IdentityMismatch",
+                ] {
+                    assert!(warnings[0].contains(field), "{logs}");
+                }
+            }
+        })
         .await;
-        assert_eq!(result.err(), Some(ClaimRejection::IdentityMismatch));
-        let warnings = lines(&logs, "episode_claim_rejected");
-        assert_eq!(warnings.len(), 1, "{logs}");
-        for field in [
-            "WARN",
-            "channel_id=843501",
-            "turn_nonce=\"claim-active\"",
-            "reason=IdentityMismatch",
-        ] {
-            assert!(warnings[0].contains(field), "{logs}");
-        }
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn episode_claim_types_actor_miss_for_same_nonce() {
-    super::super::tests::with_isolated_runtime_root(|| async {
-        let shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
-        let channel = ChannelId::new(843_502);
-        busy(&shared, channel, Some("claim-active")).await;
-        let other = Arc::new(CancelToken::from_persisted_turn_nonce(Some(
-            "claim-active".into(),
-        )));
-        let key = TurnKey::new(channel, 123, 1).with_episode_nonce(Some("claim-active"));
-        let result =
-            claim_episode(&shared, &ProviderKind::Codex, key, false, Some(other), None).await;
-        assert_eq!(result.err(), Some(ClaimRejection::ActorMiss));
-    })
-    .await;
-}
-
-struct RejectCustody;
-
-impl crate::services::turn_orchestrator::policy_close::ControlCustody for RejectCustody {
-    fn input(&self) -> &str {
-        "claim-denied"
-    }
-
-    fn owns(
-        &self,
-        _: ChannelId,
-        _: Option<&Arc<CancelToken>>,
-        _: Option<MessageId>,
-        _: Option<&str>,
-    ) -> bool {
-        true
-    }
-
-    fn admit(&self, _: bool) -> Result<(), String> {
-        Err("test control custody refusal".into())
     }
 }
 
 #[tokio::test]
 async fn episode_claim_types_native_control_custody_denial() {
     super::super::tests::with_isolated_runtime_root(|| async {
+        use crate::services::turn_orchestrator::{
+            QueuePersistenceContext,
+            queued_head::{v2::sources, v2_queue},
+        };
+        use serde_json::json;
         let shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
         let channel = ChannelId::new(843_503);
+        let mailbox = shared.mailbox(channel);
+        let provider = ProviderKind::Claude;
+        let persistence = QueuePersistenceContext::new(&provider, &shared.token_hash, None);
+        let (path, namespace) = v2_queue(&persistence, channel).unwrap();
+        let original = serde_json::from_value(json!({
+            "author_id":7,"message_id":123,"channel_id":channel.get(),
+            "source_message_ids":[123],"queued_generation":1,"text":"native input"
+        }))
+        .unwrap();
+        let identity = sources::identity(&original);
+        let bytes = serde_json::to_vec(&json!({
+            "version":2,"namespace":namespace,"items":[original],
+            "retained_inputs":[],"terminal_identities":[],
+            "head_injection":{
+                "identity":identity,"original":original,"phase":"may_have_sent",
+                "attempt":{"nonce":"input","provider":"claude",
+                    "target":{"host":"herdr","owner":"owner","root":"/tmp","execution_nonce":"host"},
+                    "source":{"kind":"pre_source"}},
+                "payload":{"frame":"native input","digest":"fixture",
+                    "attribution":{"native_intent":{"Primary":{
+                        "user_message_id":123,"turn_nonce":"claim-active","generation":1
+                    }}}}
+            }
+        }))
+        .unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, bytes).unwrap();
         let actor = busy(&shared, channel, Some("claim-active")).await;
-        assert!(
-            shared
-                .mailbox(channel)
-                .install_control_custody(Arc::new(RejectCustody))
-                .await
-        );
+        mailbox.v2_ensure_channel(&persistence, channel).await.unwrap();
+        let before = std::fs::read(&path).unwrap();
         let key = TurnKey::new(channel, 123, 1).with_episode_nonce(Some("claim-active"));
-        let result =
-            claim_episode(&shared, &ProviderKind::Codex, key, false, Some(actor), None).await;
-        assert_eq!(
-            result.err(),
-            Some(ClaimRejection::NativeControlCustodyDenied)
-        );
+        let result = claim_episode(&shared, &provider, key, false, Some(actor.clone()), None).await;
+        if cfg!(unix) {
+            assert_eq!(result.err(), Some(ClaimRejection::NativeControlCustodyDenied));
+            assert!(Arc::ptr_eq(&mailbox.snapshot().await.cancel_token.unwrap(), &actor));
+            assert_eq!(std::fs::read(path).unwrap(), before);
+        } else {
+            assert!(result.unwrap().unwrap().finish.removed_token.is_some());
+        }
     })
     .await;
 }
@@ -373,6 +376,68 @@ async fn drift_retirement_requires_the_released_token_to_be_the_observed_actor()
             None,
             "the observed actor's release retires it"
         );
+    })
+    .await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn captured_episode_retires_its_native_placeholder_after_a_progress_save() {
+    use crate::services::discord::{busy_followup_retry_store as retries, runtime_store};
+
+    super::super::tests::with_isolated_runtime_root(|| async {
+        let shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
+        let id = 943_217;
+        let channel = ChannelId::new(id);
+        let provider = &ProviderKind::Claude;
+        let read = || inflight::load_inflight_state_read_only_result(provider, id).unwrap();
+        let mut row = InflightTurnState::new(
+            ProviderKind::Claude,
+            id,
+            None,
+            7,
+            123,
+            777,
+            "prompt".into(),
+            None,
+            None,
+            None,
+            None,
+            0,
+        );
+        row.turn_nonce = Some("nonce-1".into());
+        row.hosted_execution_nonce = Some("exec-1".into());
+        retries::bind_notice_if_absent(provider, id, 123, 777).unwrap();
+        save_inflight_state(&row).unwrap();
+        let captured = read().unwrap();
+        let expected = inflight::InflightTurnIdentity::from_state(&captured);
+        let saved =
+            inflight::touch_inflight_state_if_matches_identity(provider, id, &expected, "progress");
+        assert_eq!(saved, inflight::GuardedSaveOutcome::Saved);
+        assert_eq!(
+            read().unwrap().save_generation,
+            captured.save_generation + 1
+        );
+
+        let nonce = captured.turn_nonce.as_deref();
+        let outcome = shared.retire_captured_row(provider, channel, &captured, nonce);
+        assert_eq!(outcome, inflight::GuardedClearOutcome::Cleared);
+        assert!(read().is_none());
+        let root = runtime_store::discord_status_panel_orphans_root().unwrap();
+        let path = runtime_store::channel_store_path::channel_file_path_in_root(
+            &root,
+            provider,
+            &shared.token_hash,
+            id,
+        );
+        let entries: Vec<serde_json::Value> =
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert!(
+            entries
+                .iter()
+                .any(|entry| entry["id"] == 777 && entry["kind"] == "native_placeholder")
+        );
+        assert!(retries::load(provider, id, 123).is_none());
     })
     .await;
 }

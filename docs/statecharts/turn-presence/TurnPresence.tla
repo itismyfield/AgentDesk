@@ -662,4 +662,5 @@ ReleaseSameStopSettles ==
     (history.phase = "settled" /\ ReleaseSameBoundary /\ ReleaseSameStop) => history.published = "idle"
 ReleaseProtectsSuccessor ==
     (history.phase = "settled" /\ history.change = "successor") => history.published = "busy"
+
 =============================================================================

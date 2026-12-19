@@ -29,10 +29,10 @@ describe("discord-routing", () => {
         id: "9000000000000084711",
         guild_id: "9000000000000084712",
         name: "리뷰 스레드",
-        parent_id: "1485506232256168000",
+        parent_id: "1482703373600000000",
       },
       {
-        id: "1485506232256168000",
+        id: "1482703373600000000",
         guild_id: "9000000000000084712",
         name: "adk-cdx",
       },
@@ -69,8 +69,8 @@ describe("discord-routing", () => {
       thread_deeplink_url: "discord://discord.com/channels/9000000000000084712/9000000000000084711",
       // Legacy fields intentionally point at a different (stale) URL pair so
       // we can prove the canonical fields win.
-      channel_web_url: "https://discord.com/channels/9000000000000084712/1485506232256168999",
-      channel_deeplink_url: "discord://discord.com/channels/9000000000000084712/1485506232256168999",
+      channel_web_url: "https://discord.com/channels/9000000000000084712/1484972949429000000",
+      channel_deeplink_url: "discord://discord.com/channels/9000000000000084712/1484972949429000000",
     } as any);
 
     expect(summary.webUrl).toBe("https://discord.com/channels/9000000000000084712/9000000000000084711");

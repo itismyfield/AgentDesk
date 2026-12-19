@@ -55,6 +55,32 @@ class PrNextestTest(Fixture):
         self.assertTrue(report.is_file(), err)
         return rc, json.loads(report.read_text())
 
+    def test_serial_time_is_balanced_before_long_parallel_tests_in_each_phase(self):
+        from test_nextest_ci import junit
+
+        def batch(tag):
+            times = {f"services::discord::router::{tag}{i}_pg": 20 for i in range(6)}
+            times.update({f"services::store::{tag}{i}_pg": 60 for i in range(2)})
+            return times
+
+        scope, rest = batch("changed"), batch("rest")
+        ids = frozenset((BIN, name) for name in scope)
+        self.core.return_value = ids
+        self.selector.return_value = ScopeSelection("scope", "fixture", ids)
+        for scoped, phases in ((False, [scope]), (True, [scope, rest])):
+            with self.subTest(scoped=scoped):
+                times = scope | rest if scoped else scope
+                report = junit([(name, "", seconds) for name, seconds in times.items()])
+                plan = self.plan_ok(list(times), workers=4, timings=[report], pr_scope=scoped)
+                workers = plan["workers"]
+                self.assertEqual(len(workers), 4 * len(phases))
+                for i, phase in enumerate(phases):
+                    wave = workers[4 * i:4 * i + 4]
+                    self.assertCountEqual([name for w in wave for _, name in w["tests"]], phase.keys())
+                    serial = [sum(phase[n] for _, n in w["tests"] if n.startswith("services::discord::router::"))
+                              for w in wave]
+                    self.assertLessEqual(max(serial) - min(serial), 20, serial)
+
     def test_scope_keeps_core_and_partition_covers_original_base_inventory(self):
         self.plan_ok(NAMES, out="base")
         plan = self.pr_plan()

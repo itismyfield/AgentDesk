@@ -18,7 +18,7 @@ async fn force_kill_stops_a_turn_only_after_the_host_guard_admits_it_pg() {
     let pool = db.connect_and_migrate().await;
     let (shared, registry) = runtime(&pool).await;
     for (n, stored) in Stored::ALL.into_iter().enumerate() {
-        let channel = ChannelId::new(1_479_671_301_387_059_800 + n as u64);
+        let channel = ChannelId::new(1_479_671_299_501_000_000 + n as u64);
         let name = format!("AgentDesk-claude-p4a-kill-{n}");
         seed(
             &pool,
@@ -60,7 +60,7 @@ async fn force_kill_leaves_a_runtime_that_moved_on_after_its_verdict_pg() {
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let (shared, registry) = runtime(&pool).await;
-    let channel = ChannelId::new(1_479_671_301_387_059_900);
+    let channel = ChannelId::new(1_479_671_299_585_000_000);
     let name = "AgentDesk-claude-p4r-moved-a";
     let key = channel_key(&shared, name);
     seed(&pool, &key, name, channel.get(), Stored::Legacy).await;
@@ -101,7 +101,7 @@ fn force_kill_follows_its_verdict_when_the_marker_changes_after_it_pg() {
             let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
             let pool = db.connect_and_migrate().await;
             let (shared, registry) = runtime(&pool).await;
-            let channel = ChannelId::new(1_479_671_301_387_059_950);
+            let channel = ChannelId::new(1_479_671_299_668_000_000);
             let name = "AgentDesk-claude-p4r-marker-after";
             let key = channel_key(&shared, name);
             seed(&pool, &key, name, channel.get(), Stored::Legacy).await;

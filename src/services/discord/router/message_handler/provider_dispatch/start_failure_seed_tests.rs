@@ -4,6 +4,7 @@ mod unwind {
     use crate::db::dispatched_sessions::hosted_execution::HostedOwner;
     use crate::services::discord::inflight::{self, InflightTurnState};
     use crate::services::discord::queue_io::input_owner::drive::claim_turn;
+    use crate::services::discord::queue_io::input_owner::refusal::Failure as EffectFailure;
     use crate::services::discord::router::message_handler::foreign_row;
     use crate::services::provider::cancel_token_claude_interrupt::HerdrSubmission;
     use crate::services::turn_host::TurnHost;
@@ -108,6 +109,7 @@ mod unwind {
             owner
                 .reserve_claimed((&front, number), attempt, payload)
                 .map(drop)
+                .map_err(String::from)
         });
         reserved.await.unwrap();
         let mut first = row(channel, &token);
@@ -121,6 +123,8 @@ mod unwind {
         let watch = row_removed::watch(&ProviderKind::Claude, channel.get());
         let host = TurnHost::Tmux;
         let turn = StreamingTurn {
+            #[cfg(unix)]
+            native_context: None,
             pool: None,
             registration_origin: None,
             agy_foreground: None,
@@ -159,11 +163,13 @@ mod unwind {
         });
         let failure = Failure::claimed(&mailbox, &claim);
         let inside = failure.guard_reply(reply.clone(), token.clone());
-        tokio::task::spawn_blocking(move || inside(&Err(HELD.into())))
+        tokio::task::spawn_blocking(move || inside(&Err(EffectFailure::before_key(HELD))))
             .await
             .unwrap();
-        let exit = failure.finish(&turn, watch, Err(HELD.into()));
-        assert_eq!(exit, Err(HELD.to_string()), "the owner keeps its front");
+        let exit = failure.finish_attempt(&turn, watch, Err(EffectFailure::before_key(HELD)), None);
+        let refusal = exit.as_ref().unwrap_err();
+        assert!(refusal.proof().surely_unsent());
+        assert_eq!(refusal.as_str(), HELD, "the owner keeps its front");
         reply(&exit);
         let seen = seen.lock().unwrap().clone();
 

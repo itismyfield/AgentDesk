@@ -38,7 +38,6 @@ impl InflightTurnState {
                 == Some(crate::domain::lifecycle::InflightRestartMode::DrainRestart)
             && self.hosted_execution_nonce.is_none()
             && self.agy_imessage_source_sha256.is_none()
-            && self.routine_presentation.process_thread.is_none()
             && crate::services::tui_input::input_key::is_discord_key(self.user_msg_id)
     }
 }
