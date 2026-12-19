@@ -311,6 +311,130 @@ mod tests {
     use crate::services::discord::relay_health::{RelayStallClassifier, RelayStallState};
 
     #[tokio::test]
+    async fn unfinished_tmux_output_votes_after_herdr_cutover_even_before_mailbox_restore() {
+        use crate::config::{RelayVerdictSource, session_hosts::force_for_test};
+        use crate::services::discord::health::{
+            build_health_snapshot, build_public_health_snapshot,
+            reachability::composite::set_relay_verdict_source_for_tests,
+        };
+        use crate::services::discord::{inflight, runtime_bootstrap};
+        use crate::services::session_host::{
+            HostKind, HostedRuntimeLocator, record_tmux_host_marker, session_temp_path,
+        };
+
+        let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+        let _source = set_relay_verdict_source_for_tests(RelayVerdictSource::Composite);
+        let cases = [
+            "registered",
+            "restarting",
+            "completed",
+            "hosted",
+            "herdr",
+            "unknown-host",
+            "unknown-runtime",
+            "unreadable-marker",
+            "explicit-tmux",
+            "process",
+        ];
+        let parents = std::array::from_fn::<_, 10, _>(|i| (8_959_441_001 + i as u64, "test-node"));
+        let _hosts = force_for_test(Some("test-node"), &parents);
+        let registry = HealthRegistry::new();
+        let shared = crate::services::discord::make_shared_data_for_tests();
+        registry.register("claude".into(), shared.clone()).await;
+        let provider = ProviderKind::Claude;
+        for ((id, _), case) in parents.into_iter().zip(cases) {
+            let name = format!("legacy-parent-{id}");
+            let output = root.path().join(format!("{id}.jsonl"));
+            std::fs::write(&output, b"").unwrap();
+            if case != "restarting" {
+                record_tmux_host_marker(&name);
+            }
+            let mut row = inflight::InflightTurnState::new(
+                provider.clone(),
+                id,
+                None,
+                7,
+                12,
+                13,
+                "pending".into(),
+                None,
+                Some(name.clone()),
+                Some(output.display().to_string()),
+                None,
+                0,
+            );
+            if case != "restarting" {
+                shared.mailboxes.handle(ChannelId::new(id));
+            }
+            match case {
+                "completed" => row.terminal_delivery_committed = true,
+                "hosted" => row.hosted_execution_nonce = Some("hosted-turn".into()),
+                "herdr" => std::fs::write(session_temp_path(&name, "host_kind"), "herdr").unwrap(),
+                "unreadable-marker" => {
+                    std::fs::write(session_temp_path(&name, "host_kind"), [0xff]).unwrap()
+                }
+                "explicit-tmux" | "process" => {
+                    row.host_locator = Some(inflight::PersistedHostLocator::Known(
+                        HostedRuntimeLocator {
+                            execution_node: None,
+                            host_kind: if case == "process" {
+                                HostKind::Process
+                            } else {
+                                HostKind::Tmux
+                            },
+                            host_session_id: name.clone(),
+                            pane: None,
+                        },
+                    ));
+                }
+                "unknown-host" => {
+                    row.host_locator = Some(inflight::PersistedHostLocator::Unknown(
+                        serde_json::json!({"host_kind": "future"}),
+                    ))
+                }
+                _ => {}
+            }
+            inflight::save_inflight_state(&row).unwrap();
+            if case == "unknown-runtime" {
+                let path = inflight::inflight_state_path(
+                    &inflight::inflight_runtime_root().unwrap(),
+                    &provider,
+                    id,
+                );
+                let mut saved: serde_json::Value =
+                    serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+                saved["runtime_kind"] = serde_json::json!("future");
+                std::fs::write(path, serde_json::to_vec(&saved).unwrap()).unwrap();
+            }
+        }
+        runtime_bootstrap::register_candidates(&shared, &provider, Vec::new());
+        let public = build_public_health_snapshot(&registry).await;
+        let detail = build_health_snapshot(&registry).await;
+        let votes = parents.map(|(id, _)| {
+            let alarm = format!("relay_verdict_unknown_claude_{id}");
+            let vote = detail
+                .mailboxes
+                .iter()
+                .find(|m| m.channel_id == id)
+                .map(|m| m.reachability.governs_health_polarity);
+            (
+                vote,
+                public.degraded_reasons.contains(&alarm),
+                detail.degraded_reasons.contains(&alarm),
+            )
+        });
+        assert_eq!(
+            votes,
+            cases.map(|case| {
+                let legacy = matches!(case, "registered" | "restarting" | "explicit-tmux");
+                (Some(legacy), legacy, legacy)
+            }),
+            "{cases:?}"
+        );
+        assert!(shared.mailbox_peek(ChannelId::new(parents[1].0)).is_none());
+    }
+
+    #[tokio::test]
     async fn nonlegacy_herdr_and_idle_children_do_not_vote_but_legacy_custody_does() {
         use crate::config::{RelayVerdictSource, session_hosts::force_for_test};
         use crate::services::discord::health::{

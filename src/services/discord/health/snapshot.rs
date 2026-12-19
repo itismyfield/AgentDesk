@@ -1147,13 +1147,14 @@ mod tests {
             DeliveryRecord, DurableLease, delivery_record_path,
         };
         use crate::services::discord::turn_finalizer::TurnKey;
-        use crate::services::discord::turn_presence::activity::tests::BindingRoot;
-        use crate::services::session_host::record_tmux_host_marker;
-        use crate::services::tmux_common::spawn_markers::write_spawn_nonce;
-        use crate::services::tui_o::shadow::binding_reader::source_id_for;
-        use crate::services::tui_prompt_dedupe::{
-            self as dedupe, TuiRuntimeBinding, binding_events as p5,
+        use crate::services::discord::turn_presence::activity::tests::{
+            BindingRoot, log_turn_source,
         };
+        use crate::services::session_host::record_tmux_host_marker;
+        use crate::services::tmux_common::spawn_markers::{
+            stamp_session_generation_marker, write_spawn_nonce,
+        };
+        use crate::services::tui_prompt_dedupe::{self as dedupe, TuiRuntimeBinding};
         use crate::services::turn_orchestrator::pending_queue_file_path;
 
         let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
@@ -1180,28 +1181,8 @@ mod tests {
                     .tmux_watchers
                     .restore_owner_channel_for_tmux_session(&name, channel)
             );
-            let check = |channel: ChannelId, provider: &'static str, degraded: bool| {
-                let registry = &registry;
-                let reason = format!("relay_verdict_unknown_{provider}_{channel}");
-                async move {
-                    let public = build_public_health_snapshot(registry).await;
-                    let detail = build_health_snapshot(registry).await;
-                    for snapshot in [public, detail] {
-                        assert_eq!(
-                            snapshot.degraded_reasons.contains(&reason),
-                            degraded,
-                            "{snapshot:?}"
-                        );
-                        assert_eq!(
-                            snapshot.idle_unobserved_relays.contains(&reason),
-                            !degraded,
-                            "{snapshot:?}"
-                        );
-                    }
-                }
-            };
-
             let seed = |provider: &ProviderKind, channel: ChannelId, name: &str, body: &[u8]| {
+                stamp_session_generation_marker(name).unwrap();
                 let nonce = write_spawn_nonce(name).unwrap();
                 let transcript = root
                     .path()
@@ -1209,28 +1190,7 @@ mod tests {
                     .join(format!("{name}.jsonl"));
                 std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
                 std::fs::write(&transcript, body).unwrap();
-                let source = source_id_for("recorded-native-session", &transcript).unwrap();
-                let now = chrono::Utc::now();
-                let event = p5::BindingEvent {
-                    seq: 1,
-                    channel_id: channel.get(),
-                    provider: provider.as_str().into(),
-                    tmux_session: name.into(),
-                    execution_nonce: Some(nonce),
-                    old: None,
-                    new: p5::BindingTarget::Source(source),
-                    cause: p5::BindingCause::Startup,
-                    parent_hint: None,
-                    evidence: p5::BindingEvidence {
-                        hook_event: None,
-                        received_at: now,
-                    },
-                    committed_at: now,
-                };
-                let log = p5::log_path(channel.get()).unwrap().unwrap();
-                std::fs::create_dir_all(log.parent().unwrap()).unwrap();
-                std::fs::write(log, format!("{}\n", serde_json::to_string(&event).unwrap()))
-                    .unwrap();
+                log_turn_source(provider, channel.get(), name, &nonce, &transcript);
                 transcript
             };
             for native in [ProviderKind::Claude, ProviderKind::Codex] {
@@ -1281,11 +1241,11 @@ mod tests {
                 output_path: transcript.to_string_lossy().into_owned(),
                 relay_output_path: None,
                 input_fifo_path: None,
-                session_id: Some("recorded-native-session".into()),
+                session_id: Some("parent".into()),
                 last_offset: 0,
                 relay_last_offset: None,
             };
-            check(channel, "claude", true).await;
+            check_relay(&registry, channel, "claude", true).await;
             dedupe::register_tmux_runtime_binding(&name, binding.clone());
             dedupe::register_tmux_channel(&name, channel.get());
             TmuxMirrorEpoch::capture(&name)
@@ -1305,7 +1265,7 @@ mod tests {
                     .owner_channel_for_tmux_session(&name)
                     .is_none()
             );
-            check(channel, "claude", false).await;
+            check_relay(&registry, channel, "claude", false).await;
 
             let queue = pending_queue_file_path(&provider, &shared.token_hash, channel).unwrap();
             std::fs::create_dir_all(queue.parent().unwrap()).unwrap();
@@ -1314,9 +1274,9 @@ mod tests {
                 r#"[{"author_id":7,"message_id":12,"text":"waiting input"}]"#,
             )
             .unwrap();
-            check(channel, "claude", true).await;
+            check_relay(&registry, channel, "claude", true).await;
             std::fs::write(&queue, "{incomplete").unwrap();
-            check(channel, "claude", true).await;
+            check_relay(&registry, channel, "claude", true).await;
             std::fs::remove_file(&queue).unwrap();
 
             let delivery = delivery_record_path(&provider, channel.get()).unwrap();
@@ -1332,7 +1292,7 @@ mod tests {
                 ..DeliveryRecord::default()
             };
             std::fs::write(&delivery, serde_json::to_vec(&claimed).unwrap()).unwrap();
-            check(channel, "claude", true).await;
+            check_relay(&registry, channel, "claude", true).await;
             std::fs::remove_file(&delivery).unwrap();
 
             shared.turn_finalizer.register_start(
@@ -1341,33 +1301,140 @@ mod tests {
                 RelayOwnerKind::Watcher,
                 &shared,
             );
-            check(channel, "claude", true).await;
+            check_relay(&registry, channel, "claude", true).await;
         });
         drop(binding_root);
     }
 
     #[cfg(unix)]
-    #[test]
-    fn observed_old_relay_with_no_ranges_owed_abstains_but_not_a_rotated_source() {
-        use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64};
-        use std::time::{Duration, SystemTime};
+    async fn check_relay(
+        registry: &HealthRegistry,
+        channel: ChannelId,
+        provider: &str,
+        degraded: bool,
+    ) {
+        let reason = format!("relay_verdict_unknown_{provider}_{channel}");
+        for snapshot in [
+            build_public_health_snapshot(registry).await,
+            build_health_snapshot(registry).await,
+        ] {
+            assert_eq!(
+                snapshot.degraded_reasons.contains(&reason),
+                degraded,
+                "{snapshot:?}"
+            );
+            assert_eq!(
+                snapshot.idle_unobserved_relays.contains(&reason),
+                !degraded,
+                "{snapshot:?}"
+            );
+        }
+    }
 
-        use crate::services::discord::TmuxWatcherHandle;
+    #[cfg(unix)]
+    const CODEX_ROLLOUT: &str = r#"{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"done"}]}}
+{"type":"event_msg","payload":{"type":"task_complete","last_agent_message":"done"}}
+{"type":"event_msg","payload":{"type":"token_count"}}
+{"type":"event_msg","payload":{"type":"thread_settings_applied"}}
+"#;
+
+    #[cfg(unix)]
+    const CLAUDE_TURN: &str = r#"{"type":"assistant","timestamp":"2026-08-17T01:02:03Z","message":{"model":"m","content":[{"type":"text","text":"done"}]}}
+{"type":"result","session_id":"historical-session"}
+"#;
+
+    #[cfg(unix)]
+    fn write_old(path: &std::path::Path, body: &str) {
+        use std::time::{Duration, SystemTime};
+        std::fs::write(path, body).unwrap();
+        std::fs::File::open(path)
+            .unwrap()
+            .set_modified(SystemTime::now() - Duration::from_secs(300))
+            .unwrap();
+    }
+
+    #[cfg(unix)]
+    fn observe_old_relay(
+        provider: &ProviderKind,
+        channel: ChannelId,
+        name: &str,
+        transcript: &std::path::Path,
+        body: &str,
+    ) -> i64 {
         use crate::services::discord::health::reachability::{
-            discovery::stat_transcript,
-            ledger::{LedgerIncarnation, LedgerObligation, ReachabilityLedger, ledger_path},
+            ledger::ledger_path,
+            observation::{
+                ReachabilityObservationState, capture_watcher_incarnation, observe_channel_at,
+            },
         };
+        use crate::services::tmux_common::spawn_markers::{
+            stamp_session_generation_marker, write_spawn_nonce,
+        };
+
+        let generation = stamp_session_generation_marker(name).unwrap();
+        let nonce = write_spawn_nonce(name).unwrap();
+        let ledger = ledger_path(provider, channel.get()).unwrap();
+        let observe = || {
+            let snapshot =
+                capture_watcher_incarnation(transcript, name, generation, Some(nonce.clone()))
+                    .unwrap();
+            let now = chrono::Utc::now().timestamp_millis() as u64;
+            observe_channel_at(&ledger, snapshot.clone(), now, || Some(snapshot))
+        };
+        std::fs::write(transcript, b"").unwrap();
+        assert_eq!(observe(), ReachabilityObservationState::Bootstrapped);
+        write_old(transcript, body);
+        assert!(matches!(
+            observe(),
+            ReachabilityObservationState::Recorded {
+                unknown_reason: None,
+                ..
+            }
+        ));
+        generation
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn observed_old_relay_with_no_ranges_owed_abstains_but_not_a_rotated_source() {
+        use crate::services::discord::TmuxWatcherHandle;
 
         let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
         let _source_guard = set_relay_verdict_source_for_tests(RelayVerdictSource::Composite);
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        runtime.block_on(async {
+        let completed = "{\"type\":\"turn.completed\"}\n";
+        let claude = "{\"type\":\"result\",\"session_id\":\"historical-session\"}\n";
+        for (provider, turn, next, idle) in [
+            (ProviderKind::Claude, claude, "", true),
+            (ProviderKind::Claude, CLAUDE_TURN, "", false),
+            (ProviderKind::Codex, completed, "", true),
+            (ProviderKind::Codex, CODEX_ROLLOUT, "", true),
+            (
+                ProviderKind::Codex,
+                completed,
+                r#"{"type":"item.completed","item":{"type":"agent_message","text":"still working"}}"#,
+                false,
+            ),
+            (
+                ProviderKind::Codex,
+                CODEX_ROLLOUT,
+                r#"{"type":"event_msg","payload":{"type":"task_started"}}"#,
+                false,
+            ),
+            (
+                ProviderKind::Codex,
+                CODEX_ROLLOUT,
+                r#"{"type":"response_item","payload":{"type":"message","role":"user"}}"#,
+                false,
+            ),
+            (
+                ProviderKind::Codex,
+                CODEX_ROLLOUT,
+                r#"{"type":"response_item","payload":{"type":"message","role":"assistant"}}"#,
+                false,
+            ),
+        ] {
             let registry = HealthRegistry::new();
             let shared = crate::services::discord::make_shared_data_for_tests();
-            let provider = ProviderKind::Claude;
             registry
                 .register(provider.as_str().to_owned(), shared.clone())
                 .await;
@@ -1375,73 +1442,191 @@ mod tests {
                 ChannelId::new(NEXT_ABSENT_MAILBOX_CHANNEL.fetch_add(1, Ordering::Relaxed));
             shared.mailboxes.handle(channel);
             let name = format!("historical-relay-{channel}");
-            let transcript = root.path().join("old-turn.jsonl");
-            let body = b"{\"type\":\"result\",\"session_id\":\"historical-session\"}\n";
-            let write_old = |path: &std::path::Path| {
-                std::fs::write(path, body).unwrap();
-                std::fs::File::open(path)
-                    .unwrap()
-                    .set_modified(SystemTime::now() - Duration::from_secs(300))
-                    .unwrap();
-            };
-            write_old(&transcript);
+            let transcript = root.path().join(format!("{name}.jsonl"));
+            let mut body = format!("{turn}{next}");
+            if !next.is_empty() {
+                body.push('\n');
+            }
+            observe_old_relay(&provider, channel, &name, &transcript, &body);
             shared.tmux_watchers.insert(
                 channel,
                 TmuxWatcherHandle {
-                    tmux_session_name: name.clone(),
+                    tmux_session_name: name,
                     output_path: transcript.to_string_lossy().into_owned(),
-                    paused: Arc::new(AtomicBool::new(false)),
+                    paused: Arc::new(false.into()),
                     resume_offset: Arc::new(std::sync::Mutex::new(None)),
-                    cancel: Arc::new(AtomicBool::new(false)),
-                    pause_epoch: Arc::new(AtomicU64::new(0)),
-                    turn_delivered: Arc::new(AtomicBool::new(true)),
-                    last_heartbeat_ts_ms: Arc::new(AtomicI64::new(0)),
+                    cancel: Arc::new(false.into()),
+                    pause_epoch: Arc::new(0.into()),
+                    turn_delivered: Arc::new(true.into()),
+                    last_heartbeat_ts_ms: Arc::new(0.into()),
                 },
             );
-            let stat = stat_transcript(&transcript).unwrap();
-            let mut ledger = ReachabilityLedger::bootstrap(
-                LedgerIncarnation::new(name, 1, Some("archived".to_owned()), stat.file_id),
-                0,
-                Default::default(),
-            );
-            ledger.last_observed_len = stat.len;
-            ledger.cursor_offset = stat.len;
-            let ledger_path = ledger_path(&provider, channel.get()).unwrap();
-            std::fs::create_dir_all(ledger_path.parent().unwrap()).unwrap();
-            let save = |ledger: &ReachabilityLedger| {
-                std::fs::write(&ledger_path, serde_json::to_vec(ledger).unwrap()).unwrap();
+            check_relay(&registry, channel, provider.as_str(), !idle).await;
+            if idle {
+                let replacement = root.path().join("replacement.jsonl");
+                write_old(&replacement, &body);
+                std::fs::rename(&replacement, &transcript).unwrap();
+                check_relay(&registry, channel, provider.as_str(), true).await;
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn retired_output_needs_full_delivery_and_the_same_completed_source_to_abstain() {
+        use crate::services::discord::host_defer_gate::TmuxMirrorEpoch;
+        use crate::services::discord::outbound::delivery_record::{
+            self, DeliveredCommit, ExactJsonlSourceIdentity,
+        };
+        use crate::services::discord::turn_presence::activity::tests::BindingRoot;
+        use crate::services::session_host::record_tmux_host_marker;
+        use crate::services::tmux_common::spawn_markers::{
+            stamp_session_generation_marker, write_spawn_nonce,
+        };
+        use crate::services::tui_prompt_dedupe::{self as dedupe, TuiRuntimeBinding};
+
+        let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+        let _bindings = BindingRoot::enter(root.path());
+        let _source_guard = set_relay_verdict_source_for_tests(RelayVerdictSource::Composite);
+        for case in [
+            "gap",
+            "stale-frontier",
+            "wrong-generation",
+            "rotated",
+            "corrupt",
+            "delivered",
+            "codex",
+        ] {
+            let (provider, runtime_kind, body) = if case == "codex" {
+                (
+                    ProviderKind::Codex,
+                    RuntimeHandoffKind::CodexTui,
+                    CODEX_ROLLOUT,
+                )
+            } else {
+                (
+                    ProviderKind::Claude,
+                    RuntimeHandoffKind::ClaudeTui,
+                    CLAUDE_TURN,
+                )
             };
-            save(&ledger);
-            let reason = format!("relay_verdict_unknown_claude_{channel}");
-            let detail = build_health_snapshot(&registry).await;
-            assert!(
-                detail.idle_unobserved_relays.contains(&reason),
-                "{detail:?}"
+            let registry = HealthRegistry::new();
+            let shared = crate::services::discord::make_shared_data_for_tests();
+            registry
+                .register(provider.as_str().to_owned(), shared.clone())
+                .await;
+            let channel =
+                ChannelId::new(NEXT_ABSENT_MAILBOX_CHANNEL.fetch_add(1, Ordering::Relaxed));
+            shared.mailboxes.handle(channel);
+            let name = format!("retired-{case}-{channel}");
+            let transcript = root.path().join(format!("{name}.jsonl"));
+            record_tmux_host_marker(&name);
+            let generation = observe_old_relay(&provider, channel, &name, &transcript, body);
+            let end = body.len() as u64;
+            dedupe::register_tmux_channel(&name, channel.get());
+            dedupe::register_tmux_runtime_binding(
+                &name,
+                TuiRuntimeBinding {
+                    runtime_kind,
+                    output_path: transcript.display().to_string(),
+                    relay_output_path: None,
+                    input_fifo_path: None,
+                    session_id: Some("historical-session".into()),
+                    last_offset: end,
+                    relay_last_offset: None,
+                },
             );
-            assert!(!detail.degraded_reasons.contains(&reason), "{detail:?}");
-
-            ledger.obligations.push(LedgerObligation {
-                start: 0,
-                end: stat.len,
-                first_observed_at_epoch_ms: chrono::Utc::now().timestamp_millis() as u64,
+            assert!(
+                shared
+                    .tmux_watchers
+                    .restore_owner_channel_for_tmux_session(&name, channel)
+            );
+            let binding = dedupe::runtime_binding_for_tmux_session(&name).unwrap();
+            if case == "stale-frontier" {
+                delivery_record::write_delivered_frontier(
+                    &provider,
+                    channel.get(),
+                    &name,
+                    DeliveredCommit {
+                        range: (0, end + 1),
+                        generation_mtime_ns: generation,
+                        attempts: 1,
+                        panel_msg_id: Some(27),
+                        panel_channel_id: Some(channel.get()),
+                    },
+                )
+                .unwrap();
+            } else {
+                let receipt = ExactJsonlSourceIdentity {
+                    provider: provider.as_str().into(),
+                    tmux_session_name: name.clone(),
+                    turn_nonce: "delivered-turn".into(),
+                    range: (u64::from(case == "gap"), end),
+                    generation_mtime_ns: generation,
+                    offset_authority_channel_id: channel.get(),
+                    delivery_channel_id: channel.get(),
+                };
+                delivery_record::record_historical_pinned_delivery(&receipt, 27).unwrap();
+            }
+            match case {
+                "wrong-generation" => {
+                    stamp_session_generation_marker(&name).unwrap();
+                }
+                "rotated" => {
+                    let replacement = root.path().join("replacement.jsonl");
+                    write_old(&replacement, body);
+                    std::fs::rename(replacement, &transcript).unwrap();
+                }
+                "corrupt" => {
+                    let path =
+                        delivery_record::delivery_record_path(&provider, channel.get()).unwrap();
+                    std::fs::write(path, "{").unwrap();
+                }
+                _ => {}
+            }
+            let logs = crate::logging::tests::capture_logs_with_default_filter(|| {
+                let _ = TmuxMirrorEpoch::capture(&name)
+                    .unwrap()
+                    .evict_confirmed_orphan(
+                        &shared,
+                        &provider,
+                        &name,
+                        Some(&binding),
+                        (Some(channel.get()), channel.get()),
+                        Some(channel),
+                    );
             });
-            save(&ledger);
-            let owing = build_public_health_snapshot(&registry).await;
-            assert!(owing.degraded_reasons.contains(&reason), "{owing:?}");
-            assert!(!owing.idle_unobserved_relays.contains(&reason), "{owing:?}");
-
-            ledger.obligations.clear();
-            save(&ledger);
-            let replacement = root.path().join("replacement.jsonl");
-            write_old(&replacement);
-            std::fs::rename(&replacement, &transcript).unwrap();
-            let rotated = build_health_snapshot(&registry).await;
-            assert!(rotated.degraded_reasons.contains(&reason), "{rotated:?}");
-            assert!(
-                !rotated.idle_unobserved_relays.contains(&reason),
-                "{rotated:?}"
+            let settled = matches!(case, "delivered" | "codex");
+            let owner = shared.tmux_watchers.owner_channel_for_tmux_session(&name);
+            let public = build_public_health_snapshot(&registry).await;
+            let detail = build_health_snapshot(&registry).await;
+            let alarm = format!("relay_verdict_unknown_{}_{channel}", provider.as_str());
+            let outcome = |snapshot: &super::DiscordHealthSnapshot| {
+                (
+                    snapshot.degraded_reasons.contains(&alarm),
+                    snapshot.idle_unobserved_relays.contains(&alarm),
+                )
+            };
+            let expected = (!settled, settled);
+            assert_eq!(
+                (owner, outcome(&public), outcome(&detail)),
+                ((!settled).then_some(channel), expected, expected),
+                "{case}: {logs}"
             );
-        });
+            if settled {
+                assert!(!logs.contains("WARN"), "{logs}");
+                let report = &detail
+                    .mailboxes
+                    .iter()
+                    .find(|m| m.channel_id == channel.get())
+                    .unwrap()
+                    .reachability;
+                assert_eq!(report.reason, Some("transcript_unresolved"));
+                assert!(report.health_polarity_abstained);
+                write_spawn_nonce(&name).unwrap();
+                check_relay(&registry, channel, provider.as_str(), true).await;
+            }
+        }
     }
 
     #[cfg(unix)]
