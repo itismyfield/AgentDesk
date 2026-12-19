@@ -1,8 +1,7 @@
 use super::super::owner_input;
 use super::{BusyTarget, Outcome, Timing, Veto, WriteFailure};
 
-pub use crate::services::session_host::KeyOutcome as Key;
-use crate::services::session_host::{PinnedInput, SubmitPayload, TmuxHost};
+use crate::services::session_host::{KeyOutcome, PinnedInput, SubmitPayload, TmuxHost};
 
 #[cfg(unix)]
 pub(in crate::services::claude_tui) fn submit(
@@ -41,7 +40,7 @@ pub(in crate::services::claude_tui) fn submit_control(
                     },
                 )
                 .into_key();
-            (!matches!(result, Key::Held)).then_some(result)
+            (!matches!(result, KeyOutcome::Held)).then_some(result)
         },
     )
 }
@@ -64,7 +63,7 @@ fn submit_with_keys(
     text: &str,
     timing: &Timing,
     on_first_key: impl FnOnce(),
-    send_key: impl Fn(PinnedInput<'_>) -> Option<Key>,
+    send_key: impl Fn(PinnedInput<'_>) -> Option<KeyOutcome>,
 ) -> Outcome {
     let session = pane.session();
     if crate::services::tui_input::writer_lease::admits("tmux", session).is_err() {
@@ -95,13 +94,15 @@ fn submit_with_keys(
         }
         owner_input::keyed();
         match send_key(PinnedInput::Paste { buffer: &buffer }) {
-            Some(Key::Applied) => {}
+            Some(KeyOutcome::Applied) => {}
             None => return Outcome::NotSent(Veto::PaneUnavailable),
-            Some(Key::Held | Key::Failed) => return Outcome::Failed(WriteFailure::Paste),
+            Some(KeyOutcome::Held | KeyOutcome::Failed) => {
+                return Outcome::Failed(WriteFailure::Paste);
+            }
         }
         std::thread::sleep(timing.settle);
         match send_key(PinnedInput::Enter) {
-            Some(Key::Applied) => Outcome::Injected,
+            Some(KeyOutcome::Applied) => Outcome::Injected,
             _ => Outcome::Failed(WriteFailure::Enter),
         }
     })();
@@ -112,7 +113,7 @@ fn submit_with_keys(
 }
 
 pub(in crate::services::claude_tui) fn enter(pane: &BusyTarget) -> bool {
-    matches!(key(pane, PinnedInput::Enter), Key::Applied)
+    matches!(key(pane, PinnedInput::Enter), KeyOutcome::Applied)
 }
 
 fn load_failed() -> Outcome {
@@ -120,7 +121,7 @@ fn load_failed() -> Outcome {
     Outcome::NotSent(Veto::LoadFailed)
 }
 
-pub(crate) fn key(pane: &BusyTarget, input: PinnedInput<'_>) -> Key {
+pub(crate) fn key(pane: &BusyTarget, input: PinnedInput<'_>) -> KeyOutcome {
     TmuxHost
         .busy_input(
             pane,
@@ -133,5 +134,5 @@ pub(crate) fn key(pane: &BusyTarget, input: PinnedInput<'_>) -> Key {
 }
 
 #[cfg(all(test, unix))]
-#[path = "key_owner_tests.rs"]
+#[path = "stash_owner_tests.rs"]
 mod owner_tests;

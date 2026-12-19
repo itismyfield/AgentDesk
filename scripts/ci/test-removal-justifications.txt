@@ -2417,7 +2417,6 @@ adk-runtime services::claude_compact_context::tests::native_table_handles_exact_
 adk-runtime services::claude_tui::busy_inject::screen_identity_tests::injected_nonce_residue_is_never_classified_as_a_persons_draft | removed | Refs #9791 사람 초안 판정과 빈 입력창을 요구하는 준비 조건을 폐기했다. 입력창 내용과 무관한 주입을 검증한다.
 adk-runtime services::claude_tui::busy_inject::screen_tests::a_stash_marker_in_scrollback_leaves_an_unread_box_unread | removed | Refs #9791 C-s 보관 및 허용 채널 분기를 폐기했다. 직접 전송과 전송 펜스는 별도 검증한다.
 adk-runtime services::claude_tui::busy_inject::screen_tests::an_unmeasured_effort_row_never_proves_a_parkable_draft | removed | Refs #9791 사람 초안 판정과 빈 입력창을 요구하는 준비 조건을 폐기했다. 입력창 내용과 무관한 주입을 검증한다.
-adk-runtime services::claude_tui::busy_inject::stash::owner_tests::owner_refusal_after_a_key_never_proves_not_sent | removed | Refs #9791 C-s 분기를 지우고 전송 펜스 검증은 keys::owner_tests로 옮겼다.
 adk-runtime services::claude_tui::busy_inject::stash_tests::a_shown_stash_is_never_overwritten_by_parking_a_new_draft | removed | Refs #9791 C-s 보관 및 허용 채널 분기를 폐기했다. 직접 전송과 전송 펜스는 별도 검증한다.
 adk-runtime services::claude_tui::busy_inject::stash_tests::confirm_tests::a_late_or_lost_record_takes_no_second_enter | removed | Refs #9791 C-s 보관 및 허용 채널 분기를 폐기했다. 직접 전송과 전송 펜스는 별도 검증한다.
 adk-runtime services::claude_tui::busy_inject::stash_tests::confirm_tests::a_person_draft_never_takes_the_finishing_enter | removed | Refs #9791 C-s 보관 및 허용 채널 분기를 폐기했다. 직접 전송과 전송 펜스는 별도 검증한다.

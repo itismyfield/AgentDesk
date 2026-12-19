@@ -866,8 +866,7 @@ pub(crate) fn watch_current(session: &str, path: Option<&Path>) {
             use super::busy_inject::Screen;
             let path = path.as_deref();
             if observe(&session, path).is_some()
-                && crate::services::session_host::TmuxHost
-                    .capture_bounded(&session, -80, std::time::Duration::from_secs(5))
+                && super::host_input::capture_legacy(&session)
                     .as_deref()
                     .is_none_or(|capture| !idle::focus_modal(capture))
             {

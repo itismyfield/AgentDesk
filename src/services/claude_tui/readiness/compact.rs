@@ -107,8 +107,7 @@ impl Pending {
                 })
         });
         let controls_clear = || {
-            crate::services::session_host::TmuxHost
-                .capture_bounded(session, -80, Duration::from_secs(5))
+            host_input::capture_legacy(session)
                 .is_some_and(|capture| !super::idle::focus_modal(&capture))
         };
         if !controls_clear() {

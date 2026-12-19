@@ -22,8 +22,9 @@ pub use user_receipt::native_read_byte_total;
 pub use user_receipt::revalidate_native_pin;
 pub use user_receipt::{PaneIdentity, UserReceipt};
 
-mod startup_dialog;
-pub(super) use startup_dialog::{confirm_workspace_trust, dismiss_startup_dialog};
+#[path = "input/startup_dialog.rs"]
+mod draft_hold;
+pub(super) use draft_hold::{confirm_workspace_trust, dismiss_startup_dialog};
 
 use crate::services::provider::{CancelToken, cancel_requested};
 use crate::services::tui_input::literal_chunks::split_literal_chunks;

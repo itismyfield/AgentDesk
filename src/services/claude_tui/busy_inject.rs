@@ -39,12 +39,12 @@ impl Policy {
 }
 pub use receipt::exact as exact_receipt;
 pub(crate) use receipt::pasted_inner;
-pub mod keys;
 #[cfg(test)]
 mod receipt_interleave_tests;
 pub(crate) mod screen;
 #[cfg(test)]
 mod screen_tests;
+pub(super) mod stash;
 
 pub use crate::services::session_host::BusyTarget;
 use crate::services::session_host::TmuxHost;
@@ -372,7 +372,7 @@ fn inject_locked(
             tracing::warn!(%error, "busy frame ledger registration failed");
             return Report::not_sent(Veto::LoadFailed);
         }
-        let outcome = keys::submit_with_start(
+        let outcome = stash::submit_with_start(
             pane,
             request.nonce,
             text,

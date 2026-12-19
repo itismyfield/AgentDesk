@@ -146,10 +146,10 @@ fn composer(pane: busy_inject::BusyTarget) -> impl FnMut() -> Screen + Send + 's
 /// An idle Codex tmux pane: one pre-key read of the composer, then the owner's pinned paste, settle
 /// and Enter; nothing is read after a key, and a paste of unknown effect is never resent.
 pub fn idle_codex(pane: busy_inject::BusyTarget, session: String, channel: u64) -> Leaf {
-    use crate::services::claude_tui::busy_inject::keys::Key;
     use crate::services::codex_tui::input::{
         admit_owned_codex_prompt, try_with_composer_mutation_lock,
     };
+    use crate::services::session_host::KeyOutcome as Key;
     use codex_inject::Veto;
     Box::new(move |frame| {
         let pre_key_hold = owner_input::pre_key_hold_enabled(channel);

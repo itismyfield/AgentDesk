@@ -163,7 +163,7 @@ pub fn owned_composer_capture(pane: &BusyTarget) -> Result<String, Veto> {
 pub fn key(
     pane: &BusyTarget,
     input: crate::services::session_host::PinnedInput<'_>,
-) -> crate::services::claude_tui::busy_inject::keys::Key {
+) -> crate::services::session_host::KeyOutcome {
     TmuxHost
         .busy_input(pane, SubmitPayload::Pinned { input, codex: true })
         .into_key()
@@ -345,7 +345,7 @@ fn inject_locked(
     }
     crate::services::claude_tui::owner_input::keyed();
     // After a write is attempted, its failure cannot prove that the pane took no input.
-    use crate::services::claude_tui::busy_inject::keys::Key;
+    use crate::services::session_host::KeyOutcome as Key;
     match key(
         pane,
         crate::services::session_host::PinnedInput::Paste { buffer: &buffer },

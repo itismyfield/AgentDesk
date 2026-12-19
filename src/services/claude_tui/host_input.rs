@@ -586,6 +586,10 @@ pub(crate) fn run_legacy(
     run_plan(&target, &LegacyTmuxGate, actions, cancel_token)
 }
 
+pub(crate) fn capture_legacy(session: &str) -> Option<String> {
+    TmuxHost.capture_bounded(session, -80, std::time::Duration::from_secs(5))
+}
+
 /// Capture, then liveness, of the legacy tmux session: the order input reads them.
 pub(crate) fn observe_legacy(session_name: &str, scroll_back: i32) -> (Option<String>, bool) {
     #[cfg(any(test, feature = "test-support"))]

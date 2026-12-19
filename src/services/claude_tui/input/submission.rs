@@ -2,7 +2,7 @@
 use super::compact::TmuxControl;
 use super::*;
 #[cfg(unix)]
-use crate::services::claude_tui::busy_inject::{self, Outcome, Timing, keys};
+use crate::services::claude_tui::busy_inject::{self, Outcome, Timing, stash};
 #[cfg(unix)]
 use crate::services::claude_tui::host_input::{InputRefusal, InputRun, StopCause};
 #[cfg(unix)]
@@ -197,9 +197,9 @@ fn run(
         let nonce = busy_inject::fresh_nonce();
         let submit = match request.control {
             Some(control) => {
-                keys::submit_control(&pane, &nonce, request.text, request.timing, control)
+                stash::submit_control(&pane, &nonce, request.text, request.timing, control)
             }
-            None => keys::submit(&pane, &nonce, request.text, request.timing),
+            None => stash::submit(&pane, &nonce, request.text, request.timing),
         };
         match submit {
             Outcome::Injected => {

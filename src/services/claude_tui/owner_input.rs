@@ -16,7 +16,6 @@ use std::{
 pub type Commit = Arc<dyn Fn(Option<PaneEpoch>) -> Result<(), String> + Send + Sync>;
 pub type Pin = Arc<dyn Fn(Option<PaneEpoch>, String) -> Result<(), String> + Send + Sync>;
 pub type Hold = Arc<dyn Fn(serde_json::Value) -> Result<(), String> + Send + Sync>;
-/// The owner's consent to the attempt's first key, asked before any C-s.
 pub type Approve = Arc<dyn Fn() -> Result<(), String> + Send + Sync>;
 #[cfg(unix)]
 pub(crate) type PreparationWatch = Box<dyn FnMut() -> super::busy_inject::Screen + Send>;
@@ -99,7 +98,6 @@ pub(crate) fn epoch() -> Option<PaneEpoch> {
     #[cfg(not(unix))]
     None
 }
-/// Why the owner refused a leaf before C-s; either way no key reached the pane.
 #[derive(Debug, PartialEq, Eq)]
 pub enum ReadyRefusal {
     /// tmux did not report the physical pane identity.
@@ -110,8 +108,6 @@ pub enum ReadyRefusal {
     Lease(String),
 }
 
-/// Before any C-s: the owner consents to the first key, and the known execution, the server-side
-/// pane identity and the writer lease still hold. A refusal here leaves no key and no payload start.
 pub fn ready_payload() -> Result<(), ReadyRefusal> {
     let Some(scope) = current() else {
         return Ok(());
@@ -133,7 +129,6 @@ pub fn ready_payload() -> Result<(), ReadyRefusal> {
     result
 }
 
-/// After the optional C-s and before content: the idempotent payload-start commit.
 pub fn start_payload() -> Result<(), String> {
     let Some(scope) = current() else {
         return Ok(());
@@ -147,7 +142,6 @@ pub(crate) fn before_payload() -> Result<(), String> {
     start_payload()
 }
 
-/// A key (C-s included) is about to reach the pane; no later refusal is a not-sent proof.
 pub fn keyed() {
     if let Some(scope) = current() {
         scope.keyed.store(true, Ordering::SeqCst);
@@ -188,8 +182,6 @@ pub fn vetoed(reason: &str) {
     }
 }
 
-/// The first payload key, with no C-s before it, was held before tmux ran it: nothing reached
-/// the pane, so the attempt still proves not-sent.
 #[cfg(unix)]
 pub fn first_key_held(reason: &str) {
     if let Some(scope) = current() {
@@ -542,7 +534,6 @@ pub fn capture_scope<R>(
     )
 }
 
-/// As `capture_scope`, with the owner asked to approve the first key before any C-s.
 #[cfg(unix)]
 pub fn capture_owner_scope<R>(
     provider: String,
