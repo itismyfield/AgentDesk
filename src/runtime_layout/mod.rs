@@ -252,6 +252,9 @@ pub fn ensure_credential_layout(root: &Path) -> Result<(), String> {
     fs::create_dir_all(&canonical)
         .map_err(|e| format!("Failed to create '{}': {e}", canonical.display()))?;
 
+    if crate::config::test_instance::requested() {
+        return Ok(());
+    }
     if path_exists(&legacy) {
         if same_canonical_path(&legacy, &canonical) {
             return Ok(());
