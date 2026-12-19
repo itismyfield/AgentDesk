@@ -1350,12 +1350,16 @@ fn oversized_prompt_sources_mark_warn_and_flag_the_manifest() {
         ),
         (
             "agentdesk_runtime_guide",
-            root.path().join("prompts/agentdesk-runtime-guide.md"),
+            root.path()
+                .join("prompts")
+                .join("agentdesk-runtime-guide.md"),
             2_000 - "[AgentDesk Runtime Guide]\n".len(),
         ),
         (
             "review_tuning",
-            root.path().join("runtime/review-tuning-guidance.txt"),
+            root.path()
+                .join("runtime")
+                .join("review-tuning-guidance.txt"),
             2_000,
         ),
     ];
