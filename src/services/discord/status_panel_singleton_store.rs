@@ -201,8 +201,7 @@ pub(in crate::services::discord) fn clear_if_current_generation(
     )
 }
 
-#[cfg(test)]
-fn clear_if_current_generation_in_root(
+pub(in crate::services::discord) fn clear_if_current_generation_in_root(
     root: &Path,
     provider: &ProviderKind,
     token_hash: &str,
@@ -215,10 +214,18 @@ fn clear_if_current_generation_in_root(
     if load_in_root(root, provider, token_hash, channel_id) != Some(expected) {
         return false;
     }
-    fs::remove_file(channel_file_path_in_root(
-        root, provider, token_hash, channel_id,
-    ))
-    .is_ok()
+    let path = channel_file_path_in_root(root, provider, token_hash, channel_id);
+    match crate::runtime_layout::remove_file_if_present(&path) {
+        Ok(true) => {
+            runtime_store::sync_removed(&path);
+            true
+        }
+        Ok(false) => false,
+        Err(error) => {
+            tracing::warn!(channel_id, %error, "could not consume retired status-panel singleton");
+            false
+        }
+    }
 }
 
 /// Result of unbinding a suppressed panel; the Discord message itself is never touched.
