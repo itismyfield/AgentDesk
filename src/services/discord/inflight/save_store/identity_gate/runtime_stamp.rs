@@ -571,15 +571,12 @@ pub(in crate::services::discord::inflight) fn stamp_runtime_handoff_if_matches_i
     caller: &'static str,
 ) -> GuardedSaveOutcome {
     let mut requested = InflightTurnState::clone(state.local_state());
-    let baseline = state.baseline_state().cloned();
+    let baseline = state.baseline_state();
     let Some(provider) = requested.provider_kind() else {
         return GuardedSaveOutcome::IoError;
     };
     let captured_nonce = requested.turn_nonce.as_deref();
-    if baseline
-        .as_ref()
-        .is_some_and(|row| !row.owned_by_turn_nonce(captured_nonce))
-    {
+    if baseline.is_some_and(|row| !row.owned_by_turn_nonce(captured_nonce)) {
         return GuardedSaveOutcome::SuccessorOwned;
     }
     let path = inflight_state_path(root, &provider, requested.channel_id);
@@ -604,16 +601,14 @@ pub(in crate::services::discord::inflight) fn stamp_runtime_handoff_if_matches_i
     }
 
     if requested.tmux_execution_nonce.is_none()
-        && baseline
-            .as_ref()
-            .is_some_and(|row| row.tmux_execution_nonce.is_none())
+        && baseline.is_some_and(|row| row.tmux_execution_nonce.is_none())
         && on_disk.tmux_session_name == requested.tmux_session_name
     {
         requested
             .tmux_execution_nonce
             .clone_from(&on_disk.tmux_execution_nonce);
     }
-    if !hosted_binding_write_admitted(&on_disk, &requested) {
+    if !host_locator::runtime_binding_admitted(&on_disk, &requested) {
         return GuardedSaveOutcome::AuthorityPinned;
     }
     if !merge_runtime_stamp_progress(&mut on_disk, &requested) {
@@ -626,87 +621,36 @@ pub(in crate::services::discord::inflight) fn stamp_runtime_handoff_if_matches_i
         return GuardedSaveOutcome::AuthorityPinned;
     }
 
-    let requested_runtime = (
-        requested.runtime_kind,
-        &requested.tmux_session_name,
-        &requested.output_path,
-        &requested.input_fifo_path,
-        &requested.session_id,
-        hosted_binding(&requested),
-    );
-    let durable_runtime = (
-        on_disk.runtime_kind,
-        &on_disk.tmux_session_name,
-        &on_disk.output_path,
-        &on_disk.input_fifo_path,
-        &on_disk.session_id,
-        hosted_binding(&on_disk),
-    );
-    let requested_owner = (
-        requested.watcher_owner_channel_id,
-        requested.watcher_owns_live_relay,
-        requested.relay_owner_kind,
-    );
-    let durable_owner = (
-        on_disk.watcher_owner_channel_id,
-        on_disk.watcher_owns_live_relay,
-        on_disk.relay_owner_kind,
-    );
-    let (apply_runtime, apply_owner) = if let Some(baseline) = baseline.as_ref() {
-        let baseline_runtime = (
-            baseline.runtime_kind,
-            &baseline.tmux_session_name,
-            &baseline.output_path,
-            &baseline.input_fifo_path,
-            &baseline.session_id,
-            hosted_binding(baseline),
-        );
-        let baseline_owner = (
-            baseline.watcher_owner_channel_id,
-            baseline.watcher_owns_live_relay,
-            baseline.relay_owner_kind,
-        );
-        let runtime_changed = requested_runtime != baseline_runtime;
-        let owner_changed = requested_owner != baseline_owner;
-        if runtime_changed
-            && durable_runtime != baseline_runtime
-            && durable_runtime != requested_runtime
-        {
-            return GuardedSaveOutcome::AuthorityPinned;
-        }
-        if owner_changed && durable_owner != baseline_owner && durable_owner != requested_owner {
-            return GuardedSaveOutcome::AuthorityPinned;
-        }
-        (runtime_changed, owner_changed)
-    } else {
-        (true, true)
-    };
-
-    let bind_tmux = if apply_runtime && on_disk.tmux_execution_nonce.is_none() {
-        requested
-            .tmux_execution_nonce
-            .as_deref()
-            .zip(requested.tmux_session_name.as_deref())
-    } else {
-        None
-    };
-    if apply_runtime {
-        on_disk.runtime_kind = requested.runtime_kind;
-        on_disk
-            .tmux_session_name
-            .clone_from(&requested.tmux_session_name);
-        on_disk.output_path.clone_from(&requested.output_path);
-        on_disk
-            .input_fifo_path
-            .clone_from(&requested.input_fifo_path);
-        on_disk.session_id.clone_from(&requested.session_id);
-        copy_hosted_binding(&mut on_disk, &requested);
+    let unbound = on_disk.tmux_execution_nonce.is_none();
+    macro_rules! merge_group {
+        ($($field:ident),+ $(,)?) => {{
+            let same = |a: &InflightTurnState, b: &InflightTurnState| {
+                $(a.$field == b.$field)&&+
+            };
+            if baseline.is_none_or(|base| !same(base, &requested)) {
+                if baseline.is_some_and(|base| !same(base, &on_disk)) && !same(&requested, &on_disk) {
+                    return GuardedSaveOutcome::AuthorityPinned;
+                }
+                $(on_disk.$field.clone_from(&requested.$field);)+
+            }
+        }};
     }
-    if apply_owner {
-        on_disk.watcher_owner_channel_id = requested.watcher_owner_channel_id;
-        on_disk.watcher_owns_live_relay = requested.watcher_owns_live_relay;
-        on_disk.relay_owner_kind = requested.relay_owner_kind;
-    }
+    merge_group!(
+        runtime_kind,
+        tmux_session_name,
+        output_path,
+        input_fifo_path,
+        session_id,
+        hosted_record_id,
+        hosted_execution_nonce,
+        host_locator,
+        tmux_execution_nonce,
+    );
+    merge_group!(
+        watcher_owner_channel_id,
+        watcher_owns_live_relay,
+        relay_owner_kind
+    );
     let persist = || {
         persist_under_lock_with_snapshot(
             root,
@@ -715,19 +659,23 @@ pub(in crate::services::discord::inflight) fn stamp_runtime_handoff_if_matches_i
             "src/services/discord/inflight.rs:stamp_runtime_handoff_if_matches_identity_in_root",
         )
     };
-    let result = match bind_tmux {
-        Some((nonce, owner)) => {
+    let result = match (
+        unbound,
+        on_disk.tmux_execution_nonce.as_deref(),
+        on_disk.tmux_session_name.as_deref(),
+    ) {
+        (true, Some(nonce), Some(owner)) => {
+            use crate::services::tui_prompt_dedupe::binding_context::{
+                SpawnNonceMarker, observe_spawn_nonce_marker,
+            };
             crate::services::session_host::with_tmux_source_authority(owner, |_| {
-                use crate::services::tui_prompt_dedupe::binding_context::{
-                    SpawnNonceMarker, observe_spawn_nonce_marker,
-                };
                 match observe_spawn_nonce_marker(owner) {
                     SpawnNonceMarker::Known(current) if current == nonce => persist(),
                     _ => Ok(None),
                 }
             })
         }
-        None => persist(),
+        _ => persist(),
     };
     match result {
         Ok(Some(persisted)) => {

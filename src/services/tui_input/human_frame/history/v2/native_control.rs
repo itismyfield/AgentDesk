@@ -10,33 +10,6 @@ pub struct Intent {
     pub hold_bound_notice: Option<uuid::Uuid>,
 }
 
-impl Source {
-    pub fn matches_row_execution(
-        &self,
-        hosted_nonce: Option<&str>,
-        tmux_nonce: Option<&str>,
-        tmux_owner: Option<&str>,
-    ) -> bool {
-        let Some(nonce) = self.target["execution_nonce"]
-            .as_str()
-            .filter(|nonce| !nonce.is_empty())
-        else {
-            return false;
-        };
-        match self.target["host"].as_str() {
-            Some("herdr") => hosted_nonce == Some(nonce) && tmux_nonce.is_none(),
-            Some("tmux") => {
-                hosted_nonce.is_none()
-                    && self.target["owner"]
-                        .as_str()
-                        .is_some_and(|owner| !owner.is_empty() && tmux_owner == Some(owner))
-                    && tmux_nonce == Some(nonce)
-            }
-            _ => false,
-        }
-    }
-}
-
 impl Intent {
     pub fn owns_row(&self, row: &Value) -> bool {
         let Some(source) = &self.ticket.source else {
@@ -45,8 +18,6 @@ impl Intent {
         let Some(episode) = &self.ticket.owning_episode else {
             return false;
         };
-        let hosted_nonce = &row["hosted_execution_nonce"];
-        let tmux_nonce = &row["tmux_execution_nonce"];
         row["provider"] == "claude"
             && row["channel_id"] == self.ticket.channel_id
             && row["user_msg_id"] == episode.user_message_id
@@ -54,13 +25,9 @@ impl Intent {
             && row["turn_nonce"] == episode.turn_nonce
             && row["session_id"] == source.session_id
             && row["output_path"].as_str() == source.transcript.to_str()
-            && (hosted_nonce.is_null() || hosted_nonce.is_string())
-            && (tmux_nonce.is_null() || tmux_nonce.is_string())
-            && source.matches_row_execution(
-                hosted_nonce.as_str(),
-                tmux_nonce.as_str(),
-                row["tmux_session_name"].as_str(),
-            )
+            && source
+                .execution()
+                .is_some_and(|execution| execution.matches_row(row))
     }
 
     pub fn validates(&self, namespace: &str, ticket: &Ticket, outcome: &Outcome) -> bool {

@@ -98,6 +98,9 @@ async fn tmux_cancel_retires_only_the_execution_pinned_before_the_first_key_pg()
     let mut foreign = row.clone();
     foreign.tmux_execution_nonce = Some(uuid::Uuid::new_v4().simple().to_string());
     assert!(cancel_owned(&f.owner, &f.id, &foreign).await.is_err());
+    let mut other_host = row.clone();
+    other_host.hosted_execution_nonce = other_host.tmux_execution_nonce.take();
+    assert!(cancel_owned(&f.owner, &f.id, &other_host).await.is_err());
     let mut moved = row.clone();
     moved.tmux_session_name = Some("another-pane".into());
     assert!(cancel_owned(&f.owner, &f.id, &moved).await.is_err());

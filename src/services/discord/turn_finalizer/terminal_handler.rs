@@ -328,11 +328,9 @@ pub(super) fn native_row_matches(
         && key.matches_episode_nonce(row.turn_nonce.as_deref())
         && row.session_id.as_deref() == Some(source.session_id.as_str())
         && row.output_path.as_deref() == source.transcript.to_str()
-        && source.matches_row_execution(
-            row.hosted_execution_nonce.as_deref(),
-            row.tmux_execution_nonce.as_deref(),
-            row.tmux_session_name.as_deref(),
-        )
+        && source
+            .execution()
+            .is_some_and(|execution| row.native_execution() == Some(execution))
 }
 
 #[cfg(unix)]
@@ -361,10 +359,7 @@ impl SharedData {
         let id = current.current_msg_id;
         if provider != &ProviderKind::Claude
             || current.provider != provider.as_str()
-            || current
-                .hosted_execution_nonce
-                .as_deref()
-                .is_none_or(str::is_empty)
+            || current.native_execution().is_none()
             || current.anchorless_turn_mode
             || current.terminal_delivery_completed()
             || !crate::services::tui_input::input_key::is_discord_key(id)

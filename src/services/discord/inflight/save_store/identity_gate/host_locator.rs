@@ -27,6 +27,14 @@ pub(super) fn hosted_binding_write_admitted(
     durable: &InflightTurnState,
     requested: &InflightTurnState,
 ) -> bool {
+    durable.tmux_execution_nonce == requested.tmux_execution_nonce
+        && runtime_binding_admitted(durable, requested)
+}
+
+pub(super) fn runtime_binding_admitted(
+    durable: &InflightTurnState,
+    requested: &InflightTurnState,
+) -> bool {
     let requested_binding = hosted_binding(requested);
     match hosted_binding(durable) {
         (None, None, None, None) => match requested_binding {
@@ -35,11 +43,8 @@ pub(super) fn hosted_binding_write_admitted(
                 !nonce.trim().is_empty()
             }
             (None, None, None, Some(nonce)) => {
-                !nonce.is_empty()
-                    && requested
-                        .tmux_session_name
-                        .as_deref()
-                        .is_some_and(|name| !name.is_empty())
+                let owner = requested.tmux_session_name.as_deref().unwrap_or_default();
+                !nonce.trim().is_empty() && !owner.trim().is_empty()
             }
             _ => false,
         },
@@ -49,17 +54,6 @@ pub(super) fn hosted_binding_write_admitted(
                     || durable.tmux_session_name == requested.tmux_session_name)
         }
     }
-}
-
-pub(super) fn copy_hosted_binding(target: &mut InflightTurnState, source: &InflightTurnState) {
-    target.hosted_record_id = source.hosted_record_id;
-    target
-        .hosted_execution_nonce
-        .clone_from(&source.hosted_execution_nonce);
-    target.host_locator.clone_from(&source.host_locator);
-    target
-        .tmux_execution_nonce
-        .clone_from(&source.tmux_execution_nonce);
 }
 
 #[cfg(test)]
@@ -161,7 +155,9 @@ mod tests {
             ("another record", bound(row.clone(), 8, "nonce-a", TMUX)),
             ("binding erased", {
                 let mut erased = row.clone();
-                copy_hosted_binding(&mut erased, &legacy);
+                erased.hosted_record_id = None;
+                erased.hosted_execution_nonce = None;
+                erased.host_locator = None;
                 erased
             }),
         ];
