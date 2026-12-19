@@ -179,96 +179,33 @@ pub(super) mod fixtures {
             }
             bytes
         };
+        let raw: serde_json::Value = serde_json::from_slice(sample).unwrap();
+        let past: Vec<serde_json::Value> = serde_json::from_slice(history).unwrap();
+        let ids = ["fixture-a", "fixture-b", "fixture-c", "fixture-d"];
         for binary in [true, false] {
             let parsed = parse(&preferences(Some(sample), Some(history), binary)).unwrap();
-            assert_eq!(parsed.accounts.len(), 4);
-            let windows: Vec<_> = parsed
-                .accounts
-                .iter()
-                .flat_map(|(id, a)| {
-                    a.windows.iter().map(move |w| {
-                        json!([
-                            id,
-                            a.provider_id,
-                            a.captured_at_millis,
-                            w.key,
-                            w.remaining_pct,
-                            w.resets_at_millis
-                        ])
-                    })
-                })
-                .collect();
-            assert_eq!(
-                json!(windows),
-                json!([
-                    [
-                        "fixture-a",
-                        "claude_code",
-                        1700000000001_i64,
-                        "session",
-                        99.75,
-                        1700000009876_i64
-                    ],
-                    [
-                        "fixture-a",
-                        "claude_code",
-                        1700000000001_i64,
-                        "weekly_opus",
-                        83.0,
-                        null
-                    ],
-                    [
-                        "fixture-b",
-                        "claude_code",
-                        1700000000002_i64,
-                        "weekly",
-                        0.0,
-                        null
-                    ],
-                    [
-                        "fixture-c",
-                        "claude_code",
-                        1700000000003_i64,
-                        "weekly_opus",
-                        null,
-                        null
-                    ],
-                    [
-                        "fixture-d",
-                        "codex",
-                        1700000000004_i64,
-                        "weekly",
-                        100.0,
-                        null
-                    ],
-                ])
-            );
-            let past: Vec<_> = parsed
-                .history
-                .iter()
-                .map(|h| {
-                    json!([
-                        h.account_id,
-                        h.window_key,
-                        h.captured_at_millis,
-                        h.remaining_pct,
-                        h.resets_at_millis
-                    ])
-                })
-                .collect();
-            assert_eq!(
-                json!(past),
-                json!([
-                    [
-                        "fixture-a",
-                        "session",
-                        1699999999997_i64,
-                        70.25,
-                        1700000005555_i64
-                    ],
-                    ["fixture-d", "weekly", 1699999999998_i64, 87.5, null]
-                ])
-            );
+            assert_eq!(parsed.accounts.len(), ids.len());
+            for id in ids {
+                let account = &parsed.accounts[id];
+                let original = &raw["providers"][id];
+                assert_eq!(Some(account.provider_id.as_str()), original["providerId"].as_str());
+                assert_eq!(Some(account.captured_at_millis), original["capturedAtMillis"].as_i64());
+                let windows = original["windows"].as_array().unwrap();
+                assert_eq!(account.windows.len(), windows.len());
+                for (w, row) in account.windows.iter().zip(windows) {
+                    assert_eq!(Some(w.key.as_str()), row["key"].as_str());
+                    assert_eq!(w.remaining_pct, row["remainingPct"].as_f64());
+                    assert_eq!(w.resets_at_millis, row["resetsAtMillis"].as_i64());
+                }
+            }
+            assert_eq!(parsed.history.len(), 2);
+            for (h, row) in parsed.history.iter().zip(&past[..2]) {
+                assert_eq!(Some(h.account_id.as_str()), row["accountId"].as_str());
+                assert_eq!(Some(h.window_key.as_str()), row["windowKey"].as_str());
+                assert_eq!(Some(h.captured_at_millis), row["capturedAtMillis"].as_i64());
+                assert_eq!(Some(h.remaining_pct), row["remainingPct"].as_f64());
+                assert_eq!(h.resets_at_millis, row["resetsAtMillis"].as_i64());
+            }
         }
         let absent_history = parse(&preferences(Some(sample), None, true)).unwrap();
         assert!(absent_history.history.is_empty());
