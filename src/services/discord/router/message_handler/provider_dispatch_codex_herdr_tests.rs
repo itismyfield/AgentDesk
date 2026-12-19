@@ -492,7 +492,8 @@ impl Fixture {
                 } else { None };
                 let _strict = strict_pin.clone().map(|pin| crate::services::tui_o::exact_submission::install(pool.clone(), pin));
                 let child_scope = ports.launcher.parent.map(|parent| followup::child_scope(parent, rig));
-                let child = if child_scope.is_some() && matches!(row, HostedRecord::Legacy) {
+                let child = if child_scope.is_some() && (matches!(row, HostedRecord::Legacy)
+                    || matches!(row, HostedRecord::Known(record) if record.state == HostedState::Retired)) {
                     let key = format!("codex/{TOKEN}/{NODE}:{}", turn.owner.logical_key);
                     use crate::db::dispatched_sessions::hosted_execution::{HostedLookup, HostedLookupKey, load_hosted_execution_pg};
                     let HostedLookup::Found(observed) = rt.block_on(load_hosted_execution_pg(pool, HostedLookupKey::SessionKey(&key))) else {

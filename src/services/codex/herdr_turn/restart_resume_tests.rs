@@ -7,7 +7,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 /// Ports that launch nothing; `0` is the effort resume the channel's owner holds.
-pub(super) struct Owed(pub(super) Option<restart_intent::EffortResume>);
+struct Owed(Result<Option<restart_intent::EffortResume>, String>);
 
 impl CodexHerdrPorts for Owed {
     fn launch_host(&self) -> Option<Arc<dyn HerdrLaunchHost>> {
@@ -35,7 +35,7 @@ impl CodexHerdrPorts for Owed {
     }
     #[cfg(unix)]
     fn effort_resume(&self) -> Result<Option<restart_intent::EffortResume>, String> {
-        Ok(self.0.clone())
+        self.0.clone()
     }
 }
 
@@ -84,7 +84,7 @@ async fn ordinary_codex_herdr_launch_stays_fresh_with_existing_native_selector()
     let launch = launch_of_for_test(
         &turn,
         Some(Path::new("/test")),
-        &Owed(None),
+        &Owed(Ok(None)),
         crate::services::discord::HERDR_OWNER_PORT,
     )
     .unwrap();
@@ -351,7 +351,7 @@ mod greeting {
             .unwrap();
         let turn = turn_with_row(&pool, row);
         let operation = greeting.then(|| "restart-operation".to_string());
-        let ports = super::Owed(effort);
+        let ports = super::Owed(Ok(effort));
         restart_intent::scope(operation, || {
             launch_of_for_test(
                 &turn,
@@ -543,10 +543,19 @@ mod greeting {
                     let _hook = crate::services::claude_tui::hook_server::publish_hook_endpoint(
                         "http://127.0.0.1:9".into(),
                     );
+                    let effort = match case {
+                        "behind" | "missing" => Ok(super::effort_resume::owed(
+                            &source.session_id,
+                            ENDED_NONCE,
+                            false,
+                        )),
+                        "pruned" => Err("mailbox unavailable".into()),
+                        _ => Ok(None),
+                    };
                     let launch = launch_of_for_test(
                         &turn,
                         Some(&home),
-                        &super::Owed(None),
+                        &super::Owed(effort),
                         crate::services::discord::HERDR_OWNER_PORT,
                     )
                     .unwrap();
