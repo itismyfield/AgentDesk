@@ -132,6 +132,9 @@ enum MailboxHolder {
 /// headless start there could not create its own row and would lose the input.
 /// A prior process's Herdr row holds the channel the same way, whatever source started it.
 pub fn external_turn_holds_channel(provider: &ProviderKind, channel_id: u64) -> bool {
+    if crate::services::tui_o::cutover::owns_output(channel_id) {
+        return false;
+    }
     #[cfg(unix)]
     if crate::services::discord::recovery_engine::herdr_row_end::owner::holds_rest(
         provider, channel_id,

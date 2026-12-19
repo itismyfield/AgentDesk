@@ -214,7 +214,6 @@ impl Hold {
             Cause::Modal => Some(Self::Modal),
             Cause::WriterBusy | Cause::PhysicalWriterBusy => Some(Self::ScreenContention),
             Cause::FrontChanged
-            | Cause::TurnMode
             | Cause::TurnChanged
             | Cause::TurnReroute
             | Cause::TurnUnknown
@@ -232,7 +231,6 @@ impl Hold {
             | Cause::PriorPending
             | Cause::IdleUnobserved => Some(Self::ScreenMissing),
             Cause::CustodyRetry
-            | Cause::StartWaiting
             | Cause::BootstrapWaiting
             | Cause::WriterBoot
             | Cause::RemotePlacement
@@ -279,8 +277,6 @@ pub fn owed_notice(
         _ => Hold::from_refusal(error),
     }
 }
-
-pub const NOTICE_GRACE: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// A real handoff refused this front: notify each still-unattempted original in its merged unit.
 #[cfg(unix)]

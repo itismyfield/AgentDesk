@@ -43,10 +43,6 @@ fn has_operational_alert_provenance(text: &str) -> bool {
     strip_operational_alert_origin(text).1
 }
 
-pub(super) fn should_process_allowed_bot_turn_text(text: &str) -> bool {
-    let (sanitized, has_monitor_origin) = strip_monitor_auto_turn_origin(text);
-    has_monitor_origin || sanitized.trim_start().starts_with("DISPATCH:")
-}
 pub fn is_allowed_turn_sender(
     allowed_bot_ids: &[u64],
     announce_bot_id: Option<u64>,
@@ -61,10 +57,10 @@ pub fn is_allowed_turn_sender(
         return !is_legacy_announce_issue_card(text);
     }
     if allowed_bot_ids.contains(&author_id) {
-        if has_operational_alert_provenance(text) {
-            return false;
-        }
-        return should_process_allowed_bot_turn_text(text);
+        return !has_operational_alert_provenance(text)
+            && !["-# ✅ Background command ", "-# ⌨️ "]
+                .iter()
+                .any(|prefix| text.trim_start().starts_with(prefix));
     }
     !author_is_bot
 }
@@ -184,8 +180,15 @@ mod allowed_turn_sender_tests {
     }
 
     #[test]
-    fn non_announce_allowed_bot_still_requires_dispatch_marker() {
-        assert!(!is_allowed_turn_sender(
+    fn allowed_bot_accepts_body_and_attachments() {
+        assert!(is_allowed_turn_sender(
+            &[OTHER_BOT_ID],
+            None,
+            OTHER_BOT_ID,
+            true,
+            ""
+        ));
+        assert!(is_allowed_turn_sender(
             &[ANNOUNCE_ID, OTHER_BOT_ID],
             Some(ANNOUNCE_ID),
             OTHER_BOT_ID,

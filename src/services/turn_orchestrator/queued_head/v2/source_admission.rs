@@ -467,7 +467,7 @@ impl SnapshotV2 {
         self.items.get(index).map(original_digest)
     }
 
-    pub(in super::super) fn closes_opaque_bind(&self, receipt: &str) -> bool {
+    pub(crate) fn closes_opaque_bind(&self, receipt: &str) -> bool {
         self.unattempted_retention(receipt)
             .is_some_and(|entry| !entry.owed_to_owner())
     }

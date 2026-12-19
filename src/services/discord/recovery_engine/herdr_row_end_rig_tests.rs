@@ -162,14 +162,10 @@ fn serve(client: UnixStream, real: &Path, pane: &Pane) {
 #[derive(Clone, Copy, PartialEq)]
 enum Owner {
     Legacy,
-    O,
-    CodexHttpStart,
     /// Legacy, with the recorded provider's process read as alive.
     Alive,
 }
 
-/// Runs `scenario` in this test's child on a runtime whose every thread has the fixture's
-/// registry, settlement off as in production and, unless O, no O channel.
 fn in_child<F, Fut>(path: &str, channel: u64, provider: ProviderKind, owner: Owner, scenario: F)
 where
     F: FnOnce(herdr::P11TerminationRig) -> Fut,
@@ -218,18 +214,7 @@ fn child_with_runtime<F, Fut>(
         fixture();
         crate::services::tui_prompt_dedupe::binding_events::set_test_root(Some(&root));
         HERDR_SETTLEMENT_OVERRIDE.set(false);
-        use crate::services::tui_o::cutover::test_override::force_channels;
-        match owner {
-            Owner::CodexHttpStart => {
-                use crate::services::agent_protocol::RuntimeHandoffKind::CodexTui;
-                std::mem::forget(force_channels(&[(channel, CodexTui)]));
-                let stop = root.join("fixture-admission-off");
-                let admission = crate::services::herdr_admission::Admission::new(true, Some(stop));
-                std::mem::forget(crate::services::herdr_admission::force_for_test(admission));
-            }
-            Owner::O => (),
-            _ => std::mem::forget(force_channels(&[])),
-        }
+        std::mem::forget(crate::services::tui_o::cutover::test_override::force_channels(&[]));
         if codex {
             std::mem::forget(crate::services::turn_host::force_codex_switch_for_test(
                 Some(true),
@@ -506,57 +491,6 @@ impl Run {
             self.shared.clone(),
             self.provider.clone(),
         );
-    }
-
-    /// What the real queued start needs here: the channel's session and workspace, O's seeded
-    /// store, the pane's attached source and local routing.
-    async fn real_start(&self) -> crate::config::TestEnvVarGuard {
-        let routing = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
-            "ADK_INTAKE_ROUTING_MODE",
-            "disabled".as_ref(),
-        );
-        self.mock
-            .park_first_placeholder
-            .store(false, std::sync::atomic::Ordering::SeqCst);
-        let _ = self.shared.http.cached_bot_token.set("rig-token".into());
-        let root = PathBuf::from(std::env::var_os("AGENTDESK_ROOT_DIR").unwrap());
-        crate::services::discord::host_defer_gate::tests::map_channel(
-            &self.shared,
-            self.channel,
-            self.row.channel_name.as_deref().unwrap(),
-        )
-        .await;
-        if let Some(session) = self
-            .shared
-            .core
-            .lock()
-            .await
-            .sessions
-            .get_mut(&self.channel)
-        {
-            session.current_path = Some(root.display().to_string());
-        }
-        let (store, era) =
-            crate::services::herdr_launch::o_store_for_test(&root, &[self.channel.get()]);
-        let mut seeded = store
-            .open_channel(&era, self.channel.get())
-            .unwrap()
-            .unwrap();
-        seeded.set_binding_checkpoint(3).unwrap();
-        let offset = std::fs::metadata(&self.source).unwrap().len();
-        crate::services::tui_prompt_dedupe::register_tmux_runtime_binding(
-            &self.logical,
-            crate::services::tui_prompt_dedupe::TuiRuntimeBinding {
-                runtime_kind: self.row.runtime_kind.unwrap(),
-                output_path: self.source.display().to_string(),
-                relay_output_path: None,
-                input_fifo_path: None,
-                session_id: Some("session-row-end".into()),
-                last_offset: offset,
-                relay_last_offset: Some(offset),
-            },
-        );
-        routing
     }
 
     /// One end pass, returning once every task it started has finished.

@@ -49,12 +49,11 @@ impl Barrier {
 }
 
 impl Settlement {
-    pub(in super::super) fn validate_history(
+    pub(in super::super) fn validate_for_other_channel(
         &self,
         registration: &Registration,
-        archived: bool,
     ) -> Result<(), String> {
-        if !archived && !self.closed_episode_acked() {
+        if !self.closed_episode_acked() && (!self.cleanup_complete || self.outcome.is_none()) {
             return self.validate(registration);
         }
         self.validate_registration(registration)?;
@@ -172,83 +171,5 @@ impl Settlement {
             }
         }
         Ok(Some((barrier, digest)))
-    }
-}
-
-impl Registry {
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn record_native_barrier(&self, proof: &Barrier) -> Result<bool, String> {
-        self.record_scoped_native_barrier(proof, &[])
-    }
-
-    pub fn record_scoped_native_barrier(
-        &self,
-        proof: &Barrier,
-        devices: &[u64],
-    ) -> Result<bool, String> {
-        proof.validate(&proof.namespace, &proof.ticket)?;
-        self.native_transaction_checked(
-            &proof.namespace,
-            &proof.ticket.key,
-            |snapshot| {
-                let (registration, _) = snapshot
-                    .locate(&proof.namespace, &proof.ticket.key)
-                    .ok_or("barrier registration missing")?;
-                let current = registration
-                    .native_settlement
-                    .as_ref()
-                    .ok_or("native ticket missing")?;
-                if current.ticket != proof.ticket
-                    || current.outcome.is_some()
-                    || current.closed_episode_proof().is_some()
-                    || current.extra.get("any_key") != Some(&Value::Bool(true))
-                {
-                    return Err("barrier registration settled or unkeyed".into());
-                }
-                if let Some(old) = current.barrier(&proof.namespace)? {
-                    return if old == *proof {
-                        Ok(())
-                    } else {
-                        Err("barrier already captured".into())
-                    };
-                }
-                let source = proof
-                    .ticket
-                    .source
-                    .as_ref()
-                    .ok_or("barrier source missing")?;
-                let registrations = scoped_registrations(snapshot, &proof.ticket, devices)?;
-                if registrations_fingerprint(&registrations)? != proof.registrations_fingerprint
-                    || !registrations.iter().any(|r| {
-                        r.namespace == proof.namespace
-                            && r.ticket == proof.ticket
-                            && r.receipts.contains(&proof.membership_row)
-                    })
-                    || registrations.iter().any(|r| {
-                        r.ticket.key["attempt"]["target"] == source.target
-                            && (r.receipts.contains(&proof.foreign_row)
-                                || ((r.ticket.source.is_none() || r.receipts.is_empty())
-                                    && proof.foreign_hashes.contains(&r.frame_hash)))
-                    })
-                {
-                    return Err("barrier classification changed".into());
-                }
-                Ok(())
-            },
-            |registration| {
-                let current = registration
-                    .native_settlement
-                    .as_mut()
-                    .ok_or("native ticket missing")?;
-                if current.barrier(&proof.namespace)?.is_some() {
-                    return Ok(false);
-                }
-                current.extra.insert(
-                    "foreign_prompt_barrier".into(),
-                    serde_json::to_value(proof).map_err(|e| e.to_string())?,
-                );
-                Ok(true)
-            },
-        )
     }
 }

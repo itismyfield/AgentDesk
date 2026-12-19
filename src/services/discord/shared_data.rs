@@ -174,16 +174,22 @@ impl SharedData {
     }
 }
 
-#[cfg(unix)]
-pub(super) struct CapturedMailboxTurn {
-    pub(super) channel: ChannelId,
-    pub(super) mailbox: ChannelMailboxHandle,
-    pub(super) nonce: String,
-    pub(super) message: u64,
-    pub(super) before: std::time::Instant,
-}
-
 impl SharedData {
+    pub fn queue_persistence_context(
+        &self,
+        provider: &crate::domain::provider::ProviderKind,
+        channel_id: ChannelId,
+    ) -> crate::services::turn_orchestrator::QueuePersistenceContext {
+        crate::services::turn_orchestrator::QueuePersistenceContext::new(
+            provider,
+            &self.token_hash,
+            self.dispatch
+                .role_overrides
+                .get(&channel_id)
+                .map(|id| id.value().get()),
+        )
+    }
+
     pub fn signal_recorded_prompt_ended(
         &self,
         key: crate::services::tui_o::store::agy_delivery::TurnKey,
@@ -413,6 +419,8 @@ pub fn make_shared_data_for_tests_with_ports(
             pending_starts: Default::default(),
             channel_recovery: Default::default(),
             replay_restart: std::sync::OnceLock::new(),
+            #[cfg(unix)]
+            native_channel_owners: std::sync::OnceLock::new(),
             recovering_channels: dashmap::DashMap::new(),
             shutting_down: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             intake_worker_lifecycle: Default::default(),
@@ -469,4 +477,59 @@ pub fn make_shared_data_for_tests_with_ports(
         router_ports,
         runtime_ports,
     })
+}
+
+#[cfg(unix)]
+impl SharedData {
+    pub(in crate::services::discord) async fn native_episode(
+        &self,
+        key: turn_finalizer::TurnKey,
+    ) -> Result<Option<bool>, String> {
+        let Some(owners) = self.restart.native_channel_owners.get() else {
+            return Ok(None);
+        };
+        owners
+            .episode(
+                key.channel_id.get(),
+                key.generation,
+                key.user_msg_id,
+                |nonce| key.matches_episode_nonce(Some(nonce)),
+            )
+            .await
+    }
+
+    pub(in crate::services::discord) fn holds_native_finalizer(
+        &self,
+        provider: &crate::domain::provider::ProviderKind,
+        key: turn_finalizer::TurnKey,
+    ) -> bool {
+        if *provider != self.provider {
+            return false;
+        }
+        let Some(owners) = self.restart.native_channel_owners.get() else {
+            return false;
+        };
+        owners.holds_episode(
+            key.channel_id.get(),
+            key.generation,
+            key.user_msg_id,
+            |nonce| key.matches_episode_nonce(Some(nonce)),
+        )
+    }
+
+    pub async fn holds_native_projection(
+        &self,
+        provider: &str,
+        channel: u64,
+        message: u64,
+        generation: u64,
+        nonce: Option<&str>,
+    ) -> bool {
+        if provider != self.provider.as_str() {
+            return false;
+        }
+        let key = turn_finalizer::TurnKey::new(ChannelId::new(channel), message, generation)
+            .with_episode_nonce(nonce);
+        !matches!(self.native_episode(key).await, Ok(None))
+    }
 }

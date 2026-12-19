@@ -32,6 +32,7 @@ pub enum QueueEvidence {
 }
 
 pub(crate) struct Seal {
+    pub steered: Vec<u64>,
     pub key: TurnKey,
     pub last_seq: u64,
     pub terminal: Terminal,
@@ -52,6 +53,8 @@ pub(crate) enum Terminal {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Recorded {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steered: Vec<u64>,
     pub terminal: Terminal,
     pub output_origin: Option<Origin>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -209,6 +212,7 @@ impl State {
             return Err(damage("missing agy delivery source"));
         };
         let seal = Seal {
+            steered: recorded.steered.clone(),
             key: self.key,
             last_seq: self.last_seq,
             terminal: recorded.terminal.clone(),

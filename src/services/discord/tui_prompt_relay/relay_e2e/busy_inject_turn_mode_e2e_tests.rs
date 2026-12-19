@@ -508,15 +508,6 @@ async fn owner_busy_receipts(active: bool) {
     assert_eq!(
         rt.h.shared
             .mailbox(ChannelId::new(CHANNEL_ID))
-            .v2_request(|slot| { Ok(slot.as_ref().unwrap().followers().len()) })
-            .await
-            .unwrap(),
-        1,
-        "the front claim must contain the second original as a merging follower"
-    );
-    assert_eq!(
-        rt.h.shared
-            .mailbox(ChannelId::new(CHANNEL_ID))
             .has_active_turn()
             .await
             .unwrap(),
@@ -551,13 +542,19 @@ async fn owner_busy_receipts(active: bool) {
         ids.map(hook::seen),
         busy.pane.read("log")
     );
+    let submitted = busy.pane.records();
+    let keys = busy.pane.keys();
     assert_eq!(
-        busy.pane.keys(),
-        ["paste-buffer", "send-keys"],
-        "one actual paste and Enter for the merged unit"
+        keys.iter().filter(|key| *key == "paste-buffer").count(),
+        2,
+        "each original is pasted exactly once: {submitted:?}; keys={keys:?}"
     );
-    let pasted = busy.pane.read("buffer").expect("the actual pasted frame");
-    assert!(pasted.contains("owner front input") && pasted.contains("owner follower input"));
+    for text in ["owner front input", "owner follower input"] {
+        assert!(
+            submitted.iter().any(|record| record.contains(text)),
+            "{text} reaches the pane: {submitted:?}; keys={keys:?}"
+        );
+    }
     assert_eq!(
         rt.h.provider_starts(),
         0,

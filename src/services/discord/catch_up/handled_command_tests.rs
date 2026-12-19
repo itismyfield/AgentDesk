@@ -93,7 +93,15 @@ async fn sweep_skips_replied_commands_and_recovers_everything_else() {
 
     assert_eq!(
         queued_sources(&shared, channel_id).await,
-        vec![status, plain, question, bang_chat, slash, dispatch],
+        vec![
+            status,
+            other_bot_answer,
+            plain,
+            question,
+            bang_chat,
+            slash,
+            dispatch
+        ],
         "replied commands are consumed; unanswered commands and other input recover"
     );
     assert_eq!(

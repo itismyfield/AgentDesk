@@ -1,5 +1,5 @@
 use super::{IntakeAdmission, IntakeBlockedReason, IntakeDeps, IntakeRoute, IntakeSubmission};
-use crate::services::tui_o::cutover::{self, intake_route};
+use crate::services::tui_o::cutover::intake_route;
 
 pub(crate) async fn admit_text_intake(
     deps: &IntakeDeps<'_>,
@@ -36,7 +36,6 @@ pub(crate) async fn admit_text_intake(
         IntakeAdmission::ConsumedToHold => "existing_custody",
         IntakeAdmission::DeferredOpenRoute { .. } => "open_route",
         IntakeAdmission::DeferredWriterBoot(_) => "writer_boot_hold",
-        IntakeAdmission::DeferredTurnMode(_) => "turn_mode_hold",
         IntakeAdmission::ReplayDeferred(_) => "replay_deferred",
         IntakeAdmission::Transient(..) => "transient",
         IntakeAdmission::WriterBlocked { .. } => "writer_blocked",
@@ -55,7 +54,6 @@ pub(super) async fn admit(
     if intake_route::routed_home(provider, channel).is_some() {
         return None;
     }
-    super::confirm_awaited_codex_turn(&submission.provider, channel).await;
     let observed = intake_route::observe_input_placement(provider, channel).await;
     if let Ok(route) = &observed
         && let Some(reason) = intake_route::transient_placement(provider, channel, route)
@@ -66,11 +64,6 @@ pub(super) async fn admit(
         Err(_) if intake_route::routed_home(provider, channel).is_some() => None,
         Err(remote) => Some(leave_unread(channel, remote)),
         Ok(IntakeRoute::Hold(detail)) => {
-            if cutover::codex_turn_awaited(channel).is_some() {
-                return Some(IntakeAdmission::DeferredTurnMode(
-                    super::turn_mode_uploads(deps, submission, channel_id).await,
-                ));
-            }
             if !intake_route::fresh_input_refused(&detail)
                 && super::boot_custody::can_hold(provider, channel)
             {

@@ -226,7 +226,7 @@ fn launch_of(
     turn: &CodexHerdrTurn<'_>,
     home: Option<&Path>,
     ports: &dyn CodexHerdrPorts,
-    owner_port: OwnerPort,
+    _owner_port: OwnerPort,
 ) -> Result<(HerdrLaunch, Option<Previous>), String> {
     use restart_intent::StartIntent;
     let provider_root = home.map(|home| home.join("sessions"));
@@ -249,7 +249,6 @@ fn launch_of(
             resume: resume_start.is_some(),
             provider_root,
             resume_start,
-            takeover_ended: owner_port.takeover_ended,
         },
         previous,
     ))
@@ -331,7 +330,6 @@ fn fresh_launch(
             resume: true,
             provider_root: Some(root),
             resume_start: Some(start),
-            takeover_ended: ports.owner_port().takeover_ended,
         };
         return launched(runtime.block_on(launch_with_preparation(
             turn.pool,
@@ -482,8 +480,24 @@ fn hook_logged(turn: &CodexHerdrTurn<'_>, nonce: &str) -> Result<bool, String> {
 /// The source execution `nonce`'s own startup/resume hook recorded, while it is the pane's
 /// latest record; refusal audits do not move the pane.
 fn logged_source(turn: &CodexHerdrTurn<'_>, nonce: &str) -> Option<SourceId> {
-    let logical = turn.owner.logical_key.as_str();
-    let events = binding_events_since(turn.channel_id, 0).ok()?;
+    execution_source(turn.channel_id, &turn.owner.logical_key, nonce)
+}
+
+pub fn verified_start(channel: u64, logical: &str, nonce: &str) -> Result<(SourceId, u64), String> {
+    let source = execution_source(channel, logical, nonce).ok_or("Codex launch binding pending")?;
+    let context =
+        crate::services::tui_prompt_dedupe::binding_context::execution_context("codex", nonce)?;
+    if context.channel_id != Some(channel) || context.tmux_session != logical {
+        return Err("Codex launch ownership changed".into());
+    }
+    let offset = crate::services::tui_prompt_dedupe::binding_context::herdr_resume::start_offset(
+        &context, &source,
+    )?;
+    Ok((source, offset))
+}
+
+fn execution_source(channel: u64, logical: &str, nonce: &str) -> Option<SourceId> {
+    let events = binding_events_since(channel, 0).ok()?;
     let moved = |event: &_| !matches!(event, BindingTarget::Rejected { .. });
     let latest = events
         .into_iter()
