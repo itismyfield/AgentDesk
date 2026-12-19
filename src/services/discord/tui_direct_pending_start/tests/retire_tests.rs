@@ -75,7 +75,7 @@ fn adk_record(anchor: u64, generation: u64) -> TuiDirectPendingStart {
 fn post_abort_promote_arguments() {
     let _rig = Rig::new(false);
     let shared = shared_at_generation(140);
-    let mut pending = adk_record(1_553_362_498_563_084_318, 140);
+    let mut pending = adk_record(1_588_314_266_667_000_000, 140);
     let mut calls = 0;
     promote_queued_follow_up_after_abort_with(
         &shared,
@@ -145,9 +145,9 @@ async fn restored_finished_records_retire_without_claim_or_abort() {
     let rig = Rig::new(true);
     let shared = shared_at_generation(140);
     let anchors = [
-        1_553_362_498_563_084_318u64,
-        1_553_366_388_964_466_719,
-        1_553_373_830_309_744_762,
+        1_588_314_266_667_000_000u64,
+        1_591_332_800_000_000_000,
+        1_594_351_333_334_000_000,
     ];
     for anchor in anchors {
         persist(&adk_record(anchor, 139)).unwrap();
@@ -192,7 +192,7 @@ async fn restored_finished_records_retire_without_claim_or_abort() {
         "one idle proof per record claim instant"
     );
 
-    let next_turn = 1_553_380_238_036_312_147u64;
+    let next_turn = 1_597_369_866_667_000_000u64;
     persist(&adk_record(next_turn, 140)).unwrap();
     run_worker(
         shared.clone(),
@@ -217,7 +217,7 @@ async fn restored_finished_records_retire_without_claim_or_abort() {
 async fn retire_during_final_orphan_reclaim_skips_the_abort() {
     let _rig = Rig::new(false);
     let shared = shared_at_generation(140);
-    let finished = adk_record(1_553_373_830_309_744_762, 140);
+    let finished = adk_record(1_594_351_333_334_000_000, 140);
     persist(&finished).unwrap();
     let view: ViewFn = Box::new(|_shared, _record| {
         Box::pin(async move {
@@ -227,7 +227,7 @@ async fn retire_during_final_orphan_reclaim_skips_the_abort() {
                     mailbox_blocking_turn_present: true,
                     ..base_view()
                 },
-                foreign_inflight_identity: Some((1_552_939_872_535_318_579, "old".to_string())),
+                foreign_inflight_identity: Some((1_585_295_733_334_000_000, "old".to_string())),
             })
         })
     });
@@ -278,10 +278,10 @@ async fn retire_during_final_orphan_reclaim_skips_the_abort() {
 async fn visibly_completed_anchor_retires_record_and_stops_its_worker() {
     let _rig = Rig::new(false);
     let shared = shared_at_generation(140);
-    let finished = adk_record(1_553_373_830_309_744_762, 140);
+    let finished = adk_record(1_594_351_333_334_000_000, 140);
     let captured = TuiDirectPendingStart {
         captured_source: Some(("transcript.jsonl".to_string(), 42)),
-        ..adk_record(1_553_381_551_168_036_906, 140)
+        ..adk_record(1_600_388_400_000_000_000, 140)
     };
     persist(&finished).unwrap();
     persist(&captured).unwrap();

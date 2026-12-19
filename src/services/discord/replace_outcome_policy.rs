@@ -605,7 +605,7 @@ mod a0_replace_outcome_policy_tests {
     fn watcher_send_failure_message_status_codes_need_digit_boundaries_4154() {
         assert_eq!(
             classify_watcher_send_failure_message(
-                "403 Forbidden (Missing Access) in channel 1502429123456789012"
+                "403 Forbidden (Missing Access) in channel 1503256552000000502"
             ),
             WatcherSendFailureClass::Permanent,
             "a snowflake containing 502 must not make Missing Access transient"

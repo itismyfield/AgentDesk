@@ -67,6 +67,6 @@
 
 ## 반례와 코드 대조
 
-`ThreadResumeBefore`의 `RPersonServed` 반례(9걸음): process/none 저장 → 재시작·루틴 재실행 → 입력1 보관 대기 → cold 실행 → **원문 보관(다시 보내라는 알림)** → `/clear` → 입력2만 fresh로 답 → 입력1은 끝까지 보관. 코드에서 같은 전이는 `tui_session_launch.rs`의 cold 예약 → `claude_fold.rs`의 "has no verified binding" → `start_failure.rs`의 owner_start_failed → `retained_notice.rs`의 보관 알림이고, 운영 로그의 스레드 `1574279895679504388` 입력 세 건과 같다. 출구가 `/clear`뿐인 것은 `session_preparation.rs`의 cleared 분기와 `tui_session_launch.rs`의 `if resume && …`로 확인했다.
+`ThreadResumeBefore`의 `RPersonServed` 반례(9걸음): process/none 저장 → 재시작·루틴 재실행 → 입력1 보관 대기 → cold 실행 → **원문 보관(다시 보내라는 알림)** → `/clear` → 입력2만 fresh로 답 → 입력1은 끝까지 보관. 코드에서 같은 전이는 `tui_session_launch.rs`의 cold 예약 → `claude_fold.rs`의 "has no verified binding" → `start_failure.rs`의 owner_start_failed → `retained_notice.rs`의 보관 알림이고, 운영 로그의 스레드 `1690944400000000000` 입력 세 건과 같다. 출구가 `/clear`뿐인 것은 `session_preparation.rs`의 cleared 분기와 `tui_session_launch.rs`의 `if resume && …`로 확인했다.
 
 새 변이 두 개의 반례: `ThreadResumeSilentFail`은 입력1이 cold 실행에서 알림 없이 `failed`가 되는 3걸음, `ThreadResumeFreshNoRecent`는 입력1의 fresh 시작이 `rprompt="none"`인 채 `rnotice="fresh"`가 되는 3걸음이다. 두 규칙을 넣기 전 모델은 이 변이를 GREEN으로 통과시켰다.

@@ -78,7 +78,7 @@ async fn watcher_stamped_tool_flags_survive_the_fence_and_the_next_real_stream_t
 
     let channel = ChannelId::new(42_593_140);
     let mut inflight_state = bridge_state(channel.get());
-    inflight_state.current_msg_id = 1_534_511_598_012_600_371;
+    inflight_state.current_msg_id = 1_552_091_866_667_000_000;
     inflight_state.current_msg_len = 4;
     inflight_state.full_response = "base".to_string();
     assert!(

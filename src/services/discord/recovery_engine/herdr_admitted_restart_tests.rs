@@ -3,7 +3,7 @@
 use super::*;
 use crate::services::session_host;
 
-const CHANNEL: u64 = 1_479_671_301_387_170_000;
+const CHANNEL: u64 = 1_479_671_301_337_000_000;
 const NONCE: &str = "nonce-restart-kind";
 
 /// A change applied to a row.

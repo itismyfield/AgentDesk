@@ -158,7 +158,7 @@ impl Fixture {
         // A token hash shape the runtime API accepts on a session hook.
         Arc::get_mut(&mut shared).unwrap().token_hash = "discord_8261826182618261".to_string();
         let api = serve_api(&pool).await;
-        let channel = ChannelId::new(1_479_671_302_387_082_610);
+        let channel = ChannelId::new(1_479_671_303_840_000_000);
         let tmux = ProviderKind::Claude.build_tmux_session_name("rotation-selector");
         // The canonical row's own key, not the one the pane name would compose.
         let key = format!("claude/{}/lane-node:{}", shared.token_hash, tmux);

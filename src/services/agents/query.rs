@@ -438,7 +438,7 @@ mod tests {
                 tokens: 42,
                 cwd: Some("/work/repo".to_string()),
                 last_heartbeat: Some("2026-05-06T01:00:00+00:00".to_string()),
-                thread_channel_id: Some("1501429790727606332".to_string()),
+                thread_channel_id: Some("1501302620690000000".to_string()),
                 kanban_card_id: Some("card-1".to_string()),
             }],
             Some("1900000000000847601"),
@@ -455,15 +455,15 @@ mod tests {
         assert_eq!(session["tokens"], 42);
         assert_eq!(session["cwd"], "/work/repo");
         assert_eq!(session["last_heartbeat"], "2026-05-06T01:00:00+00:00");
-        assert_eq!(session["thread_channel_id"], "1501429790727606332");
+        assert_eq!(session["thread_channel_id"], "1501302620690000000");
         assert_eq!(session["kanban_card_id"], "card-1");
         assert_eq!(
             session["channel_web_url"],
-            "https://discord.com/channels/1900000000000847601/1501429790727606332"
+            "https://discord.com/channels/1900000000000847601/1501302620690000000"
         );
         assert_eq!(
             session["channel_deeplink_url"],
-            "discord://discord.com/channels/1900000000000847601/1501429790727606332"
+            "discord://discord.com/channels/1900000000000847601/1501302620690000000"
         );
     }
 

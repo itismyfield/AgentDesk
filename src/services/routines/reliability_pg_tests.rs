@@ -176,7 +176,7 @@ async fn failed_agy_cc_run(pool: &PgPool, store: &RoutineStore) -> RoutineRunOut
     .execute(pool)
     .await
     .unwrap();
-    let thread = Some("1578350217277870150");
+    let thread = Some("1696981466667000000");
     let routine = new_routine("agy-cc-routine", Some("agy-agent"), thread);
     store.attach_routine(routine).await.unwrap();
     let claimed = store
@@ -218,10 +218,10 @@ async fn thread_attention_goes_out_as_the_parent_channel_bot_pg() {
     }))
     .await;
     let reading = MockDiscord::start_with(Arc::new(|method, path| {
-        (*method == Method::GET && path == "/api/v10/channels/1578350217277870150").then(|| {
+        (*method == Method::GET && path == "/api/v10/channels/1696981466667000000").then(|| {
             (
                 200,
-                json!({"id": "1578350217277870150", "type": 11, "guild_id": "1",
+                json!({"id": "1696981466667000000", "type": 11, "guild_id": "1",
                 "parent_id": "6552002", "name": "routine", "thread_metadata": {"archived": false,
                 "auto_archive_duration": 1440, "archive_timestamp": "2026-12-08T00:00:00Z",
                 "locked": false}}),
@@ -237,8 +237,8 @@ async fn thread_attention_goes_out_as_the_parent_channel_bot_pg() {
     let status = logger.log_run_outcome(&store, &outcome).await;
     assert_eq!(status.status, "ok", "{:?}", status.warning);
     let queued = queued_attention(&pool).await.map(|(target, _)| target);
-    assert_eq!(queued.as_deref(), Some("channel:1578350217277870150"));
-    let owner = routine_thread_delivery_bot(&pool, &bots, 1578350217277870150).await;
+    assert_eq!(queued.as_deref(), Some("channel:1696981466667000000"));
+    let owner = routine_thread_delivery_bot(&pool, &bots, 1696981466667000000).await;
     assert_eq!(
         owner.expect("routine thread").expect("readable parent"),
         "claude"
@@ -267,7 +267,7 @@ async fn thread_attention_is_queued_while_discord_is_unavailable_pg() {
     let status = logger.log_run_outcome(&store, &outcome).await;
     let queued = queued_attention(&pool).await;
     assert!(queued.is_some(), "{status:?}");
-    let owner = routine_thread_delivery_bot(&pool, bots.as_ref(), 1578350217277870150).await;
+    let owner = routine_thread_delivery_bot(&pool, bots.as_ref(), 1696981466667000000).await;
     let unread = owner
         .expect("routine thread")
         .expect_err("parent unreadable");
@@ -286,7 +286,7 @@ async fn consecutive_failure_alert_fires_once_per_streak_pg() {
         .attach_routine(new_routine(
             "token-daily-report",
             None,
-            Some("1479671301387069001"),
+            Some("1479671300670000001"),
         ))
         .await
         .unwrap();
@@ -376,7 +376,7 @@ async fn checkpoint_rejected_completion_counts_toward_the_failure_alert_pg() {
     )
     .unwrap();
     let loader = RoutineScriptLoader::new().unwrap();
-    let mut routine = new_routine("oversized-checkpoint", None, Some("1479671301387069002"));
+    let mut routine = new_routine("oversized-checkpoint", None, Some("1479671300670000002"));
     routine.script_ref = Some(loader.load_script(temp.path(), &script_path).unwrap());
     // A 64-byte checkpoint limit makes the store close the requested `complete` as `failed`.
     let store = RoutineStore::new_with_timezone_and_checkpoint_limit(

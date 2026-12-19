@@ -863,7 +863,7 @@ class HerdrCells(unittest.TestCase):
         return result, client
 
     def test_e36_notify_bot_body_never_completes_a_herdr_request(self):
-        result, client = self.run_herdr_e36('1481522187197218816')
+        result, client = self.run_herdr_e36('1481946848290000000')
         self.assertEqual(result['status'], 'fail', result)
         self.assertIn(f'Herdr Discord marker timeout: [E2E:E36:{driver.wait_timeout.marker_identity("phase")}:S01]', result['reason'])
         self.assertEqual(client.send.call_count, 1)

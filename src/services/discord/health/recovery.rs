@@ -1833,8 +1833,8 @@ mod stall_watchdog_auto_heal_tests {
         registry
             .register(provider.as_str().to_string(), shared.clone())
             .await;
-        let channel = ChannelId::new(1_479_662_682_909_966_493);
-        let user_msg = MessageId::new(1_504_813_049_431_724_054);
+        let channel = ChannelId::new(1_479_235_289_540_000_003);
+        let user_msg = MessageId::new(1_509_118_344_830_000_001);
         let tmux = "AgentDesk-codex-dm-900000000004865321";
         let output = tempdir.path().join("long-active-turn-live.jsonl");
         std::fs::write(&output, "fresh producer output\n")
@@ -1968,8 +1968,8 @@ mod stall_watchdog_auto_heal_tests {
         registry
             .register(provider.as_str().to_string(), shared.clone())
             .await;
-        let channel = ChannelId::new(1_479_662_682_909_966_492);
-        let user_msg = MessageId::new(1_504_813_049_431_724_053);
+        let channel = ChannelId::new(1_479_235_289_540_000_002);
+        let user_msg = MessageId::new(1_509_118_344_830_000_000);
         let tmux = "AgentDesk-codex-dm-900000000004865321";
         let output = tempdir.path().join("genuinely-stalled.jsonl");
         std::fs::write(&output, "partial stale output\n").expect("write stale output fixture");

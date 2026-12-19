@@ -574,14 +574,14 @@ mod tests {
             channel_message_builder(
                 "reply",
                 Some((channel, reference)),
-                Some("adktr01234567890123456789"),
+                Some("adktr01255500000250000000"),
             )
             .expect("reply builder"),
         )
         .expect("serialize create-message payload");
         assert_eq!(
             value.get("nonce").and_then(serde_json::Value::as_str),
-            Some("adktr01234567890123456789")
+            Some("adktr01255500000250000000")
         );
         assert_eq!(
             value

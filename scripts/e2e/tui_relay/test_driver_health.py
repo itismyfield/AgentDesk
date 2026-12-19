@@ -28,7 +28,7 @@ from tui_relay import assertions, normal_intake_evidence as e36  # noqa: E402
 from tui_relay.tests.restart_guard_cases import RestartObservationGuard  # noqa: E402, F401
 from tui_relay.tests.marker_identity_cases import MarkerIdentity, MarkerMismatch  # noqa: E402, F401
 PROVIDER = assertions.provider_bot_id("claude")
-NOTIFY = "1481522187197218816"
+NOTIFY = "1481946848290000000"
 
 
 class E36DriverContract(unittest.TestCase):
@@ -398,7 +398,7 @@ def _busy_mailbox(channel_id: str = "99", provider: str = "claude") -> dict:
             "agent_turn_status": "active",
             "has_cancel_token": True,
             "queue_depth": 1,
-            "active_user_message_id": 1510404747188768880,
+            "active_user_message_id": 1513677517250000000,
             "inflight_state_present": True,
             "relay_stall_state": "tmux_alive_relay_dead",
         }
@@ -408,9 +408,9 @@ def _busy_mailbox(channel_id: str = "99", provider: str = "claude") -> dict:
             "active_turn": "foreground",
             "bridge_inflight_present": True,
             "mailbox_has_cancel_token": True,
-            "mailbox_active_user_msg_id": 1510404747188768880,
+            "mailbox_active_user_msg_id": 1513677517250000000,
             "queue_depth": 1,
-            "pending_discord_callback_msg_id": 1510408165194203269,
+            "pending_discord_callback_msg_id": 1514328827587000000,
             "desynced": True,
         }
     )
@@ -1266,7 +1266,7 @@ class PostScenarioIdle(unittest.TestCase):
                 / "42.json"
             )
             placeholder.parent.mkdir(parents=True)
-            placeholder.write_text(json.dumps([{"message_id": "1510408165194203269"}]))
+            placeholder.write_text(json.dumps([{"message_id": "1514328827587000000"}]))
             with patch("run_tui_relay.urllib.request.urlopen", _fake_urlopen_for(payloads)):
                 with self.assertRaises(assertions.AssertionError) as ctx:
                     driver.assert_cell_idle(
@@ -1342,7 +1342,7 @@ class WaitTimeoutClassification(unittest.TestCase):
     def test_marker_only_in_our_prompt_or_its_echo_is_not_filter_miss(self):
         prompt = _e51_message(self.PROMPT)
         echo = _e51_message(
-            self.PROMPT, id="1563443349741117460", content=f"-# ⌨️ {self.PROMPT['content']}",
+            self.PROMPT, id="1615481066670000006", content=f"-# ⌨️ {self.PROMPT['content']}",
             author={"id": assertions.provider_bot_id("codex"), "bot": True},
         )
         self.assertEqual(
@@ -1355,7 +1355,7 @@ class WaitTimeoutClassification(unittest.TestCase):
 
     def test_filtered_provider_output_stays_filter_miss_while_queue_is_blocked(self):
         filtered = _e51_message(
-            self.WATCHER_UNBOUND, id="1563443355663212700", content=f"✅ {self.NEEDLE}"
+            self.WATCHER_UNBOUND, id="1621518133334000000", content=f"✅ {self.NEEDLE}"
         )
         self.assertIsNone(assertions.relay_body(filtered))
         self.assertEqual(
@@ -4399,13 +4399,13 @@ class TurnActiveProbe(unittest.TestCase):
     """E-63 proceeds only while the target is still busy on the listed send."""
 
     def test_busy_on_listed_send_passes_idle_or_other_turn_fails(self):
-        hold = "1510404747188768880"
+        hold = "1513677517250000000"
         probe = lambda box, ids: driver._assert_target_turn_active(  # noqa: E731
             {"mailboxes": [box]}, channel_id="99", cell="claude-tui", allowed_ids=ids)
         self.assertEqual(probe(_busy_mailbox(), {hold})["active_user_message_id"], hold)
         for label, box, ids, reason in (
                 ("turn already ended", _idle_mailbox("99", "claude"), {hold}, "is idle"),
-                ("another message's turn", _busy_mailbox(), {"1510404747188768881"}, "is not one of")):
+                ("another message's turn", _busy_mailbox(), {"1513677517250000001"}, "is not one of")):
             with self.subTest(label=label):
                 with self.assertRaisesRegex(assertions.AssertionError, reason):
                     probe(box, ids)

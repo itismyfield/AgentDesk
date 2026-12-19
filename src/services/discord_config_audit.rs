@@ -536,7 +536,7 @@ mod db_agent_drift_tests {
     fn db_agent_drift_reports_mismatch_before_sync() {
         let yaml_agents = BTreeMap::from([(
             "chef-goat".to_string(),
-            agent("chef-goat", "claude", Some("1503373026060800081"), None),
+            agent("chef-goat", "claude", Some("1503907862069000000"), None),
         )]);
         let db_agents = BTreeMap::from([(
             "chef-goat".to_string(),
@@ -561,7 +561,7 @@ mod db_agent_drift_tests {
     fn post_sync_clean_drift_does_not_persist_pre_sync_warning() {
         let yaml_agents = BTreeMap::from([(
             "chef-goat".to_string(),
-            agent("chef-goat", "claude", Some("1503373026060800081"), None),
+            agent("chef-goat", "claude", Some("1503907862069000000"), None),
         )]);
         let pre_sync_agents = BTreeMap::from([(
             "chef-goat".to_string(),
