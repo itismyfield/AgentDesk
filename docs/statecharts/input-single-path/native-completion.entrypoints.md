@@ -17,10 +17,16 @@ This table describes the channel-owned v4 settlement path. The [v3 finalizer ent
 
 ## Classifier opener evidence (#8748)
 
-| Model transition | Entry point and evidence |
-| --- | --- |
-| `ClassifierOwn`, `ClassifierTerminalRow` | `tui_turn_state/completion_scan.rs` tracks the parent prompt UUID and session. A complete Claude task notification may open a turn at a known idle boundary. A task inside an open turn leaves that opener in place. |
-| `PublishClassifierNotice`, `ReplayClassifier` | `tui_o/writer/pieces.rs` and `rotation/owe.rs` require one execution in the binding history for a task notice. Replay uses the existing UUID notice key and seal. Publishing a notice creates no input ticket or lease. |
-| Herdr admission | `claude/herdr_turn/live_reader.rs` and `terminal_replay.rs` use the verified descriptor, source session and submitted byte floor. A partial refusal or an unknown prefix cannot close a task. |
-| `Proof`, `Commit` | `tui_o/writer/input_facts/native/receipt.rs` and `native/projection/fold.rs` match the exact task frame, primary, execution and row range. The channel owner records membership through `active_supply.rs`. |
-| `CloseClassifierView`, `ClassifierQueueEligible` | The channel's v4 completion path above owns the refusal and wake. Only the exact cancelled input can lose its waiting marker. A task refusal cannot grant a generic idle handoff across a foreign barrier. |
+Paths below start at `src/services/`.
+
+| Model transition | Entry points | Required evidence |
+| --- | --- | --- |
+| `ClassifierOwn`, `ClassifierTerminalRow` | `agent_protocol/claude_record.rs:180`, `agent_protocol/claude_record.rs:259`, `tui_turn_state/completion_scan.rs:182`, `tui_o/writer/input_facts.rs:829`, `tui_o/writer/input_facts/native.rs:729` | The shared reader matches the refused UUID to the open turn. A human refusal may omit its session. A task requires an explicit matching session on both rows and a known idle boundary. Leading metadata preserves that boundary. A partial scan must establish it first. |
+| `PublishClassifierNotice`, `ReplayClassifier` | `tui_o/writer/pieces.rs:493`, `tui_o/writer/pieces.rs:657` | Blank lines advance the byte offset. Gaps and overlaps reset the opener. A matched refusal closes the reader's turn even when execution evidence prevents posting. The UUID key and seal prevent duplicate notices on replay. |
+| Task ownership after resume | `tui_o/writer/rotation/owe.rs:151`, `tui_o/writer/rotation/owe.rs:222`, `tui_o/writer/input_facts/native.rs:655` | When the same source moves to another execution, both task rows must have timestamps at or after the new binding. The opener and refusal must belong to that execution. |
+| Herdr live and replay | `claude/herdr_turn/live_reader.rs:8`, `claude/herdr_turn/terminal_replay.rs:33`, `claude/herdr_turn.rs:852`, `session_backend/stream_line.rs:126` | Only a human prompt can establish ownership of a submitted Herdr turn. A background task cannot abort the submission or prevent the later human prompt from completing. |
+| Herdr admission and recovery | `discord/inflight/save_store/identity_gate/runtime_stamp/herdr_terminal_admission.rs:51`, `discord/inflight/save_store/identity_gate/runtime_stamp/herdr_terminal_admission.rs:310`, `discord/inflight/save_store/identity_gate/runtime_stamp/herdr_terminal_admission.rs:358` | Both paths replay the bound file from the recorded submission and enforce the byte floor. Admission also matches the observed range and terminal kind. |
+| `Proof`, `Commit` | `tui_o/writer/input_facts/native/receipt.rs:137`, `tui_o/writer/input_facts/native/projection/fold.rs:263`, `discord/turn_finalizer/active_supply.rs:189`, `discord/turn_finalizer/active_supply.rs:289` | Settlement requires the exact registered frame, membership receipt, binding and run. A notice alone grants no authority to settle an input or release a foreign barrier. |
+| `CloseClassifierView`, `ClassifierQueueEligible` | `discord/turn_finalizer/native_completion.rs:106`, `discord/turn_finalizer/native_effects.rs:138`, `discord/turn_finalizer/native_effects.rs:687`, `discord/turn_finalizer/native_effects.rs:511` | The owner verifies the refusal against the recorded member, cancels the original, removes its ⏳ without adding ✅ and wakes the queue after cleanup. |
+
+`tui_o/writer/actor_tests.rs:151` checks replay and duplicate suppression. `discord/inflight/save_store/identity_gate/runtime_stamp/herdr_terminal_admission_tests.rs:518` checks rejection of background task frames. `discord/turn_finalizer/native_completion_tests.rs:972` checks one fake Discord notice, removal of the original waiting marker and a single claim of the queued input within 30 seconds of the complete refusal row.
