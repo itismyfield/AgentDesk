@@ -266,7 +266,6 @@ pub fn prelaunch_reserved(channel: u64) -> bool {
 
 fn prelaunch_in(snapshot: &super::BootChannels, channel: u64) -> bool {
     use super::channel_policy::Adoption;
-    use crate::services::herdr_launch::launch_awaits_o_writer;
     let reserved = snapshot.output_candidate(channel).is_some_and(|candidate| {
         candidate.peek() == Adoption::Deferred
             && candidate.late_adopt_origin()
@@ -276,9 +275,8 @@ fn prelaunch_in(snapshot: &super::BootChannels, channel: u64) -> bool {
         && snapshot.child(channel).is_none()
         && snapshot.hosts_output(channel)
         && matches!(snapshot.site(channel), super::Site::Home)
-        && snapshot
-            .kind(channel)
-            .is_some_and(|kind| launch_awaits_o_writer(channel, kind))
+        && snapshot.kind(channel) == Some(RuntimeHandoffKind::ClaudeTui)
+        && crate::config::session_hosts::has_herdr_endpoint(channel)
 }
 
 fn judge_with(
@@ -290,12 +288,6 @@ fn judge_with(
     if provider_kind(provider) != Some(kind) {
         return IntakeRoute::Hold(format!(
             "O channel {channel} is {kind:?}, not provider {provider}"
-        ));
-    }
-    // A Codex takeover turn keeps Legacy's identity, so new input waits for turn mode.
-    if super::codex_turn_awaited(channel).is_some() {
-        return IntakeRoute::Hold(format!(
-            "O channel {channel} waits for its Codex turn confirmation"
         ));
     }
     accept(channel)
@@ -343,7 +335,6 @@ pub fn startup_failed(provider: &str, channel: u64) -> bool {
     crate::services::tui_o::writer::host::channel_startup_failure(channel).is_some()
         && provider_kind(provider).is_some_and(|kind| super::owned_kind(channel) == Some(kind))
         && remote_writer(provider, channel).is_none()
-        && super::codex_turn_awaited(channel).is_none()
 }
 
 /// The saved local permit is still evidence for custody while its execution gate is uncertain.

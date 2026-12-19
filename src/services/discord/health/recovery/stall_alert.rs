@@ -290,7 +290,7 @@ mod tests {
         }
         let scenarios = [
             Scenario {
-                channel_id: 1_479_662_682_909_966_490,
+                channel_id: 1_479_235_289_540_000_000,
                 provider: ProviderKind::Claude,
                 owner: 900_000_000_000_084_760,
                 tmux_name: "AgentDesk-claude-dm-900000000000084760",
@@ -300,7 +300,7 @@ mod tests {
                 expected_mention: Some(900_000_000_000_084_760),
             },
             Scenario {
-                channel_id: 1_479_662_682_909_966_491,
+                channel_id: 1_479_235_289_540_000_001,
                 provider: ProviderKind::Codex,
                 owner: 900_000_000_000_084_760,
                 tmux_name: "AgentDesk-codex-dm-900000000000084760",
@@ -309,7 +309,7 @@ mod tests {
                 expected_mention: Some(900_000_000_000_084_760),
             },
             Scenario {
-                channel_id: 1_504_455_726_595_051_591,
+                channel_id: 1_504_559_172_420_000_000,
                 provider: ProviderKind::Codex,
                 owner: 900_000_000_000_084_760,
                 tmux_name: "AgentDesk-codex-adk-cc",
@@ -318,7 +318,7 @@ mod tests {
                 expected_mention: Some(900_000_000_000_084_760),
             },
             Scenario {
-                channel_id: 1_504_455_726_595_051_592,
+                channel_id: 1_504_559_172_420_000_001,
                 provider: ProviderKind::Claude,
                 owner: 0,
                 tmux_name: "AgentDesk-claude-adk-cc",
@@ -327,7 +327,7 @@ mod tests {
                 expected_mention: None,
             },
             Scenario {
-                channel_id: 1_504_455_726_595_051_593,
+                channel_id: 1_504_559_172_420_000_002,
                 provider: ProviderKind::Codex,
                 owner: discord::tui_prompt_relay::TUI_DIRECT_SYNTHETIC_OWNER_USER_ID,
                 tmux_name: "AgentDesk-codex-adk-cc",
@@ -336,7 +336,7 @@ mod tests {
                 expected_mention: None,
             },
             Scenario {
-                channel_id: 1_479_662_682_909_966_494,
+                channel_id: 1_479_235_289_540_000_004,
                 provider: ProviderKind::Codex,
                 owner: 900_000_000_000_084_760,
                 tmux_name: "AgentDesk-codex-dm-900000000000084760",
@@ -347,7 +347,7 @@ mod tests {
                 expected_mention: Some(900_000_000_000_084_760),
             },
             Scenario {
-                channel_id: 1_479_662_682_909_966_496,
+                channel_id: 1_479_235_289_540_000_006,
                 provider: ProviderKind::Codex,
                 owner: 900_000_000_000_084_760,
                 tmux_name: "AgentDesk-codex-dm-900000000000084760",
@@ -358,7 +358,7 @@ mod tests {
                 expected_mention: Some(900_000_000_000_084_760),
             },
             Scenario {
-                channel_id: 1_504_455_726_595_051_596,
+                channel_id: 1_504_559_172_420_000_005,
                 provider: ProviderKind::Codex,
                 owner: 900_000_000_000_084_760,
                 tmux_name: "AgentDesk-codex-adk-cc",
@@ -369,7 +369,7 @@ mod tests {
                 expected_mention: Some(900_000_000_000_084_760),
             },
             Scenario {
-                channel_id: 1_479_662_682_909_966_495,
+                channel_id: 1_479_235_289_540_000_005,
                 provider: ProviderKind::Claude,
                 owner: 900_000_000_000_084_760,
                 tmux_name: "AgentDesk-claude-dm-900000000000084760",
@@ -412,6 +412,7 @@ mod tests {
                         discord::DiscordSession {
                             session_id: Some("channel-binding-fallback".to_string()),
                             memento_context_loaded: true,
+                            selector_generation: 0,
                             memento_reflected: false,
                             current_path: None,
                             history: Vec::new(),
@@ -510,7 +511,7 @@ mod tests {
         let (channel, owner) = (44_610, 900_000_000_000_084_760);
         let row = inflight_fixture(&provider, channel, owner, "AgentDesk-claude-adk-cc", true);
         let why = "O가 이 턴의 답을 다 보냈는데 턴이 닫히지 않았습니다";
-        for turn in [1_568_364_968_263_557_225, 1_568_364_968_263_557_225, 7] {
+        for turn in [1_657_740_533_334_000_000, 1_657_740_533_334_000_000, 7] {
             let page = (turn, 3_014, why);
             notify_unclosed_o_turn(
                 &shared,
@@ -530,7 +531,7 @@ mod tests {
         .expect("load unclosed turn pages");
         assert_eq!(rows.len(), 2, "one page per turn: {rows:?}");
         let (content, shown) = &rows[0];
-        assert!(content.contains(why) && content.contains("턴 1568364968263557225이 50분째"));
+        assert!(content.contains(why) && content.contains("턴 1657740533334000000이 50분째"));
         assert!(
             shown
                 .as_deref()

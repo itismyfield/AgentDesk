@@ -130,6 +130,39 @@ scripts/dev-instance.sh prepare /absolute/clean/worktree --profile /absolute/pro
 
 같은 슬롯을 쓰는 인스턴스는 OAuth 갱신을 공유하므로 한 번에 하나만 띄운다.
 
+## Linux/WSL의 Codex 시험 로그인
+
+운영 `~/.codex`를 열거나 복사하지 않는다. 운영자가 레인의 Codex 계정으로 시험 전용
+슬롯에서 한 번 로그인한다. 브라우저 승인이 필요하면 운영자가 승인한다.
+설치·로그인·권한 변경 전에 슬롯과 상위 경로, `auth.json`에 심볼릭 링크가 없고
+기존 파일이 하드링크로 공유되지 않는 시험 전용 경로인지 확인한다.
+`BLOCKED` 응답의 `login`이 비어 있으면 아래 명령을 실행하지 않는다. 링크 대상을
+변경하지 말고 전용 경로와 소유권·권한을 먼저 바로잡는다. 인스턴스 사본이 손상된
+경우에는 `down` 후 다시 준비한다.
+
+```sh
+umask 077
+install -d -m 700 "$HOME/.adk/dev/codex-login/slot-1"
+CODEX_HOME="$HOME/.adk/dev/codex-login/slot-1" codex login
+chmod 600 "$HOME/.adk/dev/codex-login/slot-1/auth.json"
+scripts/dev-instance.sh prepare /absolute/clean/worktree \
+  --profile /absolute/tui-live-profile.json --codex-login --codex-slot 1
+```
+
+슬롯 번호는 1~3(기본 1)이다. 소유자 전용 0700 디렉터리 안의 링크 없는 0600
+일반 파일 `auth.json`만 허용한다. 선언과 영수증에는 경로만 남는다. 인스턴스의
+`CODEX_HOME`은 `<root>/home/.adk/profiles/codex/test-codex`이며, 동명의 0600
+사본만 사용한다. 슬롯이 없거나 안전하지 않으면 준비가 `BLOCKED`(exit 4)가 되고
+새 인스턴스는 생기지 않는다. 준비 뒤 슬롯이 사라져도 기동 전에 막히며 keeper나
+lease를 남기지 않는다. 등록된 인스턴스는 이 경우에도 `down`으로 정리할 수 있다.
+두 공급자를 확인할 때는 같은 준비 명령에 `--claude-login`도 준다.
+
+기동한 뒤 `python3 -m scripts.dev_instance.driver --instance <uuid> --provider codex`로
+확인한다. 기본 관측 창은 300초다. 이번 입력의 접수, 생성된 시험 스레드의 Codex 봇
+응답, 해당 입력의 ✅, 같은 스레드·턴·마커를 담은 로컬 대화 기록이 모두 있어야
+`OBSERVED`다. 결과에는 입력·응답 메시지 ID가 남고 로그 사본은 공급자와 실행별로 분리된다.
+모의 시험 통과는 실제 WSL 응답이나 양 공급자 HIGH 검증을 대신하지 않는다.
+
 ## Antigravity ACP 시험 인스턴스
 
 `agy-acp` 프로필은 `agy-headless`와 같은 Test-Antigravity 앱과 `driver` 역할,
@@ -220,7 +253,7 @@ lease를 잡은 뒤 `runtime/agentdesk`에 소유 `0755` 사본을 만들고 SHA
 인스턴스 PATH에 tmux가 있으면(Gateway가 쓰는 것과 같은 tmux) keeper는 `runtime/tmux/socket`의
 foreground tmux server(`tmux -D`)를 띄워 소유를 확인하고,
 닫을 때 server를 멈춘 뒤 그 아래 pane 프로세스가 모두 끝나기를 기다린다.
-Claude 로그인이 선언된 인스턴스는 `--resources` 없이 기동하지 않는다.
+Claude 또는 Codex 로그인이 선언된 인스턴스는 `--resources` 없이 기동하지 않는다.
 완료 시 `STOPPED`, 기한 초과 시 `TIMEOUT`, 회수 불확실 시 `HOLD`를 반환한다.
 `runtime/instance-run.json`의 verified/live_ready는 현재 실행의 검증 결과다.
 Discord identity와 Driver는 공통 `DiscordBot (https://github.com/itismyfield/AgentDesk, 0.1)`
@@ -236,8 +269,8 @@ root 밖 경로, release 경로, 임의 symlink, hardlink 및 소유하지 않�
 제품 호환 alias `config/credential`만 단일 owned symlink이고 대상이 root 내부의
 다른 symlink 없는 디렉터리로 해석될 때 허용한다. 검증은 대상을 순회하지 않으며
 down은 링크 자체만 unlink한다.
-종료/소유권이 불확실하면 `HOLD`(exit 6)로 파일을 보존한다. 변경된 선언이나 worktree도
-검증을 통과해야 한다. 재기동과 경합하지 않도록 pool의 고정 close-only lease inode는
+종료/소유권이 불확실하면 `HOLD`(exit 6)로 파일을 보존한다. manifest와 receipt는 선언과 일치해야 한다.
+재기동과 경합하지 않도록 pool의 고정 close-only lease inode는
 삭제하지 않으며 잠금만 해제한다. 다른 인스턴스와 운영 자원은 삭제 대상이 아니다.
 
 시험 PG 서버 상한은 runtime pool + `max(ceil(max(pool_max,1)×3/2),2)` warmup pool +
@@ -246,8 +279,8 @@ down은 링크 자체만 unlink한다.
 advisory 연결을 포함하며 `pg_pool=4`, `pg_reserve=1` 계약은 유지한다.
 Rust warmup 계산식과 Python 식의 일치는 소스 계약 시험으로 확인한다.
 
-기동은 clean HEAD 일치를 계속 요구한다. down은 저장된 선언을 검증하되 worktree의
-HEAD가 나중에 바뀌어도 정리할 수 있다. 오래된 RUNNING/HOLD receipt는 canonical nonce,
+기동은 clean HEAD와 현재 생성 규칙에 맞는 config·org를 요구한다. `down`은 config·org를 읽지 않으므로
+worktree의 HEAD나 설정 형식이 나중에 바뀌어도 같은 인스턴스를 정리할 수 있다. 오래된 RUNNING/HOLD receipt는 canonical nonce,
 자원 종류(PG·Herdr와 선택적 tmux), keeper와 기록 자식 PID의 부재를 확인하고 pool lease를 획득한
 경우에만 회수한다. 살아 있거나 소유 증거가 부족한 기록은 계속 HOLD다.
 

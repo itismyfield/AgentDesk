@@ -37,6 +37,9 @@ pub(in crate::services::discord) async fn observe_and_execute(
     snapshot: &super::WatcherStateSnapshot,
 ) -> bool {
     let health = &snapshot.relay_health;
+    if crate::services::tui_o::cutover::owns_output(health.channel_id) {
+        return false;
+    }
     let channel = health.channel_id.to_string();
     let Some(owner) = agent_recovery::owner_provider(&channel) else {
         return false;
@@ -385,7 +388,7 @@ mod host_guard_tests {
             .flat_map(|case| [(case, false), (case, true)])
             .collect();
         let channels: Vec<_> = (0..cases.len() as u64)
-            .map(|n| ChannelId::new(1_479_671_301_387_059_700 + n))
+            .map(|n| ChannelId::new(1_479_671_299_418_000_000 + n))
             .collect();
         let executed = async {
             for (((stored, liveness), restore), channel) in cases.into_iter().zip(&channels) {

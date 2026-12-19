@@ -7,8 +7,27 @@ use super::{
 use crate::domain::human_input::{HumanInputDelivery, HumanInputError};
 
 use super::super::ThreadTurnRuntime;
+use super::super::thread_turn::ThreadHost;
 
 impl HealthRegistry {
+    pub(in crate::services::discord::health) fn live_delivery_runtime(
+        shared: &super::SharedData,
+    ) -> Result<(super::serenity::Context, String), &'static str> {
+        let ctx = shared
+            .http
+            .cached_serenity_ctx
+            .get()
+            .ok_or("provider runtime is not ready")?;
+        let token = shared
+            .http
+            .cached_bot_token
+            .get()
+            .cloned()
+            .or_else(|| crate::services::discord::resolve_discord_token_by_hash(&shared.token_hash))
+            .ok_or("provider token unavailable")?;
+        Ok((ctx.clone(), token))
+    }
+
     /// Captures delivery state before admission; only awaiting the returned future can deliver.
     pub(crate) async fn prepare_external_human_input_on(
         &self,
@@ -81,8 +100,7 @@ impl HealthRegistry {
             use std::sync::atomic::Ordering;
             let unavailable = |reason: &str| HumanInputError::RuntimeUnavailable(reason.to_owned());
             if !shared.restart.reconcile_done.load(Ordering::Acquire)
-                || shared.restart.shutting_down.load(Ordering::Acquire)
-                || shared.restart.restart_pending.load(Ordering::Acquire)
+                || super::super::agy_gateway_restarting(&shared)
             {
                 return Err(unavailable("agy gateway not ready"));
             }
@@ -97,11 +115,19 @@ impl HealthRegistry {
         } else {
             match thread {
                 Some(thread) => {
-                    thread
-                        .check_live()
-                        .await
-                        .map_err(|detail| HumanInputError::RuntimeUnavailable(detail.to_owned()))?
-                        == crate::services::session_host::HostKind::Herdr
+                    let unavailable =
+                        |detail: &str| HumanInputError::RuntimeUnavailable(detail.to_owned());
+                    let starts_cold = request.source == crate::db::decisions::SOURCE;
+                    match thread.host().await.map_err(unavailable)? {
+                        ThreadHost::Live(kind) => {
+                            kind == crate::services::session_host::HostKind::Herdr
+                        }
+                        ThreadHost::Cold { channel_name } if starts_cold => {
+                            request.channel_name_hint = Some(channel_name);
+                            false
+                        }
+                        ThreadHost::Cold { .. } => return Err(unavailable("thread_cold")),
+                    }
                 }
                 None => {
                     super::preflight::host(&shared, &request.provider, request.channel_id).await?
@@ -112,19 +138,7 @@ impl HealthRegistry {
         if let Some(thread) = thread {
             request.metadata = Some(thread.scope_metadata(request.metadata.take()));
         }
-        let runtime = match shared.http.cached_serenity_ctx.get().cloned() {
-            None => Err("provider runtime is not ready".to_string()),
-            Some(ctx) => shared
-                .http
-                .cached_bot_token
-                .get()
-                .cloned()
-                .or_else(|| {
-                    crate::services::discord::resolve_discord_token_by_hash(&shared.token_hash)
-                })
-                .map(|token| (ctx, token))
-                .ok_or_else(|| "provider token unavailable".to_string()),
-        };
+        let runtime = Self::live_delivery_runtime(&shared).map_err(str::to_owned);
         let ports = LivePorts {
             shared,
             runtime,

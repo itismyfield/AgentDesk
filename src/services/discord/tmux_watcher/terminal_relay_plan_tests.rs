@@ -361,7 +361,7 @@ fn the_dead_letter_row_preserves_the_unsent_tail_and_the_delivery_channel_5941()
 }
 
 /// Dedicated channel for the duplicate-guard test's cumulative counter.
-const DUPLICATE_GUARD_CHANNEL: u64 = 1_479_671_298_497_183_837;
+const DUPLICATE_GUARD_CHANNEL: u64 = 1_479_344_291_910_000_002;
 
 /// Losses ADMITTED for `channel` — the aggregate counter the seam raises only
 /// after `record_required` passes, i.e. exactly when a DLQ row is owed.

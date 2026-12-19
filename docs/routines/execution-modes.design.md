@@ -6,6 +6,8 @@
 
 #8813 retirement: addressed DM routines no longer launch, in explicit or legacy mode. The action boundary rejects DM addresses, and stored DM or ambiguous old retry targets end without sending the prompt to any channel. The earlier migration description below is historical where it describes a DM adapter. Explicit owner notifications are not routine DM executions.
 
+#8595 retirement: direct command registration and execution have been removed. The command runner design below is historical; routines use QuickJS, including in `script` mode.
+
 ## 변경 이력 r2
 
 리뷰 1라운드 CLEAN(P0/P1 0), 마지막 2라운드 ISSUES(P1 1/P2 8)를 아래에 반영했다. 더 이상 설계 리뷰는 없다. r2c 뒤 바로 PR1 구현으로 진행하며 남은 P2는 지정 조각의 RED·수용 기준으로 검증한다.
@@ -119,7 +121,7 @@ main은 Started 후 timeout/provider 오류에도 같은 run에서 새 턴을 �
 | `discord/outbound/send_gate.rs:30-68,220-239,279-294,404-433`; `src/server/outbox_actionable_delivery.rs:22-38,117-133,158-192`; `services/message_outbox/source_registry.rs:112` | 기존 source 권한·bot resolution·outbox→manual delivery. generic retry는 post-accept Unknown을 구별하지 못함 | 실제 Discord post. routine_consecutive_failures는 OperationalAlert 표지가 붙어 턴0 | N+1의 새 routine_failure_incident 목적 키만 분리; source/권한 확대0, Notify fallback0 | escalation: PostOutbox(ACK/Unknown); positive NotSent 분기는 구현 RED, 모델 생략. H의 같은-row 상태 확장이 필요한 현행 틈 |
 | `discord/router/intake_gate/gate.rs:84-120`; `discord/dispatch_policy.rs:226-263`; `discord/router/intake_gate.rs:527,830-832,1325-1329` 봇 intake | 실제 Announce ID는 기존 예외로 허용, OperationalAlert/monitor는 거절; 실제 message/author id와 봇 취소/merge 정책 유지 | 기존 사람 입력과 같은 owner 응답 표면; 새 루틴 표시0 | 허용목록 추가·사람 origin 위장0; bot author는 실제 flag로 유지 | escalation: ExistingBotIntake; Notify0/Announce1의 코드 근거 |
 | `discord/router/intake_dispatch.rs`; `discord/queue_io/input_owner/ingress.rs:395-468`; `discord/router/message_handler/input_payload.rs:92-113` | permit→기존 original admission/wake. :407-413의 bot 추론은 announce가 whitelist 밖이면 실제 author.bot를 잃는 좁은 결함 | 별도 routine 게시 없음 | H는 다른 Announce 메시지와 동일 처리; 전역 author_is_bot 수리는 후속 후보(P2-F), 기존 경로/권한 불변 | escalation: ExistingBotIntake; 기존 ingress 의미는 외부 전제이며 전역 수리는 범위 밖 |
-| `discord/router/message_handler/provider_dispatch/owner_input.rs:831-920`; `discord/router/intake_dispatch/queued.rs:235-260`; `discord/router/message_handler.rs:310-329`; `discord/router/message_handler/intake_turn.rs`; `discord/router/message_handler/provider_dispatch.rs:465-506` | 같은 front/original→start_owner_front→handle_text_message→기존 provider execute | 기존 채널 답·표시·Busy/queue 순서 | N+1은 기존 명령봇 입력이며 routine-start로 복제0 | escalation: ExistingOwnerStarts; 실패 원 run의 Submit/RetryStarted와 별개 |
+| `discord/router/message_handler/provider_dispatch/owner_input.rs:831-920`; `discord/router/intake_dispatch/queued.rs:235-260`; `discord/router/message_handler.rs`; `discord/router/message_handler/intake_turn.rs`; `discord/router/message_handler/provider_dispatch.rs:465-506` | 같은 front/original→start_owner_front→handle_text_message→기존 provider execute | 기존 채널 답·표시·Busy/queue 순서 | N+1은 기존 명령봇 입력이며 routine-start로 복제0 | escalation: ExistingOwnerStarts; 실패 원 run의 Submit/RetryStarted와 별개 |
 | `routines/discord_log.rs:90-231,407-457` 진단 로그 조립 | started/js_inputs/js_action/outcome을 routine_runs.discord_log_sections에 각각 저장, 저장 message id로 edit | `루틴 실행 로그` 코드블록: run/script/count/checkpoint/action/prompt/result/error/agent/retry/response preview | strategy/flag에 따른 suppress 없음; **process도 동일**  | Finish의 recorded/notified; Discord 문자열은 범위 밖 |
 | `routines/discord_log.rs:545-650` 진단 실제 transport | 직접 outbound HTTP edit/send, without_idempotency; transient edit 실패는 error, permanent/confirmed missing은 replacement POST | 시작 summary가 편집되며 재게시될 수 있음 | agent 본문 relay와 별개 책임이며 삭제할 수용 대상 진단 경로  | 범위 밖: HTTP/outbound-port 기존 모델; run 원문 재실행과 분리 |
 | `routines/discord_log.rs:460-542,652-720` log target/thread | saved thread 있으면 사용; 없으면 store 최신 thread 재확인→create+persist; 실패면 primary fallback | JS-only여도 agent 연결돼 있으면 log thread가 생김 | 새 headless/script는 이 logger 경로까지 막아야 Discord 0 가능  | 범위 밖: surface 생성; thread create 실패는 FailBeforeSubmit로 대표 |
@@ -141,8 +143,8 @@ main은 Started 후 timeout/provider 오류에도 같은 run에서 새 턴을 �
 3. `GET /api/routines` → `logs/api-routines.json` (200; 7 rows, 6 enabled + 1 paused, default_timeout_secs=1800).
 4. 각 `GET /api/routines/{id}/runs?limit=10` → `logs/runs-{id}.json` (모두 200; 총 61개 row).
 5. `GET /api/docs/integrations/discord` → `logs/api-docs-discord.json` (200). 명시된 read-only proxy `GET /api/discord/channels/{id}/messages`로 thread 실물 확인.
-6. `GET /api/discord/channels/1552549227018850346/messages?limit=30` → `logs/thread-1552549227018850346.json`.
-7. `GET /api/discord/channels/1521711275732631663/messages?limit=50` → `logs/thread-1521711275732631663.json` (실패 run의 진단 본문 관측).
+6. `GET /api/discord/channels/1579258666667000000/messages?limit=30` → `logs/thread-1579258666667000000.json`.
+7. `GET /api/discord/channels/1533980666667000000/messages?limit=50` → `logs/thread-1533980666667000000.json` (실패 run의 진단 본문 관측).
 
 ## 루틴 7개 현재와 이전 기본값
 
@@ -150,13 +152,13 @@ main은 Started 후 timeout/provider 오류에도 같은 run에서 새 턴을 �
 
 | 루틴 | id | 현재 상태·일정(KST) | 최신 run(KST) / run id | backend / thread id | 새 mode 기본값 |
 |---|---|---|---|---|---|
-| memento-daily-report | `83c4ce79-cd7a-4cf9-999b-4f90397a8302` | enabled; `0 9 * * *` | 11-12 09:00:22 KST; `186e74e8-990b-4c52-9fb0-764725f18adc` | process; `1565517284653670450` | thread |
-| family-morning-briefing-yohoejang | `c7f218a2-cba5-4a80-a578-da22240b6f37` | enabled; `31 6 * * *` | 11-12 06:31:16 KST; `ed135c22-bac4-4d08-89d0-864714e70a24` | process; `1552549229782634537` | thread |
-| family-morning-briefing-obujang | `5dfe0313-30f4-4cfc-8072-6b45d2f516b5` | enabled; `30 6 * * *` | 11-12 06:30:16 KST; `e4f43597-3513-48b3-8a0c-3e1fe00c33ad` | process; `1552549227018850346` | thread |
-| memento-intake-check-20260925 | `9dd41ab3-23d7-4c47-af3f-176f38225b11` | paused; `57 8 25 9 *` | 09-25 08:57:06 KST; `e38799e7-5006-4287-a137-97ab2fac2898` | 미기록(구형 row); `1552466264629444610` | thread |
-| memento-hygiene | `59883feb-9365-4367-8bee-4d1a1b061efa` | enabled; `0 3 * * *` | 11-12 03:00:01 KST; `debf55f5-de71-46e6-bff0-73f3ce2d6a08` | process; `1521711275732631663` | thread |
-| memento-scope-audit | `d3c422dc-6d42-47a7-99e2-49420cc6bfc4` | enabled; `0 9 * * 0` | 11-08 09:00:04 KST; `9d392ed9-d150-44db-b6af-35256dc3780e` | process; `1568777096606785608` | thread |
-| dependency-update-watcher | `12d15a46-8053-4ac9-94f4-079c9a1549c5` | enabled; `0 10 * * 1` | 11-09 10:00:15 KST; `a9c7e97a-9c03-4563-ba54-d1f0d1e64059` | process; `1566617955826012162` | thread |
+| memento-daily-report | `83c4ce79-cd7a-4cf9-999b-4f90397a8302` | enabled; `0 9 * * *` | 11-12 09:00:22 KST; `186e74e8-990b-4c52-9fb0-764725f18adc` | process; `1630000001730293119` | thread |
+| family-morning-briefing-yohoejang | `c7f218a2-cba5-4a80-a578-da22240b6f37` | enabled; `31 6 * * *` | 11-12 06:31:16 KST; `ed135c22-bac4-4d08-89d0-864714e70a24` | process; `1582277200000000000` | thread |
+| family-morning-briefing-obujang | `5dfe0313-30f4-4cfc-8072-6b45d2f516b5` | enabled; `30 6 * * *` | 11-12 06:30:16 KST; `e4f43597-3513-48b3-8a0c-3e1fe00c33ad` | process; `1579258666667000000` | thread |
+| memento-intake-check-20260925 | `9dd41ab3-23d7-4c47-af3f-176f38225b11` | paused; `57 8 25 9 *` | 09-25 08:57:06 KST; `e38799e7-5006-4287-a137-97ab2fac2898` | 미기록(구형 row); `1576240133334000000` | thread |
+| memento-hygiene | `59883feb-9365-4367-8bee-4d1a1b061efa` | enabled; `0 3 * * *` | 11-12 03:00:01 KST; `debf55f5-de71-46e6-bff0-73f3ce2d6a08` | process; `1533980666667000000` | thread |
+| memento-scope-audit | `d3c422dc-6d42-47a7-99e2-49420cc6bfc4` | enabled; `0 9 * * 0` | 11-08 09:00:04 KST; `9d392ed9-d150-44db-b6af-35256dc3780e` | process; `1660759066667000000` | thread |
+| dependency-update-watcher | `12d15a46-8053-4ac9-94f4-079c9a1549c5` | enabled; `0 10 * * 1` | 11-09 10:00:15 KST; `a9c7e97a-9c03-4563-ba54-d1f0d1e64059` | process; `1651703466667000000` | thread |
 
 `memento-intake-check-20260925`는 09-25 08:57 단 1회 succeeded이고 paused 상태다. 구형 run에는 `execution_mode`가 없으므로 process라고 단정할 수 없다(이슈의 “최근 실행 전부 headless” 일반화에 예외). 새 기본값은 thread·fresh, paused·next_due_at 등 원상 보존. `memento-scope-audit`/`dependency-update-watcher`는 과거 run의 thread id와 현재 row가 다르므로 migration 때 현재 row의 id를 보존하고 과거 run id를 덮어쓰지 않는다.
 
@@ -164,14 +166,14 @@ main은 Started 후 timeout/provider 오류에도 같은 run에서 새 턴을 �
 
 ## Discord 실물: 11-12 family-morning-briefing-obujang
 
-run `e4f43597-3513-48b3-8a0c-3e1fe00c33ad`, 06:30:16 시작→06:34:16 succeeded. thread `1552549227018850346`, turn `discord:1552549227018850346:9100096699003098956`. run API는 `discord_log_status=ok`, `discord_log_error=null`, `discord_message_id=1570189955823837278`. result는 provider=claude, execution_mode=process, fresh_context_guaranteed=true, assistant_message_chars=353, completion_evidence=session_transcripts.
+run `e4f43597-3513-48b3-8a0c-3e1fe00c33ad`, 06:30:16 시작→06:34:16 succeeded. thread `1579258666667000000`, turn `discord:1579258666667000000:9100096699003098956`. run API는 `discord_log_status=ok`, `discord_log_error=null`, `discord_message_id=1672833200000000000`. result는 provider=claude, execution_mode=process, fresh_context_guaranteed=true, assistant_message_chars=353, completion_evidence=session_transcripts.
 
 | 시각 KST | Discord message id | 실제 종류·크기 | 본문에서 확인한 요소 |
 |---|---|---|---|
-| 11-12 06:30:17.087 | `1570188944576880711` | 루틴 실행 로그 코드블록 1,912자 | 시작·JS 입력·JS action·프롬프트: run id/script ref, observations/inventory/checkpoint, action, [프롬프트] 원문 |
-| 11-12 06:33:59.982 | `1570189879466393641` | 에이전트 relay 364자 | `🆕 새 세션 시작`, 중간 진행 문장들, 말미 `NO_REPLY` |
-| 11-12 06:34:18.187 | `1570189955823837278` | 누적 루틴 실행 로그 코드블록 1,900자 | 앞의 시작·JS 입력·JS action·프롬프트를 다시 포함하고 outcome 추가 |
-| 11-12 06:34:18.634 | `1570189957698682892` | chunk continuation/응답 preview 412자 | `[에이전트 응답] preview:`가 relay 본문의 진행 문장들과 NO_REPLY를 다시 게시 |
+| 11-12 06:30:17.087 | `1666796133334000000` | 루틴 실행 로그 코드블록 1,912자 | 시작·JS 입력·JS action·프롬프트: run id/script ref, observations/inventory/checkpoint, action, [프롬프트] 원문 |
+| 11-12 06:33:59.982 | `1669814666667000000` | 에이전트 relay 364자 | `🆕 새 세션 시작`, 중간 진행 문장들, 말미 `NO_REPLY` |
+| 11-12 06:34:18.187 | `1672833200000000000` | 누적 루틴 실행 로그 코드블록 1,900자 | 앞의 시작·JS 입력·JS action·프롬프트를 다시 포함하고 outcome 추가 |
+| 11-12 06:34:18.634 | `1675851733334000000` | chunk continuation/응답 preview 412자 | `[에이전트 응답] preview:`가 relay 본문의 진행 문장들과 NO_REPLY를 다시 게시 |
 
 첫 진단 메시지의 본문 안 시각은 06:30:23인데 Discord 생성 시각은 06:30:17이다. 메시지 편집으로 누적 로그를 갱신하는 현재 형태이므로 “본문 시각=message 생성 시각”으로 정렬하면 틀린다. 종료 로그도 새 메시지 묶음이며 이전 진단 내용을 재포함한다. 프롬프트는 시작·종료 진단에 한 번씩 총 두 번 게시된다.
 
@@ -179,7 +181,7 @@ run API의 `discord_log_sections`는 `started` 154자, `js_inputs` 141자, `js_a
 
 ## 실패 원인 진단 실물
 
-`memento-hygiene` run `51bbf441-1d06-4482-a2fa-c1d92bcf8d9b`: 11-06 03:00:24 시작→03:30:53 failed, `error="routine agent turn timed out after 1800 seconds"`, result.status=timeout, execution_mode=process, retry_count=0. API row는 `discord_log_status=ok`; thread message `1567961801386364980`의 진단 코드블록(1,531자)에 timeout 원문이 실제 포함된다. 이 message는 시작 때 생성되어 종료에 편집된 것이므로 Discord 생성 시각은 03:00:24.772다.
+`memento-hygiene` run `51bbf441-1d06-4482-a2fa-c1d92bcf8d9b`: 11-06 03:00:24 시작→03:30:53 failed, `error="routine agent turn timed out after 1800 seconds"`, result.status=timeout, execution_mode=process, retry_count=0. API row는 `discord_log_status=ok`; thread message `1654722000000000000`의 진단 코드블록(1,531자)에 timeout 원문이 실제 포함된다. 이 message는 시작 때 생성되어 종료에 편집된 것이므로 Discord 생성 시각은 03:00:24.772다.
 
 최근 10개씩 총 61 runs에서 56 succeeded·5 failed(전부 timeout). paused 상태인 routine이 있다는 것과 paused 결과 run을 관측했다는 것은 다르다: 이번 샘플에 paused run은 0건. 부모 채널의 failure/일시정지 전용 알림까지 도착했음은 이번 관측으로 입증하지 않았다. 11-06 03:32 이전 parent 채널 30개 read-only 조회도 해당 routine 알림을 찾지 못했으므로 알림을 “실물 확인 완료”라고 쓰면 안 된다. 기존 failure-alert 코드는 별도 코드 근거로 다뤄야 한다.
 

@@ -396,38 +396,6 @@ impl Candidate {
         }
     }
 
-    pub(in crate::services::tui_o) fn process_body_reason(
-        &self,
-        state: Adoption,
-    ) -> Option<ClaimReason> {
-        let open = match state {
-            Adoption::Committed => true,
-            Adoption::Deferred => self.late_adopt_origin(),
-            Adoption::Released | Adoption::Pending | Adoption::Held => false,
-        };
-        open.then(|| state.claim_reason())
-    }
-
-    pub(in crate::services::tui_o) fn claim_process_body(
-        &self,
-        channel: u64,
-        origin: &'static std::panic::Location<'static>,
-    ) -> Option<BodyClaimed> {
-        let state = self.lock();
-        let reason = self.process_body_reason(*state)?;
-        #[cfg(any(test, feature = "test-support"))]
-        Self::before_legacy_started(channel);
-        let seq = self.sends.started.fetch_add(1, Ordering::SeqCst) + 1;
-        let send = self.begin_body_send(seq, origin);
-        self.record_body_claim(channel, origin, false, reason);
-        drop(state);
-        Some(BodyClaimed {
-            owned: false,
-            send: Some(send),
-            reason,
-        })
-    }
-
     #[cfg(any(test, feature = "test-support"))]
     fn before_legacy_started(channel: u64) {
         crate::services::tui_o::writer::activation::test_hook::run(

@@ -168,13 +168,16 @@ pub(super) fn run_bot_build_shared_data(
             pending_starts: Default::default(),
             channel_recovery: Default::default(),
             replay_restart: std::sync::OnceLock::new(),
+            #[cfg(unix)]
+            native_channel_owners: std::sync::OnceLock::new(),
             recovering_channels: dashmap::DashMap::new(),
             shutting_down: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             intake_worker_lifecycle:
                 crate::services::cluster::intake_worker::IntakeWorkerLifecycle::default(),
             finalizing_turns: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             current_generation: process_generation,
-            restart_pending: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            restoring_inputs:Default::default(),
+ restart_pending: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             reconcile_done: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             deferred_hook_backlog: std::sync::atomic::AtomicUsize::new(0),
             deferred_hook_channels: dashmap::DashMap::new(),

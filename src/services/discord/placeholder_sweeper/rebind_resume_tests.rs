@@ -58,8 +58,8 @@ fn start_behind_row(
             if inflight::inflight_state_file_exists(&ProviderKind::Claude, channel) {
                 let _ = looked.send(false);
                 return Err(Failure::veto(NoKey::new(
-                    Cause::StartWaiting,
-                    "start_target_unready",
+                    Cause::BootstrapWaiting,
+                    "herdr_bootstrap_waits",
                 )));
             }
             let claim = claim_turn(&mailbox, front.1.message_id, &front).await?;
@@ -177,9 +177,9 @@ async fn a_warm_rebind_reap_resumes_the_held_front_once_and_a_kept_row_gives_no_
     let provider = ProviderKind::Claude;
     let generation = crate::services::discord::runtime_store::process_generation();
     let cases = [
-        (Case::Deadline, 1_479_671_301_387_093_010u64),
-        (Case::DeadWatcher, 1_479_671_301_387_093_020),
-        (Case::NotYet, 1_479_671_301_387_093_030),
+        (Case::Deadline, 1_479_671_301_100_000_000u64),
+        (Case::DeadWatcher, 1_479_671_301_100_000_010),
+        (Case::NotYet, 1_479_671_301_100_000_020),
     ];
     for (case, id) in cases {
         let channel = ChannelId::new(id);

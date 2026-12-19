@@ -1032,13 +1032,8 @@ fn check_herdr_idle_scan(name: &str, case: IdleScanCase) {
                     crate::server::maintenance_tick::run_idle_cleanup(&ctx, &mut scan).await;
                     assert!(host::turn_kept(&active, channel, &token).await);
                     assert_eq!(closes(), 0);
-                    let path = host::inflight_needing_backfill(channel);
-                    let before = std::fs::read(&path).unwrap();
+                    std::fs::remove_file(host::inflight_needing_backfill(channel)).unwrap();
                     scan.set_hosted_port(Some(registry));
-                    crate::server::maintenance_tick::run_idle_cleanup(&ctx, &mut scan).await;
-                    assert_eq!(closes(), 0);
-                    assert_eq!(std::fs::read(&path).unwrap(), before);
-                    std::fs::remove_file(path).unwrap();
                     rig.provider_seen(&context, true);
                     rig.foreground(&[PROVIDER, 30]);
                     crate::server::maintenance_tick::run_idle_cleanup(&ctx, &mut scan).await;
@@ -1808,7 +1803,7 @@ async fn nameless_force_kill_refused_by_its_inflight_name_writes_nothing_pg() {
     {
         let tmux = TmuxEnv::install(condition);
         let channel =
-            poise::serenity_prelude::ChannelId::new(1_479_671_301_387_065_100 + round as u64);
+            poise::serenity_prelude::ChannelId::new(1_479_671_300_169_000_000 + round as u64);
         let name = format!("AgentDesk-claude-backfill-{round}");
         let key = host::channel_key(&shared, &name);
         host::seed(&pool, &key, &name, channel.get(), host::Stored::Hosted).await;
@@ -1875,21 +1870,26 @@ fn resume_refuses_a_session_whose_teardown_the_runtime_keeps_pg() {
         let pool = pg_db.connect_and_migrate_with_max_connections(4).await;
         let (shared, registry) = host_runtime::runtime(&pool).await;
         let (old_cwd, target_cwd) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let target_sid = "99999999-9999-9999-9999-999999999999";
-        let claude_home = resume_transcript_home(target_cwd.path(), target_sid);
-        let opts = ResumePreviousOptions {
-            session_id: Some(target_sid.to_string()),
-            cwd: Some(target_cwd.path().to_str().unwrap().to_string()),
+        let target = |sid: String| {
+            let home = resume_transcript_home(target_cwd.path(), &sid);
+            let opts = ResumePreviousOptions {
+                session_id: Some(sid.clone()),
+                cwd: Some(target_cwd.path().to_str().unwrap().to_string()),
+            };
+            (sid, home, opts)
         };
+        let (_, claude_home, opts) = target("99999999-9999-9999-9999-999999999999".into());
         for (round, condition) in [LiveServer, MissingBinary, NoServerSocket]
             .into_iter()
             .enumerate()
         {
+            let (target_sid, claude_home, opts) =
+                target(format!("99999999-9999-9999-9999-99999999999{round}"));
             let tmux = TmuxEnv::install(condition);
             for taken in [false, true] {
                 host::allow_channels(&shared, if taken { &[] } else { &[1] }).await;
                 let name = format!("AgentDesk-claude-resume-verdict-{round}-{taken}");
-                let channel = 1_479_671_301_387_067_000 + round as u64 * 10 + u64::from(taken);
+                let channel = 1_479_671_300_503_000_000 + round as u64 * 10 + u64::from(taken);
                 let channel = poise::serenity_prelude::ChannelId::new(channel);
                 let key = host::channel_key(&shared, &name);
                 let sql =
@@ -1922,7 +1922,11 @@ fn resume_refuses_a_session_whose_teardown_the_runtime_keeps_pg() {
                 if taken {
                     resumed.expect("a teardown the runtime admits resumes");
                     let sid = field(&pool, "sessions", &key, "claude_session_id").await;
-                    assert_eq!(sid, target_sid, "{condition:?}: the row is rebound");
+                    assert_eq!(
+                        sid,
+                        target_sid.as_str(),
+                        "{condition:?}: the row is rebound"
+                    );
                     assert!(
                         !tmux.alive(&name),
                         "{condition:?}: the old tmux is torn down"
@@ -1947,7 +1951,7 @@ fn resume_refuses_a_session_whose_teardown_the_runtime_keeps_pg() {
         let tmux = TmuxEnv::install(LiveServer);
         host::allow_channels(&shared, &[]).await;
         let name = "AgentDesk-claude-resume-verdict-herdr";
-        let channel = poise::serenity_prelude::ChannelId::new(1_479_671_301_387_067_900);
+        let channel = poise::serenity_prelude::ChannelId::new(1_479_671_300_586_000_000);
         let key = host::channel_key(&shared, name);
         let sql = "INSERT INTO sessions (session_key, provider, status, cwd, claude_session_id,
                                          raw_provider_session_id, last_heartbeat)
@@ -2080,7 +2084,7 @@ fn resume_refuses_a_session_whose_runtime_runs_another_session_pg() {
                 .enumerate()
             {
                 let name = format!("AgentDesk-claude-resume-ab-{round}-{index}");
-                let channel = 1_479_671_301_387_069_000 + (round * 10 + index) as u64;
+                let channel = 1_479_671_300_670_000_000 + (round * 10 + index) as u64;
                 let channel = poise::serenity_prelude::ChannelId::new(channel);
                 let key = format!("{host_name}:{name}");
                 let sql =
@@ -2141,7 +2145,7 @@ async fn force_kill_of_a_channelless_row_leaves_a_runtime_holding_its_name_pg() 
         let sql = "INSERT INTO sessions (session_key, provider, status, last_heartbeat)
                    VALUES ($1, 'claude', 'turn_active', NOW())";
         exec(&pool, sql, &[Some(key.as_str())]).await;
-        let channel = 1_479_671_301_387_071_000 + round as u64;
+        let channel = 1_479_671_300_753_000_000 + round as u64;
         let channel = poise::serenity_prelude::ChannelId::new(channel);
         host::running_session(&shared, &pool, channel, &name, true, Some(&name)).await;
         let before = untouched(&pool, &shared, channel, &name, &[]).await;

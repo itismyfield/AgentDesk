@@ -274,7 +274,7 @@ mod foreign_rotation_ban_tests {
         body.into_bytes()
     }
 
-    const TEST_CHANNEL: ChannelId = ChannelId::new(1_479_662_682_909_966_490);
+    const TEST_CHANNEL: ChannelId = ChannelId::new(1_479_235_289_540_000_000);
 
     /// An idle context: no accumulated buffer, no row, no binding, a fresh
     /// coordinator, and the reader parked at `current_offset`. Every test below that

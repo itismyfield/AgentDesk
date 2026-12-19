@@ -45,6 +45,7 @@ impl HerdrLaunchHost for PolicyLauncher {
             return HerdrCreateOutcome::NotSent(format!("{error:?}"));
         }
         self.io.create(&HerdrCreateRequest {
+            placement: request.placement.clone(),
             endpoint: request.endpoint.clone(),
             label: request.label.clone(),
             nonce: request.nonce.clone(),
@@ -70,6 +71,17 @@ struct ClaimedPorts<'a> {
 }
 
 impl HerdrTurnPorts for ClaimedPorts<'_> {
+    fn child(
+        &self,
+        turn: &crate::services::claude::herdr_turn::HerdrTurn<'_>,
+        nonce: &str,
+    ) -> Result<
+        Option<std::sync::Arc<dyn crate::services::claude::herdr_turn::ChildExecution>>,
+        String,
+    > {
+        crate::services::claude::herdr_turn::child::of(turn, nonce)
+    }
+
     fn owner_port(&self) -> crate::services::herdr_launch::OwnerPort {
         crate::services::discord::HERDR_OWNER_PORT
     }
@@ -227,7 +239,7 @@ fn claimed_turn(
         let _launch = crate::services::claude_tui::owner_input::install_launch(launch);
         let (sender, receiver) = std::sync::mpsc::channel();
         let result = crate::services::tui_o::exact_submission::dispatch(|| {
-            herdr_turn::execute(
+            herdr_turn::dispatch::execute(
                 HerdrTurn {
                     pool: &fx.pool,
                     owner: fx.owner.clone(),

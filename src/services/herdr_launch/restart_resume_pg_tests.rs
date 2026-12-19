@@ -269,6 +269,7 @@ async fn codex_resume_boundary_pg(operator_mode: bool) {
         .bind(key).bind(&owner.discord_token_hash).bind(CHANNEL).bind(serde_json::to_value(&old).unwrap()).execute(&pool).await.unwrap();
     let host = Arc::new(CodexHost(FakeHost::created("resume-pane")));
     let request = |start| HerdrLaunch {
+        child: None,
         endpoint: Some(endpoint()),
         owner: owner.clone(),
         channel_id: Some(CHANNEL.parse().unwrap()),
@@ -276,7 +277,6 @@ async fn codex_resume_boundary_pg(operator_mode: bool) {
         resume: true,
         resume_start: start,
         provider_root: Some(root.clone()),
-        takeover_ended: crate::services::discord::HERDR_OWNER_PORT.takeover_ended,
     };
     let missing = launch_herdr_session(&pool, request(None), command, host.clone()).await;
     assert!(matches!(missing, Err(HerdrLaunchError::Prepare(_))));
@@ -437,6 +437,17 @@ impl EarlierExecution for Ended {
 }
 
 impl HerdrTurnPorts for ResumePorts {
+    fn child(
+        &self,
+        turn: &crate::services::claude::herdr_turn::HerdrTurn<'_>,
+        nonce: &str,
+    ) -> Result<
+        Option<std::sync::Arc<dyn crate::services::claude::herdr_turn::ChildExecution>>,
+        String,
+    > {
+        crate::services::claude::herdr_turn::child::of(turn, nonce)
+    }
+
     fn launch_host(&self) -> Option<Arc<dyn HerdrLaunchHost>> {
         if let Some(delivery) = &self.delivery {
             return Some(delivery.clone());
@@ -903,6 +914,7 @@ async fn resume_plan_handoff(pool: &PgPool, drift: ResumeDrift) -> SourceId {
         let claude = ProviderKind::Claude;
         session_prompt::arm(&token, None, &claude, channel, "retry", vec![]);
         session_prompt::arm_fallback(&token, |old| {
+            let old = old.unwrap();
             let path = old.path.as_deref().and_then(Path::to_str).unwrap_or("none");
             format!("prior={} path={path}", old.session_id)
         });
@@ -1105,7 +1117,7 @@ impl RebootDelivery {
 
 async fn deliver_after_reboot(turn: HerdrTurn<'_>, ports: &mut ResumePorts) {
     use crate::services::claude::fresh_notice::posted_for_tests;
-    use crate::services::claude::herdr_turn::execute;
+    use crate::services::claude::herdr_turn::dispatch::execute;
     use crate::services::claude_tui::owner_input;
 
     readiness::initialize();

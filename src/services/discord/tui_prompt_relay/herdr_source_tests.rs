@@ -218,6 +218,7 @@ impl Herdr {
             })
         };
         let launch = HerdrLaunch {
+            child: None,
             endpoint: Some(endpoint),
             owner: self.owner.clone(),
             channel_id: Some(self.channel),
@@ -225,7 +226,6 @@ impl Herdr {
             resume: false,
             provider_root,
             resume_start: None,
-            takeover_ended: crate::services::discord::HERDR_OWNER_PORT.takeover_ended,
         };
         let host: Arc<dyn HerdrLaunchHost> = Arc::new(launcher);
         let outcome = self

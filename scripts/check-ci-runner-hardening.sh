@@ -622,7 +622,7 @@ PrNextestWiring::SCRIPT_JOBS.each do |job_id, shard|
     "steps" => [
       {"uses" => checkout_action, "with" => {"fetch-depth" => "0", "persist-credentials" => "false"}},
       *PrNextestWiring.script_python_steps(shard, python_action),
-      {"name" => "Install shellcheck", "run" => "if ! command -v shellcheck >/dev/null || ! command -v zsh >/dev/null; then (sudo apt-get update || sudo apt-get update) && sudo apt-get install -y shellcheck zsh; fi"},
+      {"name" => "Install shellcheck", "run" => "if ! command -v shellcheck >/dev/null || ! command -v zsh >/dev/null; then sources=(); if [[ \"$RUNNER_ENVIRONMENT\" == github-hosted ]]; then sources=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-); fi; (sudo apt-get update \"${sources[@]}\" || sudo apt-get update \"${sources[@]}\") && sudo apt-get install \"${sources[@]}\" -y shellcheck zsh; fi"},
       {"name" => "Run script checks", "shell" => "bash", "run" => "./scripts/ci-script-checks.sh", "env" => expected_shard_step_env},
     ] + GeneratedArtifactSteps.tail(shard, "pr", upload_action, raw: true),
   }

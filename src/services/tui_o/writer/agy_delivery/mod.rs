@@ -28,7 +28,7 @@ use std::future::{Future, poll_fn};
 use std::num::NonZeroU64;
 use std::task::Poll;
 
-pub use plan::{DONE_FOOTER, Piece, Plan, hash};
+pub use plan::{DONE_FOOTER, Piece, Plan, hash, hash_echo};
 
 use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::store::agy_delivery::{
@@ -106,6 +106,7 @@ pub trait Projection {
         _: (uuid::Uuid, &[String], Option<&TranscriptSource>),
         _: crate::db::turns::TerminalOutcome,
         _: Option<&str>,
+        _: (&[u64], [u8; 32]),
     ) -> impl Future<Output = Result<(), String>> + Send {
         std::future::ready(Ok(()))
     }
@@ -251,6 +252,10 @@ impl<'a> Replay<'a> {
                 let outcome = self.plan.outcome();
                 let transcript = state.live.as_ref().and_then(|live| live.transcript.clone());
                 let body = self.plan.done_body();
+                let seal = (
+                    &self.plan.stamp().recorded.steered[..],
+                    self.plan.fingerprint,
+                );
                 let live = state
                     .live
                     .as_ref()
@@ -265,6 +270,7 @@ impl<'a> Replay<'a> {
                                     (*execution, inputs, transcript.as_ref()),
                                     outcome,
                                     body,
+                                    seal,
                                 )
                                 .await?;
                         }
@@ -424,7 +430,7 @@ async fn confirm_piece(
     let channel = state.lease().key.destination.get();
     let mut before = None;
     let mut candidate = None;
-    let echo_hash = piece.echo_hash();
+    let echo_hash = hash_echo(&piece.payload);
     loop {
         let page = guarded(
             gate,
@@ -443,7 +449,7 @@ async fn confirm_piece(
             if evidence.channel != channel
                 || evidence.bot != bot.get()
                 || Some(evidence.id) == floor
-                || hash(evidence.content.trim_end()) != echo_hash
+                || hash_echo(&evidence.content) != echo_hash
                 || state.has_receipt(evidence.id)
             {
                 continue;
@@ -520,3 +526,78 @@ async fn guarded<T>(
 
 #[cfg(all(test, unix))]
 mod agy_delivery_tests;
+
+#[cfg(all(test, unix))]
+pub(crate) mod recovery_tests {
+    use super::*;
+
+    pub(crate) async fn check_recovered_delivery(
+        root: &std::path::Path,
+        launch: &crate::services::agy_acp::relay::launch::RelayLaunch,
+        request: crate::services::agy_acp::relay::launch::RecordedRequest<'_>,
+        gate: &OwnershipGate,
+        answered: bool,
+    ) {
+        use crate::services::agy_acp::relay::launch::{RecordedObserver, prompt_recorded};
+        use crate::services::agy_acp::relay::output::RecordedPrompt;
+        use agy_delivery_tests::{Delivery, Effects, Wire};
+
+        struct Observer<'a> {
+            live: LiveReplay<'a>,
+            plan: Option<Plan>,
+        }
+        impl RecordedObserver for Observer<'_> {
+            fn may_recover(&self) -> bool {
+                self.live.may_recover()
+            }
+
+            async fn discard(&mut self, _: &str) -> Result<(), String> {
+                Ok(())
+            }
+
+            async fn bind(&mut self, _: &str) -> Result<(), String> {
+                Ok(())
+            }
+
+            async fn observed(&mut self, prompt: &RecordedPrompt) -> Result<(), String> {
+                if prompt.terminal.is_some() {
+                    self.plan = Some(self.live.seal(prompt, None, &[], None).unwrap());
+                }
+                Ok(())
+            }
+        }
+        let lease = TurnLease {
+            key: request.key,
+            revision: NonZeroU64::MIN,
+        };
+        let epoch = gate.acquired();
+        let execution = launch.header().execution_nonce;
+        let live =
+            LiveReplay::reserve_recorded(root, gate, epoch, lease, (execution, &[], None), None)
+                .unwrap();
+        let mut observer = Observer { live, plan: None };
+        prompt_recorded(launch, request, (gate, epoch), &mut observer)
+            .await
+            .unwrap();
+        let plan = observer.plan.unwrap();
+        drop(observer.live);
+        let port = Wire::default();
+        let effects = Effects::default();
+        for _ in 0..2 {
+            assert!(
+                finish_recorded(root, gate, epoch, &plan, &port, &Delivery, &effects)
+                    .await
+                    .unwrap()
+            );
+        }
+        assert_eq!(
+            port.messages
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|m| m.content == "answer")
+                .count(),
+            usize::from(answered)
+        );
+    }
+}

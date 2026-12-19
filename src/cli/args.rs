@@ -57,8 +57,6 @@ pub(crate) enum Commands {
     Docs(DocsArgs),
     #[command(about = "Read the offline AgentDesk operations and API guide")]
     Guide(GuideArgs),
-    /// Inspect or explicitly release one turn lease while preserving its session
-    TurnLease(super::turn_lease::TurnLeaseArgs),
     #[command(about = "Force-kill a session through the loopback Full server")]
     ForceKill(ForceKillArgs),
     /// Monitor status commands for Discord channels
@@ -382,11 +380,31 @@ mod tests {
     use super::*;
     use clap::{CommandFactory, Parser, error::ErrorKind};
 
+    #[test]
+    fn retired_operator_command_is_not_accepted() {
+        let rejected = Cli::try_parse_from([
+            "agentdesk",
+            "turn-lease",
+            "inspect",
+            "--provider",
+            "codex",
+            "--channel-id",
+            "42",
+        ]);
+        assert!(matches!(rejected, Err(error) if error.kind() == ErrorKind::InvalidSubcommand));
+    }
+
     fn run_isolated_cli_child() {
         if let Ok(input) = std::env::var("ADK_ISOLATED_CLI_ARGS") {
             let args: Vec<String> = serde_json::from_str(&input).unwrap();
             let cli = Cli::try_parse_from(args).unwrap();
-            crate::cli::run::execute(cli.command.unwrap(), cli.json).unwrap();
+            crate::cli::run::execute(
+                cli.command.unwrap(),
+                cli.json,
+                #[cfg(unix)]
+                crate::services::discord::commands::control::native::clear_ports,
+            )
+            .unwrap();
             std::process::exit(0);
         }
     }
@@ -845,58 +863,6 @@ mod tests {
     }
 
     #[test]
-    fn turn_lease_cli_parses_read_and_exact_release() {
-        let read = Cli::try_parse_from([
-            "agentdesk",
-            "turn-lease",
-            "inspect",
-            "--provider",
-            "codex",
-            "--channel-id",
-            "5754",
-        ])
-        .unwrap();
-        assert!(matches!(read.command, Some(Commands::TurnLease(_))));
-        let release = Cli::try_parse_from([
-            "agentdesk",
-            "--json",
-            "turn-lease",
-            "release",
-            "--expected",
-            "{}",
-            "--reason",
-            "operator verified turn ended",
-        ])
-        .unwrap();
-        assert!(release.json);
-        assert!(matches!(release.command, Some(Commands::TurnLease(_))));
-    }
-
-    #[test]
-    fn turn_lease_cli_rejects_unpinned_release_and_zero_channel() {
-        assert!(
-            Cli::try_parse_from(["agentdesk", "turn-lease", "release", "--reason", "verified"])
-                .is_err()
-        );
-        assert!(
-            Cli::try_parse_from(["agentdesk", "turn-lease", "release", "--expected", "{}"])
-                .is_err()
-        );
-        assert!(
-            Cli::try_parse_from([
-                "agentdesk",
-                "turn-lease",
-                "inspect",
-                "--provider",
-                "codex",
-                "--channel-id",
-                "0"
-            ])
-            .is_err()
-        );
-    }
-
-    #[test]
     fn removed_top_level_commands_are_rejected_by_clap() {
         let mut recognized = Vec::new();
         for name in [
@@ -943,7 +909,6 @@ mod tests {
             "send-to-agent",
             "docs",
             "guide",
-            "turn-lease",
             "force-kill",
             "monitoring",
             "intake-outbox",

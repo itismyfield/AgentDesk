@@ -713,21 +713,11 @@ host_parity:
   - feature_id: cancel-stop
     scope: '`/stop` 걸린 턴 해제'
     tmux: 취소된 토큰이 남고 inflight가 없으면 동일 실행의 종료를 검증한 뒤 해당 lease를 정산하고 대기 입력을 시작
-    herdr: Herdr holder 응답 뒤 해당 후처리를 건너뜀. 일반 활성 턴 중단과 수동 lease 해제는 기존 경로로 가능
+    herdr: Herdr holder 응답 뒤 해당 후처리를 건너뜀. 일반 활성 턴 중단은 기존 경로로 가능
     verdict: 다름
     owner: '#8128 Z. #7583 S07c의 stop 호출부, holder 변경이 필요할 때 S07f와 조율'
     evidence: '`src/services/discord/commands/stop.rs:69–75,178–195`, `src/services/discord/host_liveness.rs`, `src/services/discord/zombie_foreground_release.rs:250–306,327–337`.
       동일 시나리오에서 취소된 exact 토큰과 종료 증거가 있으면 pane·native ID·큐를 보존하면서 다음 입력이 진행한다. 새 토큰·활성 턴·불명확한 증거에서는 lease를 유지한다'
-  - feature_id: cancel-stop
-    scope: 수동 lease 확인·해제 API 및 CLI
-    tmux: '`GET /api/turn-lease/{provider}/{channel_id}` 또는 `agentdesk turn-lease inspect`에서 exact lease를 확인. `POST /api/turn-lease/release`
-      또는 `agentdesk turn-lease release`에 그 identity와 사유를 제출'
-    herdr: 동일 API와 CLI가 고유 런타임 owner를 찾고 exact lease를 정산. 응답의 `provider_terminal_confirmed`는 `false`이며 운영자가 종료를 확인하는 기존
-      계약을 사용
-    verdict: 같음
-    owner: 기존 수동 정산 유지. Z는 `/stop`의 확인된 종료 증거와 공통 exact 정산을 사용
-    evidence: '`src/server/routes/domains/runtime.rs:17–20`, `src/server/routes/turn_lease.rs:15,33`, `src/cli/turn_lease.rs:4–28,44–55`,
-      `src/services/discord/turn_lease/registry.rs:15–37`, `src/services/discord/turn_finalizer/operator_release.rs`의 `release_on`, `OperatorRelease::claim`'
   - feature_id: cancel-stop
     scope: API `POST /api/agents/{id}/turn/stop`
     tmux: 활성 세션을 골라 queue 보존 stop을 실행하고 결과 응답
@@ -805,14 +795,14 @@ host_parity:
     evidence: '`src/services/discord/commands/session.rs:14,80`, `src/services/session_resume.rs:402`, `src/server/routes/domains/runtime.rs:91`.
       clear·restart 후 옛 selector 재연결 경계'
   - feature_id: reset-clear
-    scope: 자동 큐 reset·routine session reset·강제 recovery·doctor
-    tmux: slot/row/inflight 재확인 뒤 안전한 대상만 repair
-    herdr: 현행 자동 reset 및 legacy repair의 hosted 보호·거절
+    scope: 강제 recovery·doctor (자동 큐 reset과 루틴 전용 session reset은 폐지)
+    tmux: 강제 초기화 전 세션 소유권을 재확인한다. doctor는 세션 상태와 tmux 존재 여부를 확인한 뒤 복구한다.
+    herdr: 강제 초기화 시 호스트 보호 규칙을 적용한다. doctor는 legacy tmux로 확인되지 않은 세션의 복구를 거절한다.
     verdict: 다름
-    owner: '#8128 R2c는 R2a 결과와 기존 조건부 SQL 및 exact 실행 fence를 소비. 다음 run으로 재할당된 slot은 보존'
-    evidence: '`src/services/auto_queue/runtime.rs` (삭제됨), `src/services/discord/admin_host_guard.rs:207–228`,
-      `src/services/routines/session_control.rs:103–117`, `src/services/discord/health/recovery.rs:242`, `src/server/routes/domains/runtime.rs:42,87,112`,
-      `src/server/routes/health_api/session_repair.rs:17,76,111`'
+    owner: '#8705 자동 큐 폐지. #8595 루틴은 세션을 직접 초기화하지 않고 채널 입력을 적재한다.'
+    evidence: '`src/services/routines/channel_input.rs` (enqueue), `src/services/discord/admin_host_guard.rs` (managed_reset_refusal),
+      `src/services/discord/health/recovery.rs` (clear_provider_channel_runtime),
+      `src/server/routes/health_api/session_repair.rs` (with_session, host_refusal, tmux_present)'
   - feature_id: reset-clear
     scope: dcserver 부팅·재시작 뒤 실행 복원
     tmux: row/marker/inflight 검사로 재연결
@@ -1083,11 +1073,11 @@ host_parity:
     evidence: '`src/server/routes/provider_auth_profiles.rs:511,516`, `src/services/provider_cli/session_guard.rs:51,184`'
   - feature_id: null
     scope: '`GET /api/sessions?restart_gate=1`'
-    tmux: API가 로컬 legacy tmux 활성 row를 표시. 재시작 preflight가 실제 tmux 목록으로 stale 증거를 판정
-    herdr: active hosted row를 보호. 로컬 tmux probe 권한이 없으므로 stale hosted row의 실제 pane 증거 소비는 후속
+    tmux: 로컬 legacy tmux 활성 턴에만 restart_gate_local_tmux=true 표시
+    herdr: Herdr 세션은 restart_gate_local_tmux=false로 표시
     verdict: 다름
-    owner: '#8275 raw tmux projection, #7583 actual locator. API 실패·상대 host·불확실 상태에서는 기존 보수적 처리'
-    evidence: '`src/server/routes/domains/runtime.rs:145`, `src/server/routes/agents_crud.rs:1025,1037,1049,1107`, `scripts/_defaults.sh:1800,1812,1835,1847`.
+    owner: '#8275 raw tmux projection, #7583 actual locator. 배포·수동 재시작은 이 표시로 진행 여부를 결정하지 않음'
+    evidence: '`src/server/routes/domains/runtime.rs:145`, `src/server/routes/agents_crud.rs:957–985,1056`.
       Agent PATCH는 별도 handler(`src/server/routes/agents_crud.rs:503,545`)'
   - feature_id: null
     scope: 일반 사용자 명령

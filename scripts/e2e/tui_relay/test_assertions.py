@@ -471,7 +471,7 @@ class OrderedTextPresent(unittest.TestCase):
 
 
 class E4ProviderBodyWait(unittest.TestCase):
-    NOTICE_BOT = "1481522187197218816"
+    NOTICE_BOT = "1481946848290000000"
 
     def run_e4(self, cell, bodies, *, delete_bodies_after_first_fetch=False):
         scenario = driver.yaml.safe_load(

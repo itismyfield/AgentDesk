@@ -416,8 +416,7 @@ pub(super) async fn handle_text_message(
         };
 
         // Sanitize input
-        let sanitized_input =
-            ai_screen::sanitize_user_input(user_text);
+        let sanitized_input = crate::services::discord::decision_drain::turn_input(user_text);
 
         let memory_scope_channel_id = resolved_role_binding.memory_channel_id(channel_id);
         let role_binding = resolved_role_binding.role_binding;
@@ -492,7 +491,7 @@ pub(super) async fn handle_text_message(
         session_id = runtime.1;
         memento_context_loaded = runtime.2;
         session_strategy_reason = runtime.3;
-        let (channel_name, tmux_session_name) = (runtime.4, runtime.5);
+        let (channel_name, tmux_session_name, mut selector_generation) = (runtime.4, runtime.5, runtime.6);
         let adk_session_key = super::super::super::adk_session::turn_session_key;
         let adk_session_key = adk_session_key(shared, channel_id, &provider).await;
         let pre_admission_control::PreAdmission::Continue =
@@ -520,6 +519,7 @@ pub(super) async fn handle_text_message(
         super::input_payload::restore_session(
             shared, &provider, channel_id,
             super::input_payload::SessionRestore {
+                selector_generation,
                 session_id: &mut session_id,
                 memento_context_loaded: &mut memento_context_loaded,
                 reason: &mut session_strategy_reason,
@@ -623,14 +623,13 @@ pub(super) async fn handle_text_message(
                 cancel_token.clone(),
                 request_owner,
                 user_msg_id,
-                intake_claim_context(
-                    adk_session_key.as_deref(),
-                    &provider,
-                    &mut current_path,
-                    &mut session_id,
-                    &mut memento_context_loaded,
-                    &mut session_strategy_reason,
-                ),
+                (adk_session_key.as_deref(), &provider, LaunchState {
+                    path: &mut current_path,
+                    session_id: &mut session_id,
+                    loaded: &mut memento_context_loaded,
+                    reason: &mut session_strategy_reason,
+                    selector_generation: &mut selector_generation,
+                }),
                 owner.as_ref().map(|owner| owner.front().clone()),
             ))
             .await;
@@ -967,6 +966,7 @@ pub(super) async fn handle_text_message(
             dispatch_profile,
             None,
             session_retry_context.as_ref(),
+            false,
         )
         .await;
         let selected_strategy = super::turn_context::panel_strategy(
@@ -1458,6 +1458,8 @@ pub(super) async fn handle_text_message(
                     inflight_offset,
                 )
             });
+        (inflight_state.input_origin_ids)
+            .extend(crate::services::discord::decision_drain::approved_origin(user_text));
         inflight_state.busy_followup_retry_user_msg_id = busy_followup_retry_user_msg_id.get();
         inflight_state.anchorless_turn_mode = placeholderless && placeholder_msg_id.is_none();
         inflight_state.turn_nonce = cancel_token.turn_nonce().map(str::to_owned);
@@ -1733,7 +1735,7 @@ pub(super) async fn handle_text_message(
             let shared = shared.clone();
             return Ok(agy_recorded::Start::intake(wait_for_completion, move |entry| async move {
                 let materialized_uploads = materialized_uploads;
-                let result = recorded.run(shared, replay_start, entry).await;
+                let result = Box::pin(recorded.run(shared, replay_start, entry)).await;
                 drop(materialized_uploads);
                 if let Err(error) = &result {
                     tracing::warn!(channel_id=channel_id.get(), %error, "agy recorded turn did not settle");
@@ -1741,6 +1743,8 @@ pub(super) async fn handle_text_message(
                 result
             }).await?);
         }
+        #[cfg(unix)]
+        let native_context = crate::services::discord::turn_finalizer::native_effects::execution_context(&inflight_state);
         tokio::task::spawn_blocking(move || {
             let mut first_admission = first_admission;
             let _original_registration = producer_registration;
@@ -1758,6 +1762,8 @@ pub(super) async fn handle_text_message(
                         }
                         super::provider_dispatch::execute(
                             super::provider_dispatch::StreamingTurn {
+                                #[cfg(unix)]
+                                native_context: Some(native_context),
                                 pool: execution_pool.as_ref(),
                                 registration_origin,
                                 agy_foreground,
@@ -1842,6 +1848,7 @@ pub(super) async fn handle_text_message(
                 response_sent_offset: 0,
                 full_response: String::new(),
                 tmux_last_offset: Some(inflight_offset),
+                selector_generation,
                 new_session_id: session_id.clone(),
                 defer_watcher_resume,
                 reuse_status_panel_message: false,

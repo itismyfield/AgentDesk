@@ -96,7 +96,6 @@ fn cache_store() -> &'static Cache {
 #[cfg(any(test, feature = "test-support"))]
 thread_local! {
     pub static BEFORE_CAS: terminate_hook_tests::ProbeSlot = const { std::cell::RefCell::new(None) };
-    pub static CURRENT_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub static TRANSITIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub static AFTER_CAS: terminate_hook_tests::ProbeSlot = const { std::cell::RefCell::new(None) };
     pub static CLEANUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -230,88 +229,16 @@ pub fn result_for_test(row: &HostedObservation) -> Option<Recovery> {
             .map(|entry| entry.result.clone())
     })
 }
+#[cfg(any(test, feature = "test-support"))]
+pub use super::authority::CURRENT_READS;
+pub use super::authority::{check_child_clear, current};
 pub fn local(
     shared: &SharedData,
     record: &HostedExecution,
 ) -> Result<(ProviderKind, ChannelId), String> {
-    let owner = &record.owner;
-    let provider = ProviderKind::from_str(&owner.provider).ok_or("provider unavailable")?;
-    if provider != ProviderKind::Claude && provider != ProviderKind::Codex {
-        return Err("provider has no supported Herdr recovery".into());
-    }
-    let channel = owner
-        .channel_id
-        .parse::<u64>()
-        .ok()
-        .filter(|id| *id != 0)
-        .ok_or("channel unavailable")?;
-    let node = crate::config::session_hosts::local_node().ok_or("local node unavailable")?;
-    let root = crate::config::runtime_root().ok_or("runtime root unavailable")?;
-    // A thread's execution is compared with its parent's endpoint, where it runs.
-    use adk_runtime::services::session_host::thread_host::{PolicyHost, parent_policy};
-    let PolicyHost::Herdr { endpoint, .. } = parent_policy(channel) else {
-        return Err("endpoint unavailable".into());
-    };
-    if owner.discord_token_hash != shared.token_hash
-        || owner.owner_node != node
-        || owner.runtime_root != root.display().to_string()
-        || record.location.as_ref().is_none_or(|at| {
-            at.host != "herdr"
-                || at.execution_node != node
-                || endpoint.execution_node != node
-                || at.endpoint_config_key != endpoint.key
-                || std::path::Path::new(&at.socket_addr) != endpoint.socket_path
-                || at.named_session != endpoint.herdr_session
-                || at.pane_id.is_empty()
-        })
-    {
-        return Err("local owner or endpoint differs".into());
-    }
-    Ok((provider, ChannelId::new(channel)))
+    super::authority::local(&shared.token_hash, record)
 }
-pub async fn current(pool: &PgPool, row: &HostedObservation) -> Result<(), String> {
-    #[cfg(any(test, feature = "test-support"))]
-    CURRENT_READS.with(|count| count.set(count.get() + 1));
-    let HostedRecord::Known(record) = &row.record else {
-        return Err("unknown record".into());
-    };
-    let owner = &record.owner;
-    let canonical = HostedLookupKey::Canonical {
-        provider: &owner.provider,
-        identity: CanonicalSessionIdentity {
-            kind: SessionIdentityKind::DiscordChannel,
-            discord_token_hash: &owner.discord_token_hash,
-            channel_id: &owner.channel_id,
-        },
-    };
-    if hosted_execution::load_hosted_execution_pg(pool, canonical).await
-        != HostedLookup::Found(row.clone())
-    {
-        return Err("canonical execution changed or unreadable".into());
-    }
-    let (id, key) = crate::db::dispatched_session_canonical_identity::resolve_session_row_pg(
-        pool,
-        None,
-        Some(&owner.provider),
-        Some(CanonicalSessionIdentity {
-            kind: SessionIdentityKind::DiscordChannel,
-            discord_token_hash: &owner.discord_token_hash,
-            channel_id: &owner.channel_id,
-        }),
-    )
-    .await
-    .map_err(|e| format!("exact session key: {e:?}"))?
-    .ok_or("exact session key unavailable")?;
-    if id != row.session_id() {
-        return Err("exact session id differs".into());
-    }
-    if hosted_execution::load_hosted_execution_pg(pool, HostedLookupKey::SessionKey(&key)).await
-        != HostedLookup::Found(row.clone())
-    {
-        return Err("exact execution changed or unreadable".into());
-    }
-    Ok(())
-}
+
 async fn quiet(
     shared: &SharedData,
     provider: &ProviderKind,
@@ -334,9 +261,7 @@ async fn quiet(
             return Err("actor or dispatch is active".into());
         }
     }
-    if super::super::inflight::load_inflight_state_read_only_result(provider, channel.get())?
-        .is_some()
-    {
+    if super::super::inflight::legacy_channel_state_result(provider, channel.get())?.is_some() {
         return Err("inflight execution exists".into());
     }
     if dedupe::herdr_claim_admission(logical, true).is_ok() {
@@ -454,6 +379,22 @@ async fn recover_inner(
             Ok(lease) => lease,
             Err(why) => return held(why),
         };
+        use crate::services::session_host::thread_host::{PolicyHost, parent_policy};
+        if matches!(
+            parent_policy(channel.get()),
+            PolicyHost::Herdr {
+                via_parent: Some(_),
+                ..
+            }
+        ) {
+            let Some(probe) = herdr_endpoints().retired_probe(record) else {
+                return held("missing retired child endpoint".into());
+            };
+            let proof = tokio::task::spawn_blocking(move || probe.observe()).await;
+            if !matches!(proof, Ok(Ok(proof)) if proof.matches(record)) {
+                return held("retired child end unconfirmed".into());
+            }
+        }
         if let Err(e) = current(pool, row).await {
             return held(e);
         }
@@ -616,6 +557,7 @@ pub async fn close_expired_bound(
     if !authority.enabled() {
         return Err("expired_herdr_termination_disabled");
     }
+    guard_child_close(pool, row).await.map_err(|_| not_closed)?;
     let row_held = async { current(pool, row).await.is_ok() && holds.await };
     let fence = close_target_execution(record, target, row_held, authority)
         .await

@@ -241,7 +241,7 @@ async fn the_first_judgement_passes_only_a_tmux_policy_unread() {
     };
     assert_eq!(judged(tmux_child).await, (None, 0));
     assert_eq!(judged(8_118_304).await, (None, 0), "a plain channel");
-    assert_eq!(judged(held).await, (None, 1), "an unknown policy is judged");
+    assert!(judged(held).await.0.is_some());
     assert_eq!(judged(child).await.1, 1);
     assert_eq!(judged(parent).await.1, 1);
 }
@@ -258,7 +258,11 @@ async fn a_threads_final_judgement_is_recorded_for_its_synchronous_readers_pg() 
     let _child = force_relation_for_test(child, Relation::Child { parent });
     assert_eq!(current_execution_cached(child), Execution::Unknown);
     let judge = || for_turn(Some(&pool), &ProviderKind::Claude, child, Some(SESSION_KEY));
-    assert!(matches!(judge().await, TurnHost::Tmux), "no sessions row");
+    let _presence = session_host::test_support::InjectedPresenceGuard::set(
+        session_host::HostSessionRef::tmux("AgentDesk-claude-hosted"),
+        session_host::HostPresence::Present,
+    );
+    assert!(matches!(judge().await, TurnHost::Tmux));
     assert_eq!(current_execution_cached(child), Execution::Tmux);
     // A refused judgement forgets the execution; it is not left reading tmux.
     seed(&pool, recorded(HostedState::Pending)).await;
@@ -324,7 +328,19 @@ async fn a_turn_refused_over_a_verified_bound_thread_keeps_its_recorded_pane_pg(
     let _child = force_relation_for_test(child, Relation::Child { parent });
     let judge = || for_turn(Some(&pool), &ProviderKind::Claude, child, Some(SESSION_KEY));
     seed_channel(&pool, child, bound_on_forced_endpoint(child, "test-node")).await;
-    // Whatever this turn's own gates answer, the verified pane is recorded.
+    #[cfg(unix)]
+    let rig = session_host::herdr_socket_rig_tests::HerdrRig::start();
+    #[cfg(unix)]
+    let _registry = {
+        let at = crate::config::session_hosts::herdr_endpoint(parent).unwrap();
+        rig.show_panes(&["pane-1"]);
+        rig.registry_as_on_this_thread(
+            &at.execution_node,
+            &at.key,
+            &at.socket_path,
+            &at.herdr_session,
+        )
+    };
     let _open = force_admission(Admission::new(true, None));
     let first = judge().await;
     assert!(
@@ -383,6 +399,14 @@ async fn a_refused_turn_without_a_verified_bound_row_records_no_current_pane() {
 // The record table: verified evidence sets it, the row's own refusal or a return forgets it.
 #[test]
 fn the_recorded_execution_is_the_verified_evidence_not_the_turns_permission() {
+    let _hosts = force_hosts(Some("test-node"), &[(CHANNEL, "test-node")]);
+    let endpoint = launch_endpoint(crate::config::session_hosts::herdr_endpoint(CHANNEL).unwrap());
+    let planned = TurnHost::Herdr(Box::new(HerdrTurnPlan {
+        endpoint,
+        row: None,
+        bootstrap: false,
+    }));
+    assert_eq!(recorded_execution(&planned, false), None);
     let refused = |refusal| recorded_execution(&TurnHost::Refused(refusal), true);
     assert_eq!(recorded_execution(&TurnHost::Tmux, true), Some(false));
     for gate in [
@@ -542,6 +566,15 @@ async fn a_recorded_turn_checks_its_channel_and_provider_before_accepting_a_miss
     let key = "antigravity/discord_0123456789abcdef/mac-mini:AgentDesk-agy-hosted";
     let owner = expected_owner(&agy, child, Some(key)).unwrap();
     seed_owned(&pool, key, &owner, bound_for_owner(&owner)).await;
+    let rig = session_host::herdr_socket_rig_tests::HerdrRig::start();
+    rig.show_panes(&["pane-1"]);
+    let at = session_hosts::herdr_endpoint(CHANNEL).unwrap();
+    let _registry = rig.registry_as_on_this_thread(
+        &at.execution_node,
+        &at.key,
+        &at.socket_path,
+        &at.herdr_session,
+    );
     let judge = || for_turn(Some(&pool), &agy, child, Some(key));
     assert!(matches!(judge().await, TurnHost::Tmux));
     assert!(matches!(

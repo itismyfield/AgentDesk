@@ -471,7 +471,7 @@ impl Snapshot {
         provider: &ProviderKind,
         channel: ChannelId,
         ports: Arc<LivePorts>,
-    ) -> Result<(Self, Observation, Self), String> {
+    ) -> Result<(Box<Self>, Observation, Box<Self>), String> {
         Self::pair(shared, provider, channel, ports, false).await
     }
     async fn pair(
@@ -480,10 +480,11 @@ impl Snapshot {
         channel: ChannelId,
         ports: Arc<LivePorts>,
         for_poll: bool,
-    ) -> Result<(Self, Observation, Self), String> {
+    ) -> Result<(Box<Self>, Observation, Box<Self>), String> {
         let membership = ownership::Membership::collect(shared).await?;
         let epoch = ownership::epoch()?;
-        let mut before = Self::collect(shared, provider, channel, ports.clone()).await?;
+        let mut before =
+            Box::new(Box::pin(Self::collect(shared, provider, channel, ports.clone())).await?);
         let inventory = tokio::task::spawn_blocking(move || observe_inventory(channel.get()))
             .await
             .map_err(|e| e.to_string())?;
@@ -514,7 +515,7 @@ impl Snapshot {
         if for_poll {
             before.db_digest = before.db_digest(shared).await;
         }
-        let mut after = Self::collect(shared, provider, channel, ports).await?;
+        let mut after = Box::new(Box::pin(Self::collect(shared, provider, channel, ports)).await?);
         let next =
             ownership::OwnerInputs::collect(shared, membership, epoch, &names, channel.get())
                 .await?;
@@ -646,7 +647,8 @@ impl Snapshot {
         if let HostedLookup::Found(row) = &self.canonical
             && matches!(&row.record, HostedRecord::Known(record) if record.state == HostedState::Bound)
             && let Some(endpoint) =
-                session_host::thread_host::current_execution_cached(self.channel.get()).endpoint()
+                session_host::thread_host::execution_for(self.channel.get(), &self.provider)
+                    .endpoint()
             && herdr_bound::admitted_at(&shared, &self.provider, self.channel, row, &endpoint)
                 .is_some()
         {
@@ -843,7 +845,7 @@ pub struct Stamp {
     runtime_root: Option<std::path::PathBuf>,
     pub generation: u64,
     pub revision: u64,
-    pub snapshot: Option<Snapshot>,
+    pub snapshot: Option<Box<Snapshot>>,
     pub namespace: Option<Observation>,
     superseded: bool,
     pub(in crate::services::discord) notice: super::super::notice_identity::NoticeObservation,

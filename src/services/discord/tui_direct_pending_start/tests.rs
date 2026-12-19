@@ -1745,7 +1745,7 @@ fn backstop_abort_promotes_queued_follow_up_without_evicting_inflight() {
                         runtime_binding_present: true,
                     },
                     foreign_inflight_identity: Some((
-                        1516634295270117460,
+                        1516934068966000000,
                         "2026-06-17 11:43:13".to_string(),
                     )),
                 })

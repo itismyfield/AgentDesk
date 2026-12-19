@@ -84,7 +84,7 @@ impl Lab {
             false,
             "",
             None,
-            channel,
+            &super::TeardownClearance::require_tmux(None, channel, super::ProviderKind::Claude)?,
             false,
             None,
         )

@@ -4,7 +4,7 @@
 
 조사 기준은 `origin/main`의 `d97f7b9d655e4b0c8d83bb89e192968a5ea0f504`이다. 추가 셀은 `agy-headless` 하나다. Discord 텍스트 채널 하나에서 `agy --print --output-format stream-json`을 사용한다. `agy-parity-1121`과 `agy-priority-1121`에 따라 이 셀의 legacy 기준선을 #8274 활성화 전에 확보한다. #8274와 #8296의 증거까지 갖추면 코디네이터가 4채널 전환을 판정한다. E2E 배선 설계이므로 런타임 상태 차트 변경은 해당 없다.
 
-**개정 r2(설계 리뷰 P1 1건 반영).** 이 셀은 릴리스 dcserver가 아니라 #8124 시험 instance 안에서만 돈다. 봇은 Test-Antigravity(앱 ID `1573471163663785994`)이고 토큰은 시험 runtime root의 credential 파일로만 공급한다. 운영 설정·운영 봇 허용 목록·운영 credential·운영 Memento는 건드리지 않는다. 바뀐 절은 「격리 경계」, 「agy 셀」의 접점 문단, 「운영 변경 목록」, 「조각과 크기」다.
+**개정 r2(설계 리뷰 P1 1건 반영).** 이 셀은 릴리스 dcserver가 아니라 #8124 시험 instance 안에서만 돈다. 봇은 Test-Antigravity(앱 ID `1687925866667000000`)이고 토큰은 시험 runtime root의 credential 파일로만 공급한다. 운영 설정·운영 봇 허용 목록·운영 credential·운영 Memento는 건드리지 않는다. 바뀐 절은 「격리 경계」, 「agy 셀」의 접점 문단, 「운영 변경 목록」, 「조각과 크기」다.
 
 ## 현재 구조
 
@@ -44,7 +44,7 @@
 | 시험 runtime root | root는 `$HOME/.adk/dev/instances/<uuid>` 고정이고 override가 없다(`docs/dev-instance.md:13–18`). 바이너리는 `AGENTDESK_ROOT_DIR`·`AGENTDESK_CONFIG`·manifest 세 env가 모두 있어야 선언을 받는다(`src/config/test_instance.rs:50–73`). 경로에 `.adk/release`가 끼면 거절한다(`src/config/test_instance.rs:100–133`). | 변경 없음. agy 셀의 root·config·API·PG는 이 선언에서만 나온다. 릴리스 root로 떨어지는 경로가 없다는 것은 기존 거절이 담당한다. |
 | test_instance 선언 | manifest 키 집합은 고정이고 선택 키는 `claude_login` 하나다(`src/config/test_instance.rs:157–182`). `validate_profile`은 `tui-live`·세 봇·채널 정확히 둘만 받는다(`scripts/dev_instance/profile.py:40–53`). | `profile.py`에 프로필 표를 두고 `agy-headless`의 봇 키·채널 수를 정한다. manifest 선택 키에 `agy_login`을 더한다. witness의 필수 게이트(`scripts/dev_instance/profile.py:98–106`)도 프로필별로 둔다. 옛 `tui-live` manifest는 그대로 읽힌다. |
 | credential basename | `resolve_bot_token`은 inline 값이 없으면 `<root>/credential/<bot>_bot_token`을 읽는다(`src/services/discord/agentdesk_config.rs:147–154`). 쓰기 허용 이름은 다섯 개로 고정이다(`scripts/dev_instance/files.py:13–15`, `src/cli/dev_instance.rs:53–60`). 기동 승인은 credential 디렉터리의 파일 이름 집합이 네 개와 정확히 같을 것을 요구한다(`src/config/test_instance/lifecycle.rs:266–290`, `scripts/dev_instance/identity.py:203–208`). | basename은 **`antigravity_bot_token`** 이다. 시험 설정의 봇 키가 provider 이름이라(`scripts/dev_instance/config.py:150–158`) 기존 규칙대로 정해진다. 이 파일은 시험 root에만 있고 Test-Antigravity 전용이다. 허용 이름 두 곳에 한 줄씩 더하고, 필수 이름 집합을 프로필에서 뽑는다: `agy-headless`는 `antigravity_bot_token`·`announce_bot_token`·`notify_bot_token` 셋. control key를 만드는 이름 목록(`src/config/test_instance/lifecycle.rs:516–570`)도 같은 집합을 쓴다. inline token·token env는 만들지 않는다. |
-| identity 확인 | `up`은 stdin admission의 앱 ID와 각 credential로 조회한 `GET /users/@me` id가 같아야 진행한다(`scripts/dev_instance/identity.py:30–39`, `:178–200`). 바이너리는 같은 파일의 device·inode·크기·시각을 다시 대조한다(`src/config/test_instance/lifecycle.rs:291–326`). Driver는 운영 봇 ID 넷을 거절한다(`scripts/dev_instance/driver_admission.py:12–13`, `:35–37`). | admission 이름 집합과 역할 대조(`identity.py:180–182`)를 프로필 기준으로 바꾼다. agy 셀은 `profile.bots.antigravity` = admission의 `antigravity_bot_token` = Discord가 돌려준 id = `1573471163663785994` 네 값이 모두 같아야 한다. 운영 Antigravity 봇 ID를 `OPERATING_BOT_IDS`에 더한다(값은 코디네이터가 S1 브리프로 준다, 비밀 아님). |
+| identity 확인 | `up`은 stdin admission의 앱 ID와 각 credential로 조회한 `GET /users/@me` id가 같아야 진행한다(`scripts/dev_instance/identity.py:30–39`, `:178–200`). 바이너리는 같은 파일의 device·inode·크기·시각을 다시 대조한다(`src/config/test_instance/lifecycle.rs:291–326`). Driver는 운영 봇 ID 넷을 거절한다(`scripts/dev_instance/driver_admission.py:12–13`, `:35–37`). | admission 이름 집합과 역할 대조(`identity.py:180–182`)를 프로필 기준으로 바꾼다. agy 셀은 `profile.bots.antigravity` = admission의 `antigravity_bot_token` = Discord가 돌려준 id = `1687925866667000000` 네 값이 모두 같아야 한다. 운영 Antigravity 봇 ID를 `OPERATING_BOT_IDS`에 더한다(값은 코디네이터가 S1 브리프로 준다, 비밀 아님). |
 | env_clear·차단 목록 | supervisor는 상수와 선언만으로 자식 env를 만든다(`scripts/dev_instance/manifest.py:171–200`). 바이너리는 자기 env에 `MEMENTO_*`·`OP_*`·`AGENT_OP_*`·Discord token·`*_BOT_TOKEN`·`AGENTDESK_TOKEN`·provider API key가 있으면 시작을 거절한다(`src/config/test_instance/environment.rs:146–165`, `:198–227`). provider 자식은 `env_clear()` 뒤 선언값만 받는다(`src/config/test_instance/environment.rs:311–355`). | **빈 곳이 하나 있다.** agy 자식은 `Command::new` 뒤 overlay env만 얹어 띄우므로 dcserver env를 그대로 물려받는다(`src/services/stream_json_cli/runner.rs:61–69`, `src/services/stream_json_cli/dialects/agy.rs:65–97`). runner에서 `apply_overlay_to_command`(`src/services/provider_auth_profile.rs:446–458`)와 같은 `configure_child_command`를 거치게 한다. instance 밖에서는 이 함수가 아무것도 바꾸지 않는다(`environment.rs:311–312`). |
 | provider home·바이너리 | 시험 instance는 `claude`·`codex` 홈만 안다(`src/config/test_instance/environment.rs:241–249`). org의 auth profile은 정확히 둘이어야 한다(`:96–121`). PATH는 `<worktree>/target/debug:/usr/bin:/bin`이라 `agy`가 잡히지 않는다(`:168–196`, `src/services/platform/binary_resolver.rs:828–832`). | 새 child `src/config/test_instance/agy_cell.rs`가 프로필별 provider 집합, `antigravity` 홈, `agy_login` 검증을 맡는다. `agy` 경로는 선언한 절대경로를 `AGENTDESK_AGY_PATH`로 준다(기존 override 규칙 `src/services/platform/binary_resolver.rs:1282`, Claude 선례 `environment.rs:80–85`). `environment.rs`(850줄)에는 호출만 둔다. |
 | Memento 차단 | 설정의 `mcp_servers`가 비어 있고 memory backend가 file이어야 선언을 받는다(`src/config/test_instance/environment.rs:27–31`, `:402–415`, `src/config.rs`). 기본 Memento 주입(`src/config.rs`), Memento backend(`src/services/memory/memento.rs:102`), 기동 probe(`src/services/memory/runtime_state.rs:116`)는 선언이 있으면 모두 꺼진다. | 서버 쪽은 변경 없음. 남는 경로는 agy CLI가 자기 HOME에서 읽는 MCP 설정이다(`src/services/mcp_config/antigravity.rs:42–43`). 아래 「agy 로그인 홈」으로 막는다. `provider_has_memento_mcp`의 Antigravity 분기(`src/services/mcp_config.rs:89–95`)는 instance 안에서 false여야 하며 시험으로 고정한다. |
@@ -84,7 +84,7 @@
 
 **입력 주체.** Discord 입력은 Test-Announce의 평문이다. announce 봇의 메시지는 `DISPATCH:` 표식 없이 턴을 시작하고(`src/services/discord/dispatch_policy.rs:226–254`), instance는 announce 봇 ID를 자기 root의 `announce_bot_token`에서 해석한다(`src/services/discord/router/intake_gate.rs:338–358`). 조회도 Test-Announce로 한다. 시험 Driver의 REST 클라이언트는 지금 notify 전송과 announce 조회만 있으므로(`scripts/dev_instance/discord_rest.py:46–71`) announce 전송 하나를 더한다. 전송 전에 Driver admission(`scripts/dev_instance/driver_admission.py:27–62`)이 통과해야 한다. E-67은 `docs/data/api-endpoints.json`의 요청·`input-result` 계약을 바탕으로 하고 조각 1b가 추가하는 수용 증거를 쓴다.
 
-**종료·정확히 1회 판정** — 실행 시작의 최신 Discord ID와 instance의 head·기동 nonce, 시험 채널의 입력 ID 또는 HTTP origin을 고정한다. Test-Antigravity의 봇 ID와 해당 턴의 게시 ID로 본문 조각을 귀속한다. 입력·announce echo·완료 크롬은 본문 집계에서 제외한다. 동일 message ID의 edit는 마지막 본문으로 합치고, 새 ID에 복제된 본문은 중복으로 센다. 짧은 답은 완전한 본문 ID 한 개, 긴 답은 순서 있는 한 벌의 조각과 일치하는 완전한 논리 답 한 개가 기준이다. 성공 Done과 완료 푸터 또는 writer 완료 영수증을 턴과 대조한다. mailbox·대기열 idle 및 instance API의 `GET /api/turn-lease/antigravity/{channel_id}` idle 응답을 확인하고, legacy에서는 같은 채널의 읽기 전용 watcher-state와 대조해 남은 inflight가 없음을 확인한다. 진단 데이터가 없으면 lease·mailbox의 정상 응답까지 교차 확인하고 오류 응답은 idle로 해석하지 않는다. #8274 활성화 뒤에는 writer의 같은 턴 terminal commit과 입력 해제를 함께 본다. 마지막 턴은 종료 뒤 5초 동안 같은 관측 경계에서 늦은 중복을 검사한다. 잘못된 채널·instance 재기동·관측 누락·lease 잔존·부분 본문·timeout은 필요한 PASS 증거를 채우지 못한 결과다. 좌표는 `src/server/routes/turn_lease.rs:15–30`, `docs/data/api-endpoints.json`, `scripts/e2e/post_deploy_turn_smoke.py:367–401`, `src/services/discord/turn_bridge/stream_loop/content_arms.rs:310–359`, `src/services/discord/inflight/store.rs:473–542`이다.
+**종료·정확히 1회 판정** — 실행 시작의 최신 Discord ID와 instance의 head·기동 nonce, 시험 채널의 입력 ID 또는 HTTP origin을 고정한다. Test-Antigravity의 봇 ID와 해당 턴의 게시 ID로 본문 조각을 귀속한다. 입력·announce echo·완료 크롬은 본문 집계에서 제외한다. 동일 message ID의 edit는 마지막 본문으로 합치고, 새 ID에 복제된 본문은 중복으로 센다. 짧은 답은 완전한 본문 ID 한 개, 긴 답은 순서 있는 한 벌의 조각과 일치하는 완전한 논리 답 한 개가 기준이다. 성공 Done과 완료 푸터 또는 writer 완료 영수증을 턴과 대조한다. 시험 instance의 `GET /api/health/detail`에서 `mailbox_busy`로 antigravity 시험 채널의 턴·대기열 상태를 확인하고, legacy에서는 같은 채널의 읽기 전용 watcher-state와 대조해 남은 inflight가 없음을 확인한다. 진단 데이터가 없거나 조회가 실패하면 idle로 판정하지 않는다. #8274 활성화 뒤에는 writer의 같은 턴 terminal commit과 입력 해제를 함께 본다. 마지막 턴은 종료 뒤 5초 동안 같은 관측 경계에서 늦은 중복을 검사한다. 잘못된 채널·instance 재기동·관측 누락·lease 잔존·부분 본문·timeout은 필요한 PASS 증거를 채우지 못한 결과다. 좌표는 `scripts/e2e/agy_cell/scenario.py`의 `mailbox_busy`, `docs/data/api-endpoints.json`, `scripts/e2e/post_deploy_turn_smoke.py:367–401`, `src/services/discord/turn_bridge/stream_loop/content_arms.rs:310–359`, `src/services/discord/inflight/store.rs:473–542`이다.
 
 **시간 상한 제안** — 시나리오 상한은 E-65가 360초(preflight 최대 30초 + 60/180/60초 + 판정 30초), E-66과 E-67이 각각 120초(최대 20초 + 80초 + 20초)다. 여기에 instance 기동·admission 120초와 정지 20초를 더해 `up --wall-timeout`은 E-65 500초, E-66·E-67 260초로 준다. supervisor 상한 600초 안이다(`scripts/dev_instance/lifecycle.py:22–23`). 같은 단조시계 절대 기한의 잔여 시간으로 각 요청·대기·판정을 자르고 기한 직후 응답은 timeout으로 기록한다. instance 바이너리 빌드는 이 상한 밖이며 따로 1,800초로 끊는다. legacy 첫 실기에서 기동, 입력→첫 본문·마지막 본문·종료와 wall time을 남기고 상한을 다시 본다. Google 쿼터는 호출 수를 우선 제어한다. E-65는 배포당 한 시도에 프롬프트 3개, E-66은 주기 칸당 1개, E-67은 1b 수용 실행당 1개를 예약한다. 짧은 전용 시스템 프롬프트와 일반 텍스트만 쓴다. agy는 tool allowlist를 지원하지 않으므로(`src/services/stream_json_cli/dialects/agy.rs:15–36`) 도구 호출 여부는 격리 수단이 아니다. 격리는 위 instance 경계가 맡고, 도구 관측은 「리뷰 P2 판단」을 따른다.
 
@@ -115,12 +115,12 @@ O1–O5 각 착수 전 메인에 항목·호스트·되돌리기(`enabled=false`
 
 명령의 `<...>`는 코디네이터가 채우는 비밀 아닌 값이다. 비밀값은 `agent-op read`의 stdout을 다음 명령의 stdin으로만 넘긴다. 변수에 담지 않고, 인자·env·로그에 남기지 않으며, `set -x`를 켜지 않는다. op 참조는 필드 id를 쓴다(라벨 `자격 증명`은 참조에서 오류가 난다).
 
-**O1 Discord 채널 한 개 — 메인, announce 봇.** Test category(`1570615295284879391`, `docs/e2e-continuous.design.md:27`) 아래에 만든다. 릴리스 CLI의 채널 생성은 announce 봇으로 나간다(`src/cli/direct.rs`의 `cmd_discord_channel_create`, 인자는 `src/cli/args.rs:405–421`). 운영 봇 권한은 바꾸지 않는다.
+**O1 Discord 채널 한 개 — 메인, announce 봇.** Test category(`1678870266667000000`, `docs/e2e-continuous.design.md:27`) 아래에 만든다. 릴리스 CLI의 채널 생성은 announce 봇으로 나간다(`src/cli/direct.rs`의 `cmd_discord_channel_create`, 인자는 `src/cli/args.rs:405–421`). 운영 봇 권한은 바꾸지 않는다.
 
 ```sh
 ~/.adk/release/bin/agentdesk discord channel-create \
   --name adk-agy-headless-e2e \
-  --category-id 1570615295284879391 \
+  --category-id 1678870266667000000 \
   --topic "Antigravity headless stream-json E2E. Test-Antigravity 전용, 시험 instance 전용."
 # 출력 JSON의 id가 <AGY_CHANNEL_ID>다.
 ```
@@ -134,7 +134,7 @@ install -d -m 700 ~/.adk/dev/agy-cell
 umask 077
 cat > ~/.adk/dev/agy-cell/profile.json <<'JSON'
 {"schema_version": 1, "name": "agy-headless",
- "bots": {"antigravity": "1573471163663785994", "driver": "<NOTIFY_APP_ID>"},
+ "bots": {"antigravity": "1687925866667000000", "driver": "<NOTIFY_APP_ID>"},
  "channels": ["<AGY_CHANNEL_ID>"],
  "features": {"env": {"ADK_BUSY_INJECT": "off", "ADK_BUSY_INJECT_DISCORD_CHANNELS": [],
                       "ADK_BUSY_INJECT_STASH_CHANNELS": [], "ADK_QUEUED_HEAD_INJECT": "0",
@@ -143,7 +143,7 @@ cat > ~/.adk/dev/agy-cell/profile.json <<'JSON'
               "tui_writer": false, "tui_turn": false, "capacity_aware": true, "preferred_node": "local"}}
 JSON
 cat > ~/.adk/dev/agy-cell/admission.json <<'JSON'
-{"kind":"admission","schema":1,"identities":{"antigravity_bot_token":"1573471163663785994","announce_bot_token":"<ANNOUNCE_APP_ID>","notify_bot_token":"<NOTIFY_APP_ID>"}}
+{"kind":"admission","schema":1,"identities":{"antigravity_bot_token":"1687925866667000000","announce_bot_token":"<ANNOUNCE_APP_ID>","notify_bot_token":"<NOTIFY_APP_ID>"}}
 JSON
 ```
 

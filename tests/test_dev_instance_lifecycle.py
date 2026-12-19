@@ -396,6 +396,14 @@ sys.exit({exit_code})
                 spawn.assert_not_called()
                 self.assertFalse((self.fixture.base / lease.LEASE_NAME).exists())
 
+        with mock.patch.object(lifecycle, 'validate', return_value={**self.manifest, 'codex_login': {}}):
+            for kwargs, reason in [({}, 'owned runtime resources'),
+                                   ({'resources': {}, 'measurement': {}}, 'measurement requires')]:
+                with self.subTest(kwargs=kwargs), self.assertRaisesRegex(InstanceError, reason):
+                    self.supervise(digest, spawn=spawn, **kwargs)
+                spawn.assert_not_called()
+                self.assertFalse((self.fixture.base / lease.LEASE_NAME).exists())
+
     def test_multiple_gateway_children_refuse_without_spawning(self):
         digest = self.binary_fixture()
         spawn = mock.Mock()
@@ -822,7 +830,7 @@ class ResourceAuthorityTests(ResourceFixture):
         spawn.assert_not_called()
 
     def test_instance_without_tmux_on_its_path_owns_no_tmux_server(self):
-        with mock.patch("scripts.dev_instance.manifest.claude_runtime_path", return_value=str(self.scratch)):
+        with mock.patch("scripts.dev_instance.manifest.provider_runtime_path", return_value=str(self.scratch)):
             self.spec["max_aux"] = 2
             owner = self.owner()
             owner._start_tmux()

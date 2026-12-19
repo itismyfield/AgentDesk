@@ -270,7 +270,12 @@ pub fn run_from_args() -> Result<()> {
         .with(|slot| slot.borrow_mut().take())
         .unwrap_or_else(cli::args::parse);
     match outcome {
-        cli::args::ParseOutcome::Command { command, json } => cli::execute(command, json),
+        cli::args::ParseOutcome::Command { command, json } => cli::execute(
+            command,
+            json,
+            #[cfg(unix)]
+            services::discord::commands::control::native::clear_ports,
+        ),
         cli::args::ParseOutcome::RunServer => {
             config::test_instance::environment::refuse_service_management()
                 .map_err(anyhow::Error::msg)?;
@@ -313,18 +318,6 @@ use adk_test_support::test_support;
 /// Managed writer lifetime contracts; hosting and ownership admission remain internal.
 pub mod home_runtime {
     pub use crate::services::tui_o::writer::host::{ManagedWriterHandle, WriterStopped};
-}
-
-/// Dormant Decision input contracts: an approved event's single delivery, its boot recovery and
-/// its byte-keeping plans. The service that approves events calls them; no request reaches them.
-pub mod decision_input {
-    pub use crate::services::claude_tui::input::plan_preserved_submit as claude_preserved_plan;
-    pub use crate::services::codex_tui::input::owned_preserved_plan as codex_preserved_plan;
-    pub use crate::services::discord::decision_drain::recover_boot;
-    pub use crate::services::discord::health::decision_target::{
-        FirstAttempt, Normalized, Normalizer, deliver_once,
-    };
-    pub use crate::services::tui_input::human_frame::{PreservedFrame, preserved_decision_body};
 }
 
 /// Dormant iMessage reply contracts for admission and claim/ACK integration.

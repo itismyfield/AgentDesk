@@ -165,6 +165,7 @@ pub(super) async fn fresh_after_reset(
         crate::services::discord::prompt_builder::DispatchProfile::Full,
         None,
         Option::<&()>::None,
+        false,
     )
     .await
     .unwrap()
@@ -182,7 +183,7 @@ async fn a_clear_ends_a_running_tmux_session_and_forgets_its_provider_session_pg
         .into_iter()
         .enumerate()
     {
-        let channel = ChannelId::new(1_479_671_305_341_100_000 + n as u64);
+        let channel = ChannelId::new(1_479_671_304_900_000_000 + n as u64);
         let name = format!("adk-clear-end-{n}-{}", uuid::Uuid::new_v4().simple());
         let managed = Managed::start(&shared, &pool, &provider, (channel, &name)).await;
         let raw_session = "raw-provider-session-before-clear";
@@ -332,6 +333,7 @@ async fn a_clear_ends_a_running_tmux_session_and_forgets_its_provider_session_pg
             crate::services::discord::prompt_builder::DispatchProfile::Full,
             None,
             Option::<&()>::None,
+            false,
         )
         .await
         .unwrap();
@@ -366,7 +368,7 @@ async fn reset_closes_only_the_exact_ended_session_link_pg() {
     .into_iter()
     .enumerate()
     {
-        let channel = ChannelId::new(1_479_671_305_341_100_090 + i as u64);
+        let channel = ChannelId::new(1_479_671_304_930_000_000 + i as u64);
         let name = format!("adk-reset-k06-{i}-{}", uuid::Uuid::new_v4().simple());
         let managed = Managed::start(&shared, &pool, &provider, (channel, &name)).await;
         let mut row = InflightTurnState::new(
@@ -471,7 +473,7 @@ async fn non_tmux_clear_closes_the_stopped_session_and_resets_tokens_pg() {
     require_atomic_close(&pool).await;
     let shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
     let provider = ProviderKind::Antigravity;
-    let channel = ChannelId::new(1_479_671_305_341_100_099);
+    let channel = ChannelId::new(1_479_671_304_930_000_009);
     let managed = Managed::start(&shared, &pool, &provider, (channel, "adk-k06-gy-clear")).await;
     let token = Arc::new(CancelToken::new());
     let dispatch = "k06-non-tmux-clear";
@@ -554,9 +556,9 @@ async fn clearing_a_nonhosted_selector_without_end_authority_preserves_occupancy
 #[tokio::test]
 async fn a_clear_whose_tmux_probe_fails_kills_and_warns_only_if_the_kill_fails_pg() {
     for (channel_id, probe_fails, kill_fails) in [
-        (1_479_671_305_341_100_020, true, true),
-        (1_479_671_305_341_100_021, true, false),
-        (1_479_671_305_341_100_010, false, true),
+        (1_479_671_304_900_000_020, true, true),
+        (1_479_671_304_900_000_021, true, false),
+        (1_479_671_304_900_000_010, false, true),
     ] {
         let _root = crate::config::TestRuntimeRootGuard::new();
         let (db, pool) = postgres().await;
@@ -607,7 +609,7 @@ async fn a_clear_keeps_its_transition_until_the_session_has_ended_pg() {
     let shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
     let (provider, channel) = (
         ProviderKind::Claude,
-        ChannelId::new(1_479_671_305_341_100_012),
+        ChannelId::new(1_479_671_304_900_000_012),
     );
     let name = format!("adk-clear-transition-{}", uuid::Uuid::new_v4().simple());
     let managed = Managed::start(&shared, &pool, &provider, (channel, &name)).await;
@@ -640,7 +642,7 @@ async fn a_clear_keeps_its_transition_until_the_session_has_ended_pg() {
     db.drop().await;
 }
 
-const HERDR_NEVER_ATTACHED_CHANNEL: u64 = 1_479_671_305_341_200_003;
+const HERDR_NEVER_ATTACHED_CHANNEL: u64 = 1_479_671_305_092_000_000;
 
 // A clear ends a never-attached Pending with recorded evidence when the switch is on; with it off
 // nothing is closed or retired and the end is unconfirmed, yet the queue is still dropped.
@@ -714,7 +716,7 @@ async fn a_held_herdr_threads_clear_ends_its_stored_row_not_a_guessed_tmux_pg() 
     let _root = crate::config::TestRuntimeRootGuard::new();
     let (db, pool) = postgres().await;
     let shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
-    let (provider, parent) = (ProviderKind::Claude, 1_479_671_305_341_100_030);
+    let (provider, parent) = (ProviderKind::Claude, 1_479_671_304_900_000_030);
     let _hosts =
         crate::config::session_hosts::force_for_test(Some("test-node"), &[(parent, "test-node")]);
     for n in [1, 2, 3] {
@@ -826,7 +828,7 @@ async fn previous_session_rejects_a_foreign_owner_and_omits_an_untrusted_path_pg
     let host = crate::config::pin_runtime_host_for_test();
     let (db, pool) = postgres().await;
     let shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
-    let channel = ChannelId::new(1_479_671_305_341_100_245);
+    let channel = ChannelId::new(1_479_671_305_009_000_000);
     let provider = ProviderKind::Claude;
     let cwd = host.root.path();
     let id = uuid::Uuid::new_v4().to_string();

@@ -27,9 +27,30 @@ use crate::services::claude_tui::source_verify::{Left, SourceHistory, Visit};
 const THREAD_WRITER_POLICY: &str = "claude_thread_writer:";
 
 impl BindingContext {
-    #[cfg(unix)]
     pub(crate) fn claude_thread_writer_policy(parent: u64) -> String {
-        format!("{THREAD_WRITER_POLICY}{parent}")
+        Self::thread_parent_policy("claude", parent)
+    }
+    pub(crate) fn thread_parent_policy(provider: &str, parent: u64) -> String {
+        format!("{provider}_thread_writer:{parent}")
+    }
+    pub fn codex_herdr_source(&self) -> bool {
+        self.provider == "codex" && (self.source_policy.is_none() || self.thread_parent().is_some())
+    }
+
+    pub(crate) fn thread_parent(&self) -> Option<u64> {
+        if self.provider == "codex" && matches!(self.launch_mode.as_str(), "fresh" | "resume") {
+            return Self::codex_thread_parent(self.channel_id, self.source_policy.as_deref());
+        }
+        self.claude_thread_writer_parent()
+    }
+
+    pub(crate) fn codex_thread_parent(channel: Option<u64>, policy: Option<&str>) -> Option<u64> {
+        let channel = channel?;
+        policy?
+            .strip_prefix("codex_thread_writer:")?
+            .parse()
+            .ok()
+            .filter(|parent| *parent != 0 && channel != *parent)
     }
 
     pub(crate) fn claude_thread_writer_parent(&self) -> Option<u64> {
@@ -234,6 +255,61 @@ pub(crate) fn binding_judgments(channel: u64) -> io::Result<Option<Arc<JudgedHis
     };
     let _logs = lock_logs();
     judged(&path, || {}).map(Some)
+}
+
+pub fn settled_pane_source(
+    channel: u64,
+    pane: &str,
+    nonce: Option<&str>,
+) -> Option<(SourceId, u64)> {
+    let history = binding_judgments(channel).ok()??;
+    let mut open = None;
+    let mut latest = None;
+    for (seq, (line, reclaimed)) in (1..).zip(history.read.records.iter().zip(&history.reclaimed)) {
+        let event = &line.event;
+        if event.seq != seq || event.channel_id != channel {
+            return None;
+        }
+        if event.tmux_session != pane {
+            continue;
+        }
+        if event.provider != "claude" {
+            return None;
+        }
+        let source = match &event.new {
+            BindingTarget::Pending {
+                payload_session_id, ..
+            } => {
+                open = Some((seq, event.execution_nonce.as_deref(), payload_session_id));
+                continue;
+            }
+            BindingTarget::Source(source) => {
+                if *reclaimed || step(event, None, None, false) == Step::Switch {
+                    open = None;
+                }
+                source
+            }
+            BindingTarget::Resolved {
+                pending_seq,
+                source,
+            } => {
+                let (started, owner, session) = open.take()?;
+                if started != *pending_seq
+                    || owner.is_none_or(str::is_empty)
+                    || owner != event.execution_nonce.as_deref()
+                    || session != &source.session_id
+                {
+                    return None;
+                }
+                source
+            }
+            BindingTarget::Rejected { .. } => continue,
+        };
+        latest = Some((event, source));
+    }
+    let (event, source) = latest?;
+    (open.is_none() && nonce.is_none_or(|n| event.execution_nonce.as_deref() == Some(n)))
+        .then(|| (source.clone(), event.seq))
 }
 
 #[cfg(unix)]

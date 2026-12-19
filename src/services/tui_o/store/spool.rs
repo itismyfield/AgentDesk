@@ -1226,12 +1226,7 @@ mod tests {
             .unwrap();
         assert_eq!(first, [0, 3, 6]);
         channel
-            .backfill_replay(
-                &fixture.source,
-                (0, 0, 0),
-                std::slice::from_ref(&(3..6)),
-                true,
-            )
+            .backfill_replay(&fixture.source, (0, 0, 0), std::slice::from_ref(&(3..6)))
             .unwrap();
         let old_wire: Cursor =
             serde_json::from_slice(&fs::read(fixture.cursor_path()).unwrap()).unwrap();
@@ -1309,7 +1304,7 @@ mod tests {
         two_batches(&fixture, &mut channel);
         let source = &fixture.source;
         channel
-            .backfill_replay(source, (0, 0, 0), &[0..3, 3..6], true)
+            .backfill_replay(source, (0, 0, 0), &[0..3, 3..6])
             .unwrap();
         let exclude = |coord: SettledCoord| LedgerEntry::Excluded {
             unit_key: UnitKey {

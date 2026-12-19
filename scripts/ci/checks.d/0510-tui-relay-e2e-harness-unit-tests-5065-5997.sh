@@ -12,6 +12,7 @@ if run_check e2e "TUI relay e2e harness unit tests (#5065/#5997)"; then
   scripts.e2e.tui_relay.test_discord_client \
   scripts.e2e.tui_relay.test_driver_health \
   scripts.e2e.tui_relay.test_herdr_observe \
+  scripts.e2e.tui_relay.test_herdr_interrupt \
   scripts.e2e.tui_relay.test_presence_health \
   scripts.e2e.tui_relay.test_durable_delivery \
   scripts.e2e.tui_relay.test_durable_delivery_tool_cards \
@@ -28,6 +29,7 @@ if run_check e2e "TUI relay e2e harness unit tests (#5065/#5997)"; then
   scripts.e2e.tests.test_continuous_runner \
   scripts.e2e.tests.test_continuous_release_host \
   scripts.e2e.tests.test_agy_cell \
+  scripts.e2e.tests.test_agy_stop_command \
   tests.test_e2e_continuous_manifest \
   scripts.e2e.tui_relay.test_restart_queued_inputs \
   scripts.e2e.tui_relay.test_midturn_kill \

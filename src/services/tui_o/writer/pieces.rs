@@ -23,6 +23,7 @@ use crate::services::tui_o::shadow::{
 };
 use crate::services::tui_o::store::ledger::SettledCoord;
 use crate::services::tui_turn_state::TuiTurnState;
+use crate::utils::format::is_no_reply_only;
 
 pub use crate::services::tui_o::store::ledger::exclusion_reason::{
     TOOL_CALL_CARD, TOOL_CALL_PANEL, TOOL_RESULT_INTERNAL,
@@ -118,6 +119,13 @@ pub struct UnitDeriver {
 }
 
 impl UnitDeriver {
+    pub(super) fn native_notices(
+        &mut self,
+        port: Option<super::input_notices::NativeNoticeLookup>,
+    ) {
+        self.notices.native = port;
+    }
+
     pub(super) fn sealed_bytes(&self) -> usize {
         self.seals.sealed_bytes()
     }
@@ -624,9 +632,9 @@ impl UnitDeriver {
         }
     }
 
-    fn classifier_notice(&mut self, row: &serde_json::Value, version: u32) -> Vec<Derived> {
+    pub fn classifier_target<'a>(&mut self, row: &'a serde_json::Value) -> Option<&'a str> {
         if self.provider != ShadowProvider::Claude {
-            return Vec::new();
+            return None;
         }
         let source = &self.source;
         let session = source.as_ref().map(|source| source.session_id.as_str());
@@ -635,7 +643,7 @@ impl UnitDeriver {
                 .zip(row["sessionId"].as_str())
                 .is_some_and(|(a, b)| a != b)
         {
-            return Vec::new();
+            return None;
         }
         if claude_turn_end(row) {
             self.classifier_prompts.remove(source);
@@ -643,17 +651,21 @@ impl UnitDeriver {
             self.classifier_prompts
                 .insert(source.clone(), prompt.into());
         }
-        let Some(target) = TuiTurnState::claude_classifier_target(row, session) else {
+        let target = TuiTurnState::claude_classifier_target(row, session)?;
+        (self.classifier_prompts.get(source)?.as_str() == target).then(|| {
+            self.classifier_prompts.remove(source);
+            target
+        })
+    }
+
+    fn classifier_notice(&mut self, row: &serde_json::Value, version: u32) -> Vec<Derived> {
+        let Some(target) = self.classifier_target(row) else {
             return Vec::new();
         };
-        if self.classifier_prompts.get(source).map(String::as_str) != Some(target) {
-            return Vec::new();
-        }
-        self.classifier_prompts.remove(source);
         if version < crate::services::tui_o::shadow::SAFETY_CLASSIFIER_VERSION {
             return Vec::new();
         }
-        if let (Some(summary), Some(source)) = (&mut self.summary, source) {
+        if let (Some(summary), Some(source)) = (&mut self.summary, &self.source) {
             summary.physical_end(&source.path);
         }
         self.unit(
@@ -844,7 +856,14 @@ impl UnitDeriver {
         {
             out.extend(cards.close());
         }
-        if let UnitPlan::Excluded(reason) = planned {
+        let exclusion = match (planned, unit_key.kind, &content) {
+            (UnitPlan::Excluded(reason), _, _) => Some(reason),
+            (_, UnitKind::Body, UnitContent::Payload(text)) if is_no_reply_only(text) => {
+                Some("no_reply")
+            }
+            _ => None,
+        };
+        if let Some(reason) = exclusion {
             out.push(Derived::Excluded {
                 unit_key,
                 reason: reason.into(),

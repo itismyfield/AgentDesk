@@ -2,7 +2,9 @@ use std::num::NonZeroU64;
 
 use super::{DiscordPort, GatewayPort, PostOutcome, confirm, serenity};
 use crate::services::provider::ProviderKind;
-use crate::services::tui_o::writer::agy_delivery::{Evidence, Piece, Post, Transport, hash};
+use crate::services::tui_o::writer::agy_delivery::{
+    Evidence, Piece, Post, Transport, hash, hash_echo,
+};
 use serenity::{
     Channel, ChannelId, ChannelType, CreateMessage, GetMessages, Nonce, Permissions, UserId,
 };
@@ -17,7 +19,7 @@ impl From<&Piece> for Correlation {
     fn from(piece: &Piece) -> Self {
         Self {
             nonce: piece.nonce.clone(),
-            echo_hash: piece.echo_hash(),
+            echo_hash: hash_echo(&piece.payload),
         }
     }
 }
@@ -45,7 +47,7 @@ impl Correlation {
     ) -> bool {
         message.channel_id.get() == channel
             && message.author.id.get() == bot
-            && hash(message.content.trim_end()) == echo_hash
+            && hash_echo(&message.content) == echo_hash
     }
 }
 
@@ -183,7 +185,7 @@ impl crate::services::tui_o::writer::agy_delivery::LiveTransport for GatewayPort
         {
             return Post::NotSent("agy activity scope or nonce changed".into());
         }
-        let echo_hash = next.echo_hash();
+        let echo_hash = hash_echo(&next.payload);
         let http = self.http.clone();
         let payload = next.payload.clone();
         let bot = self.bot_id;
@@ -257,7 +259,9 @@ pub mod projection {
             shared
                 .turn_finalizer
                 .note_mailbox_released(key, shared.clone());
-            if discord::reaction_lifecycle::is_real_discord_message_id_value(id) {
+            if !crate::services::tui_o::cutover::owns_output(channel.get())
+                && discord::reaction_lifecycle::is_real_discord_message_id_value(id)
+            {
                 discord::turn_view_reconciler::note_intake_turn_cleared_via_shared(
                     shared,
                     channel,
@@ -302,11 +306,13 @@ pub mod projection {
             ),
             outcome: crate::db::turns::TerminalOutcome,
             body: Option<&str>,
+            (steered, fingerprint): (&[u64], [u8; 32]),
         ) -> Result<(), String> {
             use super::serenity::MessageId;
             use crate::db::session_transcripts::{
-                PersistSessionTranscript, SessionTranscriptEvent, SessionTranscriptEventKind,
-                discord_message_started_at_millis, persist_native_completion_db,
+                NativeTranscriptWrite, PersistSessionTranscript, SessionTranscriptEvent,
+                SessionTranscriptEventKind, capture_native_transcript_revision,
+                discord_message_started_at_millis, persist_native_completion_cas_db,
             };
             use crate::services::discord::metrics::recovered_turn_duration_ms;
             let channel = lease.key.destination.get();
@@ -368,12 +374,16 @@ pub mod projection {
                     content: body.to_owned(),
                     ..SessionTranscriptEvent::new(SessionTranscriptEventKind::Result)
                 };
-                let stored = persist_native_completion_db(
+                let channel_text = channel.to_string();
+                let expected = capture_native_transcript_revision(pool, &turn, &channel_text)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                let stored = persist_native_completion_cas_db(
                     Some(pool),
                     PersistSessionTranscript {
                         turn_id: &turn,
                         session_key: Some(&row.session_key),
-                        channel_id: Some(&channel.to_string()),
+                        channel_id: Some(&channel_text),
                         agent_id: binding.as_ref().map(|binding| binding.role_id.as_str()),
                         provider: Some(ProviderKind::Antigravity.as_str()),
                         dispatch_id: row.dispatch_id.as_deref(),
@@ -386,16 +396,43 @@ pub mod projection {
                         )),
                     },
                     row.channel_context,
+                    &expected,
                 )
                 .await
                 .map_err(|error| error.to_string())?;
-                if !stored {
+                if stored != NativeTranscriptWrite::Committed {
                     return Err("agy completion transcript was not stored".into());
+                }
+            }
+            let messages = std::iter::once(id)
+                .chain(steered.iter().copied())
+                .filter(|id| {
+                    outcome == crate::db::turns::TerminalOutcome::Completed
+                        && discord::reaction_lifecycle::is_real_discord_message_id_value(*id)
+                })
+                .collect();
+            let delivery = crate::services::turn_orchestrator::native_settlement::Delivery {
+                channel,
+                primary: id,
+                execution: execution.to_string(),
+                evidence: format!("{}:{fingerprint:?}", lease.key.nonce),
+                messages,
+            };
+            let owners = (self.0.restart.native_channel_owners.get())
+                .ok_or("native delivery owner missing")?;
+            let owner = owners.import_delivery(&self.0, &delivery).await?;
+            for &message in &delivery.messages {
+                if message != id {
+                    self.0
+                        .turn_view_reconciler
+                        .confirm_joined(&self.0, channel, message)
+                        .await;
                 }
             }
             crate::services::agy_acp::steering::delivered(pool, lease.key, execution, &receipt)
                 .await
-                .map_err(|error| error.to_string())
+                .map_err(|error| error.to_string())?;
+            owner.receipt_committed(&self.0, delivery).await
         }
 
         async fn apply(&self, lease: TurnLease, effect: Effect) -> Result<(), String> {
@@ -572,15 +609,15 @@ mod tests {
         message.author.id = UserId::new(9);
         message.content = payload.into();
         assert!(expected.matches(&message, 7, 9));
-        message.content = payload.trim_end().into();
+        message.content = payload.trim().into();
         assert!(expected.matches(&message, 7, 9));
         assert!(!expected.matches(&message, 8, 9));
         assert!(!expected.matches(&message, 7, 8));
-        for other in ["one\ntwo", "  one two", "  one\ntwO"] {
+        for other in ["one\n two", "  one two", "  one\ntwO"] {
             message.content = other.into();
             assert!(!expected.matches(&message, 7, 9));
         }
-        message.content = payload.trim_end().into();
+        message.content = payload.trim().into();
         assert!(message.embeds.is_empty());
         message.nonce = Some(Nonce::String(piece.nonce.clone()));
         assert!(expected.matches(&message, 7, 9));

@@ -272,7 +272,7 @@ pub async fn resolve_tmux_session_for_cancel(
     if let Some(binding) = shared.tmux_watchers.channel_binding(&channel_id) {
         return Some(binding.tmux_session_name);
     }
-    if let Some(state) = discord::inflight::load_inflight_state(&provider, channel_id.get())
+    if let Some(state) = discord::inflight::legacy_channel_state(&provider, channel_id.get())
         && let Some(session) = state.tmux_session_name
     {
         return Some(session);

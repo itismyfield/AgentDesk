@@ -15,9 +15,10 @@ use crate::services::tui_o::{
 };
 use serde_json::json;
 use std::sync::{
-    Mutex,
+    Mutex, OnceLock,
     atomic::{AtomicUsize, Ordering},
 };
+use std::time::Duration;
 
 tokio::task_local! {
     pub static TERMINAL_READBACK_CHECKED: tokio::sync::mpsc::UnboundedSender<Instant>;
@@ -35,11 +36,30 @@ pub struct Port {
     pub on_get: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     pub get_once: AtomicUsize,
     evidence: PostEvidence,
+    settlement_look_delays: OnceLock<(Duration, Duration)>,
 }
+
+impl Port {
+    pub fn use_fast_settlement(&self) {
+        self.settlement_look_delays
+            .set((Duration::from_millis(10), Duration::from_millis(30)))
+            .unwrap();
+    }
+}
+
 impl DiscordPort for Port {
     fn bot_id(&self) -> u64 {
         42
     }
+
+    fn settlement_look_delays(&self) -> (Duration, Duration) {
+        use crate::services::tui_o::writer::confirm::{FIRST_LOOK, LAST_LOOK};
+        self.settlement_look_delays
+            .get()
+            .copied()
+            .unwrap_or((FIRST_LOOK, LAST_LOOK))
+    }
+
     fn post(
         &self,
         _: u64,
@@ -386,6 +406,7 @@ impl Fixture {
             on_get: Mutex::new(None),
             get_once: AtomicUsize::new(0),
             evidence,
+            settlement_look_delays: OnceLock::new(),
         });
         let mut writer = ChannelWriter::new(channel_store, gate, port.clone(), Lease, Alarms);
         for piece in work {
@@ -1023,6 +1044,59 @@ fn fixture_local(f: &Fixture) -> Option<delivery_evidence::LocalEvidence> {
             .collect::<Vec<_>>(),
         Instant::now() + std::time::Duration::from_secs(10),
     )
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn i9743_readback_accepts_trimmed_split_without_post_confirmation() {
+    let root = tempfile::tempdir().unwrap();
+    let _root = crate::config::set_agentdesk_root_for_test(root.path());
+    let body = format!("{}\n\n  - {}", "a".repeat(1980), "b".repeat(30));
+    let f = Fixture::new(974301, ProviderKind::Claude, &[&body]).await;
+    let plan = f.plan();
+    assert_eq!(plan.pieces.len(), 2);
+    for message in f.port.messages.lock().unwrap().iter_mut() {
+        message.content = message.content.trim().to_owned();
+    }
+    let deadline = Instant::now() + std::time::Duration::from_secs(10);
+    assert!(
+        episode(&f.root, None, &*f.port, &plan, deadline)
+            .await
+            .is_some()
+    );
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn i9743_silent_turn_does_not_publish_no_reply_after_six_newlines() {
+    let root = tempfile::tempdir().unwrap();
+    let _root = crate::config::set_agentdesk_root_for_test(root.path());
+    let mut leaked = Vec::new();
+    for (channel, provider) in [
+        (974303, ProviderKind::Claude),
+        (974304, ProviderKind::Codex),
+    ] {
+        let f = Fixture::new_scoped(
+            channel,
+            provider,
+            &["\n\n\n\n\n\nNO_REPLY"],
+            0,
+            None,
+            None,
+            (0, false, false, PostEvidence::Trimmed),
+        )
+        .await;
+        if f.port
+            .messages
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|m| m.content == "NO_REPLY")
+        {
+            leaked.push(channel);
+        }
+    }
+    assert!(leaked.is_empty(), "{leaked:?}");
 }
 
 #[cfg(test)]

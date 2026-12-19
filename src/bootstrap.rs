@@ -39,13 +39,6 @@ pub(crate) fn initialize() -> Result<BootstrapState> {
         loaded.config
     };
 
-    if let Err(error) = crate::services::mcp_config::sync_codex_mcp_servers(&config) {
-        tracing::warn!("  [mcp] Failed to sync Codex MCP servers: {error}");
-    }
-    if let Err(error) = crate::services::mcp_config::sync_antigravity_mcp_servers(&config) {
-        tracing::warn!("  [mcp] Failed to sync Antigravity MCP servers: {error}");
-    }
-
     // #1699: install the prompt-manifest retention snapshot so write-time
     // truncation in `db::prompt_manifests::save_prompt_manifest_pg` reflects
     // the operator-chosen `agentdesk.yaml` policy. Set-once; restart required
@@ -195,6 +188,12 @@ pub(crate) async fn prepare_and_install_boot_snapshots(
     let mailbox_work = prepare_remote_mailbox(config, pool).await?;
     crate::services::session_host::policy::boot_grants::prepare(selection.hosts()).await;
     install_boot_snapshots(config, selection)?;
+    if crate::services::mcp_config::sync_codex_mcp_servers(config).is_err() {
+        tracing::warn!("  [mcp] Failed to sync Codex MCP servers");
+    }
+    if crate::services::mcp_config::sync_antigravity_mcp_servers(config).is_err() {
+        tracing::warn!("  [mcp] Failed to sync Antigravity MCP servers");
+    }
     adk_runtime::services::remote_agent_mailbox::install(config, mailbox_work, pool.is_some());
     crate::cli::dcserver::decision_boot::initialize_staged()
         .await

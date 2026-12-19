@@ -11,8 +11,8 @@ subcommand starts the server.
 
 Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this file drifts.
 
-- Top-level commands: 39
-- Commands including nested subcommands: 77
+- Top-level commands: 38
+- Commands including nested subcommands: 76
 
 ## Global options
 
@@ -42,9 +42,6 @@ Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this 
 | [`agentdesk send-to-agent`](#agentdesk-send-to-agent) | Send an agent message or start a turn through the loopback Full server |  |
 | [`agentdesk docs`](#agentdesk-docs) | Read the bundled API documentation locally |  |
 | [`agentdesk guide`](#agentdesk-guide) | Read the offline AgentDesk operations and API guide |  |
-| [`agentdesk turn-lease`](#agentdesk-turn-lease) | Inspect or explicitly release one turn lease while preserving its session |  |
-| [`agentdesk turn-lease inspect`](#agentdesk-turn-lease-inspect) | Read the exact active mailbox lease (JSON, no mutation) |  |
-| [`agentdesk turn-lease release`](#agentdesk-turn-lease-release) | Release that lease without stopping or restarting the provider session |  |
 | [`agentdesk force-kill`](#agentdesk-force-kill) | Force-kill a session through the loopback Full server |  |
 | [`agentdesk monitoring`](#agentdesk-monitoring) | Monitor status commands for Discord channels |  |
 | [`agentdesk monitoring start`](#agentdesk-monitoring-start) | Register or refresh a monitor status entry |  |
@@ -99,8 +96,10 @@ Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this 
 | [`agentdesk herdr terminate`](#agentdesk-herdr-terminate) | Ask the local server to close one execution's pane and retire it; needs the live switch |  |
 | [`agentdesk herdr probe-user-default`](#agentdesk-herdr-probe-user-default) | Check the execution user's own herdr server once; reads no AgentDesk config or database |  |
 | [`agentdesk decision`](#agentdesk-decision) | Ask the operator to decide, and read a Decision request |  |
-| [`agentdesk decision ask`](#agentdesk-decision-ask) | Store a Decision request from a JSON body; nothing is posted until publication is wired |  |
+| [`agentdesk decision ask`](#agentdesk-decision-ask) | Post a Decision request from a JSON body in its category's Decision forum |  |
 | [`agentdesk decision get`](#agentdesk-decision-get) | Read one Decision request |  |
+| [`agentdesk decision reply`](#agentdesk-decision-reply) | Post a follow-up that mentions the operator under the request |  |
+| [`agentdesk decision close`](#agentdesk-decision-close) | Close the request with its conclusion |  |
 | [`agentdesk o`](#agentdesk-o) | Read-only checks of the O writer against local transcripts |  |
 | [`agentdesk o replay`](#agentdesk-o-replay) | Re-derive recent transcripts through the writer's parser, seals and block rules |  |
 
@@ -292,39 +291,6 @@ Usage: `agentdesk guide [TOPIC]`
 | Argument | Value | Default | Description |
 |---|---|---|---|
 | `[TOPIC]` | `String` |  | Guide topic (omit to list topics) |
-
-## `agentdesk turn-lease`
-
-Inspect or explicitly release one turn lease while preserving its session
-
-Usage: `agentdesk turn-lease <COMMAND>`
-
-Subcommands:
-
-- `inspect` — Read the exact active mailbox lease (JSON, no mutation)
-- `release` — Release that lease without stopping or restarting the provider session
-
-### `agentdesk turn-lease inspect`
-
-Read the exact active mailbox lease (JSON, no mutation)
-
-Usage: `agentdesk turn-lease inspect [OPTIONS]`
-
-| Argument | Value | Default | Description |
-|---|---|---|---|
-| `--provider <PROVIDER>` (required) | `String` |  |  |
-| `--channel-id <CHANNEL_ID>` (required) | `std::num::NonZeroU64` |  |  |
-
-### `agentdesk turn-lease release`
-
-Release that lease without stopping or restarting the provider session
-
-Usage: `agentdesk turn-lease release [OPTIONS]`
-
-| Argument | Value | Default | Description |
-|---|---|---|---|
-| `--expected <EXPECTED>` (required) | `String` |  | Exact JSON object returned by inspect; never resolved from current age |
-| `--reason <REASON>` (required) | `String` |  | Operator's explanation of why this turn may be released |
 
 ## `agentdesk force-kill`
 
@@ -901,12 +867,14 @@ Usage: `agentdesk decision <COMMAND>`
 
 Subcommands:
 
-- `ask` — Store a Decision request from a JSON body; nothing is posted until publication is wired
+- `ask` — Post a Decision request from a JSON body in its category's Decision forum
 - `get` — Read one Decision request
+- `reply` — Post a follow-up that mentions the operator under the request
+- `close` — Close the request with its conclusion
 
 ### `agentdesk decision ask`
 
-Store a Decision request from a JSON body; nothing is posted until publication is wired
+Post a Decision request from a JSON body in its category's Decision forum
 
 Usage: `agentdesk decision ask [OPTIONS]`
 
@@ -918,11 +886,34 @@ Usage: `agentdesk decision ask [OPTIONS]`
 
 Read one Decision request
 
-Usage: `agentdesk decision get <ID>`
+Usage: `agentdesk decision get <REQUEST>`
 
 | Argument | Value | Default | Description |
 |---|---|---|---|
-| `<ID>` | `String` |  | Request id the ask answered |
+| `<REQUEST>` | `String` |  | The request's ref, or the id the ask answered |
+
+### `agentdesk decision reply`
+
+Post a follow-up that mentions the operator under the request
+
+Usage: `agentdesk decision reply [OPTIONS] <REQUEST> <BODY>`
+
+| Argument | Value | Default | Description |
+|---|---|---|---|
+| `<REQUEST>` | `String` |  | The request's ref, or the id the ask answered |
+| `<BODY>` | `String` |  |  |
+| `--key <KEY>` | `String` |  | Names this reply when the same text is meant twice |
+
+### `agentdesk decision close`
+
+Close the request with its conclusion
+
+Usage: `agentdesk decision close <REQUEST> <CONCLUSION>`
+
+| Argument | Value | Default | Description |
+|---|---|---|---|
+| `<REQUEST>` | `String` |  | The request's ref, or the id the ask answered |
+| `<CONCLUSION>` | `String` |  |  |
 
 ## `agentdesk o`
 

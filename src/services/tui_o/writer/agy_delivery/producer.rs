@@ -600,6 +600,7 @@ pub(super) async fn launch_bound(
     let create = herdr_launch::launch_herdr_session_as(
         pool,
         HerdrLaunch {
+            child: None,
             endpoint: Some(plan.endpoint.clone()),
             owner: owner.clone(),
             channel_id: Some(channel),
@@ -607,7 +608,6 @@ pub(super) async fn launch_bound(
             resume: false,
             resume_start: None,
             provider_root: None,
-            takeover_ended: noop_end,
         },
         (plan.identity, Some(relay.clone())),
         |_| {
@@ -746,8 +746,6 @@ fn problem(error: impl std::fmt::Debug) -> String {
     format!("agy recorded custody held: {error:?}")
 }
 
-fn noop_end(_: u64, _: &str, _: &str) {}
-
 struct Writer<'a, 'b, P, L> {
     root: &'a Path,
     handoff: Option<tokio::sync::oneshot::Sender<()>>,
@@ -783,6 +781,10 @@ pub async fn footer_quota(
 }
 
 impl<P: LiveTransport, L: DeliveryLease> RecordedObserver for Writer<'_, '_, P, L> {
+    fn may_recover(&self) -> bool {
+        self.plan.is_none() && self.live.may_recover()
+    }
+
     fn on_handed_off(&mut self) {
         if let Some(sender) = self.handoff.take() {
             let _ = sender.send(());
@@ -833,6 +835,7 @@ impl<P: LiveTransport, L: DeliveryLease> RecordedObserver for Writer<'_, '_, P, 
         if saved.rows_affected() != 1 {
             return Err("agy recorded selector no longer belongs to the launch".into());
         }
+        self.raw = Some(session.to_owned());
         Ok(())
     }
 

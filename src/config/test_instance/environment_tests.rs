@@ -537,6 +537,11 @@ fn claude_login_rejects_slot_one_unknown_keys_and_receipt_drift() {
 
 #[test]
 fn review_codex_override_is_never_executed_in_opt_in() {
+    let selector = "krx_config_unix_tests::environment_tests::review_codex_override_is_never_executed_in_opt_in";
+    if std::env::var_os("ADK_TEST_COMBINED_SLOT_CHILD").is_some() {
+        check_combined_codex_slot(selector);
+        return;
+    }
     const CASE: &str = "ADK_REVIEW_CODEX_CHILD";
     if std::env::var_os(CASE).is_some() {
         initialize().unwrap();
@@ -602,7 +607,6 @@ fn review_codex_override_is_never_executed_in_opt_in() {
     .unwrap();
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let selector = "krx_config_unix_tests::environment_tests::review_codex_override_is_never_executed_in_opt_in";
     let out = tests::command(&root)
         .args(["--exact", selector, "--nocapture"])
         .env(CASE, "1")
@@ -610,6 +614,7 @@ fn review_codex_override_is_never_executed_in_opt_in() {
         .output()
         .unwrap();
     tests::assert_single_test_passed(&out, selector);
+    check_combined_codex_slot(selector);
 }
 
 #[test]
@@ -903,6 +908,7 @@ mod login_admission_tests {
         HostedExecution, HostedOwner, HostedRecord, HostedState,
     };
     use crate::db::dispatched_sessions::hosted_execution::{HostedLocation, SourceRef};
+    use crate::services::claude::herdr_turn::dispatch::execute;
     use crate::services::claude::herdr_turn::*;
     use crate::services::claude_tui::hook_server::HookEvent;
     use crate::services::herdr_launch::{HerdrLaunchEndpoint, HerdrLaunchHost};
@@ -935,6 +941,15 @@ mod login_admission_tests {
         environment::set_metadata_program_for_tests(home.join("metadata-probe"));
         struct Ports(std::sync::atomic::AtomicUsize);
         impl HerdrTurnPorts for Ports {
+            fn child(
+                &self,
+                turn: &crate::services::claude::herdr_turn::HerdrTurn<'_>,
+                nonce: &str,
+            ) -> Result<Option<Arc<dyn crate::services::claude::herdr_turn::ChildExecution>>, String>
+            {
+                crate::services::claude::herdr_turn::child::of(turn, nonce)
+            }
+
             fn owner_port(&self) -> crate::services::herdr_launch::OwnerPort {
                 crate::services::discord::HERDR_OWNER_PORT
             }
@@ -1554,4 +1569,78 @@ fn claude_login_username_comes_from_effective_user_only() {
         }
         tests::assert_single_test_passed(&child.output().unwrap(), NAME);
     }
+}
+
+fn check_combined_codex_slot(name: &str) {
+    use crate::services::platform::binary_resolver::resolve_provider_binary;
+    use crate::services::provider::ProviderKind;
+    use crate::services::provider_auth_profile::ProviderAuthOverlay;
+    use std::os::unix::fs::PermissionsExt;
+
+    const CHILD: &str = "ADK_TEST_COMBINED_SLOT_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        initialize().unwrap();
+        let root = &current().unwrap().unwrap().root;
+        environment::set_metadata_program_for_tests(
+            root.ancestors().nth(4).unwrap().join("metadata-probe"),
+        );
+        let cli = std::env::var("AGENTDESK_CODEX_PATH").unwrap();
+        assert_eq!(
+            resolve_provider_binary("codex").resolved_path.as_deref(),
+            Some(cli.as_str())
+        );
+        assert!(crate::services::claude_command::ClaudeBinary::resolve().is_ok());
+        let codex_home = environment::provider_home("codex").unwrap().unwrap();
+        let mut overlay = ProviderAuthOverlay {
+            profile_id: "test-codex".into(),
+            provider: ProviderKind::Codex,
+            home: Some(codex_home.clone()),
+            env: [(
+                "CODEX_HOME".into(),
+                codex_home.to_string_lossy().into_owned(),
+            )]
+            .into(),
+            unset: Default::default(),
+        };
+        assert!(environment::provider_shell_environment(&overlay).is_ok());
+        overlay
+            .env
+            .insert("CODEX_HOME".into(), "/synthetic/operating-home".into());
+        assert!(environment::provider_shell_environment(&overlay).is_err());
+        overlay.env.insert(
+            "CODEX_HOME".into(),
+            codex_home.to_string_lossy().into_owned(),
+        );
+        std::fs::remove_file(codex_home.join("auth.json")).unwrap();
+        assert!(environment::provider_shell_environment(&overlay).is_err());
+        assert!(resolve_provider_binary("codex").resolved_path.is_none());
+        return;
+    }
+    let (_temp, root, host) = claude_login_fixture(false);
+    bind_claude_login(&root, &host);
+    let login_home = host.join(".adk/dev/codex-login/slot-1");
+    let codex_home = root.join("home/.adk/profiles/codex/test-codex");
+    for dir in [&login_home, &codex_home] {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let file = dir.join("auth.json");
+        std::fs::write(&file, "synthetic").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let cli = host.join(".local/bin/codex");
+    std::fs::write(&cli, "synthetic executable").unwrap();
+    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+    for name in ["manifest.json", "receipt.json"] {
+        let path = root.join(name);
+        let mut doc = read_json(&path).unwrap();
+        doc["codex_login"] = serde_json::json!({"mode":"test_slot","account_slot":1,
+            "login_home":login_home,"codex_home":codex_home,"cli":cli});
+        std::fs::write(path, doc.to_string()).unwrap();
+    }
+    let out = tests::command(&root)
+        .args(["--exact", name, "--nocapture"])
+        .env(CHILD, "1")
+        .output()
+        .unwrap();
+    tests::assert_single_test_passed(&out, name);
 }

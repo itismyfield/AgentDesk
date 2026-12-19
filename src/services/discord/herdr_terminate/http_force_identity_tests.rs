@@ -271,6 +271,63 @@ fn e08_initial_execution_identity_is_immutable_pg() {
     });
 }
 
+#[test]
+fn agy_http_forced_cancel_retires_only_selected_execution_pg() {
+    agy_http_force(
+        "agy_http_forced_cancel_retires_only_selected_execution_pg",
+        false,
+    );
+}
+
+#[test]
+fn agy_http_force_kill_retires_only_selected_execution_pg() {
+    agy_http_force(
+        "agy_http_force_kill_retires_only_selected_execution_pg",
+        true,
+    );
+}
+
+fn agy_http_force(name: &str, kill: bool) {
+    let Some((rig, runtime)) = test_rig(module_path!(), CHANNEL, name, false) else {
+        return;
+    };
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    runtime.block_on(async {
+        let node = Node::bind_for(
+            &rig,
+            Some(herdr::HostedState::Bound),
+            None,
+            &ProviderKind::Antigravity,
+        ).await;
+        node.sql("UPDATE sessions SET claude_session_id = $2 WHERE session_key = $1", Some("agy-selector")).await;
+        let before = node.killed(&rig).await;
+        let original_root = recorded_root(&node, herdr::EXECUTION).await;
+        let flag = ran();
+        probe_before_selection(rewrite(&node, OWNER_MOVE, flag.clone()));
+        let (status, reply) = if kill { node.kill().await } else { node.cancel().await };
+        let answered = if kill {
+            (status, reply["termination"].clone())
+        } else {
+            termination(status, &reply)
+        };
+        assert_eq!(answered, (StatusCode::CONFLICT, result("refused", IDENTITY)), "{reply}");
+        assert!(flag.load(Ordering::SeqCst));
+        assert_eq!(node.killed(&rig).await, before);
+        assert_eq!(recorded_root(&node, herdr::EXECUTION).await, MOVED_ROOT);
+        node.sql("UPDATE sessions SET hosted_execution = jsonb_set(jsonb_set(hosted_execution, '{owner,runtime_root}', to_jsonb($2::text)), '{source_ref,runtime_root}', to_jsonb($2::text)) WHERE session_key = $1", Some(&original_root)).await;
+        let (status, reply) = if kill { node.kill().await } else { node.cancel().await };
+        assert_eq!(status, StatusCode::OK, "{reply}");
+        assert_eq!(reply["lifecycle_path"], "herdr-terminate", "{reply}");
+        assert_eq!(reply["tmux_killed"], false, "{reply}");
+        let after = node.killed(&rig).await;
+        assert_eq!(after.closes(), before.closes() + 1);
+        assert_eq!(after.row, Some((herdr::HostedState::Retired, herdr::EXECUTION.into())));
+        assert_eq!(after.session.0, "disconnected");
+        assert_eq!(after.session.2.as_deref(), kill.then_some("agy-selector"));
+        node.finish().await;
+    });
+}
+
 /// An HTTP expectation of the rig's own owner and no dispatch.
 pub(crate) fn unbound(rig: &herdr::P11TerminationRig, node: &Node) -> Expected {
     let owner = rig.record(&node.shared.token_hash, &node.key).owner;
@@ -376,6 +433,7 @@ async fn launch_fresh(
         })
     };
     let launch = HerdrLaunch {
+        child: None,
         endpoint: Some(endpoint),
         owner,
         channel_id: Some(CHANNEL),
@@ -383,7 +441,6 @@ async fn launch_fresh(
         resume: false,
         provider_root: None,
         resume_start: None,
-        takeover_ended: crate::services::discord::HERDR_OWNER_PORT.takeover_ended,
     };
     let outcome = launch_herdr_session(pool, launch, prepare, host).await;
     let Ok(HerdrLaunchOutcome::Launched {

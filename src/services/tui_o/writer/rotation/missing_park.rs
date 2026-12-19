@@ -70,6 +70,13 @@ impl<B: BindingEvents> Sources<B> {
         let scope = self
             .replay_scope(source.0, deriver.replay_projection(), Some(store))
             .filter(|_| !deriver.requires_source_history(source.0));
+        if let Some(scope) = scope
+            && let Some(captured) = store.settled_retired_capture(source.0, scope)
+        {
+            self.finish_source(store, deriver, owed, source.0, bindings)?;
+            return Ok(captured);
+        }
+        replay.costs.sources += 1;
         let mut holes = scope.map(|_| Vec::new());
         let (mut captured_any, mut settled) = (false, false);
         let records = &mut replay.records;
@@ -145,18 +152,13 @@ impl<B: BindingEvents> Sources<B> {
         if let (Some(scope), Some(holes), Some(through)) = (scope, holes, finished)
             && let Some(cursor) = store.cursor(source.0)
             && cursor.captured_through == through
-            && ((!skipped && captured_any)
-                || (skipped
-                    && cursor.retired
-                    && holes.is_empty()
-                    && !store.settled_replay_complete(source.0, scope)))
+            && ((!skipped && captured_any) || (skipped && cursor.retired && holes.is_empty()))
             && deriver.ready_to_certify(source.0)
         {
             replay.backfill.push(Backfill {
                 source: source.0.clone(),
                 scope,
                 holes,
-                captured_any: captured_any || skipped,
                 settled,
             });
         }
@@ -235,12 +237,7 @@ impl<B: BindingEvents> Sources<B> {
                 })
             {
                 store
-                    .backfill_replay(
-                        source,
-                        candidate.scope,
-                        &candidate.holes,
-                        candidate.captured_any,
-                    )
+                    .backfill_replay(source, candidate.scope, &candidate.holes)
                     .map_err(halted("settled replay backfill"))?;
             }
         }

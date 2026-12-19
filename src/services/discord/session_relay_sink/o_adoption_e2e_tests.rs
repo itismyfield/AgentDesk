@@ -510,36 +510,6 @@ async fn a_unit_written_after_the_pin_keeps_the_channel_on_legacy_from_its_curso
     }
 }
 
-#[tokio::test(start_paused = true)]
-async fn retained_terminal_custody_blocks_adoption_until_exact_recovery() {
-    if !isolated("adoption::retained_terminal_custody_blocks_adoption_until_exact_recovery") {
-        return;
-    }
-    let pair = Pair::new().await;
-    let leg = &pair.legs[0];
-    std::fs::write(&leg.binding.expected_rollout_path, first_turn(&leg.body)).unwrap();
-    let eof = rehydrated(leg);
-    pair.io
-        .sessions
-        .lock()
-        .unwrap()
-        .insert(A, leg.binding.expected_session_name.clone());
-    row_custody(&pair);
-    let _candidates =
-        cutover::test_override::force_candidates(&[(A, RuntimeHandoffKind::ClaudeTui)]);
-    hold_answer(leg).await;
-    let hosts = pair.host(&pair.io);
-    settle().await;
-    assert_eq!(adoption(A), Adoption::Deferred);
-    assert!(!pair.init_exists());
-    recover_once(&pair).await;
-    tokio::time::sleep(Duration::from_secs(6)).await;
-    assert_eq!(adoption(A), Adoption::Committed, "{:?}", pair.alarms());
-    assert_eq!(pair.o_start(), eof);
-    assert_eq!(pair.posts(&pair.io, 0, None), (0, 1));
-    hosts.iter().for_each(tokio::task::JoinHandle::abort);
-}
-
 async fn adopted_by_the_host() {
     let pair = Pair::new().await;
     let cursor = pair.delivered_history().await;

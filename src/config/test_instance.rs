@@ -8,6 +8,7 @@ use serde_json::Value;
 
 mod agy_cell;
 pub(crate) mod claude_slot;
+mod codex_slot;
 pub mod environment;
 pub mod lifecycle;
 
@@ -230,6 +231,7 @@ fn load_instance_declaration(
         object.len()
             != keys.len()
                 + usize::from(object.contains_key("claude_login"))
+                + usize::from(object.contains_key("codex_login"))
                 + usize::from(object.contains_key("agy_login"))
             || keys.iter().any(|key| !object.contains_key(*key))
     }) || manifest["hosts"]
@@ -312,7 +314,7 @@ fn load_instance_declaration(
                 .clone(),
         );
     }
-    for key in ["claude_login", "agy_login"] {
+    for key in ["claude_login", "agy_login", "codex_login"] {
         if let Some(login) = manifest.get(key) {
             receipt.insert(key.into(), login.clone());
         }
@@ -446,6 +448,8 @@ mod owner {
     struct OwnedPane {
         workspace_id: String,
         pane_id: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        child_panes: Vec<String>,
     }
 
     fn identifier(value: &str) -> bool {
@@ -483,7 +487,15 @@ mod owner {
         }
 
         pub(crate) fn contains_pane(&self, pane: &str) -> bool {
-            self.workspaces.iter().any(|owned| owned.pane_id == pane)
+            self.workspaces.iter().any(|owned| {
+                owned.pane_id == pane || owned.child_panes.iter().any(|child| child == pane)
+            })
+        }
+
+        pub(crate) fn owns_root(&self, workspace: &str, parent: &str) -> bool {
+            self.workspaces
+                .iter()
+                .any(|owned| owned.workspace_id == workspace && owned.pane_id == parent)
         }
 
         pub(crate) fn contains_workspace(&self, workspace: &str) -> bool {
@@ -514,6 +526,10 @@ mod owner {
                         && identifier(&pane.pane_id)
                         && workspaces.insert(&pane.workspace_id)
                         && panes.insert(&pane.pane_id)
+                        && pane
+                            .child_panes
+                            .iter()
+                            .all(|child| identifier(child) && panes.insert(child))
                 })
         }
     }
@@ -620,11 +636,8 @@ mod owner {
         ) -> Result<(), String> {
             if !identifier(workspace_id)
                 || !identifier(pane_id)
-                || self
-                    .baseline
-                    .workspaces
-                    .iter()
-                    .any(|pane| pane.workspace_id == workspace_id || pane.pane_id == pane_id)
+                || self.baseline.contains_workspace(workspace_id)
+                || self.baseline.contains_pane(pane_id)
                 || read(self.instance, &self.directory)? != self.baseline
             {
                 return Err(rejected("record_created.ownership"));
@@ -632,7 +645,34 @@ mod owner {
             self.baseline.workspaces.push(OwnedPane {
                 workspace_id: workspace_id.into(),
                 pane_id: pane_id.into(),
+                child_panes: Vec::new(),
             });
+            self.publish()
+        }
+
+        pub(crate) fn record_child(
+            &mut self,
+            workspace_id: &str,
+            parent_pane_id: &str,
+            pane_id: &str,
+        ) -> Result<(), String> {
+            if !identifier(pane_id)
+                || self.baseline.contains_pane(pane_id)
+                || read(self.instance, &self.directory)? != self.baseline
+            {
+                return Err(rejected("record_child.ownership"));
+            }
+            let workspace = self
+                .baseline
+                .workspaces
+                .iter_mut()
+                .find(|root| root.workspace_id == workspace_id && root.pane_id == parent_pane_id)
+                .ok_or_else(|| rejected("record_child.parent"))?;
+            workspace.child_panes.push(pane_id.to_owned());
+            self.publish()
+        }
+
+        fn publish(&self) -> Result<(), String> {
             let bytes = serde_json::to_vec(&self.baseline)
                 .map_err(|_| rejected("record_created.encode"))?;
             self.directory

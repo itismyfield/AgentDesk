@@ -22,6 +22,17 @@ fn test_instance_claude_herdr_default_profile_refuses_before_launch_subscription
         || {
             struct Ports;
             impl HerdrTurnPorts for Ports {
+                fn child(
+                    &self,
+                    turn: &crate::services::claude::herdr_turn::HerdrTurn<'_>,
+                    nonce: &str,
+                ) -> Result<
+                    Option<Arc<dyn crate::services::claude::herdr_turn::ChildExecution>>,
+                    String,
+                > {
+                    crate::services::claude::herdr_turn::child::of(turn, nonce)
+                }
+
                 fn owner_port(&self) -> crate::services::herdr_launch::OwnerPort {
                     crate::services::discord::HERDR_OWNER_PORT
                 }

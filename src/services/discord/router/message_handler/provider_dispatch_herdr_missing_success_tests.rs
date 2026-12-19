@@ -221,12 +221,7 @@ fn repaired_front_delivers_once(provider: ProviderKind, entry: Entry) {
                     discord::router::intake_dispatch::after_upload_take(ChannelId::new(CHANNEL))
                         .await
                         .pause();
-                let start = async {
-                    let result =
-                        dispatch::start_idle_for_test(shared, ChannelId::new(CHANNEL), front).await;
-                    eprintln!("MISSING_FRESH_START_RESULT {result:?}");
-                    result
-                };
+                let start = dispatch::start_idle_for_test(shared, ChannelId::new(CHANNEL), front);
                 let recording = async {
                     tokio::time::timeout(LIMIT, entered).await.unwrap().unwrap();
                     let guard = test_rest::install(http);
@@ -353,37 +348,36 @@ fn repaired_front_delivers_once(provider: ProviderKind, entry: Entry) {
         );
         fx.rt.block_on(crate::test_support::wait::await_within(
             async {
-            loop {
-                let raw: Value = sqlx::query_scalar(
-                    "SELECT hosted_execution FROM sessions WHERE channel_id=$1",
-                )
-                .bind(CHANNEL.to_string())
-                .fetch_one(&fx.pool)
-                .await
-                .unwrap();
-                if matches!(HostedRecord::decode(Some(&raw)), HostedRecord::Known(record)
-                    if record.state == HostedState::Bound
-                        && record.execution_nonce == pending.execution_nonce
-                        && record.location.as_ref().is_some_and(|location| location.pane_id == PANE))
-                {
-                    break;
+                loop {
+                    let raw: Value = sqlx::query_scalar(
+                        "SELECT hosted_execution FROM sessions WHERE channel_id=$1",
+                    )
+                    .bind(CHANNEL.to_string())
+                    .fetch_one(&fx.pool)
+                    .await
+                    .unwrap();
+                    if matches!(HostedRecord::decode(Some(&raw)), HostedRecord::Known(record)
+                        if record.state == HostedState::Bound
+                            && record.execution_nonce == pending.execution_nonce
+                            && record.location.as_ref().is_some_and(|location| location.pane_id == PANE))
+                    {
+                        break;
+                    }
+                    tokio::task::yield_now().await;
                 }
-                tokio::task::yield_now().await;
-            }
+                loop {
+                    let state = intake.mailbox.v2_request(|slot| slot.as_ref().unwrap().json()).await.unwrap();
+                    if state["retained_inputs"] == json!([]) {
+                        assert_eq!(state["items"], json!([]));
+                        assert!(state["head_injection"].is_null());
+                        break;
+                    }
+                    tokio::task::yield_now().await;
+                }
             },
             LIMIT,
         ));
     }
-    let state = intake
-        .runtime
-        .block_on(
-            intake
-                .mailbox
-                .v2_request(|slot| slot.as_ref().unwrap().json()),
-        )
-        .unwrap();
-    assert!(state["items"].as_array().unwrap().is_empty());
-    assert!(state["retained_inputs"].as_array().unwrap().is_empty());
     let sends = fx.rig.sends();
     assert_eq!(sends.len(), before + 3, "{provider:?}");
     assert!(sends[before..].iter().all(|send| send["pane_id"] == PANE));
@@ -542,10 +536,24 @@ fn answer_codex(fx: &Fixture, home: &Path, context: &Path) {
             .0,
         202
     );
+    let pasted = fx
+        .rig
+        .sends()
+        .iter()
+        .rev()
+        .find_map(|send| send["text"].as_str().map(str::to_owned))
+        .expect("the prompt was pasted into the new pane");
+    let prompt = pasted
+        .strip_prefix("\u{1b}[200~")
+        .and_then(|text| text.strip_suffix("\u{1b}[201~"))
+        .unwrap_or(&pasted);
     append(
         &path,
         &[
             json!({"type":"event_msg", "payload":{"type":"task_started","turn_id":"t1"}}),
+            json!({"type":"response_item","payload":{"type":"message","role":"user",
+            "content":[{"type":"input_text","text":prompt}],
+            "internal_chat_message_metadata_passthrough":{"turn_id":"t1"}}}),
             json!({"type":"response_item","timestamp":"2026-10-07T07:00:01.000Z","payload":{
             "type":"message","role":"assistant","id":"msg_t1","content":[{"type":"output_text","text":"done"}]}}),
             json!({"type":"event_msg","payload":{"type":"task_complete","turn_id":"t1","last_agent_message":"done"}}),

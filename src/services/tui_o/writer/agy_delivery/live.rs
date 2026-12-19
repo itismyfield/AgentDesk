@@ -9,7 +9,7 @@ use uuid::Uuid;
 use super::plan::{FAILED_FOOTER, STEERING_NOTICE};
 use super::{
     Error, Evidence, Piece, Plan, Post, Progress, Replay, Transport, confirm_piece, guarded, hash,
-    history_floor,
+    hash_echo, history_floor,
 };
 use crate::services::agy_acp::relay::output::{
     Activity, RecordedPrompt, RecordedTerminal, RenderedActivity, StopReason, TurnOutput,
@@ -294,7 +294,12 @@ impl<'a> LiveReplay<'a> {
             }
             _ => (Terminal::Failed, FAILED_FOOTER.into()),
         };
-        self.save_seal(*last_seq, terminal, with_notice(footer))
+        let registered = members
+            .iter()
+            .filter_map(|id| id.parse::<u64>().ok())
+            .collect::<std::collections::BTreeSet<_>>();
+        let steered = prompt.steered.intersection(&registered).copied().collect();
+        self.save_seal(*last_seq, terminal, with_notice(footer), steered)
     }
 
     pub(super) fn discard_unsent(self) -> Result<(), Error> {
@@ -316,7 +321,7 @@ impl<'a> LiveReplay<'a> {
         if self.slots() != 0 {
             return Err(damage("agy observed custody cannot be sealed unsent").into());
         }
-        self.save_seal(0, Terminal::Failed, FAILED_FOOTER.into())
+        self.save_seal(0, Terminal::Failed, FAILED_FOOTER.into(), Vec::new())
     }
 
     fn save_seal(
@@ -324,9 +329,11 @@ impl<'a> LiveReplay<'a> {
         last_seq: u64,
         terminal: Terminal,
         footer: String,
+        steered: Vec<u64>,
     ) -> Result<Plan, Error> {
         let plan = Plan::record(
             Seal {
+                steered,
                 key: self.lease.key,
                 last_seq,
                 terminal,
@@ -340,6 +347,10 @@ impl<'a> LiveReplay<'a> {
             .flatten()
             .ok_or(Error::Authority)??;
         Ok(plan)
+    }
+
+    pub(super) fn may_recover(&self) -> bool {
+        !self.journal.state().sealed() && self.slots() == 0
     }
 
     pub(crate) fn slots(&self) -> usize {
@@ -559,11 +570,11 @@ impl<'a> LiveReplay<'a> {
         if evidence.id != message || evidence.channel != channel || evidence.bot != bot.get() {
             return Ok(None);
         }
-        let current = hash(evidence.content.trim_end());
-        if current == next.echo_hash() {
+        let current = hash_echo(&evidence.content);
+        if current == hash_echo(&next.payload) {
             return Ok(Some(message));
         }
-        if current != previous.echo_hash() || attempt != Attempt::Prepared {
+        if current != hash_echo(&previous.payload) || attempt != Attempt::Prepared {
             return Ok(None);
         }
         let request = guarded(

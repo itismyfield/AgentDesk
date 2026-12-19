@@ -67,8 +67,7 @@ def spec_for_bots(bots):
 def validate_profile(profile):
     if isinstance(profile, dict) and set(profile) == {"schema_version", "name", "bots", "channels"}:
         raise Unevaluable("missing feature declarations")
-    # agy-acp may name the one human user allowed to deliver its HTTP inputs (the E-66 driver's author).
-    human = isinstance(profile, dict) and profile.get("name") == AGY_ACP_PROFILE and "human_user" in profile
+    human = isinstance(profile, dict) and profile.get("name") in (AGY_ACP_PROFILE, "tui-live") and "human_user" in profile
     exact_keys(profile, {"schema_version", "name", "bots", "channels", "features", *(("human_user",) if human else ())})
     spec = profile_spec(profile)
     if type(profile["schema_version"]) is not int or profile["schema_version"] != 1:
@@ -86,7 +85,7 @@ def validate_profile(profile):
     if len(set(bot_ids + channels)) != len(bot_ids) + len(channels):
         raise InstanceError("test IDs must be distinct")
     features = profile["features"]
-    if not isinstance(features, dict) or set(features) - FEATURE_KEYS - {"routines"}:
+    if not isinstance(features, dict) or set(features) - FEATURE_KEYS - {"routines", "herdr_claude"}:
         raise InstanceError("invalid feature fields")
     if FEATURE_KEYS - set(features):
         raise Unevaluable("missing feature declarations")
@@ -112,6 +111,10 @@ def validate_profile(profile):
             raise InstanceError("feature switches must be explicit booleans")
     if "routines" in features and type(features["routines"]) is not bool:
         raise InstanceError("feature switches must be explicit booleans")
+    if "herdr_claude" in features and (
+            profile["name"] != "tui-live" or type(features["herdr_claude"]) is not bool
+            or (features["herdr_claude"] and not (features["tui_writer"] and features["tui_turn"]))):
+        raise InstanceError("Herdr Claude requires explicit live TUI Claude writer and turn selection")
     if profile["name"] == AGY_ACP_PROFILE and not features["tui_writer"]:
         raise InstanceError("agy-acp requires its test channel in the writer list")
     if features["preferred_node"] != "local":

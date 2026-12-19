@@ -304,6 +304,18 @@ pub(super) fn launched_source(
     runtime: &Handle,
     ports: &dyn HerdrTurnPorts,
 ) -> Result<Attached, String> {
+    launch_planned(turn, runtime, ports, None)
+}
+
+pub(super) fn launch_planned(
+    turn: &HerdrTurn<'_>,
+    runtime: &Handle,
+    ports: &dyn HerdrTurnPorts,
+    child: Option<(
+        crate::services::herdr_launch::ChildLaunchPlan,
+        Option<(u64, u64)>,
+    )>,
+) -> Result<Attached, String> {
     use crate::db::dispatched_sessions::provider_resume_fence;
     let deadline = chrono::Utc::now() + chrono::TimeDelta::seconds(180);
     let host = ports.launch_host().ok_or("herdr turn: no launch host")?;
@@ -318,7 +330,13 @@ pub(super) fn launched_source(
         .map_err(|e| launch_error("auth_overlay", e))?;
     let auth = crate::services::provider_auth_profile::overlay_shell_env_lines(&overlay)
         .map_err(|e| launch_error("auth_overlay", e))?;
-    let original = crate::services::claude_tui::owner_input::original_identity();
+    let (child, original) = match child {
+        Some((child, original)) => (Some(child), original),
+        None => (
+            None,
+            crate::services::claude_tui::owner_input::original_identity(),
+        ),
+    };
     let (clear_generation, fence, observed, plan, operator) = runtime
         .block_on(async {
             let generation = resume_plan::clear_generation_pg(turn.pool, &turn.owner)
@@ -342,6 +360,14 @@ pub(super) fn launched_source(
         })
         .map_err(|e| launch_error("resume_fence", e))?;
     let channel = turn.channel_id;
+    if let Some(child) = &child {
+        child.check(&turn.owner, &turn.endpoint)?;
+        if operator.is_some() || !child.admits(&observed.record) {
+            return Err(
+                "fresh child launch predecessor changed or operator resume selected".into(),
+            );
+        }
+    }
     let parked = if MISSING_WRITER_CHECKS
         .get()
         .is_some_and(|checks| (checks.present)(channel))
@@ -360,7 +386,7 @@ pub(super) fn launched_source(
     } else {
         None
     };
-    let mut earlier = ports.earlier_tmux(logical);
+    let mut earlier = child.is_none().then(|| ports.earlier_tmux(logical));
     let spent = super::dead_resume::spent(turn, &observed.record);
     let stale = super::dead_resume::fresh(turn, &observed.record, plan.as_ref(), spent.as_ref());
     let switched = spent.as_ref().filter(|_| {
@@ -392,7 +418,7 @@ pub(super) fn launched_source(
         let (selection, resumed) = select_operator(turn, &overlay, &operator.target)
             .map_err(|error| launch_error("operator_resume", error))?;
         (selection, Decision::resume(resumed))
-    } else if turn.force_fresh || fence.is_some() {
+    } else if child.is_some() || turn.force_fresh || fence.is_some() {
         Default::default()
     } else if stale {
         let prior = switched.map(|spent| spent.session.as_str());
@@ -400,6 +426,7 @@ pub(super) fn launched_source(
         let lost = Decision::after_dead_resume(turn, runtime, &overlay, row, prior);
         (Selection::default(), lost)
     } else {
+        let earlier = earlier.as_mut().ok_or("unexpected child handoff")?;
         let first = select(earlier.as_mut())?;
         let prior = if first.missing.is_some() {
             None
@@ -534,6 +561,7 @@ pub(super) fn launched_source(
                 }
         })
     };
+    launch.child = child;
     let preparation = ResumePreparation {
         observed,
         recheck: Box::new(recheck),
@@ -600,7 +628,8 @@ pub(super) fn launched_source(
     )
     .map_err(|e| launch_error("attach", e))?;
     if operator_approved && !attached.bound {
-        attached.bound = runtime.block_on(bind_once_logged(turn, &nonce));
+        attached.bound =
+            runtime.block_on(bind_once_logged(turn, &nonce, attached.child.as_deref()));
         if !attached.bound {
             return Err(launch_error(
                 "operator_resume_confirm",
@@ -1868,6 +1897,7 @@ mod tests {
             vec![],
         );
         session_prompt::arm_fallback(&token, |old| {
+            let old = old.unwrap();
             assert!(old.path.is_none());
             format!("[직전 세션 session_id={}]", old.session_id)
         });

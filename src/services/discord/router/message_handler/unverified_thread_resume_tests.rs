@@ -132,6 +132,7 @@ async fn unverified_thread_cold_resume_starts_fresh() {
             }
             let target = (pane.map(|_| TMUX), None);
             let state = prep::Restore {
+                selector_generation: None,
                 session_id: &mut session,
                 memento_context_loaded: &mut memento,
                 reason: &mut reason,
@@ -168,7 +169,7 @@ async fn unverified_thread_cold_resume_starts_fresh() {
         let selected = session.as_deref();
         let none = None::<&()>;
         let recent = load_channel_recent_context(
-            None, channel, selected, false, false, false, profile, None, none,
+            None, channel, selected, false, false, false, profile, None, none, false,
         );
         let gate = if fresh {
             "postgres_unavailable;pairs=0"
@@ -193,8 +194,8 @@ async fn unverified_thread_cold_resume_starts_fresh() {
 #[tokio::test]
 async fn unverified_thread_first_prompt_keeps_the_failed_native_id_pg() -> anyhow::Result<()> {
     use crate::db::session_transcripts::{
-        clear_fence_pg_tests::entry, fetch_recent_channel_prompt_context,
-        persist_native_completion_db,
+        NativeTranscriptWrite, capture_native_transcript_revision, clear_fence_pg_tests::entry,
+        fetch_recent_channel_prompt_context, persist_native_completion_cas_db,
     };
 
     let host = crate::config::pin_runtime_host_for_test();
@@ -242,6 +243,7 @@ async fn unverified_thread_first_prompt_keeps_the_failed_native_id_pg() -> anyho
     let (mut session, mut memento, mut reason) = (Some(native.to_owned()), true, "before");
     let target = (Some(TMUX), Some(key.as_str()));
     let restore = prep::Restore {
+        selector_generation: None,
         session_id: &mut session,
         memento_context_loaded: &mut memento,
         reason: &mut reason,
@@ -261,8 +263,9 @@ async fn unverified_thread_first_prompt_keeps_the_failed_native_id_pg() -> anyho
     let profile = DispatchProfile::Full;
     let pg = Some(&pool);
     let none = None::<&()>;
-    let recent =
-        load_channel_recent_context(pg, channel, None, false, false, false, profile, None, none);
+    let recent = load_channel_recent_context(
+        pg, channel, None, false, false, false, profile, None, none, false,
+    );
     let recent = recent.await.unwrap();
     let prompt = super::super::turn_context::TurnContext {
         provider: &Claude,
@@ -285,7 +288,11 @@ async fn unverified_thread_first_prompt_keeps_the_failed_native_id_pg() -> anyho
     assert_eq!(recent.audit_reason, audit);
     let answer = entry("resume-answer", &id, started);
     let text = answer.assistant_message;
-    assert!(persist_native_completion_db(pg, answer, true).await?);
+    let expected = capture_native_transcript_revision(&pool, answer.turn_id, &id).await?;
+    assert_eq!(
+        persist_native_completion_cas_db(pg, answer, true, &expected).await?,
+        NativeTranscriptWrite::Committed
+    );
     let (pairs, pending) = fetch_recent_channel_prompt_context(&pool, &id, 3).await?;
     assert!(pending.is_none());
     let answers: Vec<_> = pairs

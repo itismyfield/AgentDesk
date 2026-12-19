@@ -208,6 +208,7 @@ async fn duplicate_copies_managed_vault_prompt_symlink_pg() {
         agents_crud::duplicate_agent(State(fixture.state.clone()), Path("x".into()), Json(body))
             .await;
     let (status, Json(result)) = response.unwrap();
+    let result = serde_json::json!(result);
     assert_eq!(status, StatusCode::CREATED, "{result}");
     assert_eq!(result["ok"], true);
     let copied = fixture
@@ -274,6 +275,7 @@ async fn agent_crud_ignores_retired_department_writes_pg() {
             agents_crud::duplicate_agent(State(state.clone()), Path("x".into()), Json(request))
                 .await
                 .unwrap();
+        let duplicated = serde_json::json!(duplicated);
         assert_eq!(status, StatusCode::CREATED, "{duplicated}");
         let agent = &duplicated["agent"];
         assert_eq!(agent["name"], "Updated Source");
@@ -1088,6 +1090,8 @@ mod dashboard_response_types {
         bindings.response::<agents_crud::AgentResponse>();
         bindings.response::<agents_crud::AgentUpdateResponse>();
         bindings.response::<agents_crud::AgentDeleteResponse>();
+        bindings.response::<super::super::agents_setup::AgentSetupResponse>();
+        bindings.response::<agents_crud::AgentDuplicateResponse>();
         bindings.response::<SessionListResponse>();
         bindings.response::<DispatchedSessionListResponse>();
         bindings.response::<campaigns::CampaignListResponse>();

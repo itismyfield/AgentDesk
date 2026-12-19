@@ -81,6 +81,7 @@ impl Fixture {
     fn plan(&self, body: &str) -> Plan {
         Plan::derive(
             Seal {
+                steered: Vec::new(),
                 key: self.key,
                 last_seq: 8,
                 terminal: Terminal::Done {
@@ -101,8 +102,8 @@ impl Fixture {
 }
 
 #[derive(Default)]
-struct Wire {
-    messages: Mutex<Vec<Evidence>>,
+pub(super) struct Wire {
+    pub(super) messages: Mutex<Vec<Evidence>>,
     calls: Arc<AtomicUsize>,
     edits: AtomicUsize,
     history_access_denied: AtomicBool,
@@ -178,7 +179,7 @@ impl Transport for Wire {
                 id: item.id,
                 channel: item.channel,
                 bot: item.bot,
-                content: item.content.clone(),
+                content: item.content.trim().to_owned(),
             })
             .collect())
     }
@@ -204,7 +205,7 @@ impl LiveTransport for Wire {
                 id: item.id,
                 channel: item.channel,
                 bot: item.bot,
-                content: item.content.trim_end().to_owned(),
+                content: item.content.trim().to_owned(),
             }))
     }
 
@@ -234,7 +235,7 @@ impl LiveTransport for Wire {
     }
 }
 
-struct Delivery;
+pub(super) struct Delivery;
 
 impl DeliveryLease for Delivery {
     type Held = ();
@@ -244,7 +245,7 @@ impl DeliveryLease for Delivery {
 }
 
 #[derive(Default)]
-struct Effects {
+pub(super) struct Effects {
     session: Cell<Option<TurnLease>>,
     active: Cell<Option<TurnLease>>,
     queued: Cell<bool>,
@@ -366,6 +367,7 @@ async fn journal_reopens_only_the_recorded_delivery_plan() {
     let body = "short answer";
     let plan = Plan::derive(
         Seal {
+            steered: Vec::new(),
             key,
             last_seq: 8,
             terminal: Terminal::Done {
@@ -684,6 +686,7 @@ async fn recorded_activity_keeps_prepared_post_then_edits_its_single_message() {
 
     let plan = Plan::record(
         Seal {
+            steered: Vec::new(),
             key,
             last_seq: 51,
             terminal: Terminal::Done {
@@ -794,6 +797,7 @@ async fn boot_recovers_a_sealed_nonzero_journal_after_its_session_disappears_pg(
         let execution = Uuid::new_v4();
         let plan = Plan::record(
             Seal {
+                steered: Vec::new(),
                 key,
                 last_seq: 42,
                 terminal: Terminal::Failed,
@@ -1318,8 +1322,7 @@ esac"#])
     }, WAIT_CAP).await;
 }
 
-#[tokio::test]
-async fn recorded_finish_reports_held_then_delivers_all_twenty_chunks_once() {
+fn recorded_twenty_chunk_turn() -> (tempfile::TempDir, TurnLease, String, Plan) {
     use crate::services::tui_o::store::agy_delivery::Journal;
 
     let root = tempfile::tempdir().unwrap();
@@ -1332,11 +1335,12 @@ async fn recorded_finish_reports_held_then_delivers_all_twenty_chunks_once() {
         },
     };
     let execution = Uuid::new_v4();
-    let gate = OwnershipGate::default();
-    let epoch = gate.acquired();
-    let body = "x".repeat(39_000);
+    let body: String = ('A'..='T')
+        .flat_map(|marker| std::iter::repeat_n(marker, 1_950))
+        .collect();
     let plan = Plan::record(
         Seal {
+            steered: Vec::new(),
             key: lease.key,
             last_seq: 80,
             terminal: Terminal::Done {
@@ -1355,6 +1359,14 @@ async fn recorded_finish_reports_held_then_delivers_all_twenty_chunks_once() {
         .unwrap()
         .seal(plan.stamp())
         .unwrap();
+    (root, lease, body, plan)
+}
+
+#[tokio::test]
+async fn recorded_finish_reports_held_then_delivers_all_twenty_chunks_once() {
+    let (root, lease, body, plan) = recorded_twenty_chunk_turn();
+    let gate = OwnershipGate::default();
+    let epoch = gate.acquired();
     let port = Wire::default();
     let effects = Effects::default();
     effects.session.set(Some(lease));
@@ -1389,12 +1401,97 @@ async fn recorded_finish_reports_held_then_delivers_all_twenty_chunks_once() {
 }
 
 #[tokio::test]
+async fn restart_after_long_send_debt_clear_before_terminal_mirror_does_not_repost() {
+    let (root, lease, body, plan) = recorded_twenty_chunk_turn();
+    let wire = Wire::default();
+    let effects = Effects {
+        session: Cell::new(Some(lease)),
+        active: Cell::new(Some(lease)),
+        queued: Cell::new(true),
+        ..Effects::default()
+    };
+    {
+        let gate = OwnershipGate::default();
+        let epoch = gate.acquired();
+        let mut replay = Replay::recover_recorded(root.path(), &gate, epoch, &plan).unwrap();
+        for _ in 0..(plan.body.len() * 2 + 8) {
+            if replay.journal.state().receipts.len() == plan.body.len() {
+                break;
+            }
+            assert_eq!(
+                replay.advance(&wire, &Delivery, &effects).await.unwrap(),
+                Progress::More
+            );
+        }
+    }
+    drop(plan);
+
+    let states = crate::services::tui_o::store::agy_delivery::survey(
+        root.path(),
+        lease.key.destination.get(),
+    )
+    .unwrap();
+    let [cut] = states.as_slice() else {
+        panic!("expected one persisted turn")
+    };
+    assert_eq!(cut.receipts.len(), 20);
+    assert!(cut.attempt.is_none() && cut.ended.is_none() && cut.footer.is_none());
+    assert!(effects.calls.borrow().is_empty());
+    assert_eq!(effects.wake_requests.get(), 0);
+    assert_eq!(wire.calls.load(Ordering::Relaxed), 20);
+    {
+        let posts = wire.messages.lock().unwrap();
+        assert!(
+            cut.receipts
+                .iter()
+                .map(|r| r.message)
+                .eq(posts.iter().map(|p| p.id))
+        );
+        assert!(posts.iter().all(|p| p.content != DONE_FOOTER));
+    }
+
+    let restored = cut.restore_plan().unwrap();
+    let gate = OwnershipGate::default();
+    let epoch = gate.acquired();
+    let mut replay = Replay::recover_recorded(root.path(), &gate, epoch, &restored).unwrap();
+    assert_eq!(
+        replay.advance(&wire, &Delivery, &effects).await.unwrap(),
+        Progress::More
+    );
+    assert_eq!(replay.journal.state().ended, Some(Stage::Footer));
+    finish(&mut replay, &wire, &effects).await;
+    assert_eq!(replay.journal.state().ended, Some(Stage::Complete));
+    let posts = wire.messages.lock().unwrap();
+    assert_eq!(wire.calls.load(Ordering::Relaxed), 21);
+    assert_eq!(posts.len(), 21);
+    assert_eq!(
+        posts[..20]
+            .iter()
+            .map(|p| p.content.as_str())
+            .collect::<String>(),
+        body
+    );
+    assert_eq!(posts[20].content, DONE_FOOTER);
+    assert_eq!(
+        effects.calls.borrow().as_slice(),
+        &[
+            Effect::SettleSession(Some(cut.live.as_ref().unwrap().execution_nonce)),
+            Effect::ReleaseLease,
+        ]
+    );
+    assert_eq!(effects.session.get(), None);
+    assert_eq!(effects.releases.get(), 1);
+    assert_eq!(effects.claims.get(), 1);
+}
+
+#[tokio::test]
 async fn exact_replay_keeps_v4_footer_bytes_after_custody_is_reopened() {
     let fixture = Fixture::new();
     let output = "one recorded Antigravity answer";
     let footer = "-# 완료 · Gemini · 5h 27%";
     let plan = Plan::record(
         Seal {
+            steered: vec![101],
             key: fixture.key,
             last_seq: 80,
             terminal: Terminal::Done {
@@ -1432,6 +1529,15 @@ async fn exact_replay_keeps_v4_footer_bytes_after_custody_is_reopened() {
     let restored = state.restore_plan().unwrap();
     assert_eq!(restored.footer.payload.as_bytes(), footer.as_bytes());
     assert_eq!(restored.fingerprint, plan.fingerprint);
+    assert_eq!(restored.stamp().recorded.steered, [101]);
+    let mut changed = first.clone();
+    changed["recorded"]["steered"] = serde_json::json!([102]);
+    assert!(
+        serde_json::from_value::<State>(changed)
+            .unwrap()
+            .restore_plan()
+            .is_err()
+    );
     let mut altered = first;
     altered["recorded"]["footer"] = "-# 완료 · Gemini · 5h 99%".into();
     assert!(
@@ -1547,7 +1653,14 @@ async fn restart_confirms_first_synthetic_turn_piece_in_busy_discord_history() {
 #[tokio::test]
 async fn confirm_accepts_discord_trimmed_trailing_newline_piece() {
     let fixture = Fixture::new();
-    let plan = fixture.plan(&format!("{}\n{}", "a".repeat(1939), "b".repeat(975)));
+    let plan = fixture.plan(&format!(
+        "{}\n  {}\n{}",
+        "a".repeat(1939),
+        "b".repeat(1804),
+        "c".repeat(975)
+    ));
+    assert_eq!(plan.body.len(), 3);
+    assert!(plan.body[1].payload.starts_with("  b"));
     let piece = &plan.body[0];
     assert!(piece.payload.ends_with('\n'));
     assert_eq!(piece.payload_hash, hash(&piece.payload));
@@ -1560,6 +1673,7 @@ async fn confirm_accepts_discord_trimmed_trailing_newline_piece() {
     };
     wire.messages.lock().unwrap().push(echo(999));
     let effects = Effects::default();
+    effects.active.set(Some(fixture.lease));
     let mut store = fixture.open_store();
     let mut replay = Replay::open(
         &mut store,
@@ -1585,7 +1699,7 @@ async fn confirm_accepts_discord_trimmed_trailing_newline_piece() {
     assert_eq!(replay.journal.state().restore_plan().unwrap(), plan);
     drop(replay);
     let mut replay = Replay::recover(&mut store, &fixture.gate, fixture.epoch(), &plan).unwrap();
-    wire.messages.lock().unwrap()[1].content.insert(0, ' ');
+    wire.messages.lock().unwrap()[1].content.insert(1, ' ');
     assert!(matches!(
         replay.advance(&wire, &Delivery, &effects).await.unwrap(),
         Progress::Held(reason) if reason == "agy POST remains unconfirmed"
@@ -1606,6 +1720,24 @@ async fn confirm_accepts_discord_trimmed_trailing_newline_piece() {
     assert_eq!(replay.journal.state().receipts[0].message, id(1001));
     assert_eq!(replay.confirmed_bytes(), 1940);
     assert_eq!(wire.calls.load(Ordering::Relaxed), 1);
+    *wire.next.lock().unwrap() = Some(Post::Unknown("missing ACK".into()));
+    assert_eq!(
+        replay.advance(&wire, &Delivery, &effects).await.unwrap(),
+        Progress::More
+    );
+    assert!(matches!(
+        replay.advance(&wire, &Delivery, &effects).await.unwrap(),
+        Progress::Held(reason) if reason.ends_with("missing ACK")
+    ));
+    drop(replay);
+    let mut replay = Replay::recover(&mut store, &fixture.gate, fixture.epoch(), &plan).unwrap();
+    finish(&mut replay, &wire, &effects).await;
+    assert_eq!(replay.journal.state().ended, Some(Stage::Complete));
+    assert_eq!(effects.active.get(), None);
+    let messages = wire.messages.lock().unwrap();
+    assert_eq!(messages.len(), 5);
+    assert_eq!(messages[3].content, plan.body[2].payload);
+    assert_eq!(messages[4].content, DONE_FOOTER);
 }
 
 #[tokio::test]
@@ -1797,6 +1929,7 @@ fn derive(body: &str) -> Plan {
     let id = NonZeroU64::new(7).unwrap();
     Plan::derive(
         Seal {
+            steered: Vec::new(),
             key: TurnKey {
                 destination: id,
                 id,
@@ -2601,7 +2734,7 @@ IFS= read -r stop
                 if !indices.contains(&index) {
                     continue;
                 }
-                let channel = 1_479_671_301_387_059_300 + index;
+                let channel = 1_479_671_299_170_000_000 + index;
                 let mut owner = test_support::owner(&channel.to_string());
                 owner.provider = "antigravity".into();
                 owner.logical_key = if index == 0 { logical.into() } else { format!("{logical}-{index}") };
@@ -2649,7 +2782,6 @@ IFS= read -r stop
                 let prepare = async |epoch| {
                     let transition = UnplacedLease::try_acquire(&transition_host, channel_id).unwrap();
                     let port = OwnerPort {
-                        takeover_ended: |_, _, _| {},
                         close_unrecorded: |_, _| panic!("fixture owns no unrecorded execution"),
                         retire_bound: |_, _, _| panic!("fixture owns no bound execution"),
                     };

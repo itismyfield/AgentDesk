@@ -121,6 +121,13 @@ fn queued_head_admission_order_survives_duplicate_and_reopen() {
     check_admissions(1, full.collect()).unwrap();
 }
 
+#[test]
+fn queued_head_same_ticket_after_reopen_is_duplicate() {
+    use Admission::*;
+
+    check_admissions(1, vec![Reopen, Retry]).unwrap();
+}
+
 #[cfg(unix)]
 #[test]
 fn directory_sync_failure_issues_no_permit_and_recovery_requires_sync() {

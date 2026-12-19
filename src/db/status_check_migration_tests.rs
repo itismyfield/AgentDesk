@@ -857,6 +857,27 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
                 "trigger:message_outbox:trg_outbox_transport_guard_delete_v1",
             ],
         ),
+        (
+            244,
+            &[
+                "validated_constraint:public.provider_session_system_prompts:provider_session_system_prompts_provider_check",
+            ],
+        ),
+        (
+            245,
+            &[
+                "column:decision_publications.button_handles",
+                "column:decision_publications.scan_cursor",
+                "column:decision_requests.conclusion",
+                "column:decision_input_events.source_message_id",
+                "index:idx_decision_input_events_request",
+                "column:decision_followups.outbox_id",
+            ],
+        ),
+        (
+            246,
+            &["validated_constraint:public.message_outbox:message_outbox_transport_state_check"],
+        ),
     ];
     for &(version, objects) in expected {
         if version != kakao_index_checks.0 {
@@ -871,6 +892,14 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
         later,
         "every later file needs its own schema check"
     );
+    sqlx::query(
+        "INSERT INTO provider_session_system_prompts
+         (provider, channel_id, provider_session_id, source_turn_id, started_at, system_prompt, anchor_count)
+         VALUES ('antigravity', '41', 'agy-session', 'agy-turn', now(), 'launch policy', 0)",
+    )
+    .execute(&pool)
+    .await
+    .expect("0244 must allow antigravity session prompts after upgrade");
     sqlx::raw_sql(include_str!(
         "../../migrations/postgres/0237_drop_pending_dm_replies.sql"
     ))

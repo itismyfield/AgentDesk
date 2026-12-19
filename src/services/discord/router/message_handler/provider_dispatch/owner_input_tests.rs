@@ -651,7 +651,7 @@ fn running_row(rig: &Rig, pane: &str) {
 #[test]
 fn consecutive_input_goes_into_a_busy_turn_as_one_prompt() {
     use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
-    use crate::services::turn_orchestrator::pending_queue_persistence::pending_queue_file_path;
+    use crate::services::turn_orchestrator::pending_queue_file_path;
     use crate::test_support::wait::poll_within;
 
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -769,7 +769,7 @@ fn herdr_cold_start_preserves_no_key_proof_through_owned_launch_and_settlement()
         cancel_token_claude_interrupt::HerdrSubmission, herdr_before_start,
     };
     use crate::services::turn_host::HerdrTurnPlan;
-    use crate::services::turn_orchestrator::pending_queue_persistence::pending_queue_file_path;
+    use crate::services::turn_orchestrator::pending_queue_file_path;
 
     let _root = crate::config::TestRuntimeRootGuard::new();
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -933,6 +933,8 @@ fn tmux_test_turn<'a>(
     prompt: &'a str,
 ) -> StreamingTurn<'a> {
     StreamingTurn {
+        #[cfg(unix)]
+        native_context: None,
         pool,
         registration_origin: None,
         agy_foreground: None,
@@ -1009,14 +1011,13 @@ async fn execute_cold_retry_for_test(
 }
 
 impl OwnerTurn {
-    pub(in super::super) async fn start_wait_screen_for_test(
+    pub(in super::super) async fn recover_dead_for_test(
         shared: &Shared,
         channel: ChannelId,
         context: &Value,
-    ) -> Option<Screen> {
-        super::start_wait::observe(shared, channel, context, None)
-            .await
-            .native()
+    ) {
+        let _ =
+            super::start_wait::recover_dead(shared, channel, context, &Default::default()).await;
     }
 }
 

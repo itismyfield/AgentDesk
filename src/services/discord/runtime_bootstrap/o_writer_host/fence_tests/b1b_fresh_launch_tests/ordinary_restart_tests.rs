@@ -57,18 +57,17 @@ async fn ordinary_restart(pending: Pending) {
     restart_case(pending, false, None).await;
 }
 
-async fn restart_case(
+fn restart_case(
     pending: Pending,
     fresh: bool,
     fault: Option<fresh_scope_restart_tests::Fault>,
-) {
-    restart_with_binding(
+) -> impl std::future::Future<Output = ()> {
+    Box::pin(restart_with_binding(
         pending,
         fresh,
         fault,
         fresh_process_tests::BindingBoot::Existing,
-    )
-    .await;
+    ))
 }
 
 async fn restart_with_binding(
@@ -147,7 +146,8 @@ async fn restart_with_binding(
         "an unrelated GET is not a history read-back"
     );
     let preserved = if fresh {
-        Some(fresh_scope_restart_tests::install(&mut fixture, &store, &era, &output).await)
+        let install = fresh_scope_restart_tests::install(&mut fixture, &store, &era, &output);
+        Some(Box::pin(install).await)
     } else {
         None
     };

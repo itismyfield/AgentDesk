@@ -52,10 +52,12 @@ pub(super) fn legacy(items: Vec<PendingQueueItem>, meta: Option<Box<SnapshotMeta
                     .map(|identity| TerminalIdentity {
                         identity,
                         settled_at_ms: UNANCHORED,
+                        native_attempt: None,
                     })
                     .collect()
             })
             .unwrap_or_default(),
+        native_clear: None,
         namespace: None,
         owed_drop_receipts: Vec::new(),
         unfinished_handoff: None,

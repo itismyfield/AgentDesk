@@ -28,6 +28,7 @@ fn seed_restart_handoff_session_metadata(
         .or_insert_with(|| super::DiscordSession {
             session_id: None,
             memento_context_loaded: false,
+            selector_generation: 0,
             memento_reflected: false,
             current_path: None,
             history: Vec::new(),

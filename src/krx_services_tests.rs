@@ -97,13 +97,13 @@ fn a_relay_pane_command_starts_the_relay_through_run_from_args() {
     let owner = crate::db::dispatched_sessions::hosted_execution::HostedOwner {
         provider: "antigravity".into(),
         discord_token_hash: "discord_0123456789abcdef".into(),
-        channel_id: "1479671301387059406".into(),
+        channel_id: "1479671299260000006".into(),
         logical_key: "AgentDesk-antigravity-relay".into(),
         owner_node: "test-node".into(),
         runtime_root: root.path().display().to_string(),
     };
     let plan = RecordedStdio {
-        logical_channel: 1_479_671_301_387_059_406,
+        logical_channel: 1_479_671_299_260_000_006,
         endpoint: crate::services::herdr_launch::HerdrLaunchEndpoint {
             execution_node: "test-node".into(),
             config_key: "herdr.default".into(),

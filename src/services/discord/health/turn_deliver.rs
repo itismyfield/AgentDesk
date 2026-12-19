@@ -1,7 +1,8 @@
 //! Human input entry: start a turn when the mailbox is idle, otherwise queue
 //! the input on the channel mailbox with the reason it could not start.
 
-pub(crate) mod decision_target;
+mod decision_ports;
+mod decision_target;
 pub(in crate::services) mod inject;
 #[cfg(all(test, unix))]
 mod inject_codex_tests;
@@ -131,6 +132,9 @@ enum MailboxHolder {
 /// headless start there could not create its own row and would lose the input.
 /// A prior process's Herdr row holds the channel the same way, whatever source started it.
 pub fn external_turn_holds_channel(provider: &ProviderKind, channel_id: u64) -> bool {
+    if crate::services::tui_o::cutover::owns_output(channel_id) {
+        return false;
+    }
     #[cfg(unix)]
     if crate::services::discord::recovery_engine::herdr_row_end::owner::holds_rest(
         provider, channel_id,

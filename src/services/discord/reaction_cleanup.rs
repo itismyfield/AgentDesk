@@ -30,8 +30,8 @@ mod tests {
     async fn recovered_catch_up_message_removes_stale_hourglass() {
         let http = Arc::new(serenity::Http::new("Bot test-token"));
         let shared = crate::services::discord::make_shared_data_for_tests();
-        let channel_id = ChannelId::new(1514499617272627231);
-        let message_id = MessageId::new(1514500851761287319);
+        let channel_id = ChannelId::new(1514980137932000000);
+        let message_id = MessageId::new(1515631448300000008);
 
         cleanup_recovered_catch_up_hourglass(&http, &shared, channel_id, message_id).await;
 

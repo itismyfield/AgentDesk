@@ -322,7 +322,9 @@ fn reconnect_pass(
                     && record.owner.channel_id.parse::<u64>().is_ok_and(|channel| {
                         match seen.reconnect {
                             Reconnect::Published | Reconnect::AwaitingOwnClear => {
-                                thread_host::runs_herdr(channel)
+                                thread_host::execution_for(channel, provider)
+                                    .endpoint()
+                                    .is_some()
                                     && admission(channel, record) == Some(seen.reconnect)
                             }
                             Reconnect::OutsideScope if channel != 0 => {
@@ -411,7 +413,9 @@ fn resolve_unplaced_rows(
             .parse::<u64>()
             .ok()
             .filter(|channel| *channel != 0);
-        let endpoint = channel.and_then(crate::config::session_hosts::herdr_endpoint);
+        let endpoint = channel
+            .and_then(thread_host::reattach_route)
+            .map(|route| route.endpoint);
         let (Some(channel), Some(endpoint)) = (channel, endpoint) else {
             continue;
         };
@@ -505,9 +509,9 @@ impl<'a> RestartScope<'a> {
     }
 
     fn route_current(&self) -> bool {
-        self.route
-            .as_ref()
-            .is_some_and(|route| thread_host::reattach_route_is_current(self.channel.get(), route))
+        self.route.as_ref().is_some_and(|route| {
+            thread_host::reattach_route_is_current(self.channel.get(), &self.shared.provider, route)
+        })
     }
 
     fn matches(&self, record: &HostedExecution) -> bool {
@@ -538,10 +542,9 @@ impl<'a> RestartScope<'a> {
         root_replaced::current(pool, row).await.is_ok()
             && self.ready(record) == Some(ready)
             && !self.shared.restart.shutting_down.load(Ordering::Acquire)
-            && self
-                .route
-                .clone()
-                .is_some_and(|route| thread_host::record_reconnected(self.channel.get(), route))
+            && self.route.clone().is_some_and(|route| {
+                thread_host::record_reconnected(self.channel.get(), &self.shared.provider, route)
+            })
     }
 
     fn ready(&self, record: &HostedExecution) -> Option<Reconnect> {
@@ -684,7 +687,12 @@ async fn reconnect_row(
         )
     };
     let ready = matches!(result, Reconnect::Published | Reconnect::AwaitingOwnClear);
-    let wake = settle_old && ready && (already_admitted.is_none() || !thread_host::runs_herdr(id));
+    let wake = settle_old
+        && ready
+        && (already_admitted.is_none()
+            || thread_host::execution_for(id, &shared.provider)
+                .endpoint()
+                .is_none());
     if ready && !scope.publish(pool, row, record, result).await {
         if already_admitted.is_none() {
             crate::services::tui_prompt_dedupe::rollback_herdr_reconnect(
@@ -818,7 +826,9 @@ pub async fn first_input_hold(
         return Some(FirstInputHold::Reconnect);
     }
     if let Some(ready) = scope.ready(record) {
-        return (!thread_host::runs_herdr(channel.get())
+        return (thread_host::execution_for(channel.get(), provider)
+            .endpoint()
+            .is_none()
             && !scope.publish(pool, &row, record, ready).await)
             .then_some(FirstInputHold::Reconnect);
     }

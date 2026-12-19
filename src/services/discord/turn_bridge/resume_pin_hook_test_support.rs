@@ -101,6 +101,7 @@ pub fn completion_postlude_fixture(
         is_external_input_tui_direct: false,
         context_window_tokens: 0,
         context_compact_percent: 0,
+        selector_generation: None,
         clear_fence: clear_fence.into_inner().expect("bridge captured fence"),
         turn_start: std::time::Instant::now(),
     };

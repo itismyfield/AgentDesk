@@ -24,11 +24,11 @@ pub(super) async fn absorb_and_end(
     discord::mailbox_finish_turn(shared, provider, channel_id).await;
 }
 
-async fn queued_ids(fx: &Fixture, channel_id: ChannelId) -> Vec<Vec<MessageId>> {
+async fn queued_ids(fx: &Fixture, channel_id: ChannelId) -> Vec<MessageId> {
     let snapshot = discord::mailbox_snapshot(&fx.shared, channel_id).await;
     let queue = snapshot.intervention_queue.iter();
     queue
-        .map(|entry| entry.source_message_ids.clone())
+        .flat_map(|entry| entry.source_message_ids.iter().copied())
         .collect()
 }
 
@@ -51,16 +51,11 @@ async fn assert_refused_then_reclassified(
     api: &StrictApi,
     (channel_id, h, p): (ChannelId, MessageId, MessageId),
     rerun: &[MessageId],
-    queued: &[&[MessageId]],
 ) {
     let mut expected = vec![(h.get(), false, CLAIMED), (p.get(), false, CLAIMED)];
     expected.extend(rerun.iter().map(|id| (id.get(), true, None)));
     assert_eq!(api.enqueue_log(), expected);
-    let queue = queued_ids(fx, channel_id).await;
-    assert_eq!(
-        queue,
-        queued.iter().map(|ids| ids.to_vec()).collect::<Vec<_>>()
-    );
+    assert_eq!(queued_ids(fx, channel_id).await, rerun);
 
     let history = race_history(channel_id, (id(1, 600), h, p));
     let retry = StrictApi::new(&fx.shared).with_history(channel_id, history);
@@ -80,7 +75,7 @@ async fn delivered_nonce_race_is_refused_then_both_sources_settle() {
 
     fx.sweep(&api).await;
 
-    assert_refused_then_reclassified(&fx, &api, (channel_id, h, p), &[], &[]).await;
+    assert_refused_then_reclassified(&fx, &api, (channel_id, h, p), &[]).await;
     assert_eq!(fx.surfaces(channel_id), (Some(p.get()), Some(p.get())));
     assert_eq!(fx.pending(channel_id), None);
 }
@@ -111,7 +106,7 @@ async fn t_f2b_undelivered_race_is_recovered_from_a_fresh_snapshot() {
 
         let sources = [h, p];
         let rerun = if delivered { &sources[..1] } else { &sources };
-        assert_refused_then_reclassified(&fx, &api, (channel_id, h, p), rerun, &[rerun]).await;
+        assert_refused_then_reclassified(&fx, &api, (channel_id, h, p), rerun).await;
         drop(failure);
     }
 }

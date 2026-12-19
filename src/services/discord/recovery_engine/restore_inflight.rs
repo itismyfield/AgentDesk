@@ -113,8 +113,6 @@ pub async fn restore_inflight_states(
 ) {
     let settings_snapshot = shared.settings.read().await.clone();
 
-    #[cfg(unix)]
-    let channels: Vec<u64> = states.iter().map(|state| state.channel_id).collect();
     for mut state in states {
         let _finishing = shared.finishing_inflight(ChannelId::new(state.channel_id));
         if replay_hold::hold_agy_imessage(&state) {
@@ -334,6 +332,7 @@ pub async fn restore_inflight_states(
                             .or_insert_with(|| DiscordSession {
                                 session_id: seed,
                                 memento_context_loaded: false,
+                                selector_generation: 0,
                                 memento_reflected: false,
                                 current_path: None,
                                 history: Vec::new(),
@@ -950,6 +949,7 @@ pub async fn restore_inflight_states(
                     .or_insert_with(|| DiscordSession {
                         session_id: seed,
                         memento_context_loaded: false,
+                        selector_generation: 0,
                         memento_reflected: false,
                         current_path: None,
                         history: Vec::new(),
@@ -1225,6 +1225,7 @@ pub async fn restore_inflight_states(
                 .or_insert_with(|| DiscordSession {
                     session_id: seed,
                     memento_context_loaded: false,
+                    selector_generation: 0,
                     memento_reflected: false,
                     current_path: None,
                     history: Vec::new(),
@@ -1364,6 +1365,7 @@ pub async fn restore_inflight_states(
                 response_sent_offset: state.response_sent_offset,
                 full_response: state.full_response.clone(),
                 tmux_last_offset: Some(state.last_offset),
+                selector_generation: None,
                 new_session_id: state.session_id.clone(),
                 defer_watcher_resume: false,
                 reuse_status_panel_message: true,
@@ -1373,8 +1375,6 @@ pub async fn restore_inflight_states(
             },
         );
     }
-    #[cfg(unix)]
-    super::herdr_before_start_restart::reconfirm_codex_turn_mode(provider, &channels);
 }
 
 struct RestoredOutput {

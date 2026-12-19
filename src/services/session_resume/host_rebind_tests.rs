@@ -569,7 +569,7 @@ fn resume_refuses_what_the_host_guard_keeps_before_any_change_pg() {
             session_id: Some("99999999-9999-9999-9999-999999999999".to_string()),
             cwd: Some(target_cwd.path().to_str().expect("utf8").to_string()),
         };
-        let channel_of = |n: usize| ChannelId::new(1_479_671_301_387_066_000 + n as u64);
+        let channel_of = |n: usize| ChannelId::new(1_479_671_300_419_000_000 + n as u64);
         let seeded = |n: usize, case: Case| {
             let (pool, shared) = (pool.clone(), shared.clone());
             async move {

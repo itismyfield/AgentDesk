@@ -213,10 +213,8 @@ pub fn collect_zombie_foreground_evidence(
     ZombieForegroundEvidence {
         mailbox_holds_active_turn: true,
         active_turn_cancelled: token.cancelled.load(std::sync::atomic::Ordering::Relaxed),
-        inflight_state_present: super::inflight::inflight_state_file_exists(
-            provider,
-            channel_id.get(),
-        ),
+        inflight_state_present: !crate::services::tui_o::cutover::owns_output(channel_id.get())
+            && super::inflight::inflight_state_file_exists(provider, channel_id.get()),
         tui_structurally_idle: tui_structurally_idle(provider, token),
     }
 }
@@ -254,6 +252,9 @@ pub(in crate::services::discord) async fn release_zombie_foreground_turn_guarded
 /// An unreadable store or a row that exists but cannot be parsed both keep the lease.
 #[cfg(unix)]
 fn inflight_confirmed_absent(provider: &ProviderKind, channel: ChannelId) -> bool {
+    if crate::services::tui_o::cutover::owns_output(channel.get()) {
+        return true;
+    }
     use std::io::ErrorKind;
     let Some(root) = super::inflight::inflight_runtime_root() else {
         return false;

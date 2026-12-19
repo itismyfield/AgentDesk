@@ -34,7 +34,7 @@
 | probe 실패 | 확인(`host_decision.rs:288` → Unknown) | T-S2-3d: probe 실패 → Hold, 키·create 0 | S2a-2 |
 | 정상 fresh dispatch의 O 소유권·수락·checkpoint 실성립 | 미확인 | T-S2-5에 실제 fresh dispatch 스레드의 `o_writer_ready` 성립을 생산 경계로 확인 | S2c |
 | I11 legacy 이력 재큐의 generation·ticket | 미확인. I11은 원래 message ID로 별도 internal follow-up을 enqueue한다(`turn_bridge/recovery_text.rs::auto_retry_with_history`) | Q12의 owner attempt 증명을 I11에 그대로 쓰지 않는다. T-S2-13에 I11을 따로 넣어 원본 payload ≤ 1 | S2c |
-| I20 외부 소비 | 이 SHA에서 dormant API(`src/lib.rs:321-330`) | 공통 headless 관계·판정 시험에 포함(w1 U4 유지) | S2c |
+| I20 외부 소비 | 이 SHA에서 dormant API(`src/lib.rs`의 `decision_input`, #8211에서 배선되며 삭제) | 공통 headless 관계·판정 시험에 포함(w1 U4 유지) | S2c |
 
 ### 리뷰 P2(후속·보강, 계약 반영)
 
@@ -607,7 +607,7 @@ E32~E64 — 동의·관계·명령
 | E32 | origin_admission.rs:19 | 남김. thread 인자가 있는 경로는 기존 prepared admission |
 | E33 | herdr_consent/admission.rs:31–49 | 바꿈. 현재/다음 실행을 동일 사실로 판정, fresh child proof |
 | E34 | herdr_consent.rs:31 | 바꿈. 확인된 부모 user-default endpoint |
-| E35 | intake_dispatch.rs:587,617,896 | 바꿈(공통). child custody checkpoint |
+| E35 | [intake L587](https://github.com/itismyfield/AgentDesk/blob/b52e052e24e13781569050ec940eb35b9496ed54/src/services/discord/router/intake_dispatch.rs#L587) · [intake L617](https://github.com/itismyfield/AgentDesk/blob/b52e052e24e13781569050ec940eb35b9496ed54/src/services/discord/router/intake_dispatch.rs#L617) · [intake L896](https://github.com/itismyfield/AgentDesk/blob/b52e052e24e13781569050ec940eb35b9496ed54/src/services/discord/router/intake_dispatch.rs#L896) | 바꿈(공통). child custody checkpoint |
 | E36 | busy_inject.rs:86–92 | 남김. 보수적 제외와 owner/큐 drain 유지 |
 | E37 | busy_inject.rs:103–109 | 바꿈, 조회 연결만. provider를 구별하는 next 판정 |
 | E38 | busy_retry.rs:251,269 | 남김. 받은 queue/owner 계약 유지 |

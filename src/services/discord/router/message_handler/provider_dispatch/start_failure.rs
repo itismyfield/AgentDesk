@@ -5,10 +5,12 @@ use crate::services::claude::herdr_turn::retry_probe::{CauseRead, RetryObservati
 use crate::services::claude_tui::busy_inject::Screen;
 use crate::services::discord::inflight::row_removed;
 use crate::services::discord::queue_io::input_owner::drive::{Front, FrontClaim};
+use crate::services::discord::queue_io::input_owner::origin::InputOrigin;
 use crate::services::discord::queue_io::input_owner::refusal::{
     Attempt, Cause, Failure as EffectFailure, Refusal,
 };
 use crate::services::discord::queue_io::input_owner::{claude_handoff, held_watch};
+use crate::services::discord::turn_finalizer::native_prepare::unwind_untouched_start;
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, PendingQueueItem, RetryWaitCause};
 
 #[derive(Clone, Copy, serde::Serialize)]
@@ -19,6 +21,7 @@ pub(in crate::services::discord) enum Kind {
     EndpointNotLocal,
     ExecutorNotWired,
     HostedHerdrUnconfigured,
+    ThreadSessionMissing,
 }
 pub(in crate::services::discord) fn confirmed(refusal: &HerdrRefusal) -> Option<Kind> {
     use crate::db::dispatched_sessions::hosted_execution::HostedState;
@@ -33,6 +36,32 @@ pub(in crate::services::discord) fn confirmed(refusal: &HerdrRefusal) -> Option<
     }
 }
 type Shared = Arc<crate::services::discord::SharedData>;
+
+pub(super) async fn confirmed_front(
+    refusal: &HerdrRefusal,
+    shared: &Shared,
+    channel: poise::serenity_prelude::ChannelId,
+    origin: InputOrigin,
+) -> Option<Kind> {
+    use crate::services::discord::session_locator::current_row;
+    use crate::services::session_host::thread_host::herdr_parent;
+    if origin != InputOrigin::Discord
+        || !matches!(refusal, HerdrRefusal::HostedRowUnreadable { .. })
+    {
+        return confirmed(refusal);
+    }
+    herdr_parent(channel.get()).ok()??;
+    let pool = shared.pg_pool.as_ref()?;
+    if current_row(pool, &shared.token_hash, &shared.provider, channel.get())
+        .await
+        .ok()?
+        .is_some()
+    {
+        return None;
+    }
+    let core = shared.core.lock().await;
+    (!core.sessions.contains_key(&channel)).then_some(Kind::ThreadSessionMissing)
+}
 
 /// A start whose recorded execution this owner can never recover: nothing was sent.
 pub(super) const RECOVERY_REFUSED: &str = "hosted_recovery_refused";
@@ -55,7 +84,6 @@ pub(super) async fn greeting_permit(
     kept: Option<&serde_json::Value>,
     failed: Failure,
 ) -> Result<Failure, EffectFailure> {
-    use crate::services::discord::queue_io::input_owner::origin::InputOrigin;
     let Some(context) =
         kept.filter(|kept| InputOrigin::from_context(Some(kept)) == InputOrigin::RestartSeed)
     else {
@@ -219,10 +247,10 @@ impl Failure {
             // An unreserved exact claim waits for the failure commit, and a refusal no key followed
             // for its row's rewind even after a reserve spent the claim; EffectOwned settles now.
             let unsent = result.as_ref().is_err_and(|error| error.proof().no_key());
-            let untouched =
-                unsent && crate::services::provider::herdr_before_start::ended_untouched(&token);
+            let rewinding = unsent
+                && crate::services::provider::herdr_before_start::awaits_unsent_rewind(&token);
             let before_input = result.is_err()
-                && (untouched
+                && (rewinding
                     || tokio::runtime::Handle::current()
                         .block_on(mailbox.v2_request(move |slot| {
                             Ok(slot.as_ref().is_some_and(|owner| {
@@ -458,7 +486,13 @@ impl Failure {
             let cleanup =
                 turn.cancel.is_completion_cleanup() && turn.cancel.cancel_source_kind().is_none();
             if unsent && !before_key && (!cancelled || cleanup) {
-                herdr_unsent_unwind::unwind(turn, self.front.1.message_id);
+                unwind_untouched_start(
+                    turn.provider,
+                    turn.channel_id,
+                    self.front.1.message_id,
+                    &turn.cancel,
+                    turn.native_context.as_ref(),
+                );
             }
             return Err(error);
         }
@@ -640,7 +674,6 @@ async fn token_released(
     }
     Ok(())
 }
-mod herdr_unsent_unwind;
 
 #[cfg(any(test, feature = "test-support"))]
 type FactSender = (

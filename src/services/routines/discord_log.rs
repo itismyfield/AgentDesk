@@ -1054,7 +1054,7 @@ mod tests {
             last_run_at: None,
             last_result: None,
             checkpoint: None,
-            discord_thread_id: Some("1499416722204004372".to_string()),
+            discord_thread_id: Some("1497500000050000000".to_string()),
             timeout_secs: None,
             in_flight_run_id: None,
             pause_reason: None,

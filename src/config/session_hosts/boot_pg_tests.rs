@@ -88,6 +88,7 @@ async fn migration_run(pool: &sqlx::PgPool) -> String {
 // Exercise the server-owned boot boundaries in isolated children; neither installs global state in the parent.
 #[test]
 fn boot_entries_select_approved_hosts_pg() {
+    const MCP_URL: &str = "http://127.0.0.1:0/mcp";
     const CELL: &str = "ADK_TEST_HOSTS_BOOT_CELL";
     const MIGRATION_RUN: &str = "boot-migration-run=";
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -110,6 +111,16 @@ fn boot_entries_select_approved_hosts_pg() {
                     "unreadable",
                     "no-pool",
                 ] {
+                    use std::os::unix::fs::PermissionsExt;
+                    let home = tempfile::tempdir().unwrap();
+                    let codex = home.path().join("codex");
+                    std::fs::write(
+                        &codex,
+                        "#!/bin/sh\necho \"$*\" > \"$HOME/codex.args\"\nexit 1\n",
+                    )
+                    .unwrap();
+                    std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o700))
+                        .unwrap();
                     let output = template
                         .with_clone_for_child(|database| {
                             std::process::Command::new(std::env::current_exe().unwrap())
@@ -118,6 +129,10 @@ fn boot_entries_select_approved_hosts_pg() {
                                     "bootstrap::tests::boot_entries_select_approved_hosts_pg",
                                     "--nocapture",
                                 ])
+                                .env("HOME", home.path())
+                                .env("CODEX_HOME", home.path().join(".codex"))
+                                .env("AGENTDESK_CODEX_PATH", &codex)
+                                .env("NO_PROXY", "127.0.0.1")
                                 .env(CELL, format!("{entry}:{scenario}:{database}"))
                                 .output()
                                 .unwrap()
@@ -130,6 +145,17 @@ fn boot_entries_select_approved_hosts_pg() {
                         String::from_utf8_lossy(&output.stderr)
                     );
                     assert!(stdout.contains("1 passed; 0 failed"));
+                    if entry != "cli" && scenario == "first" {
+                        let args = std::fs::read_to_string(home.path().join("codex.args"))
+                            .expect("boot must attempt Codex MCP publication");
+                        assert_eq!(args.trim(), format!("mcp add memento --url {MCP_URL}"));
+                        let published: serde_json::Value = serde_json::from_slice(
+                            &std::fs::read(home.path().join(".gemini/config/mcp_config.json"))
+                                .expect("Antigravity publication must survive Codex failure"),
+                        )
+                        .unwrap();
+                        assert_eq!(published["mcpServers"]["memento"]["serverUrl"], MCP_URL);
+                    }
                     let run = stdout
                         .lines()
                         .find_map(|line| line.strip_prefix(MIGRATION_RUN))
@@ -220,6 +246,15 @@ fn boot_entries_select_approved_hosts_pg() {
             std::fs::create_dir_all(store.0.as_ref().unwrap()).unwrap();
             std::fs::write(store.0.as_ref().unwrap().join("current.json"), "{").unwrap();
         }
+        if entry != "cli" && scenario == "first" {
+            candidate.mcp_servers.insert(
+                "memento".into(),
+                crate::config::McpServerConfig {
+                    url: MCP_URL.into(),
+                    auth: None,
+                },
+            );
+        }
         let passed_pool = (scenario != "no-pool").then_some(&pool);
         if entry == "cli" {
             crate::cli::herdr::install_observation_hosts(&candidate, &pool)
@@ -305,8 +340,12 @@ fn boot_entries_select_approved_hosts_pg() {
             use crate::services::session_host::surface_policy::{
                 Relation, force_relation_for_test,
             };
+            use crate::services::session_host::{
+                SessionPresence, host_decision::force_presence_for_test,
+            };
             use crate::services::turn_host::{TurnHost, for_observation};
-            let vacant = Some("no-such-session");
+            force_presence_for_test("boot-vacant", SessionPresence::Missing);
+            let vacant = Some("mac-mini:boot-vacant");
             assert_eq!(health["configured_channels"], serde_json::json!(["41"]));
             assert!(matches!(
                 for_observation(Some(&pool), &Claude, 41, vacant).await,

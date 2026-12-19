@@ -3,13 +3,10 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 
-use super::{attach_routine, get_routine, patch_routine, run_routine_now};
+use super::{attach_routine, get_routine, patch_routine};
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::server::routes::AppState;
 use crate::server::routes::api_transport_tests::pg_route_state;
-use crate::services::routines::execution_mode::{
-    ExecutionDefinition, RoutineExecutionMode, RunnerSpec,
-};
 use crate::services::routines::store::{NewRoutine, RoutineStore};
 
 async fn rows(pool: &sqlx::PgPool) -> Vec<Value> {
@@ -482,6 +479,11 @@ async fn control(state: &AppState, name: &str, id: &str) -> (StatusCode, Value) 
 
 #[tokio::test(flavor = "current_thread")]
 async fn routine_controls_answer_missing_conflict_success_and_missing_pool_pg() {
+    use crate::services::routines::provider_choice::{
+        AgentProviderChannels, ProviderChoice, ProviderRouteError,
+    };
+    use crate::services::routines::store::RoutinePatch;
+
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let state = pg_route_state(pool.clone(), None);
@@ -493,6 +495,57 @@ async fn routine_controls_answer_missing_conflict_success_and_missing_pool_pg() 
     .expect("attach");
     let id = created["routine"]["id"].as_str().unwrap().to_string();
     let rid = id.as_str();
+    let store = super::helpers::routine_store(&state).unwrap();
+    let raced = store
+        .patch_routine(
+            rid,
+            RoutinePatch {
+                headless_failure_notice_limit: Some(0),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap_err();
+    let (status, Json(body)) = super::responses::definition_store_error(raced).into_json_response();
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["code"], "conflict");
+
+    sqlx::query(
+        "INSERT INTO agents (id, name, provider, discord_channel_cc) VALUES
+         ('agent not found', 'first', 'claude', '6038771'),
+         ('agent-invalid', 'second', 'claude', '6038771'),
+         ('no-channel', 'third', 'claude', NULL)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert!(matches!(
+        AgentProviderChannels::load(&pool, "absent-agent").await,
+        Err(ProviderRouteError::AgentNotFound(_))
+    ));
+    let unconfigured = AgentProviderChannels::load(&pool, "no-channel")
+        .await
+        .unwrap();
+    assert!(matches!(
+        unconfigured.route("no-channel", &ProviderChoice::default()),
+        Err(ProviderRouteError::NotConfigured(_))
+    ));
+    let codex = ProviderChoice {
+        provider: Some("codex".into()),
+        model: None,
+    };
+    for agent in ["agent not found", "agent-invalid"] {
+        let channels = AgentProviderChannels::load(&pool, agent).await.unwrap();
+        let error = channels.route(agent, &codex).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            format!("agent {agent} has no codex provider channel for this routine")
+        );
+        assert!(matches!(
+            error,
+            ProviderRouteError::MissingProviderChannel(_)
+        ));
+    }
 
     let missing = "missing-routine";
     let detached = "routine {t} must be detached before delete; current status is enabled";
@@ -547,25 +600,27 @@ async fn routine_controls_answer_missing_conflict_success_and_missing_pool_pg() 
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{name}: {body}");
         assert_eq!(body["code"], "database", "{name}: {body}");
     }
+    let constraint_name = "routines_execution_mode_check";
     pool.close().await;
+    let failed = store
+        .patch_routine(constraint_name, Default::default())
+        .await
+        .unwrap_err();
+    let (status, Json(body)) =
+        super::responses::definition_store_error(failed).into_json_response();
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    assert_eq!(body["code"], "database");
+    let (status, _, body) = conditional_request(
+        &app,
+        "POST",
+        &format!("/api/routines/{constraint_name}/resume"),
+        "127.0.0.1:1",
+        "{}",
+    )
+    .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    assert_eq!(body["code"], "database");
     db.drop().await;
-}
-
-fn command_routine() -> NewRoutine {
-    NewRoutine {
-        agent_id: None,
-        fallback_agent_id: None,
-        max_retries: None,
-        script_ref: None,
-        name: "report".into(),
-        status: Some("paused".into()),
-        execution_strategy: "fresh".into(),
-        schedule: None,
-        next_due_at: None,
-        checkpoint: None,
-        discord_thread_id: None,
-        timeout_secs: None,
-    }
 }
 
 async fn get_view(state: &AppState, id: &str) -> Value {
@@ -576,54 +631,56 @@ async fn get_view(state: &AppState, id: &str) -> Value {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn command_runner_row_stores_null_script_ref_and_returns_its_runner_on_get_pg() {
+async fn retired_command_row_remains_readable_without_poisoning_quickjs_pg() {
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let state = pg_route_state(pool.clone(), None);
-    let store =
-        RoutineStore::new_with_timezone_and_checkpoint_limit(Arc::new(pool.clone()), "UTC", 4096);
-    let runner = RunnerSpec::Command {
-        program: "/bin/sh".into(),
-        args: vec!["-c".into(), "true".into()],
-        cwd: "/tmp".into(),
-    };
-    let definition = ExecutionDefinition {
-        mode: RoutineExecutionMode::Script,
-        runner,
-    };
-    let attached = store
-        .attach_routine_with_execution(command_routine(), Some(&definition), 3)
-        .await
-        .expect("command row is storable without a script_ref");
-    let stored: Option<String> =
-        sqlx::query_scalar("SELECT script_ref FROM routines WHERE id = $1")
-            .bind(&attached.id)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert_eq!(stored, None);
+    let directory = tempfile::tempdir().unwrap();
+    let runner = json!({
+        "kind": "command", "program": std::env::current_exe().unwrap(), "args": [], "cwd": directory.path()
+    });
+    sqlx::query(
+        "INSERT INTO routines (id, script_ref, name, status, execution_mode, runner)
+         VALUES ('old-command', NULL, 'old', 'enabled', 'script', $1),
+                ('valid-quickjs', 'daily.js', 'daily', 'paused', 'script', $2)",
+    )
+    .bind(&runner)
+    .bind(json!({"kind": "quickjs", "script_ref": "daily.js"}))
+    .execute(&pool)
+    .await
+    .unwrap();
 
-    let view = get_view(&state, &attached.id).await;
-    assert_eq!(view["script_ref"], Value::Null, "{view}");
+    let view = get_view(&state, "old-command").await;
+    assert_eq!(view.get("script_ref"), Some(&Value::Null));
     assert_eq!(view["execution_mode"], "script");
-    assert_eq!(
-        view["runner"],
-        json!({"kind": "command", "program": "/bin/sh", "args": ["-c", "true"], "cwd": "/tmp"})
-    );
+    assert_eq!(view.get("effective_execution_mode"), Some(&Value::Null));
+    assert_eq!(view["execution_compatibility"], "retired");
+    assert_eq!(view["runner"], runner);
 
     let app = conditional_router(state.clone());
     let peer = "100.64.0.1:1";
     let (status, _, list) = conditional_request(&app, "GET", "/api/routines", peer, "").await;
     assert_eq!(status, StatusCode::OK);
     assert!(list.get("default_timeout_secs").is_none());
-    let item = &list["routines"][0];
-    assert_eq!(item["id"], attached.id);
-    assert_eq!(item.get("script_ref"), Some(&Value::Null));
-    assert_eq!(item.get("last_run"), Some(&Value::Null));
-    assert_eq!(item["runner"], view["runner"]);
-    let mut expected = view.clone();
+    let items = list["routines"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    let old = items
+        .iter()
+        .find(|item| item["id"] == "old-command")
+        .unwrap();
+    let mut expected = view;
     expected["last_run"] = Value::Null;
-    assert_eq!(item, &expected);
+    assert_eq!(old, &expected);
+    let live = items
+        .iter()
+        .find(|item| item["id"] == "valid-quickjs")
+        .unwrap();
+    assert_eq!(live["effective_execution_mode"], "script");
+    assert_eq!(
+        live["runner"],
+        json!({"kind": "quickjs", "script_ref": "daily.js"})
+    );
+
     let (status, _, metrics) =
         conditional_request(&app, "GET", "/api/routines/metrics", peer, "").await;
     assert_eq!(status, StatusCode::OK);
@@ -632,36 +689,31 @@ async fn command_runner_row_stores_null_script_ref_and_returns_its_runner_on_get
     let (status, _, resumed) = conditional_request(
         &app,
         "POST",
-        &format!("/api/routines/{}/resume", attached.id),
+        "/api/routines/valid-quickjs/resume",
         peer,
         r#"{"next_due_at":"2030-01-01T00:00:00Z"}"#,
     )
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(resumed["ok"], true);
-    assert_eq!(resumed["routine_id"], attached.id);
+    assert_eq!(resumed["routine_id"], "valid-quickjs");
     assert!(resumed.get("discord_log").is_some());
-    assert_eq!(get_view(&state, &attached.id).await["status"], "enabled");
+    assert_eq!(get_view(&state, "valid-quickjs").await["status"], "enabled");
 
-    let Json(patched) = patch_routine(
+    let refusal = patch_routine(
         State(state.clone()),
-        Path(attached.id.clone()),
-        Json(serde_json::from_value(json!({"execution_mode": "script"})).unwrap()),
+        Path("old-command".to_string()),
+        Json(
+            serde_json::from_value(
+                json!({"execution_mode": "script", "runner": runner, "name": "replaced"}),
+            )
+            .unwrap(),
+        ),
     )
     .await
-    .expect("an omitted runner keeps the stored command runner");
-    assert_eq!(
-        patched["routine"]["runner"],
-        json!({"kind": "command", "program": "/bin/sh", "args": ["-c", "true"], "cwd": "/tmp"})
-    );
-
-    let scripts = tempfile::tempdir().unwrap();
-    let runnable = conditional_state(pool.clone(), scripts.path());
-    let Json(ran) = run_routine_now(State(runnable), Path(attached.id.clone()))
-        .await
-        .expect("run-now runs a command runner through the common claim");
-    assert_eq!(ran["outcome"]["action"], "command", "{ran}");
-    assert_eq!(ran["outcome"]["status"], "succeeded", "{ran}");
+    .expect_err("an explicit command cannot be registered again");
+    assert_eq!(refusal.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(get_view(&state, "old-command").await["name"], "old");
 
     for (id, mode, runner) in [
         ("no-runner", None, None),
@@ -726,43 +778,24 @@ async fn quickjs_routine_view_hides_retired_engine_options_pg() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn malformed_command_runners_are_refused_with_422_pg() {
+async fn command_registration_is_refused_without_storing_the_runner_pg() {
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let state = pg_route_state(pool.clone(), None);
-    let cases = [
-        (
-            json!({"program": "sh", "args": [], "cwd": "/tmp"}),
-            "absolute path",
-        ),
-        (
-            json!({"program": "/bin/sh", "args": "-c true", "cwd": "/tmp"}),
-            "valid fields",
-        ),
-        (
-            json!({"program": "/bin/sh", "args": [], "cwd": "/no/such/dir"}),
-            "existing absolute directory",
-        ),
-    ];
-    for (mut runner, expected) in cases {
-        runner["kind"] = json!("command");
+    let executable = std::env::current_exe().unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    for runner in [
+        json!({"kind": "command", "program": executable, "args": [], "cwd": directory.path()}),
+        json!({"kind": "command"}),
+    ] {
         let body = json!({"name": "report", "execution_mode": "script", "runner": runner});
         let refused = attach_routine(
             State(state.clone()),
             Json(serde_json::from_value(body).unwrap()),
         )
         .await
-        .expect_err("malformed command runner");
-        assert_eq!(
-            refused.status(),
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "{runner}"
-        );
-        assert!(
-            refused.message().contains(expected),
-            "{runner}: {}",
-            refused.message()
-        );
+        .expect_err("no command runner may be registered");
+        assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY);
     }
     let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM routines")
         .fetch_one(&pool)

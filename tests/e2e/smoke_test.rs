@@ -608,6 +608,102 @@ mod fake_discord {
     use crate::scenario::{Scenario, executable};
     use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
 
+    async fn relay_thread_body(body: &str, lose_tail: bool) -> Vec<(Vec<String>, bool)> {
+        use crate::discord_mock::{self, BOT_ID, CHANNEL_ID, DiscordMockState};
+        use adk_discord::services::discord::outbound::o_writer_io::GatewayPort;
+        use adk_runtime::services::tui_o::{
+            shadow::{CapturedRecord, ShadowProvider},
+            store::ledger::PieceOutcome,
+            writer::{
+                deliver::{ChannelWriter, Step},
+                pieces::{Derived, UnitDeriver},
+                test_support::Harness,
+            },
+        };
+        use std::sync::Arc;
+
+        let thread = CHANNEL_ID + 20;
+        let mut results = Vec::new();
+        for (provider, token, bot, record) in [
+            (
+                ShadowProvider::Claude,
+                "fake-claude",
+                BOT_ID,
+                json!({"type":"assistant","uuid":"a","apiBlockIndex":0,"message":{"id":"reply","content":[{"type":"text","text":body}]}}),
+            ),
+            (
+                ShadowProvider::Codex,
+                "fake-codex",
+                BOT_ID + 1,
+                json!({"type":"response_item","payload":{"type":"message","role":"assistant","id":"reply","content":[{"type":"output_text","text":body}]}}),
+            ),
+        ] {
+            let mock = DiscordMockState::new();
+            mock.add_thread(thread, CHANNEL_ID);
+            *mock.events.lock().unwrap() = Some(tempfile::tempfile().unwrap());
+            let (origin, _, server) = discord_mock::start(mock.clone()).await;
+            let http = serenity::http::HttpBuilder::new(token)
+                .proxy(origin)
+                .ratelimiter_disabled(true)
+                .build();
+            let port = GatewayPort::new(Arc::new(http), bot)
+                .with_settlement_look_delays(Duration::ZERO, Duration::ZERO);
+            let h = Harness::build_channel(thread, |_| Vec::new());
+            h.gate.acquired();
+            let mut writer =
+                ChannelWriter::new(h.channel(), h.gate, Arc::new(port), h.lease, h.alarms);
+            let line = serde_json::to_vec(&record).unwrap();
+            let work = UnitDeriver::new(thread, provider).derive(&CapturedRecord {
+                start: 0,
+                end: line.len() as u64 + 1,
+                line,
+            });
+            assert!(!work.is_empty());
+            if lose_tail {
+                let [Derived::Piece(_), Derived::Piece(tail)] = work.as_slice() else {
+                    panic!("expected split reply")
+                };
+                assert!(tail.payload.starts_with("  - "));
+                *mock.unconfirmed_write.lock().unwrap() = Some((thread, tail.payload.clone()));
+            }
+            for item in &work {
+                assert_eq!(writer.deliver(item).await, Step::Done);
+            }
+            assert!(mock.unconfirmed_write.lock().unwrap().is_none());
+            assert!(mock.unhandled.lock().unwrap().is_empty());
+            let ledger = writer.store().ledger();
+            let settled = work.iter().all(|item| match item {
+                Derived::Piece(piece) => ledger
+                    .latest_piece(&piece.unit_key, piece.index)
+                    .is_some_and(|(_, p)| matches!(p.outcome, Some(PieceOutcome::Posted(_)))),
+                Derived::Excluded { unit_key, .. } => ledger.excluded(unit_key).is_some(),
+                _ => false,
+            });
+            results.push((mock.visible_texts(thread), settled));
+            server.abort();
+        }
+        results
+    }
+
+    #[tokio::test]
+    async fn i9743_split_reply_recovers_lost_tail_once() {
+        let (first, last) = ("a".repeat(1980), "b".repeat(30));
+        let body = format!("{first}\n\n  - {last}");
+        let results = await_within(relay_thread_body(&body, true), WAIT_CAP).await;
+        let expected = vec![first, format!("- {last}")];
+        for (visible, posted) in results {
+            assert_eq!(visible, expected);
+            assert!(posted, "lost tail was not confirmed from Discord history");
+        }
+    }
+
+    #[tokio::test]
+    async fn i9743_thread_suppresses_six_newlines_then_no_reply() {
+        let results =
+            await_within(relay_thread_body("\n\n\n\n\n\nNO_REPLY", false), WAIT_CAP).await;
+        assert_eq!(results, [(Vec::<String>::new(), true), (vec![], true)]);
+    }
+
     #[tokio::test]
     async fn fake_discord_boundary_deleted_reply_is_no_longer_visible() {
         use crate::discord_mock::{self, CHANNEL_ID, DiscordMockState};
@@ -1011,7 +1107,59 @@ mod fake_discord {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn fake_discord_thread_reply_and_completion_pg() {
-        await_within(Scenario::thread_smoke(), WAIT_CAP).await;
+        await_within(Scenario::thread_smoke("claude", "thread"), WAIT_CAP).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_herdr_parent_new_thread_claude_pg() {
+        await_within(Scenario::thread_smoke("claude", "new-thread"), WAIT_CAP).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_herdr_parent_new_thread_codex_pg() {
+        await_within(Scenario::thread_smoke("codex", "new-thread"), WAIT_CAP).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_herdr_parent_new_thread_agy_pg() {
+        await_within(
+            Scenario::thread_smoke("antigravity", "new-thread"),
+            WAIT_CAP,
+        )
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_herdr_parent_confirmed_refusal_notifies_once_without_retry_pg() {
+        await_within(Scenario::refused_thread(), WAIT_CAP).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_long_korean_input_reaches_provider_intact_pg() {
+        await_within(
+            async {
+                let body = format!("long9765{}tail9765", "가".repeat(1500));
+                let t = Scenario::start("long", json!({"long9765":{"answer":"long-ok9765"}})).await;
+                let event = t.send(&body);
+                t.visible("long-ok9765").await;
+                t.completed(&event).await;
+                let delivered: Vec<usize> = t
+                    .receipts("inputs")
+                    .iter()
+                    .filter_map(|input| input["prompt"].as_str().map(str::len))
+                    .collect();
+                assert!(
+                    t.receipts("inputs").iter().any(|input| input["prompt"]
+                        .as_str()
+                        .is_some_and(|prompt| prompt.contains(&body))),
+                    "{} bytes sent, provider received {delivered:?}",
+                    body.len()
+                );
+                t.assert_inputs(&["long9765", "tail9765"]);
+            },
+            WAIT_CAP,
+        )
+        .await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

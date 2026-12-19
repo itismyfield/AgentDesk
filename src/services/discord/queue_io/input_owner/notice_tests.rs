@@ -225,7 +225,8 @@ async fn a_refusal_notice_enqueued_before_a_crash_is_reused_after_restart_pg() {
     let before = ChannelMailboxRegistry::default();
     let handle = before.handle(ChannelId::new(CHANNEL));
     handle.v2_adopt(file.clone(), "held".into()).await.unwrap();
-    let context = json!({"origin":"headless","metadata":{"human_input":{"origin_id":"o-held"}}});
+    let context = json!({"origin":"headless","source":"imessage",
+        "metadata":{"human_input":{"origin_id":"o-held"}}});
     let ticket = handle.v2_admit_ticket_with_context(item(1, &[1], None), "held-1".into(), context);
     ticket.await.unwrap();
     let refused = handle.v2_request(|slot| {

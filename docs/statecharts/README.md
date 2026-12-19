@@ -53,6 +53,83 @@ The precheck uses a Java 11+ source-file launcher and adds one JVM per config th
 Measure the full checker and its per-config times before and after adding liveness.
 If a config still exceeds the default 300-second budget after bounding its constants, declare an explicit per-config override in `CONFIG_TIMEOUTS` in `scripts/ci/statecharts_tlc.py` (for example, the 600-second override applied by `config_timeout`) with justification; do not omit a config from `expected/` to hide a timeout.
 
+### SerialGC load at eight jobs (#8701)
+
+Did not meet the load target: steady-state load1 median **13.65** (1.71× jobs; limit 12.00), maximum **15.24** (1.91×). The executor width is a limit on concurrent configs, not on OS runnable threads. Partial and final JSON record this width as `jobs`.
+
+Reproduce from the repository root at `34e86b2d2879d716d73082480532cba371ce35ce` with the verified TLC 1.7.4 jar above:
+
+```sh
+python3 scripts/ci/statecharts_tlc.py --java /usr/bin/java --jar "$TLA2TOOLS" --jobs 8 --shard-count 8 --shard-index 0 --report-json /tmp/tlc-8701.json
+```
+
+- Isolated x86-64 Linux 6.18.64 VM, 9 visible CPUs (affinity 0–8), OpenJDK 21.0.13.1. Run: 2026-12-18T16:58:44Z to 2026-12-18T17:07:25Z; pre-run load1 0.15. Both TLC cap overrides, `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS`, `_JAVA_OPTIONS`, and `JAVA_OPTS` were unset.
+- Existing round-robin shard 0 of 8: sorted report `selected[0::8]`, 328 of 2624 configs, default 300 s limit. 327/328 passed; 0 pending; exit 1. Elapsed 520.5 s, 37.81 cfg/min; longest `input-single-path/I7651RestartBlindRetry.cfg` 300.1 s (5 TLC runs), the only failure: it hit its unchanged 300 s timeout.
+- At fixed 10 s intervals, follow the runner’s descendants in `/proc`. Read load1 and the runnable count from `/proc/loadavg`, Java process and thread counts from `stat`, runnable Java threads from `task/*/stat`, and completed configs from the atomic report’s `results`. Exclude the first 120 s for load1 warm-up; use **every** remaining sample with 7–8 live child JVMs (37/53 total samples). All load ratios use raw load1 divided by 8.
+- All 309 distinct sampled child JVM command lines (264 TLC, 45 fairness prechecks) contained `-XX:+UseSerialGC -XX:ActiveProcessorCount=1 -XX:CICompilerCount=2`; every sampled TLC invocation used `-workers 1`. Steady-state JVMs 7–8, Java threads 106–162, runnable Java threads 6–21 (median 14), system run queue 7–23 (median 17). No other runnable user-space process leader was observed in the measurement namespace apart from the sampler. The [Java launch and worker count](../../scripts/ci/statecharts_tlc.py#L238-L277) and [config executor](../../scripts/ci/statecharts_tlc.py#L739-L742) do not limit an entire JVM to one runnable thread. Thread counts do not identify a particular compiler or GC thread as the cause.
+
+<details>
+<summary>All fixed-interval samples (seconds after 2026-12-18T16:58:44Z)</summary>
+
+```csv
+t_s,load1,system_runnable,jvms,java_threads,java_runnable,completed_cfg
+0,0.15,2,0,0,0,0
+10,2.78,16,8,143,17,9
+20,4.80,10,8,163,11,10
+30,5.82,9,8,162,10,13
+40,7.00,14,8,146,13,19
+50,8.22,12,8,143,11,26
+60,9.41,15,8,117,14,31
+70,10.28,14,8,131,12,38
+80,11.00,15,8,126,12,47
+90,11.83,9,8,126,12,58
+100,11.14,18,8,108,16,67
+110,11.78,12,8,120,11,81
+120,12.51,21,7,106,14,89
+130,13.12,18,8,129,13,102
+140,13.39,14,8,160,13,106
+150,13.02,12,8,162,9,109
+160,13.38,17,8,144,17,117
+170,13.56,16,8,134,13,123
+180,13.68,17,8,128,16,127
+190,13.34,18,8,141,14,129
+200,13.21,11,8,140,13,133
+210,13.34,13,8,144,12,137
+220,12.79,11,8,153,11,141
+230,11.54,18,8,148,12,145
+240,11.77,15,8,132,15,152
+250,12.17,17,8,132,15,157
+260,12.62,16,8,144,13,163
+270,12.83,10,8,131,9,173
+280,13.02,7,8,141,6,179
+290,13.25,14,8,135,14,188
+300,13.77,11,8,149,11,195
+310,14.34,18,8,138,13,202
+320,14.85,20,8,136,17,206
+330,14.93,16,8,148,19,209
+340,14.78,16,8,130,15,211
+350,14.36,17,8,131,16,216
+360,13.65,17,8,143,15,225
+370,14.53,15,8,122,13,236
+380,14.55,23,8,112,21,245
+390,14.55,18,8,122,17,247
+400,14.47,17,8,130,16,253
+410,13.88,11,8,132,13,265
+420,14.21,17,8,120,14,273
+430,14.03,19,8,112,14,277
+440,15.18,21,8,144,16,283
+450,15.21,20,8,120,17,291
+460,15.24,19,8,139,14,296
+470,14.99,14,8,131,14,299
+480,13.55,20,8,124,18,312
+490,13.90,16,6,109,12,322
+500,13.33,3,2,42,2,326
+510,11.44,2,1,21,1,327
+520,9.76,2,1,21,1,327
+```
+
+</details>
+
 ## Index
 
 Browse the [index fragments](index.d/) for model areas, code revisions, results, and reports.

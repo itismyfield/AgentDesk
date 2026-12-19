@@ -3,7 +3,6 @@ pub mod action;
 pub mod agent_executor;
 mod channel_input;
 mod check_window;
-mod command_runner;
 pub mod discord_log;
 pub mod discord_port;
 pub mod execution_mode;

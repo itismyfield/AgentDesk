@@ -983,7 +983,13 @@ impl Writer {
                     (new, None)
                 }
                 (Some(file), Some(pending)) => {
-                    let source = source_id(session, p.path, file);
+                    let waited = match &pending.new {
+                        BindingTarget::Pending {
+                            payload_session_id, ..
+                        } => Some(payload_session_id.as_str()),
+                        _ => None,
+                    };
+                    let source = source_id(session.or(waited), p.path, file);
                     let pending_seq = pending.seq;
                     let new = BindingTarget::Resolved {
                         pending_seq,

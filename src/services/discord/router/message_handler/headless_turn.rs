@@ -3,6 +3,7 @@ use super::provider_dispatch::producer_panic;
 use super::turn_context::retired_dm_target;
 use super::*;
 use crate::services::discord::adk_session::build_namespaced_session_key;
+use crate::services::discord::decision_drain;
 use crate::services::discord::live_bridge::register_without_requeue as register_headless_original;
 use crate::services::provider::{ProviderRuntimeExt, session_prompt};
 
@@ -48,7 +49,10 @@ async fn start_reserved_headless_turn_admitted(
             "DM turn targets are retired".into(),
         ));
     }
-    let prompt = prompt.trim();
+    let prompt = match decision_drain::is_approved(prompt) {
+        true => prompt,
+        false => prompt.trim(),
+    };
     if prompt.is_empty() {
         return Err(HeadlessTurnStartError::Internal(
             "prompt is required".to_string(),
@@ -196,6 +200,7 @@ async fn start_reserved_headless_turn_admitted(
     live_events.observe_panel_channel_kind(channel_id, is_dm_hint, None);
     let resolved_channel_name_for_session = channel_name_hint
         .clone()
+        .or(early_channel_name)
         .or_else(|| early_resolved_channel_name.clone())
         .or_else(|| {
             super::super::super::adk_session::registered_channel_fallback_name(
@@ -234,10 +239,14 @@ async fn start_reserved_headless_turn_admitted(
     )
     .await?;
     crate::services::discord::increment_global_active(shared, "headless_turn_start");
+    let mut selector_generation = None;
     let (mut session_id, mut memento_context_loaded, mut current_path) = {
         let mut data = shared.core.lock().await;
         if let Some(info) = load_session_runtime_state(&mut data.sessions, channel_id) {
-            // Existing sessions retain their child-channel runtime identity.
+            selector_generation = data
+                .sessions
+                .get(&channel_id)
+                .map(|s| s.selector_generation);
             if let Some(channel_name) = resolved_channel_name_for_session.as_ref()
                 && let Some(session) = data.sessions.get_mut(&channel_id)
                 && session.channel_name.is_none()
@@ -282,6 +291,7 @@ async fn start_reserved_headless_turn_admitted(
                 .or_insert_with(|| DiscordSession {
                     session_id: None,
                     memento_context_loaded: false,
+                    selector_generation: 0,
                     memento_reflected: false,
                     current_path: None,
                     history: Vec::new(),
@@ -294,6 +304,7 @@ async fn start_reserved_headless_turn_admitted(
                     worktree: None,
                     born_generation: super::super::super::runtime_store::process_generation(),
                 });
+            selector_generation = Some(session.selector_generation);
             session.current_path = Some(canonical.clone());
             if session.channel_name.is_none() {
                 session.channel_name = channel_name_hint.clone();
@@ -419,57 +430,34 @@ async fn start_reserved_headless_turn_admitted(
         }
     }
     if session_id.is_none() {
+        selector_generation = shared
+            .core
+            .lock()
+            .await
+            .sessions
+            .get(&channel_id)
+            .map(|s| s.selector_generation);
         if fresh_recovery {
             tracing::info!(
                 channel_id = channel_id.get(),
                 "skipping provider session restore for a fresh agent recovery turn"
             );
-        } else if session_was_cleared {
-            session_strategy_reason = "session_cleared_by_user";
-            let ts = chrono::Local::now().format("%H:%M:%S");
-            tracing::info!(
-                "  [{ts}] ↻ Skipping DB provider session restore for headless channel {} due to prior /clear",
-                channel_id.get()
-            );
-        } else if let Some(ref key) = adk_session_key {
-            let restored = super::super::super::adk_session::fetch_provider_session_id(
-                key,
+        } else {
+            super::intake_turn::session_preparation::restore_cached(
+                shared,
                 &provider,
-                shared.api_port,
+                channel_id,
+                &mut super::input_payload::SessionRestore {
+                    selector_generation,
+                    session_id: &mut session_id,
+                    memento_context_loaded: &mut memento_context_loaded,
+                    reason: &mut session_strategy_reason,
+                    cleared: session_was_cleared,
+                    session_key: adk_session_key.as_deref(),
+                    tmux: tmux_session_name.as_deref(),
+                },
             )
             .await;
-            if let Some(restored_session_id) = restored {
-                session_strategy_reason = "selector_loaded";
-                tracing::info!(
-                    session_key = key.as_str(),
-                    reason = session_strategy_reason,
-                    "loaded headless provider session selector"
-                );
-                let mut data = shared.core.lock().await;
-                if let Some(session) = data.sessions.get_mut(&channel_id) {
-                    session.restore_provider_session(Some(restored_session_id.clone()));
-                    memento_context_loaded = session.memento_context_loaded;
-                }
-                session_id = Some(restored_session_id);
-            } else if let Some((recovered, recovered_memento_context_loaded)) =
-                restore_live_tui_provider_session_from_binding(
-                    shared,
-                    channel_id,
-                    &provider,
-                    tmux_session_name.as_deref(),
-                    Some(key),
-                )
-                .await
-            {
-                session_strategy_reason = "live_tui_runtime_binding_restored";
-                memento_context_loaded = recovered_memento_context_loaded;
-                session_id = Some(recovered);
-            } else {
-                session_strategy_reason = "no_cached_provider_session";
-                session_id = None;
-            }
-        } else {
-            session_strategy_reason = "session_key_unavailable";
         }
     }
     use crate::services::discord::previous_provider_session::{self, ExpiryTarget};
@@ -526,12 +514,7 @@ async fn start_reserved_headless_turn_admitted(
     fresh_recovery |= expired_provider_session;
     #[cfg(unix)]
     let owner = owner.map(|mut owner| {
-        let channel_pane = channel_name
-            .as_deref()
-            .map(|name| provider.build_tmux_session_name(name));
-        let own = tmux_session_name.is_some()
-            && (canonical_registration || channel_pane == tmux_session_name);
-        owner.read_late(own, fresh_recovery);
+        owner.read_late(fresh_recovery);
         if expired_provider_session {
             owner.guard_expired_start();
         }
@@ -573,6 +556,13 @@ async fn start_reserved_headless_turn_admitted(
 
     let memory_injection_plan =
         build_memory_injection_plan(&provider, session_id.is_some(), dispatch_profile);
+    let codex_restart = provider == ProviderKind::Codex
+        && owner
+            .as_ref()
+            .is_some_and(|owner| owner.restart_operation().is_some())
+        && !replay_start::retrying()
+        && !fresh_recovery
+        && !session_was_cleared;
     let channel_recent_context = load_channel_recent_context(
         shared.pg_pool.as_ref(),
         channel_id,
@@ -583,6 +573,7 @@ async fn start_reserved_headless_turn_admitted(
         dispatch_profile,
         None,
         session_retry_context.as_ref(),
+        codex_restart,
     )
     .await;
     let selected_strategy = super::turn_context::panel_strategy(
@@ -616,7 +607,7 @@ async fn start_reserved_headless_turn_admitted(
             .as_deref(),
         author_name: request_owner_name,
         author_id: request_owner,
-        user_input: ai_screen::sanitize_user_input(prompt),
+        user_input: decision_drain::turn_input(prompt),
     }
     .build();
 
@@ -885,7 +876,7 @@ async fn start_reserved_headless_turn_admitted(
         super::agy_recorded::Start::headless(move |entry| async move {
             let _registration = original_registration;
             let _uploads = materialized_uploads;
-            let result = recorded.run(shared, replay_start, entry).await;
+            let result = Box::pin(recorded.run(shared, replay_start, entry)).await;
             if let Err(error) = &result {
                 tracing::warn!(channel_id=channel_id.get(), %error, "agy recorded channel custody held");
             }
@@ -1009,6 +1000,11 @@ async fn start_reserved_headless_turn_admitted(
             &inflight_state,
             &turn_host,
         );
+        #[cfg(unix)]
+        let native_context =
+            crate::services::discord::turn_finalizer::native_effects::execution_context(
+                &inflight_state,
+            );
         tokio::task::spawn_blocking(move || {
             let prompt_capture = session_prompt::Scope::enter(&cancel_token_clone);
             let _original_registration = producer_registration;
@@ -1028,6 +1024,8 @@ async fn start_reserved_headless_turn_admitted(
                         }
                         super::provider_dispatch::execute(
                             super::provider_dispatch::StreamingTurn {
+                                #[cfg(unix)]
+                                native_context: Some(native_context),
                                 pool: execution_pool.as_ref(),
                                 registration_origin: canonical_registration.then_some(false),
                                 agy_foreground,
@@ -1108,6 +1106,7 @@ async fn start_reserved_headless_turn_admitted(
             response_sent_offset: 0,
             full_response: String::new(),
             tmux_last_offset: Some(inflight_offset),
+            selector_generation,
             new_session_id: session_id,
             defer_watcher_resume: false,
             reuse_status_panel_message: false,

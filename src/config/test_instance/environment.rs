@@ -5,13 +5,14 @@ use std::process::Command;
 use serde_json::Value;
 
 use super::agy_cell::{self, AgyLogin};
-use super::claude_slot;
 use super::{checked_path, current, rejected, requested};
+use super::{claude_slot, codex_slot};
 
 #[derive(Debug)]
 pub struct Environment {
     api: String,
     claude_login: Option<ClaudeLogin>,
+    codex_login: Option<CodexLogin>,
     agy_login: Option<AgyLogin>,
     #[cfg(unix)]
     pub(super) credentials: &'static [&'static str],
@@ -50,6 +51,7 @@ impl Environment {
             return Err(rejected("environment.config"));
         }
         let claude_login = ClaudeLogin::load(root, manifest)?;
+        let codex_login = CodexLogin::load(root, manifest)?;
         let agy_login = AgyLogin::load(root, manifest)?;
         let profile = agy_cell::profile(manifest);
         let mut required = BTreeMap::new();
@@ -95,7 +97,7 @@ impl Environment {
             ),
             (
                 "PATH",
-                required_runtime_path(worktree, claude_login.is_some())?,
+                required_runtime_path(worktree, claude_login.is_some() || codex_login.is_some())?,
             ),
         ] {
             required.insert(key.into(), value);
@@ -103,6 +105,12 @@ impl Environment {
         if let Some(login) = &claude_login {
             required.insert(
                 "AGENTDESK_CLAUDE_PATH".into(),
+                login.cli.to_string_lossy().into_owned(),
+            );
+        }
+        if let Some(login) = &codex_login {
+            required.insert(
+                "AGENTDESK_CODEX_PATH".into(),
                 login.cli.to_string_lossy().into_owned(),
             );
         }
@@ -173,6 +181,7 @@ impl Environment {
         Ok(Self {
             api,
             claude_login,
+            codex_login,
             agy_login,
             #[cfg(unix)]
             credentials: profile.credentials,
@@ -211,10 +220,10 @@ impl Environment {
     }
 }
 
-fn required_runtime_path(worktree: &Path, claude_login: bool) -> Result<String, String> {
+fn required_runtime_path(worktree: &Path, provider_login: bool) -> Result<String, String> {
     let base = format!("{}/target/debug:/usr/bin:/bin", worktree.display());
     #[cfg(target_os = "macos")]
-    if claude_login {
+    if provider_login {
         use std::os::unix::fs::PermissionsExt;
         let source = ["/opt/homebrew/opt/tmux/bin", "/usr/local/opt/tmux/bin"]
             .into_iter()
@@ -239,7 +248,7 @@ fn required_runtime_path(worktree: &Path, claude_login: bool) -> Result<String, 
         }
         return Ok(format!("{base}:{}", directory.display()));
     }
-    let _ = claude_login;
+    let _ = provider_login;
     Ok(base)
 }
 
@@ -354,6 +363,12 @@ pub(crate) fn validate_overlay(
         return Err(rejected("validate_overlay.profile"));
     }
     let snapshot = scope()?.ok_or_else(|| rejected("validate_overlay.scope"))?;
+    if provider == "codex" && snapshot.check_codex_login()? {
+        if env.len() != 1 || env.get("CODEX_HOME") != snapshot.required.get("CODEX_HOME") {
+            return Err(rejected("validate_overlay.codex_env"));
+        }
+        return validate_provider_home(provider, &expected);
+    }
     if provider == "claude"
         && let Some(login) = scope()?.and_then(|s| s.claude_login.as_ref())
     {
@@ -645,6 +660,82 @@ impl ClaudeLogin {
     }
 }
 
+#[derive(Debug)]
+struct CodexLogin {
+    login_home: PathBuf,
+    codex_home: PathBuf,
+    cli: PathBuf,
+}
+
+impl CodexLogin {
+    fn load(root: &Path, manifest: &Value) -> Result<Option<Self>, String> {
+        let Some(value) = manifest.get("codex_login") else {
+            return Ok(None);
+        };
+        let keys = ["mode", "account_slot", "login_home", "codex_home", "cli"];
+        if !agy_cell::profile(manifest).providers.contains(&"codex")
+            || value
+                .as_object()
+                .is_none_or(|v| v.len() != keys.len() || keys.iter().any(|k| !v.contains_key(*k)))
+            || value["mode"] != codex_slot::MODE
+        {
+            return Err(rejected("codex_login.schema"));
+        }
+        let slot = value["account_slot"]
+            .as_u64()
+            .filter(|n| (1..=3).contains(n))
+            .ok_or_else(|| rejected("codex_login.slot"))?;
+        let path = |key| {
+            value[key]
+                .as_str()
+                .map(PathBuf::from)
+                .ok_or_else(|| rejected("codex_login.path"))
+        };
+        let login = Self {
+            login_home: path("login_home")?,
+            codex_home: path("codex_home")?,
+            cli: path("cli")?,
+        };
+        let instances = root
+            .parent()
+            .ok_or_else(|| rejected("codex_login.layout"))?;
+        let home = instances
+            .ancestors()
+            .nth(3)
+            .filter(|home| instances == home.join(".adk/dev/instances"))
+            .ok_or_else(|| rejected("codex_login.layout"))?;
+        if login.login_home != codex_slot::directory(home, slot)
+            || login.codex_home != home_at(root, "codex")?
+        {
+            return Err(rejected("codex_login.layout"));
+        }
+        login.verify()?;
+        Ok(Some(login))
+    }
+
+    fn verify(&self) -> Result<(), String> {
+        for path in [&self.login_home, &self.codex_home, &self.cli] {
+            checked_path(path)?;
+        }
+        if !codex_slot::logged_in(&self.login_home)
+            || !codex_slot::logged_in(&self.codex_home)
+            || !codex_slot::executable(&self.cli)
+        {
+            return Err(rejected("codex_login.metadata"));
+        }
+        Ok(())
+    }
+}
+
+impl Environment {
+    fn check_codex_login(&self) -> Result<bool, String> {
+        if let Some(login) = &self.codex_login {
+            login.verify()?;
+        }
+        Ok(self.codex_login.is_some())
+    }
+}
+
 pub fn claude_login_enabled() -> bool {
     scope()
         .ok()
@@ -704,6 +795,16 @@ pub fn provider_shell_environment(
     overlay: &crate::services::provider_auth_profile::ProviderAuthOverlay,
 ) -> Result<String, String> {
     let mut script = shell_environment()?;
+    if overlay.provider == crate::services::provider::ProviderKind::Codex
+        && codex_login_enabled_checked()?
+    {
+        validate_overlay(
+            "codex",
+            &overlay.profile_id,
+            overlay.home.as_deref(),
+            &overlay.env,
+        )?;
+    }
     if overlay.provider == crate::services::provider::ProviderKind::Claude
         && let Some(login) = scope()?.and_then(|s| s.claude_login.as_ref())
     {
@@ -871,8 +972,16 @@ pub(crate) fn claude_login_enabled_checked() -> Result<bool, String> {
     Ok(scope()?.is_some_and(|snapshot| snapshot.claude_login.is_some()))
 }
 
+pub(crate) fn codex_login_enabled_checked() -> Result<bool, String> {
+    scope()?.map_or(Ok(false), Environment::check_codex_login)
+}
+
 pub(crate) fn provider_resolution_allowed(provider: &str) -> Result<bool, String> {
-    Ok(!provider.trim().eq_ignore_ascii_case("codex") || !claude_login_enabled_checked()?)
+    if !provider.trim().eq_ignore_ascii_case("codex") {
+        return Ok(true);
+    }
+    let codex = codex_login_enabled_checked()?;
+    Ok(!claude_login_enabled_checked()? || codex)
 }
 
 #[cfg(any(test, feature = "test-support"))]

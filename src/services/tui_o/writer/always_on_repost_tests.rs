@@ -41,6 +41,7 @@ async fn confirmation_case(found: bool, restart: bool) {
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let harness = Harness::new();
+    harness.port.use_fast_settlement();
     harness.gate.acquired();
     let io = Io::over(&harness.port);
     let hook = default_hook(&harness, pool.clone(), &io);

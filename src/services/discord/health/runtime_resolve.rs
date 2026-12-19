@@ -100,58 +100,7 @@ fn bot_names_match(registered: &str, requested: &str) -> bool {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct DirectChannelRuntimeCandidate {
-    index: usize,
-    explicit_channel_match: bool,
-    live_channel_match: bool,
-}
-
-fn select_direct_channel_runtime_candidate(
-    provider_name: &str,
-    channel_id: ChannelId,
-    candidates: &[DirectChannelRuntimeCandidate],
-) -> Result<Option<usize>, String> {
-    let explicit_matches = candidates
-        .iter()
-        .filter(|candidate| candidate.explicit_channel_match)
-        .map(|candidate| candidate.index)
-        .collect::<Vec<_>>();
-    if explicit_matches.len() > 1 {
-        return Err(serde_json::json!({
-            "ok": false,
-            "error": format!(
-                "multiple runtimes explicitly allow channel {} for provider {}",
-                channel_id.get(),
-                provider_name
-            ),
-        })
-        .to_string());
-    }
-    if let Some(index) = explicit_matches.first().copied() {
-        return Ok(Some(index));
-    }
-
-    let live_matches = candidates
-        .iter()
-        .filter(|candidate| candidate.live_channel_match)
-        .map(|candidate| candidate.index)
-        .collect::<Vec<_>>();
-    if live_matches.len() > 1 {
-        return Err(serde_json::json!({
-            "ok": false,
-            "error": format!(
-                "multiple runtimes can handle channel {} for provider {}",
-                channel_id.get(),
-                provider_name
-            ),
-        })
-        .to_string());
-    }
-    Ok(live_matches.first().copied())
-}
-
-async fn collect_provider_runtimes(
+pub(super) async fn collect_provider_runtimes(
     registry: &HealthRegistry,
     provider_name: &str,
 ) -> Vec<(usize, Arc<SharedData>)> {
@@ -170,48 +119,46 @@ async fn find_direct_channel_shared(
     owner_provider: &ProviderKind,
 ) -> Result<Option<(Arc<SharedData>, bool)>, String> {
     let provider_name = owner_provider.as_str();
-    let mut candidate_matches = Vec::with_capacity(shared_candidates.len());
-    for (index, shared) in shared_candidates {
-        let settings = shared.settings.read().await.clone();
-        let explicit_channel_match = settings.allowed_channel_ids.contains(&channel_id.get());
-        let live_channel_match = match shared.http.cached_serenity_ctx.get() {
-            Some(ctx) => {
-                crate::services::discord::provider_handles_channel(
-                    ctx,
-                    owner_provider,
-                    &settings,
-                    channel_id,
-                )
-                .await
-            }
-            None => false,
-        };
-        candidate_matches.push(DirectChannelRuntimeCandidate {
-            index: *index,
-            explicit_channel_match,
-            live_channel_match,
-        });
+    let mut matches = Vec::new();
+    let mut probes = Vec::new();
+    for (_, shared) in shared_candidates {
+        let settings = shared.settings.read().await;
+        if settings.allowed_channel_ids.contains(&channel_id.get()) {
+            matches.push(shared);
+        } else if matches.is_empty()
+            && let Some(ctx) = shared.http.cached_serenity_ctx.get()
+        {
+            probes.push((shared, ctx, settings.clone()));
+        }
     }
-
-    if let Some(selected_index) =
-        select_direct_channel_runtime_candidate(provider_name, channel_id, &candidate_matches)?
-    {
-        let (_, shared) = shared_candidates
-            .iter()
-            .find(|(index, _)| *index == selected_index)
-            .cloned()
-            .ok_or_else(|| {
-                serde_json::json!({
-                    "ok": false,
-                    "error": format!(
-                        "selected runtime index vanished for provider {} on channel {}",
-                        provider_name,
-                        channel_id.get()
-                    ),
-                })
-                .to_string()
-            })?;
-        return Ok(Some((shared, false)));
+    let explicit = !matches.is_empty();
+    if !explicit {
+        for (shared, ctx, settings) in probes {
+            if crate::services::discord::provider_handles_channel(
+                ctx,
+                owner_provider,
+                &settings,
+                channel_id,
+            )
+            .await
+            {
+                matches.push(shared);
+            }
+        }
+    }
+    if matches.len() > 1 {
+        let action = if explicit {
+            "explicitly allow"
+        } else {
+            "can handle"
+        };
+        return Err(serde_json::json!({
+            "ok": false,
+            "error": format!("multiple runtimes {action} channel {} for provider {provider_name}", channel_id.get()),
+        }).to_string());
+    }
+    if let Some(shared) = matches.pop() {
+        return Ok(Some((shared.clone(), false)));
     }
 
     if shared_candidates.len() == 1 && unbound_single_runtime_allowed(&shared_candidates[0].1).await
@@ -222,7 +169,7 @@ async fn find_direct_channel_shared(
     Ok(None)
 }
 
-async fn select_direct_channel_shared(
+pub(super) async fn select_direct_channel_shared(
     shared_candidates: &[(usize, Arc<SharedData>)],
     channel_id: ChannelId,
     owner_provider: &ProviderKind,
@@ -317,6 +264,31 @@ pub(super) async fn find_waiting_channel_shared(
     let candidates = collect_provider_runtimes(registry, provider.as_str()).await;
     let selected = find_direct_channel_shared(&candidates, channel_id, provider).await?;
     Ok(selected.map(|(shared, _)| shared))
+}
+
+#[cfg(unix)]
+pub(super) async fn resolve_confirmed_gateway_channel_shared(
+    entries: &[super::ProviderEntry],
+    channel: ChannelId,
+    provider: &ProviderKind,
+) -> Option<Arc<SharedData>> {
+    let candidates = entries
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| entry.name.eq_ignore_ascii_case(provider.as_str()))
+        .map(|(index, entry)| (index, entry.shared.clone()))
+        .collect::<Vec<_>>();
+    let mut gateways = candidates
+        .iter()
+        .filter(|(index, _)| entries[*index].role.requires_gateway_connection());
+    let (_, gateway) = gateways.next()?;
+    if gateways.next().is_some() {
+        return None;
+    }
+    match find_direct_channel_shared(&candidates, channel, provider).await {
+        Ok(Some((shared, false))) if Arc::ptr_eq(gateway, &shared) => Some(shared),
+        _ => None,
+    }
 }
 
 pub(super) async fn resolve_direct_channel_shared(

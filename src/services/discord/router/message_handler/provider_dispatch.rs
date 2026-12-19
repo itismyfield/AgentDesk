@@ -55,10 +55,15 @@ impl OwnerTurn {
     pub(in crate::services::discord) async fn complete_locally(self) {
         match self {}
     }
+    pub(in crate::services::discord) fn restart_operation(&self) -> Option<&str> {
+        match *self {}
+    }
 }
 
 #[derive(Clone)]
 pub(super) struct StreamingTurn<'a> {
+    #[cfg(unix)]
+    pub native_context: Option<serde_json::Value>,
     pub pool: Option<&'a sqlx::PgPool>,
     pub registration_origin: Option<bool>,
     pub agy_foreground: Option<AgyForeground>,
@@ -340,13 +345,30 @@ fn execute_inner(
         .map_err(|refusal| format!("replay start refused: {refusal:?}"))?;
     // The session comes back from Herdr first, then the owner or the driver runs it on tmux under
     // a clearance that tears nothing down.
-    let (tmux, returned, mut turn) = (TurnHost::Tmux, TeardownClearance::Returned, turn);
+    let (tmux, mut turn) = (TurnHost::Tmux, turn);
+    let returned;
     if let TurnHost::Return(plan) = turn.host {
         return_to_tmux(&turn, plan)?;
+        returned = TeardownClearance::Returned(
+            turn.teardown
+                .and_then(TeardownClearance::create_permit)
+                .cloned(),
+        );
         (turn.host, turn.teardown) = (&tmux, Some(&returned));
     }
     #[cfg(unix)]
     if let Some(owner) = owner {
+        if *turn.provider == ProviderKind::Claude && matches!(turn.host, TurnHost::Herdr(_)) {
+            let channel = turn.channel_id;
+            let claim = (
+                owner.mailbox().clone(),
+                owner.front().clone(),
+                owner.claim().number(),
+            );
+            return herdr::with_claimed_original(channel, claim, || {
+                owner_input::execute_owned(turn, sender, owner)
+            });
+        }
         return owner_input::execute_owned(turn, sender, owner);
     }
     #[cfg(not(unix))]
@@ -584,6 +606,34 @@ mod herdr {
     };
     use crate::services::tui_prompt_dedupe::binding_events::SourceId;
     use crate::services::turn_host::HerdrTurnPlan;
+    use crate::services::turn_orchestrator::{ChannelMailboxHandle, PendingQueueItem};
+
+    pub(super) fn with_claimed_original<R>(
+        channel: u64,
+        (mailbox, front, number): (
+            ChannelMailboxHandle,
+            (Option<String>, PendingQueueItem),
+            u64,
+        ),
+        run: impl FnOnce() -> R,
+    ) -> R {
+        let original = move || {
+            let front = front.clone();
+            let runtime = Handle::try_current().map_err(|error| error.to_string())?;
+            runtime.block_on(mailbox.v2_request(move |slot| {
+                let owner = slot.as_ref().ok_or("child input owner unavailable")?;
+                let item = &front.1;
+                if item.channel_id != Some(channel)
+                    || owner.claim_number() != number
+                    || !owner.claimed(item.message_id, &front)
+                {
+                    return Err("original child input no longer claimed".into());
+                }
+                Ok((item.message_id, item.queued_generation))
+            }))
+        };
+        HerdrTurn::with_claimed_child_original(channel, original, run)
+    }
 
     pub(super) fn execute(
         turn: &StreamingTurn<'_>,
@@ -621,10 +671,19 @@ mod herdr {
                 cancel: Some(Arc::clone(&turn.cancel)),
                 bootstrap: plan.bootstrap,
             };
-            return crate::services::codex::herdr_turn::execute(codex, &ports, sender);
+            let key = crate::services::platform::active_provider_context(turn.provider.as_str())
+                .and_then(|context| context.session_key);
+            let child = plan.codex_child(turn.channel_id, key.as_deref(), &codex.owner)?;
+            return crate::services::codex::herdr_turn::execute_planned(
+                codex, child, &ports, sender,
+            );
         }
-        let herdr = claude_turn(turn, plan, pool, owner(turn.provider, turn.channel_id)?);
-        herdr_turn::execute(herdr, &ports, sender)
+        let mut herdr = claude_turn(turn, plan, pool, owner(turn.provider, turn.channel_id)?);
+        let key = crate::services::platform::active_provider_context(turn.provider.as_str())
+            .and_then(|context| context.session_key);
+        let child = herdr.plan_child(plan, key.as_deref())?;
+        herdr.force_fresh |= child.is_some();
+        herdr_turn::dispatch::execute_planned(herdr, child, &ports, sender)
     }
 
     pub(super) fn claude_turn<'a>(
@@ -735,6 +794,15 @@ mod herdr {
     }
 
     impl HerdrTurnPorts for BootPorts<'_> {
+        fn child(
+            &self,
+            turn: &crate::services::claude::herdr_turn::HerdrTurn<'_>,
+            nonce: &str,
+        ) -> Result<Option<Arc<dyn crate::services::claude::herdr_turn::ChildExecution>>, String>
+        {
+            crate::services::claude::herdr_turn::child::of(turn, nonce)
+        }
+
         fn launch_host(&self) -> Option<Arc<dyn HerdrLaunchHost>> {
             herdr_turn::boot_launch_host()
         }

@@ -1,4 +1,3 @@
-mod authorization;
 mod enqueue_loss;
 #[cfg(unix)]
 pub(in crate::services::discord) mod herdr_consent;
@@ -8,6 +7,8 @@ mod intake_queue_transaction;
 pub(in crate::services::discord) mod message_handler;
 mod ports;
 use crate::services::discord::queue_reactions::queue_status_presentation;
+#[cfg(unix)]
+pub(super) use message_handler::agy_recorded_input_readiness;
 pub(in crate::services::discord) use message_handler::input_payload;
 mod response_format;
 mod transition_wake;
@@ -25,8 +26,6 @@ pub(in crate::services::discord) use intake_dispatch::abort_transient_watch_for_
 pub(in crate::services::discord) use intake_dispatch::boot_probe;
 use intake_dispatch::prepare_admitted_live_attachments;
 pub(super) use intake_dispatch::prepare_catch_up_uploads;
-#[cfg(unix)]
-pub(in crate::services::discord) use intake_dispatch::writer_boot_held;
 pub(crate) use intake_dispatch::{
     IntakeOrigin, IntakeSubmission, QueuedAdmissionDisposition, SourceDisposition,
     admit_queued_intake, admit_text_intake, dispatch_live_text_intake, dispatch_skill_intake,

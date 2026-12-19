@@ -16,7 +16,7 @@ pub use channel_gate::{
     BodyClaim, BodySend, BodySite, BodyTransport, IdentityError, claim_then_send,
     claim_then_send_at, claim_then_send_held_at, legacy_sends_report, o_keeps_body,
     o_owns_tui_output_for_channel_reserving, peek_o_owns_tui_output_for_channel,
-    peek_o_owns_tui_output_for_channel_tmux, resolve_process_thread, selects_process_parent,
+    peek_o_owns_tui_output_for_channel_tmux,
 };
 pub use channel_gate::{CleanupReach, cleanup_reach};
 #[cfg(all(test, unix))]
@@ -88,6 +88,10 @@ fn owned_channels() -> Vec<(u64, RuntimeHandoffKind)> {
         let channels = snapshot.output_channels();
         channels.into_iter().filter_map(owned).collect()
     })
+}
+
+pub fn owns_output(channel: u64) -> bool {
+    owned_kind(channel).is_some()
 }
 
 /// The boot kind of `channel` when O owns it; no other channel's adoption is read.
@@ -320,18 +324,6 @@ fn held_children() -> Vec<u64> {
     })
 }
 
-/// The boot turn selection while a selected Codex channel O owns has not confirmed turn mode.
-pub fn codex_turn_awaited(channel: u64) -> Option<crate::services::tui_o::turn_mode::TurnConfig> {
-    if owned_kind(channel) != Some(RuntimeHandoffKind::CodexTui)
-        || super::turn_mode::transcript_turns(channel)
-    {
-        return None;
-    }
-    let turn = test_override::with_channels(|snapshot| snapshot.map(|s| s.turn().clone()));
-    turn.filter(|turn| turn.selects(writer_policy_channel(channel)))
-}
-
-/// Whether the boot turn selection names `channel`, so a Codex input there may wait for turn mode.
 pub fn turn_selected(channel: u64) -> bool {
     test_override::with_channels(|snapshot| {
         snapshot.is_some_and(|s| s.turn().selects(s.writer_policy_channel(channel)))
@@ -760,8 +752,6 @@ pub mod test_override {
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", qualified, "--nocapture"])
             .env(CHANNELS_ENV, "[]")
-            // Debug-build intake futures can exceed libtest's 2 MiB thread stack under CI codegen.
-            .env("RUST_MIN_STACK", "8388608")
             .output()
             .unwrap();
         let stdout = String::from_utf8_lossy(&output.stdout);

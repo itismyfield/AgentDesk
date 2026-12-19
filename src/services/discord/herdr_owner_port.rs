@@ -8,7 +8,6 @@ use crate::services::herdr_launch::OwnerPort;
 use crate::services::termination_audit::host_terminate::CloseAuthority;
 
 pub const HERDR_OWNER_PORT: OwnerPort = OwnerPort {
-    takeover_ended: super::note_takeover_ended,
     close_unrecorded,
     #[cfg(unix)]
     retire_bound,
@@ -46,6 +45,7 @@ fn retire_bound<'a>(
             HostedRecord::Known(record) if record.state == HostedState::Bound => record,
             _ => return Err("expected a bound execution".into()),
         };
+        super::herdr_terminate::guard_child_close(pool, row).await?;
         let holds = async {
             let current = crate::services::claude::herdr_turn::load(pool, &record.owner).await;
             matches!(current, HostedLookup::Found(current) if &current == row)

@@ -622,3 +622,15 @@ async fn pristine_codex_child_and_bindingless_ended_canonical_thread_read_idle_a
     );
     assert_eq!(live_tmux, observed(Activity::Unknown, "watcher_unbound"));
 }
+
+#[test]
+fn agy_child_requires_matching_parent_for_unbound_observation() {
+    let (parent, channel) = (8118560, ChannelId::new(8118561));
+    let _relation =
+        surface_policy::force_relation_for_test(channel.get(), Relation::Child { parent });
+    let resolve = |registration| {
+        scope::checked_child_parent(&ProviderKind::Antigravity, channel, registration)
+    };
+    assert_eq!(resolve(Some(parent)), Some(parent));
+    assert_eq!(resolve(Some(parent + 1)), None);
+}

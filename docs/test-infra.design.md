@@ -179,7 +179,7 @@ claim에 `input_source: allowed_bot`을 붙이고 아래 분기를 명시한다(
 | auth·취소 보존 | `src/services/discord/router/intake_gate.rs:514`, `:526` | auth bypass·preserve_on_cancel=false. 인간 인증/입력 보존 coverage0 |
 | 봇 전용 dedup | `src/services/discord/router/intake_gate.rs:767` | 30초 dedup이 있는 입력임을 기록. 인간 dedup과 동일하다고 주장하지 않음 |
 | 연속 입력 병합 | `src/services/discord/router/intake_gate.rs:832`; `src/services/discord/router/intake_gate/gate.rs:161` | bot은 병합하지 않음. 단일 입력 또는 명시한 병합 창 밖 간격으로 공통 경로 시험; 인간 병합 coverage0 |
-| queued ack 카드 | `src/services/discord/router/intake_gate.rs:1036` | 인간만 카드 생성. Driver reaction 증거로 인간 ack 카드 칸을 채우지 않음 |
+| queued ack 카드 | [설계 당시 `render_visible_queued_ack`](https://github.com/itismyfield/AgentDesk/blob/4e0db0cccd59169a09f25fe162d8cc1b2755e96e/src/services/discord/router/intake_gate.rs#L1038-L1040) | 인간만 카드 생성. Driver reaction 증거로 인간 ack 카드 칸을 채우지 않음 |
 | dispatch thread guard | `src/services/discord/router/intake_gate.rs:839` | allowed bot의 parent 입력만 별도 큐 경로. 인간 parent/thread routing coverage로 승격 금지 |
 | source generation·노드 적격성 | `src/services/discord/router/intake_queue_transaction.rs:124`; `src/services/cluster/intake_router_hook/placement.rs:79`; `src/services/cluster/intake_worker_capabilities.rs:220` | 인간 user_instruction과 bot/automation source가 다르고 preserve_on_cancel이 노드 적격성까지 전달됨. 인간 source/배치 coverage0 |
 
@@ -311,7 +311,7 @@ expected 및 executed scenario×cell, 필수 assertion별 결과, provider conta
 벽시계/실제 usage/예산 소진 여부를 담는다. 실패·timeout도 부분 관측을 보존한다.
 
 **runner exit 0만으로 PASS하지 않는다.** 현재 driver는 fail 0이면 성공 exit가 가능하다
-(`scripts/e2e/run_tui_relay.py:5486`). 새 상시 wrapper는 기존
+(`scripts/e2e/run_tui_relay.py`). 새 상시 wrapper는 기존
 `scripts/e2e/tui_relay/feature_accounting.py:34`의 assertion coverage/실행 상태를 재사용하여,
 expected set = 실제 실행 live set, 필수 단언 complete/pass, 실제 provider contact,
 head/instance/binary 일치, 실행 수 > 0을 모두 요구한다.

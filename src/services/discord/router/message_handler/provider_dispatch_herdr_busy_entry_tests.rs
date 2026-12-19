@@ -27,7 +27,7 @@ mod http_start;
 #[path = "provider_dispatch_herdr_missing_input_tests.rs"]
 mod missing_input;
 
-const MESSAGE: u64 = 1_570_000_811_403_001_001;
+const MESSAGE: u64 = 1_663_777_600_000_000_000;
 const INPUT: &str = "join the running Herdr turn now";
 const THREAD_PARENT_NAME: &str = "thread-http-parent";
 
@@ -73,7 +73,7 @@ impl HostIo for SourceHost {
         channel: u64,
         provider: ShadowProvider,
     ) -> Option<crate::services::tui_o::writer::actor::native_input::NativePort> {
-        Some(discord::turn_finalizer::native_prepare::supply_port(
+        Some(discord::turn_finalizer::active_supply::port(
             channel,
             self.shared.clone(),
             self.bindings(channel, provider),
@@ -431,6 +431,8 @@ impl Intake {
             own.restart.current_generation = discord::runtime_store::process_generation();
             own.token_hash = TOKEN.into();
             own.api_port = api.port;
+            let root = discord::runtime_store::agentdesk_root().unwrap();
+            discord::turn_finalizer::native_prepare::fixtures::activate(&shared, &root);
             shared.settings.write().await.provider = provider.clone();
             shared.restart.reconcile_done.store(true, Ordering::Release);
             shared.http.cached_serenity_ctx.set(ctx).unwrap();
@@ -479,7 +481,12 @@ impl Intake {
         let hosts = writer_runtime
             .as_ref()
             .unwrap_or(&runtime)
-            .block_on(ready_writer(parts, output_gate, &alarms));
+            .block_on(ready_writer(
+                parts,
+                output_gate,
+                &alarms,
+                writer_runtime.is_some(),
+            ));
         let mailbox = runtime.block_on(async {
             let channel = ChannelId::new(CHANNEL);
             assert_eq!(
@@ -569,13 +576,20 @@ impl Intake {
             .unwrap()
     }
 
-    async fn install_holder(&self, fx: &Fixture, started: &Started) {
+    async fn install_active_execution(&self, fx: &Fixture) -> Arc<CancelToken> {
         assert!(host::channel_accepts(CHANNEL));
         assert_eq!(self.mailbox.has_active_turn().await, Ok(false));
         let token = Arc::new(CancelToken::new());
         self.mailbox
             .restore_active_turn(token.clone(), UserId::new(7), MessageId::new(MESSAGE - 1))
             .await;
+        token.prepare_herdr_interrupt(ProviderKind::Claude, &fx.owner);
+        assert_eq!(token.tmux_session_name().as_deref(), Some(fx.logical()));
+        token
+    }
+
+    async fn install_holder(&self, fx: &Fixture, started: &Started) {
+        let token = self.install_active_execution(fx).await;
         let key = discord::adk_session::turn_session_key(
             &self.shared,
             ChannelId::new(CHANNEL),
@@ -973,15 +987,16 @@ async fn source_input_settled(
                     })
                 })
             });
-            if settled {
+            if settled && snapshot["retained_inputs"] == json!([]) {
                 assert_eq!(snapshot["items"], json!([]), "{snapshot}");
                 assert!(snapshot["head_injection"].is_null(), "{snapshot}");
-                assert_eq!(snapshot["retained_inputs"], json!([]), "{snapshot}");
                 return snapshot;
             }
-            let mut changes =
-                changes.expect("the attempted input must settle before the final front leaves");
-            changes.changed().await.expect("the owner stays observed");
+            if let Some(mut changes) = changes {
+                changes.changed().await.expect("the owner stays observed");
+            } else {
+                tokio::task::yield_now().await;
+            }
         }
     })
     .await;
@@ -1207,7 +1222,8 @@ fn an_input_before_source_promotion_wakes_once_on_its_authentic_hook_pg() {
             LIMIT,
         )
         .await;
-        source_input_settled(&intake, &original, &heads).await;
+        assert!(discord::queue_io::waiting_inputs::list_waiting_inputs(&intake.mailbox)
+            .await.unwrap().is_empty());
         assert_eq!(fx.rig.sends().len() - before, 2);
         assert_eq!(heads.lock().unwrap().len(), 2);
         assert_eq!(intake.mailbox.has_active_turn().await, Ok(true));
@@ -1230,7 +1246,6 @@ fn an_input_before_source_promotion_wakes_once_on_its_authentic_hook_pg() {
         );
         let after = dispatch::OwnerTurn::probes(CHANNEL);
         assert_eq!((after.0 - counts.0, after.1 - counts.1), (1, 0));
-        source_input_settled(&intake, &next_original, &heads).await;
         let sends = fx.rig.sends();
         assert_eq!(
             sends.len() - before,
@@ -1267,6 +1282,21 @@ fn an_input_before_source_promotion_wakes_once_on_its_authentic_hook_pg() {
             crate::services::tui_turn_state::observe_claude_jsonl_turn_state(&started.path)
                 .is_busy()
         );
+        for index in [before, before + 2] {
+            let text = sends[index]["text"].as_str().unwrap()
+                .strip_prefix("\u{1b}[200~").unwrap().strip_suffix("\u{1b}[201~").unwrap();
+            append(&started.path, &[
+                json!({"type":"queue-operation","operation":"remove","sessionId":started.session,
+                    "reason":"absorbed_mid_turn","content":text}),
+                json!({"type":"attachment","uuid":uuid(),"sessionId":started.session,
+                    "attachment":{"type":"queued_command","prompt":text,"commandMode":"prompt",
+                    "origin":{"kind":"human"}}}),
+            ]);
+        }
+        http_start::finish_answer(&started.path, &started.session, 1);
+        source_input_settled(&intake, &next_original, &heads).await;
+        source_input_settled(&intake, &original, &heads).await;
+        assert_eq!(fx.rig.sends(), sends);
         assert_eq!(launcher.creates.load(Ordering::SeqCst), 1);
         let tmux = crate::config::runtime_root()
             .unwrap()

@@ -44,6 +44,9 @@
 | `ADK_HERDR_ADMISSION` | 미설정이면 허용 | 최초 사용 시 읽음. 설정된 값 중 `on`만 허용하며 나머지는 거절 |
 | `<runtime_root>/herdr/admission-off` | 파일이 없으면 허용 | 발견하면 해당 프로세스 종료까지 정지 상태를 유지 |
 
+
+공유 workspace의 자식 pane을 닫기 직전에는 같은 snapshot에서 부모 pane이 살아 있고 탭이 두 개 이상인지 확인한다. 마지막 pane이거나 판정할 수 없으면 종료를 보류한다. snapshot 조회와 종료는 원자적이지 않다. 조회 직후 외부 UI에서 부모 탭을 닫으면 자식이 마지막 pane이 될 수 있으므로 검증 중에는 해당 workspace의 탭을 직접 조작하지 않는다.
+
 근거: `src/config/session_hosts.rs:33`, `:252`; `src/config/runtime_settings.rs:121`; `src/services/turn_host.rs` (`herdr_turn_switched_on`, `herdr_turn_switched_on_for`, `configured_turn`); `src/services/herdr_launch.rs:65`, `:72`; `src/services/tui_o/channel_policy.rs:1`, `:62`; `src/services/codex/tui_session_launch.rs:416`, `:427`, `:433`, `:436`; `src/services/provider/cancel_token_claude_interrupt.rs:581`, `:598`; `src/services/discord/herdr_terminate.rs:68`; `src/services/herdr_admission.rs:38`, `:48`, `:70`, `:78`.
 
 admission 정지는 새 Herdr 작업을 막으며 pane을 종료하지 않는다. 일반 턴 선택과 입력 gate가 모두 admission을 검사하므로 기존 실행의 후속 입력과 시험 입력도 영향을 받는다. 이를 범용 intake pause나 대기 입력의 안전한 동결·이관 기능으로 취급하지 않는다.
@@ -183,12 +186,12 @@ Herdr integration installer를 중복 적용하지 않는 것을 운영 정책�
 
 다음 관측은 서로 다른 의미다.
 
-- `turn-lease inspect`의 JSON identity는 현재 mailbox 턴이 있다는 뜻이다. 성공한 `null`은 해당 조회에서 active lease가 없다는 뜻이다.
+- `GET /api/health/detail`의 `mailboxes`에서 provider와 channel_id가 일치하는 항목의 `has_cancel_token`과 `agent_turn_status`를 대조한다. 항목 누락이나 조회 실패를 idle로 해석하지 않는다.
 - watcher-state의 `has_pending_queue`는 대기 intervention의 존재 여부다. 이것만으로 모든 대기 상태가 없다고 증명하지 않는다.
 - 채널 queue API는 pending/dispatched **dispatch 목록**이다. mailbox 입력 목록이 아니다. SQL 실패가 빈 목록으로 축약될 수도 있다.
 - 내부 home drain은 mailbox의 active token·intervention·pending dispatch와 inflight, O의 `owed/prepared/unsealed/uncaptured/binding_pending`, open intake, 진행 중 POST를 별도로 확인한다.
 
-근거: `src/server/routes/turn_lease.rs:15`; `src/services/discord/turn_finalizer/operator_release.rs`의 `active_lease`·`identity`; `src/services/discord/health/snapshot.rs:117`; `src/server/routes/queue_api.rs:20`; `src/services/cluster/channel_home_port.rs` (삭제됨), `src/services/cluster/channel_home_drain.rs` (삭제됨, channel-home 제거).
+근거: `src/services/discord/health/mailbox.rs`의 `MailboxHealthSnapshot`·`mailbox_agent_turn_status`; `src/services/discord/health/snapshot.rs:117`; `src/server/routes/queue_api.rs:20`; `src/services/cluster/channel_home_port.rs` (삭제됨), `src/services/cluster/channel_home_drain.rs` (삭제됨, channel-home 제거).
 
 **spool 파일을 삭제하거나 비우지 않는다.** 배출은 미완료 책임이 없다는 뜻이다. 보존된 spool 기록 파일이 없어야 한다는 뜻이 아니다. O actor는 spool을 재생하고 owed 조각을 배달한다. 위임 drain도 파일 삭제가 아니라 미완료 카운터를 판정한다.
 
@@ -284,9 +287,7 @@ CLI는 loopback API에 POST 한 번을 보낸다. redirect·자동 재시도·pr
 
 근거: `src/services/discord/herdr_terminate.rs:36`, `:215`, `:250`, `:441`; `src/cli/herdr.rs:139`, `:229`.
 
-턴 lease가 남으면 먼저 inspect한다. 실제 종료·배달 결과를 확인한 운영자가 inspect의 정확한 identity를 지정해 release할 수 있다. planned restart·identity 변경·메시지 identity 없는 episode 등은 거절될 수 있다. release를 provider 종료나 답변 배달 증거로 쓰지 않는다. “시작되지 않았으면 다시 보낸다”는 자동 대응을 하지 않는다.
-
-근거: `src/cli/turn_lease.rs:4`, `:12`; `src/services/discord/turn_finalizer/operator_release.rs`의 `active_lease`, `release_on`.
+턴 상태가 남으면 제출 중단을 유지하고 §3.1의 관측과 실제 종료·배달 결과를 대조한다. `turn-lease inspect`와 `turn-lease release`는 #8705에서 제거됐다. 종료나 배달을 확인할 수 없으면 자동으로 다시 보내지 않는다.
 
 ### 3.4.1 never-attached 실행의 정리
 
@@ -418,7 +419,7 @@ dcserver 재접속은 provider 응답을 자동으로 재실행하는 경로가 
 | 대상 pane 프로세스 | Socket API `pane.process_info`, params `{"pane_id":"<verified-pane-id>"}` | shell/foreground 정보. 실행 확인에는 nonce와 OS 시작 증거가 추가로 필요 | `src/services/session_host/herdr/model.rs:173`, `:245`; `src/services/discord/recovery_engine/herdr_reader.rs:51` |
 | 설정 반영·admission | `GET /api/health/detail` | `herdr.configured_channels`, endpoint `local`, `restart_required`, `admission`. `last_e7="never"`는 E7 성공이 아님 | `src/server/routes/health_api/runtime_profile.rs:15` |
 | 실행·hold 현재 관측 | `<ADK> herdr status` | `executions`, `other_input_holds`; launch evidence와 pane 상태. Retired는 hold가 남을 때만 표시됨 | `src/cli/herdr.rs:299`, `:317` |
-| 현재 턴 | `<ADK> turn-lease inspect --provider <provider> --channel-id <channel>` | identity 또는 성공한 `null`. 조회 거절은 idle 증거가 아님 | `src/cli/turn_lease.rs:12`; `src/server/routes/turn_lease.rs:15` |
+| 현재 턴 | `GET /api/health/detail` | 해당 provider·채널의 `mailboxes`에서 `has_cancel_token`, `agent_turn_status`, `queue_depth`, `queue_holds_input` 확인 | `src/services/discord/health/mailbox.rs`의 `MailboxHealthSnapshot` |
 | 대기 intervention·relay | `GET /api/channels/<channel>/watcher-state` | `has_pending_queue`와 이용 가능한 mailbox/inflight·relay 필드. `unread_bytes=null`은 0이 아님. O drain 전체 증명 불가 | `src/server/routes/domains/runtime.rs:109`; `src/server/routes/queue_api.rs:267`; `src/services/discord/health/snapshot.rs:78`, `:117` |
 | dispatch 참고 조회 | `GET /api/channels/<channel>/queue` | `dispatches` 목록. mailbox 입력 목록이나 확실한 배출 판정으로 사용하지 않음 | `src/server/routes/queue_api.rs:20` |
 | 종료 session key 후보 | `GET /api/sessions` | `sessions[].session_key`, provider·instance·agent. 조회 상태 필터가 있고 channel/nonce 결합은 없음. [O-U-6] 필요 | `src/server/routes/agents_crud.rs:943`, `:977` |
@@ -454,7 +455,6 @@ health 요청은 현재 hold 파일을 새로 읽지 않는다. CLI의 현재 �
 | 실행 은퇴 | `<ADK> herdr retire <channel>` | `retired`와 `no input hold is left`. row와 hold 결과 모두 확인. legacy 전환 증거로 사용하지 않음 | `src/cli/herdr.rs:139`, `:199`, `:285` |
 | 명시적 강제 종료 | `<ADK> herdr terminate --session-key <key> --execution-nonce <nonce> --reason <reason>` | HTTP 200, `result="retired"`만 성공. 다른 결과나 연결 오류에서 임의 재실행 금지 | `src/cli/herdr.rs:26`, `:61`; `src/server/routes/herdr_terminate.rs:102` |
 | 부팅 설정·admission latch 재평가 | 대상 runtime의 `<ADK> restart-dcserver` | CLI 결과 후 detail에서 설정·readiness 확인. Herdr 서버 식별과 실행 연속성 별도 확인. 같은 채널 복귀 수단이 아님 | `src/cli/args.rs:32`; `src/cli/dcserver.rs:430`; `src/server/routes/health_api/runtime_profile.rs:35` |
-| 종료 확인 후 남은 턴의 명시적 해제 | `<ADK> turn-lease release --expected '<exact-inspect-identity-json>' --reason <reason>` | 정확한 identity의 결과 확인. 거절 시 우회하지 않음 | `src/cli/turn_lease.rs:21`; `src/services/discord/turn_finalizer/operator_release.rs`의 `release_on` |
 | 승인된 관리 서버 정지·기동 | 관리 서버 환경의 `<HERDR_BIN> server stop`, `<HERDR_BIN> server` | 저장소에는 격리 서버 사용만 확인됨. 운영 manager와 권한은 [O-U-1], 프로세스 소멸은 [O-U-5] 확인 | `src/services/session_host/herdr/launch_host_real_tests.rs:48`, `:68`, `:92` |
 
 admission stop-file 설정·해제는 파일 시스템 운영 조치다. 전용 AgentDesk CLI 명령은 아니다. 실제 경로를 문서 예시에서 추정하지 않는다. 정지 해제 후 재시작과 detail 관측을 포함한다.

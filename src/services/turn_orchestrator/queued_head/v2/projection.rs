@@ -162,16 +162,6 @@ impl Owner {
 }
 
 impl ChannelMailboxState {
-    pub(crate) fn episode_front(&self) -> Result<EpisodeFront, String> {
-        if let Some(owner) = &self.queued_head.v2 {
-            return owner.episode_front();
-        }
-        Ok(self
-            .intervention_queue
-            .first()
-            .map(|item| (None, item.message_id.get(), item.queued_generation)))
-    }
-
     /// The V2 owner's waiting depth, by [`Owner::waiting`].
     pub(crate) fn v2_len(&self) -> Option<usize> {
         (self.queued_head.v2.as_ref()).map(Owner::waiting)

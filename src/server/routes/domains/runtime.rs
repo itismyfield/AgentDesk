@@ -4,7 +4,7 @@ use super::super::{
     ApiRouter, AppState, agents, agents_crud, agents_input_result, agents_turn_deliver,
     channel_clear_api, cluster, decision_api, decisions, dispatched_sessions, health_api, hooks,
     monitoring, prompt_audit, protected_api_domain, provider_cli_api, queue_api, queued_inputs_api,
-    termination_events, transcript_rotation, turn_lease,
+    termination_events, transcript_rotation,
 };
 use axum::{
     Router,
@@ -18,11 +18,6 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
     let handoff = super::super::desktop_handoff::router(state.clone(), driver);
     protected_api_domain(
         Router::new()
-            .route(
-                "/turn-lease/{provider}/{channel_id}",
-                get(turn_lease::inspect),
-            )
-            .route("/turn-lease/release", post(turn_lease::release))
             .route("/health/detail", get(health_api::health_detail_handler))
             .route(
                 "/doctor/startup/latest",
@@ -156,6 +151,8 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
             .route("/decision", post(decision_api::decide))
             .route("/decisions", post(decisions::ask))
             .route("/decisions/{id}", get(decisions::show))
+            .route("/decisions/{id}/reply", post(decisions::reply))
+            .route("/decisions/{id}/close", post(decisions::close))
             .route("/agents/{id}/prompt-audit", get(prompt_audit::prompt))
             .route("/agents/{id}/anchors", get(prompt_audit::anchors))
             .route(

@@ -4,6 +4,7 @@ use super::{
     IntakeAdmission, IntakeOrigin, IntakeSubmission, LocalAdmissionPermit, admit_text_intake,
     finish_admitted_local,
 };
+use crate::db::decisions::DecisionProvenance;
 use crate::services::discord::Intervention;
 use crate::services::discord::decision_drain::queued as decision_queue;
 use crate::services::discord::queue_io::input_owner::refusal::{Cause, Failure, NoKey};
@@ -32,7 +33,7 @@ pub(crate) struct AdmittedQueuedIntake {
     restore_owner: Option<QueuedRestoreOwner>,
     agy_input: Option<ClaimedInput>,
     /// The Decision event this start is journaled under, when the original is one.
-    decision: Option<uuid::Uuid>,
+    decision: Option<DecisionProvenance>,
 }
 struct QueuedRestoreOwner {
     original: Intervention,
@@ -99,19 +100,21 @@ pub(crate) async fn admit_queued_intake(
     // is taken here, before any node can start it, and every return to the queue gives it back.
     let pool = deps.shared.pg_pool.as_ref();
     let decision = decision_queue::begin(pool, channel_id.get(), intervention).await;
-    if decision == decision_queue::Dequeued::Closed {
+    if matches!(decision, decision_queue::Dequeued::Closed) {
         let abandon = super::super::super::mailbox_abandon_pending_dispatch;
         let _ = abandon(deps.shared, &provider, channel_id, intervention.message_id).await;
         return QueuedAdmissionDisposition::ClosedDecision;
     }
-    let journaled = match decision {
+    let unread = matches!(decision, decision_queue::Dequeued::Unread);
+    let approved = match decision {
         decision_queue::Dequeued::Journaled(event) => Some(event),
         _ => None,
     };
+    let journaled = approved.as_ref().map(DecisionProvenance::event_id);
     let submission = queued_submission(provider, channel_id, intervention, owner, flags);
-    let agy = match decision {
-        decision_queue::Dequeued::Unread => Err("decision event unread".to_string()),
-        _ => queued_agy_input(deps, &submission, intervention).await,
+    let agy = match unread {
+        true => Err("decision event unread".to_string()),
+        false => queued_agy_input(deps, &submission, intervention).await,
     };
     let admission = match &agy {
         Ok(_) => admit_text_intake(deps, &submission).await,
@@ -207,7 +210,6 @@ pub(crate) async fn admit_queued_intake(
         | IntakeAdmission::Transient(..)
         | IntakeAdmission::DeferredWriterBoot(_)
         | IntakeAdmission::WriterBlocked { .. }
-        | IntakeAdmission::DeferredTurnMode(_)
         | IntakeAdmission::ReplayDeferred(_)
         | IntakeAdmission::Blocked { .. } => {
             decision_queue::end(pool, journaled, decision_queue::Ended::WaitsAgain).await;
@@ -283,7 +285,7 @@ pub(crate) async fn admit_queued_intake(
         local_permit,
         restore_owner,
         agy_input: agy.ok().flatten(),
-        decision: journaled,
+        decision: approved,
     })
 }
 
@@ -418,10 +420,6 @@ pub(crate) async fn start_owner_front(
             super::boot_custody::watch_transient(deps, &submission, reason);
             Err(held(Cause::CustodyRetry, "intake_transient_held"))
         }
-        IntakeAdmission::DeferredTurnMode(_) => Err(held(
-            Cause::TurnMode,
-            "owner_front_not_admitted: turn_mode_awaited",
-        )),
         _ => Err(held(Cause::FrontChanged, "owner_front_not_admitted")),
     }
 }
@@ -506,8 +504,10 @@ pub(crate) async fn finish_admitted_queued_intake(
     admitted: AdmittedQueuedIntake,
 ) -> Result<super::super::IntakeExecution, super::super::super::Error> {
     use super::super::IntakeExecution::{ConsumedProtected, Deferred, Executed};
-    let decision = admitted.decision;
-    let result = finish_admitted(deps, admitted).await;
+    let approved = admitted.decision.clone();
+    let decision = approved.as_ref().map(DecisionProvenance::event_id);
+    let start = finish_admitted(deps, admitted);
+    let result = crate::services::discord::decision_drain::carrying(approved, start).await;
     let ended = match &result {
         Ok(Executed) => decision_queue::Ended::Started,
         Ok(Deferred) => decision_queue::Ended::WaitsAgain,
@@ -533,7 +533,7 @@ async fn finish_admitted(
     }
     match agy_input::with_claim(
         admitted.agy_input,
-        finish_admitted_local(deps, permit, admitted.submission),
+        Box::pin(finish_admitted_local(deps, permit, admitted.submission)),
     )
     .await
     {

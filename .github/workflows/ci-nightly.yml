@@ -68,7 +68,7 @@ jobs:
 
       # Rollback rehearsal executes the runbook's literal rg command.
       - name: Install ripgrep
-        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
         with:
           tool: ripgrep
 
@@ -138,7 +138,7 @@ jobs:
 
       # Rollback rehearsal executes the runbook's literal rg command.
       - name: Install ripgrep
-        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
         with:
           tool: ripgrep
 
@@ -164,7 +164,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
         with:
           tool: cargo-nextest@0.9.149
 
@@ -251,7 +251,7 @@ jobs:
           cache-bin: false
           shared-key: cargo-dependencies-v2
           save-if: false
-      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+      - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
         with:
           tool: cargo-nextest@0.9.149
       - name: Writer namespace exact Windows targets
@@ -304,7 +304,7 @@ jobs:
         with:
           toolchain: "1.94.1"
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
         with:
           tool: cargo-nextest@0.9.149
       - name: Setup sccache
@@ -424,7 +424,7 @@ jobs:
       - name: Install ripgrep
         id: ripgrep
         continue-on-error: true
-        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
         with:
           tool: ripgrep
       # A release download outage must not stop the workers; any packaged rg runs the runbook command.
@@ -445,7 +445,7 @@ jobs:
         with:
           toolchain: "1.94.1"
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
         with:
           tool: cargo-nextest@0.9.149
       - name: Verify archive and plan
@@ -892,3 +892,93 @@ jobs:
           path: ${{ runner.temp }}/runner-memory
           if-no-files-found: warn
           retention-days: 7
+
+  parser_fuzz:
+    name: Parser fuzz
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 115
+    env:
+      RUSTUP_TOOLCHAIN: nightly-2026-12-14
+      RUSTC_WRAPPER: ""
+      CARGO_BUILD_JOBS: "2"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      AGENTDESK_TEST_RUNTIME: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        timeout-minutes: 8
+        with:
+          toolchain: ${{ env.RUSTUP_TOOLCHAIN }}
+      - uses: ./.github/actions/ensure-swap
+      - name: Install cargo-fuzz and fetch locked dependencies
+        id: prepare
+        timeout-minutes: 12
+        run: |
+          cargo install --locked --version '=0.13.2' cargo-fuzz
+          cargo fetch --locked --manifest-path fuzz/Cargo.toml
+      - name: Exercise both parsers
+        env:
+          CARGO_NET_OFFLINE: "true"
+        shell: bash
+        run: |
+          unset AGENTDESK_ROOT_DIR RUST_LIBFUZZER_DEBUG_PATH
+          build="$RUNNER_TEMP/fuzz-build"
+          triple=x86_64-unknown-linux-gnu
+          for target in claude_jsonl discord_message; do
+            out="$RUNNER_TEMP/parser-fuzz/$target"
+            mkdir -p "$out/inputs" "$RUNNER_TEMP/corpus/$target"
+            if timeout -k 15s 40m cargo fuzz build --fuzz-dir fuzz --dev --target "$triple" --target-dir "$build" "$target" > "$out/build.log" 2>&1; then
+              rc=0
+              timeout -k 10s 2m env ASAN_OPTIONS=detect_odr_violation=0 "$build/$triple/debug/$target" \
+                -max_total_time=60 -timeout=10 -max_len=16384 -print_final_stats=1 \
+                "-artifact_prefix=$out/inputs/" "$RUNNER_TEMP/corpus/$target" > "$out/run.log" 2>&1 || rc=$?
+              echo "$rc" > "$out/run.rc"
+            else
+              echo "$?" > "$out/build.rc"
+            fi
+          done
+      - name: Emit parser fuzz event
+        if: always()
+        shell: python
+        env:
+          SETUP_OUTCOME: ${{ steps.prepare.outcome }}
+        run: |
+          import json, os, re
+          from pathlib import Path
+
+          root = Path(os.environ["RUNNER_TEMP"]) / "parser-fuzz"
+          root.mkdir(exist_ok=True)
+          targets = {}
+          for target in ("claude_jsonl", "discord_message"):
+              out = root / target
+              count = sum(p.is_file() for p in (out / "inputs").glob("*"))
+              runs = rc = None
+              state = "setup_failed" if os.environ["SETUP_OUTCOME"] != "success" else "not_run"
+              if (out / "build.rc").exists():
+                  rc = int((out / "build.rc").read_text())
+                  state = "build_failed"
+              elif (out / "run.rc").exists():
+                  rc = int((out / "run.rc").read_text())
+                  log = (out / "run.log").read_bytes()
+                  stats = re.findall(rb"^stat::number_of_executed_units:[ \t]*(\d+)[ \t]*\r?$", log, re.M)
+                  runs = int(stats[0]) if len(stats) == 1 else None
+                  state = "run_failed" if rc else "count_unverified"
+                  if not rc and runs:
+                      state = "ok"
+              if count:
+                  state = "crash_artifacts"
+              targets[target] = {"state": state, "runs": runs, "crashes": count if count or state == "ok" else None, "exit": rc}
+          event = json.dumps({"event": "nightly_parser_fuzz", "sha": os.environ["GITHUB_SHA"], "targets": targets}, separators=(",", ":"))
+          (root / "event.json").write_text(event + "\n")
+          print(event)
+          raise SystemExit(any(value["state"] != "ok" for value in targets.values()))
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: parser-fuzz-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/parser-fuzz
+          if-no-files-found: error
+          retention-days: 14

@@ -30,6 +30,8 @@ pub(super) mod first_init;
 mod fresh_input;
 mod managed_start;
 mod missing;
+#[cfg(unix)]
+pub use missing::MissingEligibility;
 mod recover;
 mod restart;
 mod transition;
@@ -67,7 +69,8 @@ pub trait HostIo: Send + Sync + 'static {
     {
         None
     }
-    fn hosted_scope(&self) -> Option<(&sqlx::PgPool, &str)> {
+    #[cfg(unix)]
+    fn hosted_scope(&self) -> Option<(&sqlx::PgPool, &str, MissingEligibility)> {
         None
     }
 
@@ -783,7 +786,7 @@ async fn host_channel<I: HostIo>(
         stopping,
         boot,
     };
-    hosted.serve(store).await;
+    Box::pin(hosted.serve(store)).await;
 }
 
 /// A channel's running host: what each start of its actor needs.

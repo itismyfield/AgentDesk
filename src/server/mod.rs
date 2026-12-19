@@ -109,9 +109,10 @@ pub(crate) async fn run(
             pool
         }
     };
-    if pg_pool.is_none() {
+    let Some(runtime_pool) = pg_pool.as_ref() else {
         anyhow::bail!("PostgreSQL is required for AgentDesk server runtime");
-    }
+    };
+    crate::logging::pg_census::register_runtime_pool(runtime_pool);
     let startup_pg_pool = if pg_pool.is_some() {
         match crate::db::postgres::connect_for_startup(&config).await {
             Ok(pool) => pool,
@@ -220,11 +221,12 @@ pub(crate) async fn run(
     let app = crate::config::test_instance::lifecycle::with_control_routes(app)
         .map_err(anyhow::Error::msg)?;
     tracing::info!("HTTP server listening on {addr}");
-    axum::serve(
+    let server = axum::serve(
         listener,
         app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
     )
-    .await?;
+    .into_future();
+    crate::logging::pg_census::sampling_pool_while(runtime_pool, server).await?;
     Ok(())
 }
 
@@ -739,7 +741,7 @@ mod message_outbox_retry_tests {
             return;
         };
         let pool = pg_db.connect_and_migrate().await;
-        let target = "channel:1479662682909966499";
+        let target = "channel:1479235289540000009";
         let session_key = "codex/test/host:AgentDesk-codex-dm-900000000004865101";
         let inserted = crate::services::message_outbox::enqueue_outbox_pg_with_ttl(
             &pool,

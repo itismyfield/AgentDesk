@@ -7,7 +7,7 @@ import sys
 import uuid
 from pathlib import Path
 
-from .config import BlockedAgyLogin, BlockedClaudeLogin, discover_agy_login, host_claude_login
+from .config import BlockedAgyLogin, BlockedClaudeLogin, BlockedCodexLogin, discover_agy_login, host_claude_login, host_codex_login
 from .down import remove
 from .files import BlockedBinary, InstanceError, instance_root, safe_absolute, write_credential
 from .manifest import child_environment, prepare, read_json, validate
@@ -33,6 +33,8 @@ def main(argv=None):
     create.add_argument("--claude-login", action="store_true",
                         help="macOS: the active personal login; Linux: the dedicated test slot directory")
     create.add_argument("--claude-slot", type=int, default=2, help="Linux test login slot (2 or 3)")
+    create.add_argument("--codex-login", action="store_true", help="Use a dedicated Codex test login")
+    create.add_argument("--codex-slot", type=int, choices=(1, 2, 3), default=1)
     create.add_argument("--agy-login", action="store_true", help="Run agy from the dedicated ~/.adk/dev/agy-login home")
     inspect = commands.add_parser("validate")
     inspect.add_argument("--instance", required=True)
@@ -70,7 +72,8 @@ def main(argv=None):
             instance_id = args.instance or str(uuid.uuid4())
             result = prepare(base, instance_id, Path(args.worktree).absolute(), profile, os.environ,
                              args.api_port, args.pg_port, host_claude_login(Path.home(), args.claude_slot) if args.claude_login else None,
-                             discover_agy_login(Path.home(), instance_root(base, instance_id)) if args.agy_login else None)
+                             discover_agy_login(Path.home(), instance_root(base, instance_id)) if args.agy_login else None,
+                             host_codex_login(Path.home(), args.codex_slot, instance_root(base, instance_id)) if args.codex_login else None)
         elif args.command == "down":
             result = remove(base, args.instance, os.environ)
         elif args.command == "observe-agy-acp":
@@ -109,7 +112,7 @@ def main(argv=None):
     except BlockedBinary:
         print(json.dumps({"status": "BLOCKED_BINARY"}))
         return 4
-    except BlockedClaudeLogin as blocked:
+    except (BlockedClaudeLogin, BlockedCodexLogin) as blocked:
         print(json.dumps({"status": "BLOCKED", "reason": str(blocked), "login": blocked.login, "live_ready": False}))
         return 4
     except BlockedAgyLogin:

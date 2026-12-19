@@ -1,6 +1,5 @@
 import { Check, X } from "lucide-react";
 import type { CliProvider } from "../../types";
-import { summarizeRollback } from "../../api/agentsSetup";
 import { catalogLabel, useProviderCatalog } from "../../api/providers";
 import { useEffect, useState, type ReactNode } from "react";
 import { StatusDot, cn } from "../common/KitPrimitives";
@@ -399,10 +398,10 @@ export default function AgentSetupWizard({
                         <div>{tr("스킬", "Skills")}: <span className="text-(--fg)">{parseSkills(draft.skillsText).join(", ") || "--"}</span></div>
                         <div>
                           {tr("충돌 검사", "Conflict check")}:{" "}
-                          <span className={liveValidationError ? "text-(--err)" : "text-(--fg)"}>
+                          <span className={liveValidationError || liveValidation?.errors.length ? "text-(--err)" : "text-(--fg)"}>
                             {validating
                               ? tr("확인하는 중…", "Checking…")
-                              : liveValidationError
+                              : liveValidationError || liveValidation?.errors.length
                                 ? tr("충돌 있음", "Conflict")
                                 : liveValidation
                                   ? tr("충돌 없음", "No conflict")
@@ -436,42 +435,14 @@ export default function AgentSetupWizard({
                       </div>
                     </WizardNotice>
                   ) : null}
-                  {rollback ? (
+                  {rollback.length > 0 ? (
                     <WizardNotice tone="err" className="mt-3">
                       <div className="text-xs">
                         <div className="font-semibold">{tr("되돌린 결과", "Rollback summary")}</div>
-                        {(() => {
-                          const summary = summarizeRollback(rollback);
-                          return (
-                            <div className="mt-1 space-y-1">
-                              {summary.attempted.length > 0 && (
-                                <div>
-                                  <span className="font-medium">{tr("시도", "Attempted")}:</span>{" "}
-                                  {summary.attempted.join(", ")}
-                                </div>
-                              )}
-                              {summary.reverted.length > 0 && (
-                                <div>
-                                  <span className="font-medium">{tr("복구 완료", "Reverted")}:</span>{" "}
-                                  {summary.reverted.join(", ")}
-                                </div>
-                              )}
-                              {summary.failed.length > 0 && (
-                                <div className="text-(--err)">
-                                  <span className="font-medium">{tr("복구 실패", "Failed to revert")}:</span>{" "}
-                                  {summary.failed.join(", ")}
-                                </div>
-                              )}
-                              {summary.attempted.length === 0 &&
-                                summary.reverted.length === 0 &&
-                                summary.failed.length === 0 && (
-                                  <pre className="whitespace-pre-wrap text-[11px]">
-                                    {JSON.stringify(rollback, null, 2)}
-                                  </pre>
-                                )}
-                            </div>
-                          );
-                        })()}
+                        <div className="mt-1">
+                          <span className="font-medium">{tr("복구 완료", "Reverted")}:</span>{" "}
+                          {rollback.map((record) => `${record.step}: ${record.target}`).join(", ")}
+                        </div>
                       </div>
                     </WizardNotice>
                   ) : null}

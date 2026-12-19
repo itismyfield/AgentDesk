@@ -243,6 +243,24 @@ fn before_replacement(fx: &Fixture, ports: &mut Ports<'_>) {
 }
 
 #[test]
+fn a_compact_staged_after_the_readiness_wait_keeps_the_followup_unwritten_pg() {
+    let fx = Fixture::admitted("compact-race");
+    let launcher = Arc::new(Launcher::default());
+    let (first, _) = fx.turn(&HostedRecord::Legacy, &fx.ports(&launcher), || {
+        let nonce = fx.start_provider(&launcher, true).unwrap();
+        fx.answer(&nonce).unwrap();
+    });
+    assert_eq!(first, Ok(()));
+    let sends = fx.rig.sends();
+    let staged = READY.replace("\n›\n", "\n› /compact\n");
+    fx.rig
+        .answer_sequence("pane.read", [screen(READY), screen(&staged)]);
+    let (next, _) = fx.turn(&fx.record(), &fx.ports(&launcher), || {});
+    assert!(next.unwrap_err().contains("ComposerDraft"));
+    assert_eq!(fx.rig.sends(), sends);
+}
+
+#[test]
 fn model_selection_replaces_bound_once_and_delivers_both_inputs_pg() {
     let results = [None, Some(false), Some(true)].map(|terminate| {
         let result = model_selection(terminate);
@@ -250,6 +268,19 @@ fn model_selection_replaces_bound_once_and_delivers_both_inputs_pg() {
         result
     });
     assert_eq!(results, [Ok(()), Ok(()), Ok(())]);
+}
+
+fn replacement_shared(fx: &Fixture, name: &str) -> Arc<SharedData> {
+    let mut shared = discord::make_shared_data_for_tests();
+    let data = Arc::get_mut(&mut shared).unwrap();
+    data.provider = ProviderKind::Codex;
+    data.token_hash = TOKEN.into();
+    fx.rt.block_on(discord::host_defer_gate::tests::map_channel(
+        &shared,
+        ChannelId::new(CHANNEL),
+        name,
+    ));
+    shared
 }
 
 fn model_selection(terminate: Option<bool>) -> Result<(), String> {
@@ -265,15 +296,7 @@ fn model_selection(terminate: Option<bool>) -> Result<(), String> {
     cache_window(272000);
     let local = crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
     let channel = ChannelId::new(CHANNEL);
-    let mut shared = discord::make_shared_data_for_tests();
-    let data = Arc::get_mut(&mut shared).unwrap();
-    data.provider = ProviderKind::Codex;
-    data.token_hash = TOKEN.into();
-    fx.rt.block_on(discord::host_defer_gate::tests::map_channel(
-        &shared,
-        channel,
-        "model-change",
-    ));
+    let shared = replacement_shared(&fx, "model-change");
     let select = |model: &str| {
         let _hosts =
             crate::config::session_hosts::force_for_test(Some(&local), &[(CHANNEL, &local)]);
@@ -413,4 +436,118 @@ gpt-5.4 xhigh · /tmp",
         blocked(&fx, &ports, &fx.record(), "Indeterminate", 1);
     }
     Ok(())
+}
+
+pub(super) fn child_scope(parent: u64, rig: &HerdrRig) -> impl Sized + 'static {
+    use crate::services::agent_protocol::RuntimeHandoffKind::CodexTui;
+    use session_host::surface_policy::{Relation, force_relation_for_test};
+    let config = serde_json::from_value(json!({
+        "server": {}, "cluster": {"instance_id": NODE},
+        "agents": [{"id":"strategy", "name":"Strategy", "channels": {
+            "codex": {"id": parent.to_string(), "runtime":"tui"}}}],
+        "session_hosts": {"herdr": {
+            "endpoints": {(KEY): {"execution_node": NODE, "socket_path": rig.socket(),
+                "herdr_home":"/adk/herdr", "herdr_session": SESSION}},
+            "channels": {(parent.to_string()): KEY}}}
+    }))
+    .unwrap();
+    (
+        crate::config::session_hosts::force_config_for_test(&config),
+        force_relation_for_test(CHANNEL, Relation::Child { parent }),
+        crate::services::tui_o::cutover::test_override::force_channels(&[(CHANNEL, CodexTui)]),
+        crate::services::herdr_launch::force_writer_accepts(Some(true)),
+    )
+}
+
+#[test]
+fn codex_bound_child_replaces_changed_options_in_parent_workspace_pg() {
+    use crate::db::dispatched_sessions::hosted_execution::test_support;
+    use session_host::{HostPresence, HostSessionRef, test_support::InjectedPresenceGuard};
+    let parent = 8118570;
+    let mut fx = Fixture::with_parent("child-options", TestRuntimeRootGuard::new(), Some(parent));
+    fx.owner.runtime_root = fx._root.path().display().to_string();
+    let (_config, _home, _live) = fx.model_selection_env(Some(true));
+    let _presence =
+        InjectedPresenceGuard::set(HostSessionRef::tmux(fx.logical()), HostPresence::Missing);
+    let (store, era) = crate::services::herdr_launch::o_store_for_test(fx._root.path(), &[CHANNEL]);
+    store
+        .open_channel(&era, CHANNEL)
+        .unwrap()
+        .unwrap()
+        .set_binding_checkpoint(0)
+        .unwrap();
+    let owner = HostedOwner {
+        channel_id: parent.to_string(),
+        logical_key: "AgentDesk-codex-parent".into(),
+        ..fx.owner.clone()
+    };
+    let mut bound = test_support::record(&owner, &format!("{parent:032x}"), HostedState::Bound);
+    bound.expected.as_mut().unwrap().binding_provider = "codex".into();
+    let location = bound.location.as_mut().unwrap();
+    location.execution_node = NODE.into();
+    location.endpoint_config_key = KEY.into();
+    location.socket_addr = fx.rig.socket().display().to_string();
+    location.named_session = SESSION.into();
+    location.pane_id = "parent-pane".into();
+    fx.rt.block_on(sqlx::query("INSERT INTO sessions (session_key,provider,status,identity_kind,discord_token_hash,channel_id,hosted_execution) VALUES ($1,'codex','idle','discord_channel',$2,$3,$4)")
+        .bind(format!("codex/{TOKEN}/{NODE}:{}", owner.logical_key)).bind(TOKEN)
+        .bind(parent.to_string()).bind(test_support::wire(&bound)).execute(&fx.pool)).unwrap();
+    let launcher = Arc::new(Launcher {
+        parent: Some(parent),
+        ..Default::default()
+    });
+    let shared = replacement_shared(&fx, "child-options");
+    let mut ports = fx.ports(&launcher);
+    ports.boot.shared = Some(&shared);
+    let _effort = fx.reasoning_effort("medium");
+    fx.rig.show_panes(&[PANE]);
+    let (first, messages) = fx.turn(&HostedRecord::Legacy, &ports, || {
+        if let Some(nonce) = fx.start_provider(&launcher, true) {
+            fx.answer(&nonce).unwrap();
+        }
+    });
+    assert_eq!(first, Ok(()));
+    assert_eq!(texts(&messages), ["답"]);
+    let _changed = fx.reasoning_effort("high");
+    let predecessor = fx.record();
+    let HostedRecord::Known(child) = &predecessor else {
+        panic!("missing bound child")
+    };
+    let marker =
+        crate::services::herdr_launch::workspace_marker(fx.logical(), &child.execution_nonce);
+    let show_workspace = |with_parent: bool| {
+        let mut tabs =
+            vec![json!({"workspace_id":"w1","tab_id":"w1:1","label":marker,"pane_count":1})];
+        let pane = |id: &str, tab: &str| {
+            json!({"pane_id":id,"terminal_id":id,"workspace_id":"w1",
+            "tab_id":tab,"focused":false,"agent_status":"idle","revision":7})
+        };
+        let mut panes = vec![pane(PANE, "w1:1")];
+        if with_parent {
+            tabs.push(json!({"workspace_id":"w1","tab_id":"w1:2","label":"1","pane_count":1}));
+            panes.push(pane("parent-pane", "w1:2"));
+        }
+        fx.rig.answer("session.snapshot", json!({"type":"session_snapshot","snapshot":{
+            "version":"0.9.3","protocol":22,"workspaces":[{"workspace_id":"w1","label":"parent",
+            "pane_count":panes.len(),"tab_count":tabs.len()}],"tabs":tabs,"panes":panes,"layouts":[],"agents":[]
+        }}));
+    };
+    let close_targets = || {
+        fx.rig.requests().into_iter().filter(|request| {
+            request["method"]
+                .as_str()
+                .is_some_and(|method| method.ends_with(".close"))
+        })
+    };
+    show_workspace(false);
+    assert!(replace(&fx, &ports, None).is_err());
+    assert_eq!(fx.record(), predecessor);
+    assert!(close_targets().next().is_none());
+    show_workspace(true);
+    let path = replace(&fx, &ports, None).unwrap();
+    reuse(&fx, &ports, &path, "child-followup");
+    assert!(
+        close_targets().all(|request| request["method"] == SINGLE_PANE_TERMINATION
+            && request["params"]["pane_id"] == PANE)
+    );
 }

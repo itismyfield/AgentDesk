@@ -10,7 +10,7 @@ use crate::db::provider_session_prompts::{self, SessionPrompt};
 use crate::db::session_transcripts::PreviousProviderSession;
 use crate::domain::memory::AnchorRecord;
 
-type Fallback = Box<dyn Fn(PreviousProviderSession) -> String + Send + Sync>;
+type Fallback = Box<dyn Fn(Option<PreviousProviderSession>) -> String + Send + Sync>;
 type OnFresh = Box<dyn FnOnce(&str) + Send>;
 
 #[derive(Default)]
@@ -44,7 +44,7 @@ pub fn arm(
     turn: &str,
     anchors: Vec<AnchorRecord>,
 ) {
-    if matches!(provider, ProviderKind::Claude | ProviderKind::Codex) {
+    if provider.is_supported() {
         let _ = token.prompt_capture.set(Arc::new(Capture {
             pool,
             provider: provider.as_str().into(),
@@ -59,7 +59,7 @@ pub fn arm(
 
 pub fn arm_fallback(
     token: &CancelToken,
-    render: impl Fn(PreviousProviderSession) -> String + Send + Sync + 'static,
+    render: impl Fn(Option<PreviousProviderSession>) -> String + Send + Sync + 'static,
 ) {
     if let Some(capture) = token.prompt_capture.get() {
         let _ = capture.fallback.set(Box::new(render));
@@ -68,22 +68,39 @@ pub fn arm_fallback(
 
 #[cfg(unix)]
 impl CancelToken {
+    pub(crate) fn record_admitted_prompt(&self, session: &str, prompt: Option<&str>, fresh: bool) {
+        let scope = Scope::enter(self);
+        record(prompt, !fresh);
+        observe(self, session);
+        scope.success();
+    }
+
     pub(crate) fn claude_fallback_instructions(
         &self,
         system: Option<&str>,
         channel: u64,
-        (id, path): (&str, Option<&std::path::Path>),
+        previous: (&str, Option<&std::path::Path>),
+    ) -> Option<String> {
+        self.fallback_instructions(ProviderKind::Claude, system, channel, Some(previous))
+    }
+
+    pub(crate) fn fallback_instructions(
+        &self,
+        provider: ProviderKind,
+        system: Option<&str>,
+        channel: u64,
+        previous: Option<(&str, Option<&std::path::Path>)>,
     ) -> Option<String> {
         let capture = self.prompt_capture.get()?;
-        if capture.provider != "claude" || capture.channel != channel.to_string() {
+        if capture.provider != provider.as_str() || capture.channel != channel.to_string() {
             return None;
         }
         let render = capture.fallback.get()?;
-        let reference = render(PreviousProviderSession {
+        let reference = render(previous.map(|(id, path)| PreviousProviderSession {
             provider: capture.provider.clone(),
             session_id: id.to_owned(),
             path: path.map(std::path::Path::to_owned),
-        });
+        }));
         if reference.is_empty() {
             return None;
         }

@@ -119,8 +119,12 @@ impl GatewayHost {
         )
         .await
         .map_err(|error| format!("shared home read failed: {error}"))?;
-        let fenced =
-            crate::db::o_channel_activation::fenced_activation_rows(pool, &id, &local, prelaunch);
+        let fenced = crate::db::o_channel_activation::fenced_activation_rows(
+            pool,
+            &id,
+            &local,
+            prelaunch.then_some(self.shared.provider.as_str()),
+        );
         let fenced = fenced.await;
         let (hold, rows, queued_bodies) =
             fenced.map_err(|error| format!("activation fence: {error}"))?;
@@ -160,23 +164,8 @@ pub(in crate::services::discord) fn local_custody(
         use crate::services::tui_o::writer::activation::test_hook;
         test_hook::run(channel, test_hook::Step::CustodyRead)?;
     }
-    let row = super::super::inflight::load_inflight_state_read_only_result(&kind, channel)?;
-    if row.as_ref().is_some_and(|row| {
-        row.requires_pinned_terminal_recovery()
-            && !row.terminal_delivery_committed
-            && row.response_sent_offset < row.full_response.len()
-    }) {
-        return Ok(Custody::RetainedTerminal);
-    }
     match super::super::terminal_delivery_custody::retains_channel(channel) {
-        Ok(false) if pending_start => {
-            let source = row.as_ref().and_then(|row| {
-                row.tmux_session_name.as_ref()?;
-                Some((row.output_path.as_deref()?.into(), row.turn_start_offset?))
-            });
-            Ok(Custody::PendingStart(source))
-        }
-        Ok(false) if row.is_some() => Ok(Custody::Row),
+        Ok(false) if pending_start => Ok(Custody::PendingStart(None)),
         Ok(false) => Ok(Custody::Free),
         Err(error) if !pending_start => Err(error),
         _ => Ok(Custody::Active),
@@ -216,10 +205,12 @@ impl HostIo for GatewayHost {
         }
     }
 
-    fn hosted_scope(&self) -> Option<(&sqlx::PgPool, &str)> {
+    #[cfg(unix)]
+    fn hosted_scope(&self) -> Option<(&sqlx::PgPool, &str, host::MissingEligibility)> {
         (self.shared.provider == ProviderKind::Claude).then_some((
             self.shared.pg_pool.as_ref()?,
             self.shared.token_hash.as_str(),
+            crate::services::turn_host::claude_missing_eligible,
         ))
     }
 
@@ -289,11 +280,11 @@ impl HostIo for GatewayHost {
         provider: ShadowProvider,
     ) -> Option<crate::services::tui_o::writer::actor::native_input::NativePort> {
         #[cfg(unix)]
-        if provider == ShadowProvider::Claude
-            && crate::services::discord::turn_finalizer::native_prepare::enabled()
+        if provider != ShadowProvider::Antigravity
+            && self.shared.restart.native_channel_owners.get().is_some()
         {
             return Some(
-                crate::services::discord::turn_finalizer::native_prepare::supply_port(
+                adk_discord::services::discord::turn_finalizer::active_supply::port(
                     channel,
                     self.shared.clone(),
                     self.bindings(channel, provider),
@@ -482,7 +473,7 @@ mod pane_confirmation {
             };
             let confirm =
                 super::super::tui_direct_pending_start::turn_retirement::confirm_turn_channels;
-            let confirmed = confirm(&kind, Some(&self.turn), || vec![channel]);
+            let confirmed = confirm(Some(&self.turn), || vec![channel]);
             super::super::turn_presence::supervisor::register(&kind, &confirmed);
         }
     }

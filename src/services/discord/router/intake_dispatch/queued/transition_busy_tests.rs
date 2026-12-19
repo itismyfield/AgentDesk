@@ -44,6 +44,7 @@ fn session(path: &std::path::Path) -> DiscordSession {
     DiscordSession {
         session_id: Some("r1-session".into()),
         memento_context_loaded: false,
+        selector_generation: 0,
         memento_reflected: false,
         current_path: Some(path.display().to_string()),
         history: Vec::new(),

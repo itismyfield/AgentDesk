@@ -34,7 +34,7 @@ use crate::services::session_host::{
 use crate::services::tui_prompt_dedupe::binding_context::HookBindingEnvelope;
 use crate::services::turn_host::force_switch_for_test;
 
-const CHANNEL: u64 = 1_479_671_301_387_059_301;
+const CHANNEL: u64 = 1_479_671_299_170_000_001;
 const TOKEN: &str = "discord_0123456789abcdef";
 const LIMIT: Duration = Duration::from_secs(30);
 
@@ -154,6 +154,14 @@ struct Ports<'a> {
 }
 
 impl HerdrTurnPorts for Ports<'_> {
+    fn child(
+        &self,
+        turn: &crate::services::claude::herdr_turn::HerdrTurn<'_>,
+        nonce: &str,
+    ) -> Result<Option<Arc<dyn crate::services::claude::herdr_turn::ChildExecution>>, String> {
+        crate::services::claude::herdr_turn::child::of(turn, nonce)
+    }
+
     fn owner_port(&self) -> crate::services::herdr_launch::OwnerPort {
         crate::services::discord::HERDR_OWNER_PORT
     }
@@ -470,10 +478,18 @@ impl Fixture {
             return;
         }
         let session = &started.session;
+        let pasted = self.rig.sends()[earlier]["text"]
+            .as_str()
+            .expect("the prompt is one paste before its Enter")
+            .to_owned();
+        let prompt = pasted
+            .strip_prefix("\u{1b}[200~")
+            .and_then(|text| text.strip_suffix("\u{1b}[201~"))
+            .unwrap_or(&pasted);
         let user = json!({"type": "user", "uuid": uuid(), "sessionId": session, "timestamp": chrono::Utc::now().to_rfc3339(),
-            "message": {"role": "user", "content": "질문"}});
+            "message": {"role": "user", "content": prompt}});
         let payload =
-            json!({"session_id": session, "prompt": "질문", "transcript_path": started.path});
+            json!({"session_id": session, "prompt": prompt, "transcript_path": started.path});
         let submit = || assert_eq!(started.hook(self, "UserPromptSubmit", &payload), 202);
         if submit_first {
             submit();
@@ -567,7 +583,7 @@ impl Fixture {
                     Some(pin)
                 } else { None };
                 let _strict = strict_pin.clone().map(|pin| crate::services::tui_o::exact_submission::install(pool.clone(), pin));
-                let run = || crate::services::tui_o::exact_submission::dispatch(|| herdr_turn::execute(turn, ports, sender));
+                let run = || crate::services::tui_o::exact_submission::dispatch(|| herdr_turn::dispatch::execute(turn, ports, sender));
                 let result = match dispatched {
                     Some(context) => crate::services::platform::with_provider_execution_context(context, run),
                     None => run(),
@@ -875,6 +891,8 @@ async fn herdr_dispatch_passes_each_channel_effort_to_claude_launch() {
         runtime_root: "/fixture".into(),
     };
     let mut turn = StreamingTurn {
+        #[cfg(unix)]
+        native_context: None,
         pool: Some(&pool),
         registration_origin: None,
         agy_foreground: None,

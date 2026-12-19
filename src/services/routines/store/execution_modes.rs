@@ -103,22 +103,25 @@ impl RoutineStore {
         mode.ok_or_else(|| anyhow!("routine run {run_id} not found while reading its mode"))
     }
 
-    pub(in crate::services::routines) async fn run_runner(
+    pub(in crate::services::routines) async fn run_has_quickjs_runner(
         &self,
         claimed: &ClaimedRoutineRun,
-    ) -> Result<Option<RunnerSpec>> {
+    ) -> Result<bool> {
         let spec: Option<Value> =
             sqlx::query_scalar("SELECT run_spec FROM routine_runs WHERE id = $1")
                 .bind(&claimed.run_id)
                 .fetch_one(&*self.pool)
                 .await?;
         let spec = spec.unwrap_or_default();
-        if spec["execution_mode"] == "headless" || super::super::action::retired_target(&spec) {
-            return Ok(None);
+        if claimed.script_ref.is_empty()
+            || spec["execution_mode"] == "headless"
+            || super::super::action::retired_target(&spec)
+        {
+            return Ok(false);
         }
         Ok(match spec.get("runner") {
-            None | Some(Value::Null) => Some(RunnerSpec::quickjs(&claimed.script_ref)),
-            Some(runner) => RunnerSpec::deserialize(runner).ok(),
+            None | Some(Value::Null) => true,
+            Some(runner) => RunnerSpec::deserialize(runner).is_ok(),
         })
     }
 

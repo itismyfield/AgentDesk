@@ -19,10 +19,7 @@ pub enum HistoryType {
     ToolResult,
 }
 
-/// Sanitize user input — remove common prompt injection patterns and truncate.
 pub fn sanitize_user_input(input: &str) -> String {
-    use crate::utils::format::safe_truncate;
-
     let mut sanitized = input.to_string();
 
     let dangerous_patterns = [
@@ -58,12 +55,6 @@ pub fn sanitize_user_input(input: &str) -> String {
 
     for re in sanitizers {
         sanitized = re.replace_all(&sanitized, "[filtered]").to_string();
-    }
-
-    const MAX_INPUT_LENGTH: usize = 4000;
-    if sanitized.len() > MAX_INPUT_LENGTH {
-        safe_truncate(&mut sanitized, MAX_INPUT_LENGTH);
-        sanitized.push_str("... [truncated]");
     }
 
     sanitized
@@ -115,12 +106,24 @@ mod tests {
     }
 
     #[test]
-    fn sanitize_user_input_truncates_long_input() {
-        // Behavior invariant: Extremely long inputs are truncated to prevent denial of service.
-        // Expected behavior: Text > 4000 chars is truncated with a suffix.
-        let long_input = "a".repeat(4010);
-        let result = sanitize_user_input(&long_input);
-        assert!(result.len() < 4050);
-        assert!(result.ends_with("... [truncated]"));
+    fn sanitize_user_input_preserves_under_limit_korean_and_long_prompts_while_filtering_patterns()
+    {
+        let korean_1900 = "한".repeat(1900);
+        assert_eq!(
+            sanitize_user_input(&korean_1900).as_bytes(),
+            korean_1900.as_bytes()
+        );
+
+        let korean_3200 = format!("{} system prompt {}", "루틴".repeat(1600), "끝");
+        assert!(korean_3200.len() > 9600);
+        let filtered = sanitize_user_input(&korean_3200);
+        assert!(!filtered.contains("system prompt"));
+        assert!(filtered.contains("[filtered]"));
+        assert!(filtered.ends_with("끝"));
+        assert!(!filtered.ends_with("... [truncated]"));
+        assert_eq!(
+            filtered,
+            format!("{} [filtered] {}", "루틴".repeat(1600), "끝")
+        );
     }
 }

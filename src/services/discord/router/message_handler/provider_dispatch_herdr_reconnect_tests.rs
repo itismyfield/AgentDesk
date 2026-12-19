@@ -330,7 +330,11 @@ fn a_late_checked_thread_parent_retries_and_wakes_the_waiting_owner_pg() {
         }
 
         assert!(record_thread_child(&thread, false));
-        thread_host::record_judged(CHANNEL, None);
+        thread_host::record_judged(
+            CHANNEL,
+            &crate::services::provider::ProviderKind::Claude,
+            None,
+        );
         assert_eq!(
             thread_host::current_execution_cached(CHANNEL),
             Execution::Unknown
@@ -346,7 +350,11 @@ fn a_late_checked_thread_parent_retries_and_wakes_the_waiting_owner_pg() {
         assert!(fx.rt.block_on(mailbox.v2_holds_source(input)).unwrap());
         reconnect_restarted_herdr_with_shared(&shared, &provider);
         assert_eq!(wakes::owner_wakes(channel), woke + 1);
-        thread_host::record_judged(CHANNEL, None);
+        thread_host::record_judged(
+            CHANNEL,
+            &crate::services::provider::ProviderKind::Claude,
+            None,
+        );
         assert_eq!(fx.rig.sends(), prompt_sends());
     }
 }
@@ -486,7 +494,11 @@ fn a_stale_restart_row_cannot_leave_its_nonce_admitted_pg() {
     let _hosts = crate::config::session_hosts::force_config_for_test(&config);
     let _boot = force_channels(&[(parent, ClaudeTui)]);
     assert!(record_thread_child(&thread, false));
-    thread_host::record_judged(CHANNEL, None);
+    thread_host::record_judged(
+        CHANNEL,
+        &crate::services::provider::ProviderKind::Claude,
+        None,
+    );
     let _registry = fx.rig.registry_on_this_thread();
     let _runtime = fx.rt.enter();
     reconnect_restarted_herdr_with_shared(&shared, &ProviderKind::Claude);
@@ -847,7 +859,6 @@ fn bound_for_first_input(fx: &Fixture, nonce: &str) -> HostedExecution {
 
 #[test]
 fn first_input_reaches_dead_bound_before_the_restart_pass_pg() {
-    use crate::services::claude_tui::busy_inject::Screen;
     use crate::services::discord::recovery_engine::herdr_reader::first_input_waits;
     use crate::services::discord::{ChannelId, adk_session, host_defer_gate};
     use crate::services::session_host::herdr_socket_rig_tests::SHELL;
@@ -907,14 +918,7 @@ fn first_input_reaches_dead_bound_before_the_restart_pass_pg() {
             }
             assert!(!waiting().await, "{case}");
             let context = json!({"origin":"headless","source":"api"});
-            let screen =
-                super::super::OwnerTurn::start_wait_screen_for_test(&shared, channel, &context)
-                    .await;
-            assert_eq!(
-                screen,
-                (case != "wrong-endpoint").then_some(Screen::Ready),
-                "{case}"
-            );
+            super::super::OwnerTurn::recover_dead_for_test(&shared, channel, &context).await;
         });
         let state = if case == "wrong-endpoint" {
             HostedState::Bound
