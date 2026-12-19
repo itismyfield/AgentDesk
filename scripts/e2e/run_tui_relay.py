@@ -58,8 +58,6 @@ from tui_relay import channel_reset, health_readiness, herdr_restart, http_auth,
 from tui_relay import clear_fresh_session, cli_cell_smoke  # noqa: E402
 from tui_relay.scenario_schema import validate_scenario_schema  # noqa: E402
 from tui_relay.mailbox_evidence import (  # noqa: E402
-    IDLE_MAILBOX_STATUSES as IDLE_MAILBOX_STATUSES,
-    IDLE_RELAY_STALL_STATES as IDLE_RELAY_STALL_STATES,
     _as_nonnegative_int,
     _mailbox_busy_reasons,
     _mailbox_channel_id,
