@@ -51,9 +51,7 @@ pub fn read_bot_token(name: &str) -> Option<String> {
         return None;
     }
     let root = agentdesk_root()?;
-    if !crate::config::test_instance::requested() {
-        let _ = crate::runtime_layout::ensure_credential_layout(&root);
-    }
+    let _ = crate::runtime_layout::ensure_credential_layout(&root);
     let path = crate::runtime_layout::credential_token_path(&root, name);
     read_trimmed_token(&path)
 }
