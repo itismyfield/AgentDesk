@@ -226,6 +226,107 @@ async fn expiry_preparation_expires_only_old_native_sessions() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn expiry_ignores_foreign_rows_but_rejects_a_replaced_selector_pg() -> anyhow::Result<()> {
+    use super::{ChannelId, EXPIRED, ExpiryTarget, ProviderKind, expire_before_resume};
+    use crate::db::dispatched_sessions::rebind_session_provider_by_id_pg;
+    use crate::services::claude_tui::transcript_tail::claude_project_dir_for_cwd;
+    use crate::services::discord::{adk_session, make_shared_data_for_tests_with_storage};
+    use crate::services::session_host::{
+        HostPresence, HostSessionRef, test_support::InjectedPresenceGuard,
+    };
+    use std::time::{Duration, SystemTime};
+
+    let host = crate::config::pin_runtime_host_for_test();
+    let cwd = host.root.path().canonicalize()?;
+    let _home = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock("HOME", &cwd);
+    let dir = claude_project_dir_for_cwd(&cwd, Some(host.claude_home.path()))
+        .map_err(anyhow::Error::msg)?;
+    std::fs::create_dir_all(&dir)?;
+    let [old, fresh] = [8, 2].map(|days| {
+        let id = uuid::Uuid::new_v4().to_string();
+        let file = std::fs::File::create(dir.join(format!("{id}.jsonl"))).unwrap();
+        file.set_modified(SystemTime::now() - Duration::from_secs(days * 86_400))
+            .unwrap();
+        id
+    });
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let [owner, other] = [9_804_001, 9_804_002].map(ChannelId::new);
+    let logical = format!("fixture-expiry-{}", uuid::Uuid::new_v4());
+    let _missing =
+        InjectedPresenceGuard::set(HostSessionRef::tmux(&logical), HostPresence::Missing);
+    let key = adk_session::build_namespaced_session_key(
+        &shared.token_hash,
+        &ProviderKind::Claude,
+        &logical,
+    );
+    let cwd = cwd.to_str().unwrap();
+    let row = sqlx::query_scalar(
+        "INSERT INTO sessions (session_key, provider, status, channel_id, cwd, claude_session_id)
+         VALUES ($1, 'claude', 'idle', $2, $3, $4) RETURNING id",
+    )
+    .bind(&key)
+    .bind(owner.to_string())
+    .bind(cwd)
+    .bind(&old)
+    .fetch_one(&pool)
+    .await?;
+    let expire = async |channel, mut session: Option<String>| {
+        let transition = shared
+            .session_transition_locks
+            .acquire(channel)
+            .await
+            .unwrap();
+        let (mut memento, mut reason) = (true, "resume");
+        let result = expire_before_resume(
+            &shared,
+            &ProviderKind::Claude,
+            channel,
+            ExpiryTarget {
+                cwd,
+                key: Some(&key),
+                logical: Some(&logical),
+                transition: &transition,
+                current: None,
+                queued: None,
+            },
+            (&mut session, &mut memento, &mut reason),
+        )
+        .await;
+        (result, session, memento, reason)
+    };
+    let empty = expire(other, None).await;
+    let active = expire(other, Some(fresh.clone())).await;
+    let expired = expire(owner, Some(old.clone())).await;
+    rebind_session_provider_by_id_pg(&pool, row, cwd, &fresh, true)
+        .await
+        .map_err(anyhow::Error::msg)?;
+    let replaced = expire(owner, Some(old.clone())).await;
+    pool.close().await;
+    db.drop().await;
+    assert_eq!(expired, (Ok(true), None, false, EXPIRED));
+    assert_eq!(
+        replaced,
+        (
+            Err("expired_session_selector_changed"),
+            Some(old),
+            true,
+            "resume"
+        )
+    );
+    assert_eq!(
+        [empty, active],
+        [
+            (Ok(false), None, true, "resume"),
+            (Ok(false), Some(fresh), true, "resume")
+        ]
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn live_expiry_needs_exact_old_source_and_idle_host_evidence() {
     use super::ExpiryForeground::{Herdr, Tmux};
     use super::{ExpiryForeground, StoredExpiry, recorded_idle};

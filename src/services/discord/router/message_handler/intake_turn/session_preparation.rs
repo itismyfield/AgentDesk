@@ -111,3 +111,6 @@ pub(in crate::services::discord) async fn selected_reply(
     let prepared = super::retry_prompt::prepare(shared, provider, channel, context).await;
     (prepared.context, prepared.rendered)
 }
+
+#[cfg(all(test, unix))]
+mod restore_expiry_tests;

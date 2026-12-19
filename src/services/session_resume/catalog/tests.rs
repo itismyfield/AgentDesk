@@ -230,13 +230,8 @@ fn fresh_exact_boundary_old_and_absent_sources_are_the_same_age_rule_before_host
             crate::services::codex_tui::session::prove_codex_rollout_by_session_id,
         )
         .unwrap();
-        let stamp = |days: u64| {
-            set_file_mtime(
-                path,
-                FileTime::from_system_time(now - Duration::from_secs(days * 86_400)),
-            )
-            .unwrap()
-        };
+        let age = |days: u64| FileTime::from_system_time(now - Duration::from_secs(days * 86_400));
+        let stamp = |days| set_file_mtime(path, age(days)).unwrap();
         let other_cwd = Probe::in_home(
             provider.as_str(),
             f.sibling.clone(),
@@ -286,9 +281,37 @@ fn fresh_exact_boundary_old_and_absent_sources_are_the_same_age_rule_before_host
         stamp(8);
         match provider {
             ProviderKind::Claude => {
-                let primary = f.transcript(&f.sibling, PRIOR, "{}\n", 1000);
+                let current_first = probe.clone().with_fallback_cwd(f.sibling.clone());
+                let old = current_first.expired(now).unwrap();
+                let alias = f.sibling.join("..").join(f.current.file_name().unwrap());
+                assert_eq!(
+                    probe.clone().with_fallback_cwd(alias).expired(now).as_ref(),
+                    Some(&old)
+                );
+                let sibling = f.transcript(&f.sibling, PRIOR, "{}\n", 1000);
+                set_file_mtime(&sibling, age(2)).unwrap();
                 assert_eq!(fallback.age_evidence(now), AgeEvidence::NotOldOrUnknown);
-                fs::remove_file(primary).unwrap();
+                let with_fresh = current_first.age_evidence(now);
+                let still_expired = current_first.still_expired(&old);
+                set_file_mtime(&sibling, age(8)).unwrap();
+                let both_old = current_first.age_evidence(now);
+                fs::remove_file(&sibling).unwrap();
+                fs::create_dir(&sibling).unwrap();
+                assert_eq!(
+                    (
+                        with_fresh,
+                        still_expired,
+                        both_old,
+                        current_first.age_evidence(now)
+                    ),
+                    (
+                        AgeEvidence::NotOldOrUnknown,
+                        false,
+                        AgeEvidence::NotOldOrUnknown,
+                        AgeEvidence::NotOldOrUnknown
+                    )
+                );
+                fs::remove_dir(sibling).unwrap();
             }
             ProviderKind::Codex => {
                 let archive = home.join("archived_sessions");
