@@ -34,7 +34,7 @@ pub(crate) fn log_create_new_inflight_outcome(
                 provider = %provider.as_str(),
                 channel_id,
                 user_msg_id,
-                "inflight create skipped because a durable row already exists; continuing fail-closed"
+                "inflight create skipped because a durable row already exists"
             );
         }
         Err(CreateNewInflightError::Internal(error)) => {

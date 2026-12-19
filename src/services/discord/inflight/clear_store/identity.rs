@@ -152,7 +152,7 @@ fn clear_inflight_state_if_matches_identity_turn_nonce_impl_in_root(
     root: &std::path::Path,
     provider: &ProviderKind,
     channel_id: u64,
-    expected: &InflightTurnIdentity,
+    identity: impl FnOnce(&InflightTurnState) -> InflightTurnIdentity,
     (expected_turn_nonce, exact_nonce): (Option<&str>, bool),
     reconcile_current_generation: Option<u64>,
     before_remove: impl FnOnce(&InflightTurnState) -> bool,
@@ -181,6 +181,7 @@ fn clear_inflight_state_if_matches_identity_turn_nonce_impl_in_root(
             fresh_born_generation: state.born_generation,
         };
     }
+    let expected = &identity(&state);
     let outcome = guarded_identity_clear_outcome(&state, expected, expected_turn_nonce);
     if outcome != GuardedClearOutcome::Cleared {
         return ReconcileClearOutcome::Delegated(outcome);
@@ -206,7 +207,7 @@ pub(in crate::services::discord) fn clear_inflight_state_if_matches_identity_tur
         root,
         provider,
         channel_id,
-        expected,
+        |_| expected.clone(),
         (expected_turn_nonce, false),
         None,
         |_| true,
@@ -230,7 +231,7 @@ pub(super) fn clear_inflight_state_if_matches_identity_turn_nonce_for_reconcile_
         root,
         provider,
         channel_id,
-        expected,
+        |_| expected.clone(),
         (expected_turn_nonce, false),
         Some(current_generation),
         |_| true,
@@ -303,13 +304,13 @@ pub fn clear_inflight_state_for_captured_episode(
     expected: &InflightTurnIdentity,
     nonce: Option<&str>,
 ) -> GuardedClearOutcome {
-    clear_inflight_state_for_captured_episode_with(provider, channel_id, expected, nonce, |_| true)
+    clear_episode_with(provider, channel_id, |_| expected.clone(), nonce, |_| true)
 }
 
-pub(in crate::services::discord) fn clear_inflight_state_for_captured_episode_with(
+pub(in crate::services::discord) fn clear_episode_with(
     provider: &ProviderKind,
     channel_id: u64,
-    expected: &InflightTurnIdentity,
+    expected: impl FnOnce(&InflightTurnState) -> InflightTurnIdentity,
     captured_nonce: Option<&str>,
     before_remove: impl FnOnce(&InflightTurnState) -> bool,
 ) -> GuardedClearOutcome {
@@ -472,10 +473,6 @@ impl PolicyReceipt for AckedPolicyReceipt {
 
     /// Never waits on the row lock: the mailbox step calling it must keep serving its queue.
     fn try_clear(&self) -> PolicyClear {
-        self.try_clear_admitted(&|| Ok(()))
-    }
-
-    fn try_clear_admitted(&self, admission: &dyn Fn() -> Result<(), String>) -> PolicyClear {
         let acked = &self.acked;
         let (Some(root), Some(provider)) = (inflight_runtime_root(), acked.provider_kind()) else {
             return PolicyClear::Io;
@@ -487,17 +484,10 @@ impl PolicyReceipt for AckedPolicyReceipt {
             Err(TryLockRefusal::Contended) => return PolicyClear::LockBusy,
             Err(TryLockRefusal::Failed(_)) => return PolicyClear::Io,
         };
-        let admitted = std::cell::Cell::new(true);
         let outcome = acked.clear_before_start_receipt_locked(&path, &provider, |fresh| {
-            if !crate::services::provider::cancel_token_claude_interrupt::herdr_stop_settlement_available()
-                || !acked.before_start_policy_receipt_clearable(fresh, self.generation) { return false; }
-            let ready = admission().is_ok();
-            admitted.set(ready);
-            ready
+            crate::services::provider::cancel_token_claude_interrupt::herdr_stop_settlement_available()
+                && acked.before_start_policy_receipt_clearable(fresh, self.generation)
         });
-        if !admitted.get() {
-            return PolicyClear::Io;
-        }
         match outcome {
             GuardedClearOutcome::Cleared => PolicyClear::Cleared,
             GuardedClearOutcome::Missing => PolicyClear::Missing,

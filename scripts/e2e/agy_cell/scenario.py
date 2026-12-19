@@ -1,6 +1,6 @@
 """E-65/E-66 on an admitted agy instance: inputs T1 → L → T2, observation, verdict.
 
-Nothing is sent before Driver admission; a busy or unreadable lease at the start sends nothing.
+Nothing is sent before Driver admission; a busy or unreadable mailbox at the start sends nothing.
 An agy-acp instance takes its inputs as authenticated human `/turn/deliver` requests from the profile's
 `human_user`, never as Test-Announce bot posts (which take the non-ACP path). It sends nothing until the
 instance publishes a ready Antigravity writer for the test channel, and each turn needs its recorded ACP delivery.
@@ -36,8 +36,6 @@ def load_spec(path=SPEC):
 
 
 def local_json(url, deadline):
-    """GET one instance-local JSON value; `null` is a valid answer, an error is never one, except that a turn lease
-    on a channel whose mailbox is not registered yet (409, operator_release.rs) holds no turn and reads as `null`."""
     if not url.startswith("http://127.0.0.1:"):
         raise InstanceError("instance request must stay on loopback")
     try:
@@ -47,10 +45,6 @@ def local_json(url, deadline):
             if response.status != 200 or len(data) > 65536:
                 raise InstanceError("instance response refused")
             return json.loads(data)
-    except urllib.error.HTTPError as error:
-        if error.code == 409 and b"mailbox is not registered" in error.read(4096):
-            return None
-        raise InstanceError("instance response refused") from None
     except (urllib.error.URLError, OSError, ValueError):
         raise InstanceError("instance endpoint unavailable") from None
 
@@ -99,35 +93,49 @@ def inflight_session(root, channel, input_id):
     try:
         row = read_json(Path(root) / "runtime/discord_inflight/antigravity" / f"{channel}.json")
     except InstanceError:
-        return None
+        return None, None
     if str(row.get("user_msg_id")) == input_id and isinstance(row.get("session_id"), str) and row["session_id"]:
-        return row["session_id"]
-    return None
+        return row["session_id"], row.get("turn_nonce")
+    return None, None
 
 
-def observe(turn, client, channel, bot, lease_url, root, *, last, deadline, local, clock, sleep, poll):
+def mailbox_busy(detail, channel):
+    boxes = detail.get("mailboxes") if isinstance(detail, dict) else None
+    if not isinstance(boxes, list) or not all(isinstance(box, dict) for box in boxes):
+        raise InstanceError("mailbox status unavailable")
+    targets = [box for box in boxes if box.get("provider") == "antigravity" and str(box.get("channel_id")) == str(channel)]
+    if len(targets) > 1:
+        raise InstanceError("ambiguous mailbox")
+    return any(box.get("has_cancel_token") is not False or box.get("queue_depth") != 0
+               or box.get("queue_holds_input") is not False or box.get("agent_turn_status") != "idle" for box in targets)
+
+
+def observe(turn, client, channel, bot, health_url, root, *, last, deadline, local, clock, sleep, poll):
     while True:
         now = clock()
         for row in client.channel_messages(channel, turn.after or turn.input_id):
             if str(row.get("author", {}).get("id")) == bot:
                 turn.observe(row, now)
         try:
-            lease = local(lease_url, deadline)
+            busy = mailbox_busy(local(health_url, deadline), channel)
         except InstanceError:
-            lease = "unreadable"
-        if isinstance(lease, dict) and str(lease.get("user_message_id")) == turn.input_id:
-            turn.lease_turn, turn.idle_at = lease, None
-        elif lease is None and turn.lease_turn is not None and turn.idle_at is None:
-            turn.idle_at = now
+            busy = True
         if turn.guid is None:
-            turn.session = turn.session or inflight_session(root, channel, turn.input_id)
+            session, nonce = inflight_session(root, channel, turn.input_id)
+            turn.session = turn.session or session
         else:
             state = agy_acp_evidence.delivery_state(root, int(channel), int(turn.input_id))
-            if (state is not None and turn.lease_turn is not None
-                    and state["key"]["nonce"] != turn.lease_turn.get("turn_nonce")):
-                raise InstanceError("recorded ACP nonce differs from observed turn lease")
+            nonce = state["key"]["nonce"] if state is not None else None
             turn.acp = agy_acp_evidence.delivery_terminal(state) if state is not None else None
             turn.session = turn.acp["conversation"] if isinstance(turn.acp, dict) else None
+        if nonce:
+            if turn.identity and turn.identity["turn_nonce"] != nonce:
+                raise InstanceError("execution changed for the same original")
+            turn.identity = {"user_message_id": turn.input_id, "turn_nonce": nonce}
+        if busy:
+            turn.idle_at = None
+        elif turn.identity and turn.idle_at is None:
+            turn.idle_at = now
         turn.observed_until = now
         if turn.acp == "Failed":
             return
@@ -145,16 +153,16 @@ def run_e65(admitted, client, spec, *, local=local_json, clock=time.monotonic, s
     manifest = admitted.manifest
     channel, bot = manifest["profile"]["channels"][0], manifest["profile"]["bots"]["antigravity"]
     base, root = manifest["api"]["self_url"], manifest["root"]
-    lease_url = f"{base}/api/turn-lease/antigravity/{channel}"
+    health_url = f"{base}/api/health/detail"
     run_id = run_id or uuid.uuid4().hex[:12]
     result = {"scenario": spec["id"], "run_id": run_id, "instance_id": manifest["instance_id"],
               "nonce": admitted.run["nonce"], "head": manifest["head"],
               "binary_sha256": admitted.run["binary_sha256"], "transmissions": 0, "inputs": {}}
     try:
-        busy = local(lease_url, clock() + spec["preflight_s"])
+        busy = mailbox_busy(local(health_url, clock() + spec["preflight_s"]), channel)
     except InstanceError:
-        return {**result, "status": "UNEVALUABLE(precondition)", "reasons": {"preflight": ["lease_unreadable"]}}
-    if busy is not None:
+        return {**result, "status": "UNEVALUABLE(precondition)", "reasons": {"preflight": ["mailbox_unreadable"]}}
+    if busy:
         return {**result, "status": "UNEVALUABLE(precondition)", "reasons": {"preflight": ["channel_busy"]}}
     if acp is not None:
         try:
@@ -184,7 +192,7 @@ def run_e65(admitted, client, spec, *, local=local_json, clock=time.monotonic, s
                                              clock() + spec["preflight_s"]), channel)
             result["inputs"][step["name"]] = input_id
             turn = judge.Turn(step["kind"], expected, input_id, spec["footer_prefix"], guid=guid, after=after_id)
-            observe(turn, client, channel, bot, lease_url, root, last=index == len(spec["turns"]) - 1,
+            observe(turn, client, channel, bot, health_url, root, last=index == len(spec["turns"]) - 1,
                     deadline=clock() + step["timeout_s"] + (judge.LATE_WINDOW_S if index == len(spec["turns"]) - 1 else 0),
                     local=local, clock=clock, sleep=sleep, poll=spec["poll_s"])
         except (InstanceError, OSError, ValueError, KeyError, TypeError):

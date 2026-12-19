@@ -787,7 +787,7 @@ PG CAS와 Owner 파일은 하나의 트랜잭션이 아니다. clear와 겹쳐 �
 | I12 | `src/services/turn_orchestrator.rs:1569–1623,2338–2393` | 공통 완료 evidence·후보 wake |
 | I13 | `src/services/turn_orchestrator/episode_identity.rs:249–322,410–444,664–693` | 정상·token·cancel 완료 구분 |
 | I14 | `src/services/turn_orchestrator/witnessed_release.rs:76–93` | 같은 완료 seam |
-| I15 | `src/services/turn_orchestrator/policy_close.rs:378–411` | detach 전 origin·identity 보존 |
+| I15 | [policy_close (묶음 A 기록 L378–411)](https://github.com/itismyfield/AgentDesk/blob/b6f5f0a28ba37156e77c5035eb7f0cba80b88ceb/src/services/turn_orchestrator/policy_close.rs#L378-L411) | detach 전 origin·identity 보존 |
 | I16 | 사람 pane 직접 입력 — AgentDesk mutation 진입점 없음 | host capability와 native 사건으로 모형화 |
 
 ### 9.3 선택·제어

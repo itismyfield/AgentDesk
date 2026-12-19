@@ -29,7 +29,7 @@ pub(in crate::services::discord) fn guard(
         return None;
     }
     let view = herdr_endpoints().view(record)?;
-    let channel = record.owner.channel_id.parse::<u64>().ok()?;
+    record.owner.channel_id.parse::<u64>().ok()?;
     let ended = record.clone();
     let expected = front?.clone();
     let pool = pool.cloned();
@@ -57,11 +57,6 @@ pub(in crate::services::discord) fn guard(
                 Ok(true) => return Screen::Gone,
                 Ok(false) => {}
                 Err(_) => return Screen::Unknown,
-            }
-            // Only an exactly absent row lets the owner judge again; the recovery reads it too.
-            let inflight = crate::services::discord::inflight::load_inflight_state_read_only_result;
-            if !matches!(inflight(&provider, channel), Ok(None)) {
-                return Screen::Unknown;
             }
             if let Some(pool) = pool.as_ref() {
                 let HostedRecord::Known(record) = &row.record else {

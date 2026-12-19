@@ -74,7 +74,6 @@ fn command_supports_json(command: &Commands) -> bool {
         | Commands::Guide(_)
         | Commands::Decision(_)
         | Commands::ForceKill(_)
-        | Commands::TurnLease(..)
         | Commands::Monitoring { .. }
         | Commands::Discord { .. }
         | Commands::CherryMerge(_)
@@ -114,7 +113,12 @@ fn command_supports_json(command: &Commands) -> bool {
     }
 }
 
-pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
+pub(crate) fn execute(
+    command: Commands,
+    json: bool,
+    #[cfg(unix)]
+    native_clear_ports: fn() -> adk_discord::services::discord::shared_state::NativeClearPorts,
+) -> Result<()> {
     // Global `--json` is accepted by clap on every command, so reject it up
     // front for commands that have no JSON output path — otherwise a script
     // passing `--json` would get plain text and exit 0 with no signal (#4372
@@ -150,7 +154,13 @@ pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
                 }
                 _ => unreachable!(),
             };
-            let start = || super::handle_dcserver(token);
+            let start = || {
+                super::handle_dcserver(
+                    token,
+                    #[cfg(unix)]
+                    native_clear_ports,
+                )
+            };
             if fresh {
                 super::dcserver::with_fresh_runner_start(start);
             } else {
@@ -229,7 +239,6 @@ pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
                 exit_for_cli(result)
             }
         }
-        Commands::TurnLease(args) => exit_for_json_cli(super::turn_lease::run(args)),
         Commands::ForceKill(ForceKillArgs { session_key }) => {
             let key = super::utils::encode_url_component(&session_key);
             exit_for_cli(super::client::post_full(

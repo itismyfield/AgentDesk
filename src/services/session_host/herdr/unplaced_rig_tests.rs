@@ -525,7 +525,6 @@ impl Rig {
             resume: false,
             provider_root: None,
             resume_start: None,
-            takeover_ended: crate::services::discord::HERDR_OWNER_PORT.takeover_ended,
         };
         let prepare = |prepared: &PreparedIncarnation| {
             Ok(HerdrLaunchCommand {

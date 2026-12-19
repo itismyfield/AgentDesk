@@ -467,7 +467,6 @@ mod tests {
                     resume: false,
                     resume_start: None,
                     provider_root: None,
-                    takeover_ended: |_, _, _| {},
                 };
                 let command = |_: &_| -> Result<HerdrLaunchCommand, String> {
                     panic!("prepared for a refused relay plan")
@@ -528,7 +527,6 @@ mod tests {
                 resume: false,
                 resume_start: None,
                 provider_root: None,
-                takeover_ended: |_, _, _| {},
             };
             let first = Arc::new(prepared(tmp.path()));
             let launched = launch_herdr_session_as(

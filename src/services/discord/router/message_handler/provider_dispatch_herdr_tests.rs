@@ -478,10 +478,18 @@ impl Fixture {
             return;
         }
         let session = &started.session;
+        let pasted = self.rig.sends()[earlier]["text"]
+            .as_str()
+            .expect("the prompt is one paste before its Enter")
+            .to_owned();
+        let prompt = pasted
+            .strip_prefix("\u{1b}[200~")
+            .and_then(|text| text.strip_suffix("\u{1b}[201~"))
+            .unwrap_or(&pasted);
         let user = json!({"type": "user", "uuid": uuid(), "sessionId": session, "timestamp": chrono::Utc::now().to_rfc3339(),
-            "message": {"role": "user", "content": "질문"}});
+            "message": {"role": "user", "content": prompt}});
         let payload =
-            json!({"session_id": session, "prompt": "질문", "transcript_path": started.path});
+            json!({"session_id": session, "prompt": prompt, "transcript_path": started.path});
         let submit = || assert_eq!(started.hook(self, "UserPromptSubmit", &payload), 202);
         if submit_first {
             submit();
@@ -883,6 +891,8 @@ async fn herdr_dispatch_passes_each_channel_effort_to_claude_launch() {
         runtime_root: "/fixture".into(),
     };
     let mut turn = StreamingTurn {
+        #[cfg(unix)]
+        native_context: None,
         pool: Some(&pool),
         registration_origin: None,
         agy_foreground: None,

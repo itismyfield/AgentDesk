@@ -859,7 +859,6 @@ fn bound_for_first_input(fx: &Fixture, nonce: &str) -> HostedExecution {
 
 #[test]
 fn first_input_reaches_dead_bound_before_the_restart_pass_pg() {
-    use crate::services::claude_tui::busy_inject::Screen;
     use crate::services::discord::recovery_engine::herdr_reader::first_input_waits;
     use crate::services::discord::{ChannelId, adk_session, host_defer_gate};
     use crate::services::session_host::herdr_socket_rig_tests::SHELL;
@@ -919,14 +918,7 @@ fn first_input_reaches_dead_bound_before_the_restart_pass_pg() {
             }
             assert!(!waiting().await, "{case}");
             let context = json!({"origin":"headless","source":"api"});
-            let screen =
-                super::super::OwnerTurn::start_wait_screen_for_test(&shared, channel, &context)
-                    .await;
-            assert_eq!(
-                screen,
-                (case != "wrong-endpoint").then_some(Screen::Ready),
-                "{case}"
-            );
+            super::super::OwnerTurn::recover_dead_for_test(&shared, channel, &context).await;
         });
         let state = if case == "wrong-endpoint" {
             HostedState::Bound

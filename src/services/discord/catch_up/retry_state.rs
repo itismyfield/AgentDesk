@@ -489,7 +489,12 @@ pub(in crate::services::discord) async fn clear_channel_discarding_catch_up_back
     channel_id: ChannelId,
 ) -> ClearChannelResult {
     let cleared = mailbox_clear_channel(shared, provider, channel_id).await;
-    discard_cleared_backlog(shared, provider, channel_id, &cleared);
+    discard_cleared_backlog(
+        shared,
+        provider,
+        channel_id,
+        cleared.discarded_message_ids.iter().map(|id| id.get()),
+    );
     cleared
 }
 
@@ -497,7 +502,7 @@ pub(in crate::services::discord) fn discard_cleared_backlog(
     shared: &SharedData,
     provider: &ProviderKind,
     channel_id: ChannelId,
-    cleared: &ClearChannelResult,
+    discarded: impl Iterator<Item = u64>,
 ) {
     // The clear discarded these ids whatever its writes did, so no sweep may run them again.
     let mut scan = shared.catch_up_scan_in_progress.entry(channel_id);
@@ -509,7 +514,6 @@ pub(in crate::services::discord) fn discard_cleared_backlog(
     let real = |id: &u64| {
         is_real_discord_message_id_value(*id) && !is_synthetic_headless_message_id_raw(*id)
     };
-    let discarded = cleared.discarded_message_ids.iter().map(|id| id.get());
     if let Some(newest) = discarded.filter(real).max() {
         advance_last_message_checkpoint(shared, provider, channel_id, MessageId::new(newest));
         super::scan_progress::advance(
