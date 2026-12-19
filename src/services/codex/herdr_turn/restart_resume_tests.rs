@@ -34,8 +34,8 @@ impl CodexHerdrPorts for Owed {
         crate::services::discord::HERDR_OWNER_PORT
     }
     #[cfg(unix)]
-    fn effort_resume(&self) -> Option<restart_intent::EffortResume> {
-        self.0.clone()
+    fn effort_resume(&self) -> Result<Option<restart_intent::EffortResume>, String> {
+        Ok(self.0.clone())
     }
 }
 

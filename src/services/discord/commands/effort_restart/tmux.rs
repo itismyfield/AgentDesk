@@ -8,8 +8,8 @@ use crate::services::discord::SharedData;
 use crate::services::discord::queue_io::input_owner::ingress::Intake;
 use crate::services::discord::router::SessionTransitionCompletion;
 use crate::services::provider::ProviderKind;
-use crate::services::turn_orchestrator::PendingQueueItem;
 use crate::services::turn_orchestrator::effort_intent::{Cut, EffortRestart, PROMPT, Request};
+use crate::services::turn_orchestrator::{ChannelMailboxHandle, PendingQueueItem};
 
 /// What `/effort` did to the channel's TUI after its level was saved.
 #[derive(Debug, PartialEq, Eq)]
@@ -46,13 +46,16 @@ type Intent = EffortRestart<PendingQueueItem>;
 
 /// The channel's stored restart intent, if its owner holds one.
 pub(super) async fn stored(shared: &Arc<SharedData>, channel: ChannelId) -> Option<Intent> {
-    let generation = crate::services::discord::runtime_store::process_generation();
-    let mailbox = shared.mailbox_peek(channel)?;
-    let read = mailbox.v2_request(move |slot| match slot.as_mut() {
-        Some(owner) => Ok(owner.prepare_effort(None, channel.get(), generation).ok()),
-        None => Ok(None),
-    });
-    read.await.ok().flatten()
+    read(&shared.mailbox_peek(channel)?).await.ok().flatten()
+}
+
+pub(super) async fn read(mailbox: &ChannelMailboxHandle) -> Result<Option<Intent>, String> {
+    mailbox
+        .v2_request(|slot| match slot {
+            Some(owner) => owner.stored_effort(),
+            None => Ok(None),
+        })
+        .await
 }
 
 /// The intent still owing a step its restart did not finish, read after an unconfirmed commit is

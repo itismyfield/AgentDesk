@@ -9,23 +9,16 @@ pub(super) struct Replacement<'a> {
     reason: LaunchOptionsMismatch,
 }
 
-#[cfg(unix)]
-impl<'a> Replacement<'a> {
-    pub(super) fn resume_target(&self) -> Option<&'a HostedExecution> {
-        let fields = self.reason.changed_field_names()?;
-        let selected = fields.contains(&"model") || fields.contains(&"fast_mode_enabled");
-        let compatible = fields.iter().all(|name| {
-            matches!(
-                *name,
-                "model" | "fast_mode_enabled" | "compact_token_limit" | "reasoning_effort"
-            )
-        });
-        (selected && compatible).then_some(self.record)
-    }
-
-    pub(super) fn nonce(&self) -> &'a str {
-        &self.record.execution_nonce
-    }
+fn preserves_session(reason: &LaunchOptionsMismatch) -> bool {
+    reason.changed_field_names().is_some_and(|fields| {
+        (fields.contains(&"model") || fields.contains(&"fast_mode_enabled"))
+            && fields.iter().all(|name| {
+                matches!(
+                    *name,
+                    "model" | "fast_mode_enabled" | "compact_token_limit" | "reasoning_effort"
+                )
+            })
+    })
 }
 
 pub(super) struct TurnSettings<'a> {
@@ -99,6 +92,7 @@ pub(super) fn retire(
     runtime: &Handle,
     ports: &dyn CodexHerdrPorts,
     Replacement { record, reason }: Replacement<'_>,
+    home: &Path,
 ) -> Result<Arc<UnplacedLease>, String> {
     let lease = ports.unplaced_lease(&turn.owner)?;
     if !lease.covers(&turn.owner)
@@ -133,6 +127,17 @@ pub(super) fn retire(
         not_held(&record.execution_nonce)?;
         if cancel_requested(turn.cancel.as_deref()) {
             return Err(PROMPT_READY_CANCELLED_ERROR.into());
+        }
+        if preserves_session(&reason) {
+            let (_, source) = restart_intent::live_source(turn.channel_id, record)?;
+            let root = home
+                .join("sessions")
+                .canonicalize()
+                .map_err(|e| e.to_string())?;
+            if !source.path.starts_with(root) {
+                return Err("Codex settings changed across provider homes".into());
+            }
+            ports.save_settings_resume(record, source.session_id)?;
         }
         let authority = match reason {
             LaunchOptionsMismatch::Changed(_) => CloseAuthority::Replacement(ChangedOptions {

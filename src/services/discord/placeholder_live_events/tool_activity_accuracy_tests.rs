@@ -176,7 +176,6 @@ fn accuracy_codex_spawn_wait_rollout_keeps_launch_ack_out_of_running_count() {
                     "{surface}"
                 );
             }
-            eprintln!("Codex spawn ack panel={panel:?} footer={footer:?}");
         }
     }
     let out = ring.render(6);

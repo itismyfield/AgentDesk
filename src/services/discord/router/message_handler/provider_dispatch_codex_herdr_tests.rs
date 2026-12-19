@@ -120,6 +120,14 @@ impl CodexHerdrPorts for Ports<'_> {
         Some(self.launcher.clone())
     }
 
+    fn save_settings_resume(&self, record: &HostedExecution, native: String) -> Result<(), String> {
+        self.boot.save_settings_resume(record, native)
+    }
+
+    fn effort_resume(&self) -> Result<Option<herdr_turn::restart_intent::EffortResume>, String> {
+        self.boot.effort_resume()
+    }
+
     fn unplaced_lease(
         &self,
         owner: &HostedOwner,

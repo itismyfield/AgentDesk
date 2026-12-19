@@ -592,7 +592,10 @@ mod herdr {
     use crate::services::agent_protocol::StreamMessage;
     use crate::services::claude::herdr_turn::{self, AttachRequest, HerdrTurn, HerdrTurnPorts};
     use crate::services::claude_tui::hook_server::{HookEvent, subscribe_hook_events};
-    use crate::services::codex::herdr_turn::{CodexHerdrPorts, CodexHerdrTurn};
+    use crate::services::codex::herdr_turn::{
+        CodexHerdrPorts, CodexHerdrTurn, restart_intent::EffortResume,
+    };
+    use crate::services::discord::commands::effort_restart;
     use crate::services::discord::recovery_engine::host_reconcile::reconcile_hosted_session_pg;
     use crate::services::discord::session_transition::UnplacedLease;
     use crate::services::discord::tui_prompt_relay::herdr_source::{
@@ -776,12 +779,31 @@ mod herdr {
             self.confirmed(owner, record, target)
         }
 
-        fn effort_resume(
+        fn save_settings_resume(
             &self,
-        ) -> Option<crate::services::codex::herdr_turn::restart_intent::EffortResume> {
-            let owed = crate::services::discord::commands::effort_restart::herdr_resume;
+            record: &HostedExecution,
+            native: String,
+        ) -> Result<(), String> {
+            let shared = self.shared.ok_or("no Codex restart owner")?;
             let channel = poise::serenity_prelude::ChannelId::new(self.channel_id);
-            Handle::current().block_on(owed(self.shared?, channel))
+            Handle::current().block_on(async {
+                let persistence = shared.queue_persistence_context(&shared.provider, channel);
+                shared
+                    .mailbox(channel)
+                    .v2_ensure_channel(&persistence, channel)
+                    .await?;
+                effort_restart::record_restart(shared, channel, record, native, None)
+                    .await
+                    .map(drop)
+            })
+        }
+
+        fn effort_resume(&self) -> Result<Option<EffortResume>, String> {
+            let Some(shared) = self.shared else {
+                return Ok(None);
+            };
+            let channel = poise::serenity_prelude::ChannelId::new(self.channel_id);
+            Handle::current().block_on(effort_restart::herdr_resume(shared, channel))
         }
 
         fn unplaced_lease(&self, _: &HostedOwner) -> Result<UnplacedLease, String> {

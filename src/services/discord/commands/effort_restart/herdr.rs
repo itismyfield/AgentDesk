@@ -7,7 +7,7 @@ use futures::future::BoxFuture;
 use poise::serenity_prelude::ChannelId;
 
 use super::tmux::{self, Restart, Step};
-use crate::db::dispatched_sessions::hosted_execution::HostedState;
+use crate::db::dispatched_sessions::hosted_execution::{HostedExecution, HostedState};
 use crate::services::codex::herdr_turn::restart_intent::{EffortResume, live_source};
 use crate::services::discord::SharedData;
 use crate::services::discord::herdr_terminate::http_force::{Released, terminate_for_http};
@@ -188,27 +188,14 @@ async fn restart(
         },
         None => None,
     };
-    // Stored before anything ends: the retired row it names is the one the next launch resumes.
-    let operation = uuid::Uuid::new_v4().simple().to_string();
-    let logical = target.record.owner.logical_key.clone();
-    let bound = super::witness::bound(provider, channel.get(), &logical);
-    let request = Request {
-        operation: operation.clone(),
-        native_session: native,
-        interrupted_episode: episode,
-        desired_revision: chrono::Utc::now().timestamp_millis().max(0) as u64,
-        ready: false,
-        cut: Some(Cut {
-            tmux: logical,
-            bind_nonce: bound.ok().flatten().map(|bound| bound.nonce().to_string()),
-            herdr: Some(target.record.execution_nonce.clone()),
-        }),
+    let operation = match record_restart(shared, channel, &target.record, native, episode).await {
+        Ok(operation) => operation,
+        Err(reason) => {
+            return kept(format!(
+                "자동 이어하기를 미리 기록하지 못했습니다({reason})"
+            ));
+        }
     };
-    if let Err(reason) = tmux::record(shared, channel, request).await {
-        return kept(format!(
-            "자동 이어하기를 미리 기록하지 못했습니다({reason})"
-        ));
-    }
     let Some(registry) = shared.health_registry() else {
         tmux::cancel(shared, channel, &operation).await;
         return kept("종료 경로를 사용할 수 없습니다".into());
@@ -276,18 +263,44 @@ pub(super) async fn ended(
     }
 }
 
-/// The thread an effort restart owes the channel's next Herdr Codex launch, read from its
-/// owner's stored intent.
+pub(in crate::services::discord) async fn record_restart(
+    shared: &Arc<SharedData>,
+    channel: ChannelId,
+    record: &HostedExecution,
+    native_session: String,
+    interrupted_episode: Option<String>,
+) -> Result<String, String> {
+    let logical = record.owner.logical_key.clone();
+    let bound = super::witness::bound(&shared.provider, channel.get(), &logical);
+    let request = Request {
+        operation: uuid::Uuid::new_v4().simple().to_string(),
+        native_session,
+        interrupted_episode,
+        desired_revision: chrono::Utc::now().timestamp_millis().max(0) as u64,
+        ready: false,
+        cut: Some(Cut {
+            tmux: logical,
+            bind_nonce: bound.ok().flatten().map(|bound| bound.nonce().to_string()),
+            herdr: Some(record.execution_nonce.clone()),
+        }),
+    };
+    Ok(tmux::record(shared, channel, request).await?.operation)
+}
+
 pub(in crate::services::discord) async fn herdr_resume(
     shared: &Arc<SharedData>,
     channel: ChannelId,
-) -> Option<EffortResume> {
-    let intent = tmux::stored(shared, channel).await?;
-    let retired_nonce = intent.cut.as_ref()?.herdr.clone()?;
-    (!intent.cancelled).then(|| EffortResume {
-        required: intent.pending().is_some(),
-        operation: intent.operation,
-        native_session: intent.native_session,
-        retired_nonce,
-    })
+) -> Result<Option<EffortResume>, String> {
+    let mailbox = shared.mailbox(channel);
+    let persistence = shared.queue_persistence_context(&shared.provider, channel);
+    mailbox.v2_adopt_kept_file(&persistence, channel).await?;
+    Ok(tmux::read(&mailbox).await?.and_then(|intent| {
+        let retired_nonce = intent.cut.as_ref()?.herdr.clone()?;
+        (!intent.cancelled).then(|| EffortResume {
+            required: intent.pending().is_some(),
+            operation: intent.operation,
+            native_session: intent.native_session,
+            retired_nonce,
+        })
+    }))
 }

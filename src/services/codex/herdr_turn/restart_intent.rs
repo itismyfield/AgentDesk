@@ -6,7 +6,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedRecord, HostedState,
 };
 use crate::services::tui_o::store::OStore;
-use crate::services::tui_prompt_dedupe::binding_context::ResumeStart;
+use crate::services::tui_prompt_dedupe::binding_context::{ResumeStart, execution_context};
 use crate::services::tui_prompt_dedupe::binding_events::SourceId;
 
 thread_local! {
@@ -45,71 +45,53 @@ pub(super) enum StartIntent {
     Fallback(Previous),
 }
 
-pub(super) fn settings_resume(
-    channel: u64,
-    record: &HostedExecution,
-    root: &Path,
-) -> Result<StartIntent, String> {
-    let (store, source) = live_source(channel, record)?;
-    if !source
-        .path
-        .starts_with(root.canonicalize().map_err(|error| error.to_string())?)
-    {
-        return Err("Codex settings changed across provider homes".into());
-    }
-    let start = ResumeStart::capture_proven(
-        record.execution_nonce.clone(),
-        channel,
-        &source,
-        &store,
-        false,
-    )?;
-    Ok(StartIntent::Resume(source.session_id, start))
-}
-
 pub(super) fn resume_of(
     turn: &CodexHerdrTurn<'_>,
     effort: Option<EffortResume>,
     provider_root: &Path,
 ) -> Result<StartIntent, String> {
-    if let Some(operation) = OPERATION.with(|slot| slot.borrow().clone()) {
-        return Ok(match capture(turn, operation) {
-            Ok((id, boundary)) => StartIntent::Resume(id, boundary),
-            Err(_) => {
-                let candidate = previous(turn, provider_root);
-                let channel = turn.channel_id;
-                tracing::info!(
-                    channel,
-                    verified_previous = candidate.is_some(),
-                    "codex restart greeting launches a fresh session"
-                );
-                match candidate {
-                    Some(candidate) => StartIntent::Fallback(candidate),
-                    None => StartIntent::Fresh,
-                }
+    if let Some(intent) = effort {
+        let retired = retired_predecessor(turn).ok();
+        if retired.is_some_and(|record| record.execution_nonce == intent.retired_nonce) {
+            let (session, start) = capture(turn, intent.operation)?;
+            if session != intent.native_session {
+                return Err("codex resume: the ended thread is not the restarted one".into());
             }
-        });
+            return Ok(StartIntent::Resume(session, start));
+        }
+        if let Some(record) = retired.filter(|row| row.location.is_none())
+            && let Ok(context) = execution_context("codex", &record.execution_nonce)
+            && let Some(start) = context.resume_start
+            && start.operation == intent.operation
+        {
+            if context.launch_mode != "resume"
+                || context.tmux_session != turn.owner.logical_key
+                || context.channel_id != Some(turn.channel_id)
+                || context.expected_native_session_id.as_ref() != Some(&intent.native_session)
+            {
+                return Err("codex resume: unplaced launch identity changed".into());
+            }
+            return Ok(StartIntent::Resume(intent.native_session, start));
+        }
+        if intent.required {
+            return Err("codex resume: the row is not the execution the restart ended".into());
+        }
     }
-    let Some(effort) = effort else {
+    let Some(operation) = OPERATION.with(|slot| slot.borrow().clone()) else {
         return Ok(StartIntent::Fresh);
     };
-    // Once another execution holds the row, the restart's resume is spent.
-    let ours = matches!(turn.row, Some(HostedRecord::Known(record))
-        if record.state == HostedState::Retired && record.owner == turn.owner
-            && record.execution_nonce == effort.retired_nonce);
-    if !ours {
-        return match effort.required {
-            true => {
-                Err("codex effort resume: the row is not the execution the restart ended".into())
-            }
-            false => Ok(StartIntent::Fresh),
-        };
-    }
-    let (session, start) = capture(turn, effort.operation)?;
-    if session != effort.native_session {
-        return Err("codex effort resume: the ended thread is not the restarted one".into());
-    }
-    Ok(StartIntent::Resume(session, start))
+    Ok(match capture(turn, operation) {
+        Ok((id, boundary)) => StartIntent::Resume(id, boundary),
+        Err(_) => {
+            let candidate = previous(turn, provider_root);
+            tracing::info!(
+                channel = turn.channel_id,
+                verified_previous = candidate.is_some(),
+                "codex restart greeting launches a fresh session"
+            );
+            candidate.map_or(StartIntent::Fresh, StartIntent::Fallback)
+        }
+    })
 }
 
 pub fn operator_codex_root(
@@ -202,9 +184,7 @@ impl Previous {
 fn previous(turn: &CodexHerdrTurn<'_>, provider_root: &Path) -> Option<Previous> {
     use crate::services::codex_tui::execution_end::{herdr::bound_source, identity};
     use crate::services::session_host::current_tmux_owner_marker;
-    use crate::services::tui_prompt_dedupe::binding_context::{
-        execution_context, stable_host_identity,
-    };
+    use crate::services::tui_prompt_dedupe::binding_context::stable_host_identity;
 
     let retired = retired_predecessor(turn).ok()?;
     let source = bound_source(turn.channel_id, retired).ok()?.source;
