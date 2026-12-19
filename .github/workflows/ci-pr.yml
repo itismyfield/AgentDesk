@@ -317,6 +317,7 @@ jobs:
               - 'src/services/provider_usage/**'
               - 'src/services/dispatched_sessions/**'
               - 'src/services/krx_config_tests/**'
+              - 'src/services/mcp_config/antigravity*.rs'
               # queue/ and the cancel lookup wire the forced Herdr cancel behind cfg(unix).
               - 'src/services/queue/**'
               - 'src/services/session_forwarding/acp_cancel.rs'

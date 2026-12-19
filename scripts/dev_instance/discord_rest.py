@@ -73,6 +73,17 @@ class Client:
             raise InstanceError('observed message channel mismatch')
         return result
 
+    def message(self, thread, message_id):
+        if thread not in self.threads:
+            raise InstanceError('foreign thread refused')
+        message_id = snowflake(message_id)
+        result = self._request('announce', 'GET', f'/channels/{thread}/messages/{message_id}')
+        if (type(result) is not dict or result.get('id') != message_id or result.get('channel_id') != thread
+                or type(result.get('author')) is not dict
+                or result['author'].get('id') != self.admission.manifest['profile']['bots']['driver']):
+            raise InstanceError('observed input message identity mismatch')
+        return result
+
     def send_announce(self, channel, text):
         """Post one plain Test-Announce input into a declared test channel of the admitted instance."""
         if channel not in self.admission.manifest['profile']['channels']:
