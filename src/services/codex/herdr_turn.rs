@@ -12,6 +12,7 @@ use replacement::TurnSettings;
 pub mod restart_intent;
 #[cfg(any(test, feature = "test-support"))]
 pub use first_input::{pending_lookup_probe, submit_for_test, submit_owned_for_test};
+use restart_intent::Previous;
 
 use std::path::Path;
 use std::sync::Arc;
@@ -223,33 +224,35 @@ pub fn launch_options(turn: &CodexHerdrTurn<'_>) -> CodexLaunchOptions {
 
 fn launch_of(
     turn: &CodexHerdrTurn<'_>,
-    provider_root: Option<&Path>,
+    home: Option<&Path>,
     ports: &dyn CodexHerdrPorts,
     owner_port: OwnerPort,
-) -> Result<HerdrLaunch, String> {
-    // Only a new execution of a restart's greeting or of an effort restart resumes; a selector
-    // alone never does.
-    #[cfg(unix)]
-    let resume = match provider_root {
-        Some(_) => restart_intent::resume_of(turn, ports.effort_resume())?,
-        None => None,
+) -> Result<(HerdrLaunch, Option<Previous>), String> {
+    use restart_intent::StartIntent;
+    let provider_root = home.map(|home| home.join("sessions"));
+    let start = match provider_root.as_deref() {
+        Some(root) => restart_intent::resume_of(turn, ports.effort_resume(), root)?,
+        None => StartIntent::Fresh,
     };
-    #[cfg(not(unix))]
-    let resume: Option<(String, _)> = {
-        let _ = ports;
-        None
+    let (resume, previous) = match start {
+        StartIntent::Fresh => (None, None),
+        StartIntent::Resume(id, start) => (Some((id, start)), None),
+        StartIntent::Fallback(previous) => (None, Some(previous)),
     };
     let (native, resume_start) = resume.unzip();
-    Ok(HerdrLaunch {
-        endpoint: Some(turn.endpoint.clone()),
-        owner: turn.owner.clone(),
-        channel_id: Some(turn.channel_id),
-        expected_native_session_id: native,
-        resume: resume_start.is_some(),
-        provider_root: provider_root.map(|home| home.join("sessions")),
-        resume_start,
-        takeover_ended: owner_port.takeover_ended,
-    })
+    Ok((
+        HerdrLaunch {
+            endpoint: Some(turn.endpoint.clone()),
+            owner: turn.owner.clone(),
+            channel_id: Some(turn.channel_id),
+            expected_native_session_id: native,
+            resume: resume_start.is_some(),
+            provider_root,
+            resume_start,
+            takeover_ended: owner_port.takeover_ended,
+        },
+        previous,
+    ))
 }
 
 /// A new execution; hooks and daemon isolation are judged before its Pending row is written.
@@ -269,7 +272,7 @@ fn fresh_launch(
         logical,
     )?;
     let home = codex_herdr_home(&overlay).ok_or("codex herdr launch: no Codex home")?;
-    let prepare = |prepared: &PreparedIncarnation| {
+    let prepare = |prepared: &PreparedIncarnation, observed: Option<&HostedRecord>, previous| {
         if turn.bootstrap {
             crate::services::tui_prompt_dedupe::clear_relaunch::herdr_bootstrap::vacant_recheck(
                 logical,
@@ -279,7 +282,14 @@ fn fresh_launch(
                 return Err(format!("herdr bootstrap: {refusal}"));
             }
         }
-        pane_command(settings, prepared, (&launchable, &overlay, &home))
+        pane_command(
+            settings,
+            prepared,
+            (&launchable, &overlay, &home),
+            turn,
+            observed,
+            previous,
+        )
     };
     #[cfg(unix)]
     if previous.is_none()
@@ -326,16 +336,23 @@ fn fresh_launch(
         return launched(runtime.block_on(launch_with_preparation(
             turn.pool,
             launch,
-            prepare,
+            |prepared| prepare(prepared, None, None),
             host,
             Some(preparation),
         )));
     }
-    let launch = launch_of(turn, Some(&home), ports, ports.owner_port())?;
+    let (launch, fallback) = launch_of(turn, Some(&home), ports, ports.owner_port())?;
     let _lease = previous
         .map(|previous| replacement::retire(turn, runtime, ports, previous))
         .transpose()?;
-    launched(runtime.block_on(launch_herdr_session(turn.pool, launch, prepare, host)))
+    launched(
+        runtime.block_on(crate::services::herdr_launch::launch_from_predecessor(
+            turn.pool,
+            launch,
+            |incarnation, observed| prepare(incarnation, Some(observed), fallback),
+            host,
+        )),
+    )
 }
 
 #[cfg(unix)]
@@ -365,15 +382,36 @@ fn load_operator_resume(
 /// The pane command of `prepared`: a resume names the exact thread its incarnation expects, a
 /// fresh launch names none. Its options are kept before the Pending row, for each later prompt.
 fn pane_command(
-    settings: TurnSettings<'_>,
+    mut settings: TurnSettings<'_>,
     prepared: &PreparedIncarnation,
     (launchable, overlay, home): (
         &CodexHerdrLaunchable,
         &crate::services::provider_auth_profile::ProviderAuthOverlay,
         &Path,
     ),
+    turn: &CodexHerdrTurn<'_>,
+    observed: Option<&HostedRecord>,
+    previous: Option<Previous>,
 ) -> Result<HerdrLaunchCommand, String> {
     let context = &prepared.context;
+    if context.launch_mode == "fresh"
+        && context.resume_start.is_none()
+        && context.expected_native_session_id.is_none()
+        && let Some(token) = turn.cancel.as_ref()
+        && let Some(instructions) = token.fallback_instructions(
+            ProviderKind::Codex,
+            settings.options.developer_instructions.as_deref(),
+            turn.channel_id,
+            previous
+                .zip(observed)
+                .and_then(|(prior, row)| prior.recheck(turn, row, context))
+                .as_ref()
+                .map(|(id, path)| (id.as_str(), path.as_deref())),
+        )
+    {
+        settings.options.developer_instructions = Some(instructions);
+        settings.snapshot = evidence::LaunchOptionsSnapshot::of(&settings.options);
+    }
     let resume = context
         .resume_start
         .as_ref()
@@ -424,7 +462,7 @@ fn pending_launch(
         let never = |_: &PreparedIncarnation| -> Result<HerdrLaunchCommand, String> {
             Err("a pending pane is never created again".into())
         };
-        let launch = launch_of(turn, None, ports, ports.owner_port())?;
+        let (launch, _) = launch_of(turn, None, ports, ports.owner_port())?;
         launched(runtime.block_on(launch_herdr_session(turn.pool, launch, never, host)))?;
     }
     Ok(nonce.clone())
@@ -562,7 +600,7 @@ pub fn launch_of_for_test(
     ports: &dyn CodexHerdrPorts,
     owner_port: OwnerPort,
 ) -> Result<HerdrLaunch, String> {
-    launch_of(turn, provider_root, ports, owner_port)
+    launch_of(turn, provider_root, ports, owner_port).map(|(launch, _)| launch)
 }
 
 /// The pane command of `prepared`, for tests outside this module.
@@ -576,7 +614,18 @@ pub fn pane_command_for_test(
         &Path,
     ),
 ) -> Result<HerdrLaunchCommand, String> {
-    pane_command(TurnSettings::new(turn), prepared, launch)
+    let previous = match restart_intent::resume_of(turn, None, &launch.2.join("sessions"))? {
+        restart_intent::StartIntent::Fallback(previous) => Some(previous),
+        _ => None,
+    };
+    pane_command(
+        TurnSettings::new(turn),
+        prepared,
+        launch,
+        turn,
+        turn.row,
+        previous,
+    )
 }
 
 /// The Source execution `nonce`'s own hook recorded, for tests outside this module.
