@@ -43,7 +43,10 @@ fn claude_pin(ticket: &Ticket, events: &[BindingEvent]) -> Result<PreKeyPin, NoK
             _ => None,
         })
         .ok_or("cold source binding not recorded")?;
-    if event.execution_nonce != target["execution_nonce"] {
+    if event.channel_id != ticket.channel_id
+        || event.provider != ShadowProvider::Claude
+        || event.execution_nonce != target["execution_nonce"]
+    {
         return Err("cold source execution changed".into());
     }
     let (session, path) = match new {
@@ -92,6 +95,20 @@ fn claude_pin(ticket: &Ticket, events: &[BindingEvent]) -> Result<PreKeyPin, NoK
         }
         (offset, file)
     };
+    if target["host"] == "tmux"
+        && let Some(episode) = &ticket.owning_episode
+    {
+        if target["root"] != context.owner_runtime_root
+            || context.owner_runtime_root != session_host::current_tmux_owner_marker()
+            || context.host != binding_context::stable_host_identity()
+            || event.tmux_session.is_empty()
+            || binding_context::observe_spawn_nonce_marker(&event.tmux_session)
+                != binding_context::SpawnNonceMarker::Known(event.execution_nonce.clone())
+        {
+            return Err("native tmux target changed".into());
+        }
+        bind_tmux_row(event, episode, &session, &path)?;
+    }
     Ok(PreKeyPin {
         binding_seq: event.seq,
         session_id: session,
@@ -100,6 +117,57 @@ fn claude_pin(ticket: &Ticket, events: &[BindingEvent]) -> Result<PreKeyPin, NoK
         file,
         owner_root: context.owner_runtime_root,
     })
+}
+
+fn bind_tmux_row(
+    event: &BindingEvent,
+    episode: &crate::services::tui_input::human_frame::history::v2::native::Episode,
+    session: &str,
+    path: &std::path::Path,
+) -> Result<(), NoKey> {
+    use crate::services::agent_protocol::RuntimeHandoffKind;
+    use crate::services::discord::inflight::{self, GuardedSaveOutcome, InflightTurnIdentity};
+
+    let row =
+        inflight::load_inflight_state_read_only_result(&ProviderKind::Claude, event.channel_id)?
+            .ok_or("native tmux row missing")?;
+    if row.provider != "claude"
+        || row.channel_id != event.channel_id
+        || row.effective_finalizer_turn_id() != episode.user_message_id
+        || row.born_generation != episode.generation
+        || row.turn_nonce.as_deref() != Some(episode.turn_nonce.as_str())
+        || row.restart_mode.is_some()
+        || row.rebind_origin
+        || row.hosted_execution_nonce.is_some()
+        || row.hosted_record_id.is_some()
+        || row.host_locator.is_some()
+    {
+        return Err("native tmux row episode changed".into());
+    }
+    let path = path.to_str().ok_or("native tmux transcript is not UTF-8")?;
+    if let Some(nonce) = &row.tmux_execution_nonce {
+        return (nonce == &event.execution_nonce
+            && row.tmux_session_name.as_deref() == Some(event.tmux_session.as_str())
+            && row.session_id.as_deref() == Some(session)
+            && row.output_path.as_deref() == Some(path)
+            && row.runtime_kind == Some(RuntimeHandoffKind::ClaudeTui))
+        .then_some(())
+        .ok_or_else(|| "native tmux row execution changed".into());
+    }
+    let mut next = row.clone();
+    next.tmux_execution_nonce = Some(event.execution_nonce.clone());
+    next.tmux_session_name = Some(event.tmux_session.clone());
+    next.session_id = Some(session.into());
+    next.output_path = Some(path.into());
+    next.runtime_kind = Some(RuntimeHandoffKind::ClaudeTui);
+    let outcome = inflight::stamp_runtime_handoff_if_matches_identity(
+        (&row, &mut next),
+        &InflightTurnIdentity::from_state(&row),
+        "native_binding::bind_tmux_row",
+    );
+    (outcome == GuardedSaveOutcome::Saved)
+        .then_some(())
+        .ok_or_else(|| format!("native tmux row CAS refused: {outcome:?}").into())
 }
 
 pub(in crate::services::discord) async fn pin_channel_source(

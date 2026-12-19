@@ -31,7 +31,7 @@ use guarded_read::read_inflight_state_for_guarded_write;
 pub use heartbeat::touch_inflight_state_if_matches_identity;
 #[cfg(any(test, feature = "test-support"))]
 pub use heartbeat::touch_inflight_state_if_matches_identity_in_root;
-use host_locator::{copy_hosted_binding, hosted_binding, hosted_binding_write_admitted};
+use host_locator::hosted_binding_write_admitted;
 pub use runtime_stamp::stamp_runtime_handoff_if_matches_identity;
 pub(in crate::services::discord) use stamp_merge::GuardedStampTarget;
 use stamp_merge::{merge_forward_response_progress, merge_runtime_stamp_progress};
@@ -906,6 +906,8 @@ pub(in crate::services::discord::inflight) fn lock_and_save_existing_inflight_re
     }
     if expected_last_offset_for_rebase
         .is_some_and(|expected_last| on_disk.last_offset != expected_last)
+        || (on_disk.tmux_execution_nonce.is_some()
+            && on_disk.tmux_session_name != state.tmux_session_name)
     {
         return Err(GuardedSaveOutcome::AuthorityPinned);
     }
