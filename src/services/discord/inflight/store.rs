@@ -591,7 +591,10 @@ fn persist_under_lock_inner(
 /// Publishes an inflight row durably: a pre-rename failure is the `atomic_write` error, and a
 /// directory flush failure after the rename is only logged, so callers keep their saved state.
 pub(super) fn publish_row(path: &Path, json: &str) -> Result<(), String> {
-    crate::services::discord::runtime_store::durable_publish::publish_store_row(path, json)
+    crate::services::discord::runtime_store::durable_publish::publish_store_row(path, json)?;
+    #[cfg(any(test, feature = "test-support"))]
+    super::ROW_PUBLICATIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    Ok(())
 }
 
 /// Whether a general write leaves the durable coordinate group as it is: it may not add, drop

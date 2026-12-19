@@ -184,6 +184,10 @@ use turn_analytics::{
     turn_duration_ms,
 };
 use watcher_handoff::{live_watcher_registered_for_relay, should_delegate_bridge_relay_to_watcher};
+#[cfg(any(test, feature = "test-support"))]
+pub static BRIDGE_STARTS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
 pub fn spawn_turn_bridge_with_pin(
     shared_owned: Arc<SharedData>,
     cancel_token: Arc<CancelToken>,
@@ -192,6 +196,8 @@ pub fn spawn_turn_bridge_with_pin(
     initial_watcher_delivery_pin: Option<WatcherClaimIncarnation>,
 ) {
     use tracing::Instrument;
+    #[cfg(any(test, feature = "test-support"))]
+    BRIDGE_STARTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let bridge_lifetime = cancel_token.native_stop.register_bridge();
     let original_registration = super::live_bridge::retain_original(
         &bridge.provider,

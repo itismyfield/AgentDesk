@@ -82,6 +82,10 @@ pub mod synthetic_claim;
 pub use process_driver_start::{StartEntry, stamp_process_driver_start};
 pub mod row_removed;
 mod store;
+#[cfg(any(test, feature = "test-support"))]
+pub static ROW_PUBLICATIONS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
 pub(super) use circuit_removal::InflightDeleteRequest;
 use circuit_removal::handoff_before_discard_locked;
 // #3479: the FS path layout + advisory-lock guard moved to `store.rs`.
