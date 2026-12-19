@@ -120,12 +120,14 @@ class StopServer(AcpServer):
         if self.failure == "cancelled_during_lease" and self.stop_id is None:
             self.cancel_frames()
         if self.failure == "unregistered" and self.stop_id:
-            raise InstanceError("missing mailbox")
+            return {**row, "mailboxes": [], "mailbox_observation_failures": [{
+                "provider": "antigravity", "channel_id": int(CHANNEL), "read": "snapshot",
+                "observation_failure": "unreachable"}]}
         mailbox = row["mailboxes"][0]
         if self.failure == "busy" and self.stop_id:
             mailbox.update(has_cancel_token=True, agent_turn_status="active")
         if self.failure == "foreign":
-            mailbox.update(channel_id=str(int(CHANNEL) + 1))
+            mailbox.update(active_user_message_id=self.key["id"] + 1)
         return row
 
     def channel_messages(self, channel, after):

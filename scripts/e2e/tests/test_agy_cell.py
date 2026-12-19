@@ -72,6 +72,7 @@ class Cell:
             return {"test_instance": {"nonce": self.nonce_after}}
         busy = bool(self.inputs) and self.now < self.inputs[-1][1] + self.busy
         return {"mailboxes": [{"provider": "antigravity", "channel_id": CHANNEL, "has_cancel_token": busy,
+                               "active_user_message_id": int(self.inputs[-1][0]) if busy else None,
                                "queue_depth": 0, "queue_holds_input": False, "agent_turn_status": "active" if busy else "idle"}]}
 
     def run(self, **patches):

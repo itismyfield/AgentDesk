@@ -96,15 +96,24 @@ def inflight_session(root, channel, input_id):
     return None, None
 
 
-def mailbox_busy(detail, channel):
+def channel_mailbox(detail, channel):
     boxes = detail.get("mailboxes") if isinstance(detail, dict) else None
     if not isinstance(boxes, list) or not all(isinstance(box, dict) for box in boxes):
         raise InstanceError("mailbox status unavailable")
     targets = [box for box in boxes if box.get("provider") == "antigravity" and str(box.get("channel_id")) == str(channel)]
     if len(targets) > 1:
         raise InstanceError("ambiguous mailbox")
-    return any(box.get("has_cancel_token") is not False or box.get("queue_depth") != 0
-               or box.get("queue_holds_input") is not False or box.get("agent_turn_status") != "idle" for box in targets)
+    return targets[0] if targets else None
+
+
+def mailbox_idle(box):
+    return (box.get("has_cancel_token") is False and box.get("queue_depth") == 0
+            and box.get("queue_holds_input") is False and box.get("agent_turn_status") == "idle")
+
+
+def mailbox_busy(detail, channel):
+    box = channel_mailbox(detail, channel)
+    return box is not None and not mailbox_idle(box)
 
 
 def observe(turn, client, channel, bot, health_url, root, *, last, deadline, local, clock, sleep, poll):
@@ -167,10 +176,10 @@ def observe_stop(turn, client, manifest, health_url, deadline, *, local, clock, 
             except InstanceError:
                 pass
         try:
-            busy = mailbox_busy(local(health_url, deadline), channel)
+            box = channel_mailbox(local(health_url, deadline), channel)
         except InstanceError:
-            busy = None
-        turn.idle_at = clock() if busy is False and turn.command_id is not None else None
+            box = None
+        turn.idle_at = clock() if box is not None and mailbox_idle(box) and turn.command_id is not None else None
         current = agy_acp_evidence.turn_state(manifest, int(turn.input_id), turn.proof)
         ready = turn.command_id is None and current is not None and agy_acp_evidence.pending(manifest, current[1])
         if current is not None:
@@ -197,7 +206,9 @@ def observe_stop(turn, client, manifest, health_url, deadline, *, local, clock, 
         if turn.command_id is None:
             if turn.phase in ("cancelling", "cancelled") or turn.acp is not None:
                 return
-            if ready and busy and turn.phase == "writable" and clock() < deadline:
+            if (ready and box is not None and box.get("has_cancel_token") is True
+                    and str(box.get("active_user_message_id")) == turn.input_id
+                    and turn.phase == "writable" and clock() < deadline):
                 turn.attempted = True
                 turn.command_id = client.send_announce(channel, "!stop")
         now = clock()
