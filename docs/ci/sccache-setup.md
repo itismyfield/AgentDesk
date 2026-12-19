@@ -232,7 +232,7 @@ harness assignment/clearing sites:
 | `.cargo/config.toml:27` | `rustc-wrapper = ""`: Cargo configuration baseline, no wrapper (§2.1). |
 | `scripts/_defaults.sh:33`, `scripts/_defaults.sh:44-47` | Conditional Homebrew `PATH` prepend; exports `SCCACHE_DIR`, `SCCACHE_CACHE_SIZE`, `SCCACHE_IDLE_TIMEOUT`, and resolved `RUSTC_WRAPPER` (§2.2). |
 | `scripts/build-release.sh:71-74` | Defaults `SCCACHE_CACHE_SIZE` to `15G`; helper failure exports empty `RUSTC_WRAPPER` and `CARGO_BUILD_RUSTC_WRAPPER`. |
-| `scripts/deploy-release.sh:2128-2138` | Same size default and empty wrapper pair on helper failure. |
+| The `setup_sccache_env` call in `scripts/deploy-release.sh` | Same size default and empty wrapper pair on helper failure. |
 | `scripts/build_token.py:622-631` | Eligible POSIX child only: writes `PATH`, `SCCACHE_DIR`, `SCCACHE_CACHE_SIZE`, `SCCACHE_IDLE_TIMEOUT`, and `RUSTC_WRAPPER` (§2.4). |
 | `scripts/ci/run-writer-namespace-windows-targets.sh:8` | Defaults `SCCACHE_IDLE_TIMEOUT` to `0`, preserving nonempty overrides. |
 | `.github/workflows/ci-main.yml:16-20` | Workflow env: `RUSTC_WRAPPER=sccache`, size `10G`, GHA enabled, idle timeout `0`, GHA mode `READ_WRITE`. |
