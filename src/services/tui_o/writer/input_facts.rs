@@ -645,7 +645,6 @@ impl InputFacts {
                     (&fact, self.open_turn().flatten())
                     && open != close
                 {
-                    self.classifier.idle = false;
                     continue;
                 }
                 if matches!(self.capture, Capture::Observation(_)) {
@@ -680,8 +679,13 @@ impl InputFacts {
                     });
                     return Err(reason.clone());
                 }
-                let (next, closed) =
-                    transition(&mut self.tracker, &self.state, &fact, row.as_ref());
+                let (next, closed) = transition(
+                    &mut self.tracker,
+                    &self.state,
+                    &fact,
+                    row.as_ref(),
+                    &self.classifier,
+                );
                 let opens = matches!(next, Some(TurnState::Open { .. }));
                 if let Some(next) = next {
                     self.mark(next, range, closed, &value);
@@ -801,9 +805,16 @@ fn transition(
     state: &TurnState,
     fact: &RecordFact,
     row: Option<&String>,
+    classifier: &ClaudeClassifierTurn,
 ) -> (Option<TurnState>, Option<String>) {
     use TurnState::*;
-    let next = match tracker.observe(fact, row) {
+    let event = match fact {
+        RecordFact::Prompt(true, _) if classifier.owns_prompt(row) => {
+            tracker.observe(&RecordFact::TurnStart(row.cloned()), row)
+        }
+        _ => tracker.observe(fact, row),
+    };
+    let next = match event {
         TurnEvent::Opened(id) => Open {
             native_turn_id: Some(id),
         },

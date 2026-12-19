@@ -249,6 +249,10 @@ impl ClaudeClassifierTurn {
         self.opener.is_some()
     }
 
+    pub(crate) fn owns_prompt(&self, row: Option<&String>) -> bool {
+        matches!(&self.opener, Some((id, _, false)) if Some(id) == row)
+    }
+
     pub fn task(&self) -> Option<&str> {
         match &self.opener {
             Some((id, _, true)) => Some(id),

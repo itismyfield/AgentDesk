@@ -1001,6 +1001,8 @@ async fn classifier_refusal_closes_primary_and_runs_waiting_input_pg() {
         (1_430_000_000_000_087_551, task, "foreign", false),
         (1_430_000_000_000_087_561, task, "resumed", true),
         (1_430_000_000_000_087_571, task, "prior", false),
+        (1_430_000_000_000_087_581, human, "after-task", true),
+        (1_430_000_000_000_087_591, human, "after-human", true),
     ] {
         let _owned = force_channels(&[(channel, ClaudeTui)]);
         let prefix = if scenario == "meta" {
@@ -1090,7 +1092,11 @@ async fn classifier_refusal_closes_primary_and_runs_waiting_input_pg() {
                 - chrono::Duration::seconds(if scenario == "prior" { 60 } else { 0 });
             opener["timestamp"] = at.to_rfc3339().into();
         }
-        if scenario == "nested" {
+        if scenario == "after-task" {
+            let prior = json!({"type":"user","uuid":"d70a6a85-40bf-4954-875e-6a001341ad91","sessionId":"native","isMeta":true,"origin":{"kind":"task-notification"},"message":{"role":"user","content":task}});
+            writeln!(log, "{prior}").unwrap();
+        }
+        if matches!(scenario, "nested" | "after-human") {
             let parent = json!({"type":"user","uuid":"parent","sessionId":"native","message":{"role":"user","content":"other input"}});
             writeln!(log, "{parent}").unwrap();
         }

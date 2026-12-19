@@ -392,10 +392,16 @@ mod projection {
                 let new_open = match edges {
                     [
                         Edge::Opened {
+                            native_turn_id: Some(id),
+                            ..
+                        },
+                    ] if prompt && !id.is_empty() && opened.is_some() => false,
+                    [
+                        Edge::Opened {
                             range,
                             native_turn_id: Some(id),
                         },
-                    ] if opened.is_none() && prompt && !id.is_empty() => {
+                    ] if prompt && !id.is_empty() => {
                         let timestamp =
                             chrono::DateTime::parse_from_rfc3339(value["timestamp"].as_str()?)
                                 .ok()?;
@@ -750,14 +756,18 @@ mod projection {
                 ) = (&fact, &self.state)
                     && open != close
                 {
-                    self.classifier.idle = false;
                     continue;
                 }
                 if let RecordFact::Blocked(reason) = &fact {
                     return Err(reason.clone());
                 }
-                let (next, _) =
-                    super::super::transition(&mut self.tracker, &self.state, &fact, row.as_ref());
+                let (next, _) = super::super::transition(
+                    &mut self.tracker,
+                    &self.state,
+                    &fact,
+                    row.as_ref(),
+                    &self.classifier,
+                );
                 if let Some(next) = next {
                     match &next {
                         TurnState::Open { native_turn_id } => {
