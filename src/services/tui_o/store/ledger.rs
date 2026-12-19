@@ -1055,7 +1055,7 @@ mod tests {
     #[test]
     fn a_post_minted_slightly_behind_the_anchor_is_kept_without_a_violation() {
         use LedgerEntry::Posted;
-        let (first, reordered) = (1_564_196_543_903_440_959, 1_564_196_542_175_383_656);
+        let (first, reordered) = (1_630_000_001_730_093_119, 1_630_000_000_002_035_816);
         let state = replay(vec![
             prepared(0, 10),
             Posted {

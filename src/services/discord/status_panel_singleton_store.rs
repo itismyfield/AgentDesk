@@ -429,8 +429,8 @@ mod tests {
         let provider = ProviderKind::Claude;
         let token_hash = "test-token";
         let channel_id = 48_910;
-        let completed_panel = 1_530_266_420_234_031_306;
-        let next_turn_panel = 1_530_266_449_355_210_913;
+        let completed_panel = 1_546_054_800_000_000_000;
+        let next_turn_panel = 1_549_073_333_334_000_000;
 
         let owner = test_state(channel_id, 40, completed_panel, 11);
         inflight::save_inflight_state(&owner).expect("persist completing owner");

@@ -895,7 +895,7 @@ mod bootstrap_tests {
             .join("discord_handoff")
             .join("codex");
         std::fs::create_dir_all(&handoff_root).unwrap();
-        std::fs::write(handoff_root.join("1486333430516945008.json"), "{}").unwrap();
+        std::fs::write(handoff_root.join("1485729474715000000.json"), "{}").unwrap();
 
         purge_legacy_durable_handoffs();
 

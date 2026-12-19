@@ -43,33 +43,61 @@ class SmokeReplayTests(unittest.TestCase):
         self.assertEqual(rows[1]['classification'], '불명')
 
     def test_skip_reason_redacts_discord_ids(self):
-        queue = 'busy: pending_queue:/snapshot/discord_pending_queue/claude/discord_test/{}.json: nonempty'
+        host = 'E-50'
+        private_user = 'Synthetic User'
+        bot_dir = 'af' * 8
+        path = f'file:///Users/{private_user}/discord_pending_queue/claude/discord_{bot_dir}'
+        queue = f'busy: pending_queue:{path}/{{}}.json: nonempty'
         mailbox = 'busy: mailbox codex:{} relay_health.pending_discord_callback_msg_id={}; mailbox claude:{} queue_depth=2'
         queue_channel, mailbox_channel, callback = '111111111111111111', '222222222222222222', '333333333333333333'
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             files = []
             for index, reason in enumerate((queue.format(queue_channel), mailbox.format(mailbox_channel, callback, queue_channel))):
-                source = root/f'deploy-{index}.log'
+                source = root/f'deploy-{host}-{index}.log'
                 source.write_text(f'evidence: post-deploy-smoke-20261105T15000{index}Z-10.log\n'
                                   f'relay E-50/E-51=skipped: {reason}\n'
                                   'turn scenarios: E-50=skipped E-51=skipped\n')
                 files.append(dict(copy=source.name, bytes=source.stat().st_size, sha256=replay.digest(source)))
-            for host, items in (('worker-a', files[::-1]), ('worker-b', [])):
-                (root/f'inventory.{host}.json').write_text(json.dumps(dict(snapshot_at='2026-11-06T00:00:00+09:00', files=items)))
+            passing = root / 'deploy-PASS.log'
+            passing.write_text('evidence: post-deploy-smoke-20261105T150002Z-10.log\n'
+                               f'relay E-50 cell=demo result=PASS path=/mnt/c/Users/fixture-admission/discord_{bot_dir}\n'
+                               'turn scenarios: E-50=PASS E-51=PASS\n')
+            passed = dict(copy=passing.name, bytes=passing.stat().st_size, sha256=replay.digest(passing))
+            for alias, items in ((host, files[::-1]), ('PASS', [passed])):
+                (root/f'inventory.{alias}.json').write_text(json.dumps(dict(snapshot_at='2026-11-06T00:00:00+09:00', files=items)))
             manifest = root / "manifest.json"
             manifest.write_text(json.dumps({
                 "cutoff_utc": CUTOFF,
                 "hosts": [
                     {"id": host, "inventory": f"inventory.{host}.json"}
-                    for host in ("worker-a", "worker-b")
+                    for host in (host, "PASS")
                 ],
             }))
-            rows = replay.build(root, manifest)["records"]
+            data = replay.build(root, manifest)
+            rows = data['records']
 
-        expected = [queue.format('channel-1'), mailbox.format('channel-2', 'message-1', 'channel-1')]
-        self.assertEqual([row['skip_reason'] for row in rows], [expected[0], expected[0], expected[1], expected[1]])
-        for row in rows:
+        serialized = json.dumps(data)
+        markdown = replay.render(data)
+        for raw in (private_user, bot_dir, f'deploy-{host}-'):
+            self.assertTrue(raw not in serialized and raw not in markdown, 'unmasked operator data')
+        self.assertEqual(data['counts'], {
+            'replay-node-1/E-50/SKIPPED': 2, 'replay-node-1/E-51/SKIPPED': 2,
+            'replay-node-2/E-50/PASS': 1, 'replay-node-2/E-51/PASS': 1,
+        })
+        self.assertEqual([row['scenario'] for row in rows], ['E-50', 'E-51'] * 3)
+        self.assertEqual([row['result'] for row in rows], ['SKIPPED'] * 4 + ['PASS'] * 2)
+        self.assertIn('deploy-replay-node-1-0.log:3', markdown)
+        self.assertIn('| replay-node-1 | E-50 | SKIPPED |', markdown)
+        self.assertEqual(rows[4]['reported_path'], '$HOME/discord-bot-1')
+        windows_home = 'file:///C:' + r'\\Users\\Synthetic Windows User\\runtime'
+        self.assertTrue('Synthetic Windows User' not in replay.replay_redactor({host})(windows_home),
+                        'unmasked Windows home')
+
+        expected_queue = 'busy: pending_queue:file://$HOME/discord_pending_queue/claude/discord-bot-1/channel-1.json: nonempty'
+        expected = [expected_queue, mailbox.format('channel-2', 'message-1', 'channel-1')]
+        self.assertEqual([row['skip_reason'] for row in rows[:4]], [expected[0], expected[0], expected[1], expected[1]])
+        for row in rows[:4]:
             self.assertEqual(row['result'], 'SKIPPED')
             self.assertIs(row['attempted'], False)
             self.assertIs(row['executed'], False)

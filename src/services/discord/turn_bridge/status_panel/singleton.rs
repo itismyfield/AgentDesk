@@ -5,8 +5,8 @@ use super::super::*;
 /// boolean means "the Discord completion surface was committed" and the watcher
 /// tail reads a completion `false` as "recover this panel", handing it to
 /// `status_panel_orphan_store::drain()` to delete. Conflating the two deleted
-/// live panels on 2026-07-24 (`panel_message_id=1530266420234031306` /
-/// `…449355210913`). Genuinely superseded panels short-circuit to `true`
+/// live panels on 2026-07-24 (`panel_message_id=1546054800000000000` /
+/// `…333334000000`). Genuinely superseded panels short-circuit to `true`
 /// upstream, so the paths reaching here are real completions; the residual cost
 /// of a failed commit is a stale binding, not a deleted panel.
 pub(super) fn commit_completed_binding(

@@ -286,7 +286,7 @@ mod tests {
     // meaning for the launch, and a host of another kind sends nothing.
     #[test]
     fn herdr_create_sends_the_admitted_request_once_and_keeps_every_reply_distinct() {
-        let launching = clear_epoch::Launching::for_launch(&owner("1479671301387059404")).unwrap();
+        let launching = clear_epoch::Launching::for_launch(&owner("1479671299260000004")).unwrap();
         let permit = launching
             .scope()
             .check_epoch()
@@ -365,7 +365,7 @@ mod tests {
         use crate::services::agy_acp::lifecycle_tests::fake_launch;
         use crate::services::agy_acp::plan::RecordedStdio;
 
-        const CHANNEL: &str = "1479671301387059405";
+        const CHANNEL: &str = "1479671299260000005";
 
         fn endpoint() -> HerdrLaunchEndpoint {
             HerdrLaunchEndpoint {

@@ -163,7 +163,7 @@ class DriverTests(unittest.TestCase):
     def test_id_gate_precedes_assertion_import_and_first_post(self):
         driver, admission, _ = self.modules()
         cases = [('missing',None),('duplicate','900002'),('zero','0'),
-                 ('overflow',str(2**64)),('production','1474932782395293736')]
+                 ('overflow',str(2**64)),('production',min(admission.OPERATING_BOT_IDS, key=int))]
         original = copy.deepcopy(self.manifest)
         for name,value in cases:
             with self.subTest(case=name):
@@ -416,9 +416,9 @@ class DriverTests(unittest.TestCase):
                 self.manifest['api']['port'],self.manifest['postgres']['port'],self.root.name))
             fixture_json(self.root,'config/org.yaml',build_org(self.root,profile))
         original=copy.deepcopy(self.manifest['profile'])
-        for role,value in [('driver','1474932782395293736'),('driver','900007')]:
-            with self.subTest(role=role,value=value):
-                profile=copy.deepcopy(original);profile['bots'][role]=value;declare(profile)
+        for case,value in [('production',min(admission.OPERATING_BOT_IDS, key=int)),('notify mismatch','900007')]:
+            with self.subTest(case=case):
+                profile=copy.deepcopy(original);profile['bots']['driver']=value;declare(profile)
                 factory=mock.Mock()
                 with mock.patch.object(driver,'load_assertions') as imported:
                     self.assertEqual(self.execute(rest_factory=factory)['status'],'UNEVALUABLE(identity)')
@@ -545,7 +545,7 @@ class AgyDriverAdmissionTests(unittest.TestCase):
         fixture.setUp(); self.addCleanup(fixture.doCleanups)
         manifest = fixture.prepare(declarations.agy_profile(), agy_login=declarations.agy_login(fixture.home))
         root = Path(manifest['root'])
-        ids = {'antigravity_bot_token':'1573471163663785994', 'announce_bot_token':'900006', 'notify_bot_token':'900003'}
+        ids = {'antigravity_bot_token':declarations.TEST_ANTIGRAVITY_APP_ID, 'announce_bot_token':'900006', 'notify_bot_token':'900003'}
         for name in ids:
             (root/'credential'/name).write_text('FAKE_SENTINEL_'+name); (root/'credential'/name).chmod(0o600)
         record = {'schema':1, 'instance_id':root.name, 'nonce':str(uuid.uuid4()), 'pid':43210, 'supervisor_pid':43211,

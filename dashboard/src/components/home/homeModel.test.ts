@@ -126,8 +126,8 @@ describe("home to-dos", () => {
     const health: HomeHealth = {
       status: "degraded",
       degraded_reasons: [
-        "turn_presence_unknown:claude:1490141479707086938:none:1:60",
-        "turn_presence_unknown:claude:1490141479707086939:none:1:60",
+        "turn_presence_unknown:claude:1491250000180000000:none:1:60",
+        "turn_presence_unknown:claude:1491250000180000001:none:1:60",
       ],
     };
     expect(describeHealthReasons(health, tr)).toEqual(["claude 턴 상태 미확인 세션 2개"]);

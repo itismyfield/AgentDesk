@@ -681,7 +681,7 @@ fn watermark_reset_rescan_of_relayed_entry_does_not_resynthesize_turn() {
 
     let dir = tempfile::tempdir().expect("temp dir");
     let transcript = dir.path().join("transcript.jsonl");
-    let uuid = "1516634295270117460-uuid";
+    let uuid = "1516934068966000000-uuid";
     let head = "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"earlier answer\"}]},\"sessionId\":\"s1\"}\n";
     let prompt_line = format!(
         "{{\"type\":\"user\",\"uuid\":\"{uuid}\",\"message\":{{\"role\":\"user\",\"content\":[{{\"type\":\"text\",\"text\":\"deploy to make=live\"}}]}},\"sessionId\":\"s1\"}}\n"
