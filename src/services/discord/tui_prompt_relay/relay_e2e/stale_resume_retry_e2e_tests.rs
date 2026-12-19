@@ -187,7 +187,6 @@ async fn dispatched_sessions_inline_media_clear_invalidates_only_matching_select
         );
         rebind_channel_session(
             shared,
-            provider,
             target,
             harness.root.path().to_str().unwrap(),
             super::SESSION_UUID,
@@ -251,7 +250,6 @@ async fn dispatched_sessions_inline_media_clear_invalidates_only_matching_select
     let replacement = "48740000-0000-4000-8000-000000000003";
     rebind_channel_session(
         shared,
-        provider,
         channel,
         harness.root.path().to_str().unwrap(),
         replacement,

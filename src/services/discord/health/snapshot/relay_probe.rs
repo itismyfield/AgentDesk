@@ -18,7 +18,7 @@ use crate::services::turn_orchestrator::ChannelMailboxSnapshot;
 
 use super::super::e2e_cells::E2eCells;
 use super::super::reachability::composite::{
-    RelayVerdict, RelayVerdictProbe, RelayVerdictReport, RelayVerdictTier, RowlessTurn,
+    RelayVerdict, RelayVerdictProbe, RelayVerdictReport, RelayVerdictTier,
     apply_relay_verdict_polarity, observe_relay_verdict,
 };
 use super::super::reachability::ledger::{ledger_file_exists, ledger_path};
@@ -75,7 +75,8 @@ impl ChannelRelayVerdict {
             relay_health,
             governs,
         } = input;
-        let owner_unrecorded = session.inflight_absence_confirmed
+        let owner_unrecorded = provider_kind.is_some()
+            && !session.bridge_active
             && !session.attached
             && session.tmux_session.is_none()
             && mailbox_idle(mailbox)
@@ -98,13 +99,9 @@ impl ChannelRelayVerdict {
         let verdict = observe_relay_verdict(RelayVerdictProbe {
             provider: provider_kind,
             channel_id: channel.get(),
-            row_output_path: session
-                .inflight
-                .as_ref()
-                .and_then(|state| state.output_path.as_deref()),
+            row_output_path: None,
             registry_output_path: session.watcher_output_path.as_deref(),
             pane_idle_confirmed: operands.pane_idle_confirmed,
-            rowless_turn: operands.rowless_turn,
             placeholder_present: operands.placeholder_present,
             executor: operands.executor,
             now_epoch_ms: operands.now_epoch_ms,
@@ -154,7 +151,6 @@ impl ChannelRelayVerdict {
 
 pub(super) struct RelayVerdictProbeOperands {
     pub(super) pane_idle_confirmed: bool,
-    pub(super) rowless_turn: RowlessTurn,
     pub(super) placeholder_present: bool,
     /// #5942: three-valued execution-owner witness for the ledger TTL. Derived
     /// from the SAME observation `pane_idle_confirmed` is, so the two cannot
@@ -186,7 +182,6 @@ pub(super) fn relay_verdict_probe_operands(
         pane_idle_confirmed: pane_alive
             && matches!(relay_health.active_turn, RelayActiveTurn::None)
             && relay_health.idle_witness_tail_is_not_waiting(),
-        rowless_turn: RowlessTurn::of(relay_health),
         executor,
         placeholder_present: relay_health.pending_discord_callback_msg_id.is_some(),
         now_epoch_ms: chrono::Utc::now().timestamp_millis().max(0) as u64,
@@ -213,90 +208,5 @@ pub(super) fn detail_executor_witness(
         (Some(true), _) => ExecutorWitness::Present,
         (Some(false), _) | (None, None) => ExecutorWitness::Absent,
         (None, Some(_)) => ExecutorWitness::Unwitnessed,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::services::discord::relay_health::{RelayStallClassifier, RelayStallState};
-
-    /// The 2026-09-18 adk-dash-cc capture: token held, no inflight row, the
-    /// pairing reconfirmed, three messages queued behind it.
-    fn rowless_capture(turn_age_secs: Option<u64>) -> RelayHealthSnapshot {
-        RelayHealthSnapshot {
-            active_turn: RelayActiveTurn::Foreground,
-            tmux_alive: Some(true),
-            watcher_attached: true,
-            mailbox_has_cancel_token: true,
-            mailbox_active_user_msg_id: Some(1_573_221_600_000_000_000),
-            mailbox_turn_started_at_ms: Some(1_000_000),
-            mailbox_turn_age_secs: turn_age_secs,
-            queue_depth: 3,
-            unpaired_active_token_reconfirmed: true,
-            ..RelayHealthSnapshot::test_snapshot()
-        }
-    }
-
-    /// Health stops vouching for a rowless turn at 60 s while the stall
-    /// classifier still waits 600 s to call it stuck. Literal ages, so moving
-    /// either threshold — or re-tying one to the other — turns this red.
-    #[test]
-    fn health_grace_and_stall_threshold_for_a_rowless_turn_move_independently() {
-        for (age, reachability, stalled) in [
-            (0, RowlessTurn::WithinGrace, false),
-            (59, RowlessTurn::WithinGrace, false),
-            (60, RowlessTurn::OutlivedGrace, false),
-            (599, RowlessTurn::OutlivedGrace, false),
-            (600, RowlessTurn::OutlivedGrace, true),
-            (738, RowlessTurn::OutlivedGrace, true),
-        ] {
-            let capture = rowless_capture(Some(age));
-            assert_eq!(
-                relay_verdict_probe_operands(ExecutorWitness::Present, &capture, 1).rowless_turn,
-                reachability,
-                "turn age {age}s"
-            );
-            assert_eq!(
-                RelayStallClassifier::classify(&capture) == RelayStallState::UnpairedActiveToken,
-                stalled,
-                "stall classification at turn age {age}s"
-            );
-        }
-
-        assert_eq!(
-            RowlessTurn::of(&rowless_capture(None)),
-            RowlessTurn::OutlivedGrace,
-            "an unreadable turn age must not be read as inside the grace"
-        );
-        let unconfirmed = RelayHealthSnapshot {
-            unpaired_active_token_reconfirmed: false,
-            ..rowless_capture(Some(738))
-        };
-        assert_eq!(
-            RowlessTurn::of(&unconfirmed),
-            RowlessTurn::None,
-            "an unreconfirmed pairing is not a rowless turn at any age"
-        );
-        // Snapshots are built freely outside the producer, so the reader holds
-        // token-without-row itself rather than trusting the reconfirmation.
-        for (label, snapshot) in [
-            (
-                "no token",
-                RelayHealthSnapshot {
-                    mailbox_has_cancel_token: false,
-                    ..rowless_capture(Some(738))
-                },
-            ),
-            (
-                "row present",
-                RelayHealthSnapshot {
-                    bridge_inflight_present: true,
-                    ..rowless_capture(Some(738))
-                },
-            ),
-        ] {
-            assert_eq!(RowlessTurn::of(&snapshot), RowlessTurn::None, "{label}");
-        }
     }
 }

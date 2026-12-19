@@ -240,7 +240,7 @@ async fn restored_draft_hold(held_record: HeldRecord) {
             session
         );
     } else {
-        restore_queued_and_inflight_work(&http, &shared, &provider).await;
+        restore_queued_work(&http, &shared, &provider).await;
     }
     let queued = || async {
         let snapshot = shared.mailbox(channel).snapshot().await;
@@ -452,7 +452,7 @@ mod startup_order {
     mod queued_recovery {
         use super::*;
 
-        pub(super) async fn restore_queued_and_inflight_work(
+        pub(super) async fn restore_queued_work(
             http: &Arc<serenity::Http>,
             shared: &Arc<SharedData>,
             provider: &ProviderKind,

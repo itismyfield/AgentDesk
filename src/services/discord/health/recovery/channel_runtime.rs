@@ -2,7 +2,6 @@
 
 use super::*;
 
-use super::super::rebind_request::{ParsedRebindRequest, parse_rebind_body};
 use crate::services::turn_orchestrator::HydratePendingQueueResult;
 use serde::Serialize;
 
@@ -101,7 +100,7 @@ pub(crate) async fn rebind_channel_provider_session(
             .tmux_watchers
             .retain_owner_during_session_rebind(tmux_session_name, channel_id);
     let (previous_path, previous_session_id) =
-        discord::rebind_channel_session(shared, provider, channel_id, cwd, session_id).await;
+        discord::rebind_channel_session(shared, channel_id, cwd, session_id).await;
     let ts = chrono::Local::now().format("%H:%M:%S");
     tracing::info!(
         target: "agentdesk::services::discord::health::recovery",
@@ -272,85 +271,9 @@ pub async fn resolve_tmux_session_for_cancel(
     if let Some(binding) = shared.tmux_watchers.channel_binding(&channel_id) {
         return Some(binding.tmux_session_name);
     }
-    if let Some(state) = discord::inflight::legacy_channel_state(&provider, channel_id.get())
-        && let Some(session) = state.tmux_session_name
-    {
-        return Some(session);
-    }
     let data = shared.core.lock().await;
     data.sessions
         .get(&channel_id)
         .and_then(|session| session.channel_name.as_ref())
         .map(|channel_name| provider.build_tmux_session_name(channel_name))
-}
-
-/// #896: Handle `POST /api/inflight/rebind` — rebind a live tmux session to
-/// a freshly-created inflight state and respawn the watcher. Used to recover
-/// orphan states where tmux is still running but turn_bridge has no inflight
-/// to track against (e.g. after a prior turn's cleanup cleared the state and
-/// the agent continued work via internal auto-triggers).
-///
-/// Body shape:
-/// ```json
-/// { "provider": "claude" | "codex" | "antigravity",
-///   "channel_id": "1234567890",
-///   "tmux_session": "AgentDesk-codex-foo",  // optional — derived otherwise
-///   "output_path": "/path/to/live.jsonl",   // optional operator override
-///   "session_id": "provider-session-uuid"   // optional operator override
-/// }
-/// ```
-pub async fn handle_rebind_inflight<'a>(
-    registry: &HealthRegistry,
-    body: &str,
-) -> (&'a str, String) {
-    let parsed = match parse_rebind_body(body) {
-        Ok(p) => p,
-        Err((status, body)) => return (status, body),
-    };
-    let ParsedRebindRequest {
-        provider,
-        channel_id,
-        tmux_session: tmux_override,
-        overrides,
-    } = parsed;
-
-    let Some(result) = registry
-        .rebind_inflight(&provider, channel_id, tmux_override, overrides, None)
-        .await
-    else {
-        // #897 counter-model review: dcserver bootstrap registers the
-        // `ProviderEntry` before the provider's Discord HTTP client, so a
-        // lookup miss here can mean EITHER permanent misconfiguration OR a
-        // transient warmup window. The error text now tells operators to
-        // retry instead of assuming the provider is permanently absent.
-        return (
-            "503 Service Unavailable",
-            format!(
-                r#"{{"ok":false,"error":"provider {} is not yet available in this dcserver (still warming up or not registered) — retry in a few seconds"}}"#,
-                provider.as_str()
-            ),
-        );
-    };
-
-    match result {
-        Ok(outcome) => (
-            "200 OK",
-            serde_json::json!({
-                "ok": true,
-                "tmux_session": outcome.tmux_session,
-                "channel_id": outcome.channel_id.to_string(),
-                "initial_offset": outcome.initial_offset,
-                "watcher_spawned": outcome.watcher_spawned,
-                "watcher_replaced": outcome.watcher_replaced,
-            })
-            .to_string(),
-        ),
-        Err(err) => {
-            let (status, message) = rebind_error_status_and_message(&err);
-            (
-                status,
-                serde_json::json!({ "ok": false, "error": message }).to_string(),
-            )
-        }
-    }
 }

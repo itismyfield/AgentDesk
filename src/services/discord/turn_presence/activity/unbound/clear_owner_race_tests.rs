@@ -760,7 +760,6 @@ async fn canary_conflict_holds(local_conflict: bool, foreign_self: bool, failed_
                 .iter()
                 .all(|candidate| { matches!(candidate.origin, Origin::Core | Origin::Fallback) })
         );
-        assert!(matches!(snapshot.files.row, Ok(None)));
         assert_eq!(snapshot.exact, HostedLookup::Missing);
         assert_eq!(snapshot.canonical, HostedLookup::Missing);
         eprintln!(

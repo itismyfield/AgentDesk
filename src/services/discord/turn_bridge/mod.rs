@@ -45,8 +45,6 @@ pub mod stream_tick;
 pub(super) mod streaming_edit_text;
 mod task_notification_lifecycle;
 mod terminal_controller_cutover;
-#[cfg(unix)]
-pub(in crate::services::discord) use stream_loop::types::publish_retained_terminal_recovery;
 pub mod terminal_delivery;
 pub mod terminal_outcome_delivery;
 mod thinking;
@@ -185,8 +183,7 @@ use turn_analytics::{
 };
 use watcher_handoff::{live_watcher_registered_for_relay, should_delegate_bridge_relay_to_watcher};
 #[cfg(any(test, feature = "test-support"))]
-pub static BRIDGE_STARTS: std::sync::atomic::AtomicUsize =
-    std::sync::atomic::AtomicUsize::new(0);
+pub static BRIDGE_STARTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 pub fn spawn_turn_bridge_with_pin(
     shared_owned: Arc<SharedData>,

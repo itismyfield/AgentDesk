@@ -73,7 +73,6 @@ async fn autocomplete_skill<'a>(
         let builtins = [
             ("health", "Show runtime health summary"),
             ("status", "Show this channel session status"),
-            ("inflight", "Show saved inflight turn state"),
             ("pwd", "Show current working directory"),
             ("stop", "Stop current AI request"),
             ("help", "Show command help"),
@@ -145,16 +144,6 @@ async fn run_skill_slash_command(
             return Ok(());
         }
         "status" => return super::diagnostics::run_status(ctx).await,
-        "inflight" => {
-            let text = super::diagnostics::build_inflight_report(
-                &ctx.data().shared,
-                &ctx.data().provider,
-                ctx.channel_id(),
-            )
-            .await;
-            send_long_message_ctx(ctx, &text).await?;
-            return Ok(());
-        }
         "help" => {
             // Redirect to help — just tell user to use /help
             ctx.say("Use `/help` to see all commands.").await?;

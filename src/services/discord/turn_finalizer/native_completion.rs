@@ -317,23 +317,22 @@ fn transcript_entry<'a>(
     agent_id: Option<&'a str>,
 ) -> PersistSessionTranscript<'a> {
     PersistSessionTranscript {
-            turn_id,
-            session_key: row.session_key.as_deref(),
-            channel_id: Some(channel_text),
-            agent_id,
-            provider: Some(&row.provider),
-            dispatch_id: row.dispatch_id.as_deref(),
-            user_message: &row.user_text,
-            assistant_message: body,
-            events,
-            duration_ms: crate::services::discord::recovery_engine::analytics_transcript::recovered_turn_duration_ms(Some(
-                row.started_at.as_str(),
-            )),
-            turn_started_at_millis:
-                crate::db::session_transcripts::discord_message_started_at_millis(Some(
-                    MessageId::new(row.user_msg_id),
-                )),
-        }
+        turn_id,
+        session_key: row.session_key.as_deref(),
+        channel_id: Some(channel_text),
+        agent_id,
+        provider: Some(&row.provider),
+        dispatch_id: row.dispatch_id.as_deref(),
+        user_message: &row.user_text,
+        assistant_message: body,
+        events,
+        duration_ms: crate::services::discord::metrics::recovered_turn_duration_ms(Some(
+            row.started_at.as_str(),
+        )),
+        turn_started_at_millis: crate::db::session_transcripts::discord_message_started_at_millis(
+            Some(MessageId::new(row.user_msg_id)),
+        ),
+    }
 }
 
 #[derive(Default, serde::Serialize)]

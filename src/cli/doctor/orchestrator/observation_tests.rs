@@ -76,8 +76,8 @@ fn fixture() -> Value {
     json!({"status":"healthy", "degraded_reasons":[], "global_active":0,
         "providers":[{"name":"discord", "connected":true}], "mailboxes":[{
         "channel_id":42, "has_cancel_token":true, "queue_depth":0,
-        "watcher_attached":false, "inflight_state_present":true,
-        "tmux_present":false, "process_present":false, "active_dispatch_present":false,
+        "watcher_attached":false,
+        "tmux_present":false, "process_present":false,
         "session_record_present":false, "session_status":null, "session_active_dispatch_id":null}]})
 }
 
@@ -133,18 +133,15 @@ fn unavailable_cases() -> Vec<(Value, String)> {
     for key in [
         "has_cancel_token",
         "watcher_attached",
-        "inflight_state_present",
         "tmux_present",
         "process_present",
-        "active_dispatch_present",
         "queue_depth",
         "channel_id",
     ] {
-        for (cancel, queue, tmux, inflight, record) in [
-            (true, 0, false, true, false),
-            (false, 0, false, true, false),
-            (false, 0, false, false, true),
-            (true, 3, true, true, false),
+        for (cancel, queue, tmux, record) in [
+            (true, 0, false, false),
+            (false, 0, false, true),
+            (true, 3, true, false),
         ] {
             for value in [None, Some(Value::Null), Some(json!("wrong"))] {
                 let mut body = fixture();
@@ -152,7 +149,6 @@ fn unavailable_cases() -> Vec<(Value, String)> {
                     ("has_cancel_token", json!(cancel)),
                     ("queue_depth", json!(queue)),
                     ("tmux_present", json!(tmux)),
-                    ("inflight_state_present", json!(inflight)),
                     ("session_record_present", json!(record)),
                     ("session_status", json!("working")),
                 ] {
@@ -181,7 +177,6 @@ fn unavailable_cases() -> Vec<(Value, String)> {
     for key in ["session_record_present", "session_status"] {
         let mut body = fixture();
         body["mailboxes"][0]["has_cancel_token"] = json!(false);
-        body["mailboxes"][0]["inflight_state_present"] = json!(false);
         body["mailboxes"][0]["session_record_present"] = json!(true);
         body["mailboxes"][0].as_object_mut().unwrap().remove(key);
         cases.push((body, key.into()));
@@ -309,7 +304,6 @@ fn observations_gate_stale_mailbox_posts() {
     for key in [
         "tmux_present",
         "process_present",
-        "active_dispatch_present",
         "session_active_dispatch_id",
     ] {
         let mut body = fixture();
@@ -335,7 +329,7 @@ fn observations_gate_stale_mailbox_posts() {
     cases.push((queued, 1, String::new()));
     let mut stale = fixture();
     stale["mailboxes"][0]["has_cancel_token"] = json!(false);
-    cases.push((stale, 1, String::new()));
+    cases.push((stale, 0, String::new()));
     for value in [None, Some(Value::Null), Some(json!({})), Some(json!([]))] {
         let mut body = fixture();
         replace(&mut body, "mailboxes", value);
@@ -720,7 +714,7 @@ async fn doctor_session_lookup_timeout_never_posts_repair() {
 }
 
 #[tokio::test]
-async fn doctor_current_health_detail_reports_stale_inflight_without_repair_pg() {
+async fn doctor_ignores_retired_rows_without_requesting_repair_pg() {
     use adk_discord::services::discord::inflight;
     use poise::serenity_prelude::ChannelId;
 
@@ -756,34 +750,21 @@ async fn doctor_current_health_detail_reports_stale_inflight_without_repair_pg()
     let rows = body["mailboxes"]
         .as_array()
         .expect("detail includes mailbox observations");
-    for (channel, inflight) in [(healthy, false), (stale, true)] {
+    for channel in [healthy, stale] {
         let row = rows
             .iter()
             .find(|row| row["channel_id"] == json!(channel))
             .unwrap();
         assert!(row.get("tmux_present").is_none() && row.get("process_present").is_none());
-        assert_eq!(row["inflight_state_present"], inflight);
+        assert!(row.get("inflight_state_present").is_none());
     }
 
     let findings = mailbox::classify_mailbox_findings(&body);
-    let [finding] = findings.as_slice() else {
-        panic!("expected one stale mailbox: {findings:?}")
-    };
-    assert_eq!(finding.id, "stale_watcher_inflight_without_active_turn");
-    assert_eq!(finding.evidence["mailbox"]["channel_id"], stale);
-    assert!(finding.live_work_present.is_err());
-    assert!(finding.request.is_none());
+    assert!(findings.is_empty(), "{findings:?}");
 
-    let snapshot = snapshot(body);
-    let checks = check_mailbox_consistency(&snapshot);
-    assert_eq!(checks[0].fix_safety, FixSafety::NotFixable);
-    let actions = apply_stale_mailbox_fixes_with_post(
-        &snapshot,
-        &repair_response_options(RunContext::ManualCli),
-        |_, _| panic!("unmeasured Herdr execution must not request repair"),
-    );
-    assert_eq!(actions.len(), 1);
-    assert_eq!(actions[0].safety_gate, "measurement_unavailable");
+    let (posts, actions) = manual_repairs(body);
+    assert_eq!(posts, 0);
+    assert!(actions.is_empty());
     pool.close().await;
     db.drop().await;
 }

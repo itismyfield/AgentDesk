@@ -789,7 +789,7 @@ mod tests {
             assert!(shared.restart.current_generation < process_generation());
             shared = fixture(process_generation());
         }
-        boot_recovery::scan_before_reap(&provider).unwrap();
+        boot_recovery::scan_journal_custody(&provider).unwrap();
         if restart {
             assert!(!idle_clear(root.path(), channel.get(), execution));
         }
@@ -823,7 +823,11 @@ mod tests {
                 std::future::ready(Some(sink.clone())),
                 &leases,
                 &projection,
-                |channel| inflight::removal::observe_recorded_recovery_turn(&shared, channel),
+                |channel| {
+                    crate::services::discord::outbound::o_writer_io::agy::recovery::observe_turn(
+                        &shared, channel,
+                    )
+                },
                 |destination| {
                     let transition =
                         crate::services::discord::session_transition::UnplacedLease::try_acquire(

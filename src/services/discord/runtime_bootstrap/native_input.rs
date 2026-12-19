@@ -18,7 +18,6 @@ pub(super) enum NativeBoot {
     /// Restore did not finish (e.g. "native control history busy"); part of it may be done,
     /// and the next attempt re-reads history, custody and ledger to settle the rest.
     RestoreHeld(String),
-    /// Preparation or the boot reaper refused; retried only by a new process.
     Refused(String),
 }
 
@@ -47,25 +46,24 @@ pub(in crate::services::discord::runtime_bootstrap) async fn prepare_native_boot
                 return NativeBoot::Refused("native boot root unavailable".into());
             };
             let namespace = format!("{}/{}", provider.as_str(), shared.token_hash);
-            let legacy = *provider == ProviderKind::Claude;
+            let provider = provider.clone();
             let activated = tokio::task::spawn_blocking(move || {
                 use crate::services::turn_orchestrator::native_settlement::boot::ActivationRoot;
                 let root = ActivationRoot::activate(&owned, &base, &namespace, || {
-                    if legacy {
+                    if provider == ProviderKind::Claude {
                         settlement_boot::legacy_quiescent(&owned, &base, &namespace)
                     } else {
                         Ok(())
                     }
                 })?;
-                let protected = root.protected_channels()?;
-                Ok::<_, crate::services::turn_orchestrator::native_settlement::StoreError>((
-                    ChannelOwners::new(root)?.with_clear_ports(clear_ports()),
-                    protected,
-                ))
+                let active = ChannelOwners::new(root)?.with_clear_ports(clear_ports());
+                let custody = crate::services::tui_o::writer::agy_delivery::boot_recovery::scan_journal_custody(&provider);
+                Ok::<_, crate::services::turn_orchestrator::native_settlement::StoreError>((active, custody))
             })
             .await;
-            let (active, protected) = match activated {
-                Ok(Ok(active)) => active,
+            let active = match activated {
+                Ok(Ok((active, Ok(())))) => active,
+                Ok(Ok((_, Err(error)))) => return NativeBoot::Refused(error),
                 Ok(Err(
                     crate::services::turn_orchestrator::native_settlement::StoreError::Unconfirmed(
                         error,
@@ -76,15 +74,6 @@ pub(in crate::services::discord::runtime_bootstrap) async fn prepare_native_boot
                 Ok(Err(error)) => return NativeBoot::Refused(format!("{error:?}")),
                 Err(error) => return NativeBoot::Refused(error.to_string()),
             };
-            let reaped = super::super::super::inflight::reap_inflight_rows_at_boot_blocking(
-                provider,
-                shared.pg_pool.clone(),
-                protected,
-            )
-            .await;
-            if !reaped.native_preparation_complete() {
-                return NativeBoot::Refused("reaper preparation incomplete".into());
-            }
             if shared.restart.native_channel_owners.set(active).is_err() {
                 return NativeBoot::Refused("native channel owner already started".into());
             }
@@ -99,15 +88,6 @@ pub(in crate::services::discord::runtime_bootstrap) async fn prepare_native_boot
         )
         .await;
     }
-    #[cfg(unix)]
-    let _restore =
-        crate::services::discord::queue_io::input_owner::restart_gate::BootRestore::begin(shared);
-    super::super::super::inflight::reap_inflight_rows_at_boot_blocking(
-        provider,
-        shared.pg_pool.clone(),
-        Default::default(),
-    )
-    .await;
     true
 }
 

@@ -1801,27 +1801,27 @@ else
   fail "A3 A4 A7 A8 A12 A13 sweep matrix"
 fi
 root=$(new_sweep_root d16)
-row="$root/runtime/discord_inflight/claude/7651.json"
-mkdir -p "$(dirname "$row")"
-printf '%s\n' 'nonce=d16' 'provider=codex' 'report_provider=claude' 'report_channel=7651' 'report_generation=13' 'report_turn=turn-a' >"$root/restart_persisted.d16"
+report="$root/runtime/discord_restart_reports/claude/7651.d16.json"
+mkdir -p "$(dirname "$report")"
+printf '%s\n' 'nonce=d16' 'provider=codex' 'report_provider=claude' 'report_channel=7651' 'report_generation=13' 'report_message=7652' >"$root/restart_persisted.d16"
 ln "$root/restart_persisted.d16" "$root/restart_persisted"
 set_file_age "$root/restart_persisted.d16" 3601
-printf '%s\n' '{"provider":"claude","channel_id":7651,"turn_nonce":"turn-a","restart_generation":13,"restart_attempt":"d16","restart_mode":"drain_restart"}' >"$row"
+printf '%s\n' '{"provider":"claude","channel_id":7651,"current_msg_id":7652,"generation":13,"attempt":"d16"}' >"$report"
 _restart_sweep_artifacts "$root"
 if [ -f "$root/restart_persisted.d16" ] && [ -f "$root/restart_persisted" ] && [ ! -e "$root/restart_pending.d16" ]; then
   pass "D16 referenced commit survives terminal retention"
 else
   fail "D16 referenced commit survives terminal retention"
 fi
-printf '{' >"$row"
+printf '{' >"$report"
 _restart_sweep_artifacts "$root"
-[ -f "$root/restart_persisted.d16" ] && pass "D16 unreadable row retains commit" || fail "D16 unreadable row retains commit"
-rm "$row"
+[ -f "$root/restart_persisted.d16" ] && pass "D16 unreadable report retains commit" || fail "D16 unreadable report retains commit"
+mv "$report" "$root/runtime/discord_restart_reports/claude/7651.other.json"
 _restart_sweep_artifacts "$root"
 if [ ! -e "$root/restart_persisted.d16" ] && [ ! -e "$root/restart_persisted" ]; then
-  pass "D16 retired row releases expired commit"
+  pass "D16 a different restart report cannot pin the expired commit"
 else
-  fail "D16 retired row releases expired commit"
+  fail "D16 a different restart report cannot pin the expired commit"
 fi
 
 active_root=$(new_sweep_root active)

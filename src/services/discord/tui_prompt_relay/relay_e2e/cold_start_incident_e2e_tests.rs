@@ -108,7 +108,6 @@ impl Incident {
         }
         discord::rebind_channel_session(
             &shared,
-            &CLAUDE,
             h.channel_id,
             h.root.path().to_str().unwrap(),
             super::super::SESSION_UUID,

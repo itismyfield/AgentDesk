@@ -482,7 +482,7 @@ impl RelayE2eHarness {
             };
             mock.allow_guild_channel(CHANNEL_ID, name);
             let rebind = crate::services::discord::rebind_channel_session;
-            rebind(&shared, &provider, channel_id, &cwd, SESSION_UUID).await;
+            rebind(&shared, channel_id, &cwd, SESSION_UUID).await;
         }
 
         // Async setup touches only this fixture; guard global dedupe before exposing it.

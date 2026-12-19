@@ -88,21 +88,6 @@ async fn replay_and_recover_codex_sources(
         if let Some(inflight) =
             inflight::load_inflight_state(&ProviderKind::Codex, channel_id.get())
         {
-            if inflight.requires_pinned_terminal_recovery()
-                && let (Some(http), Some(source)) = (
-                    shared.serenity_http_or_token_fallback(),
-                    inflight.output_path.as_deref(),
-                )
-                && super::super::recovery_engine::recover_idle_partial_response(
-                    &http,
-                    shared,
-                    &inflight,
-                    Path::new(source),
-                )
-                .await
-            {
-                continue;
-            }
             if !inflight::ownerless_external_input_inflight_is_stale(&inflight) {
                 continue;
             }

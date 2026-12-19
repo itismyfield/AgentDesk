@@ -179,20 +179,7 @@ async fn production_serenity_inline_path_serializes_canonical_durable_row_nonces
                 attachment: None,
             },
         };
-        let result = if source == "boot_custody_notice" {
-            super::send_authorized_manual_message(
-                client,
-                &dedup,
-                request,
-                &crate::services::discord::outbound::send_gate::ManualOutboundOptions {
-                    trusted_internal_outbox: enabled,
-                    ..Default::default()
-                },
-            )
-            .await
-        } else {
-            send_resolved_manual_message(client, &dedup, request).await
-        };
+        let result = send_resolved_manual_message(client, &dedup, request).await;
         assert_eq!(result.0, "200 OK");
     }
 
@@ -241,25 +228,10 @@ async fn production_serenity_inline_path_serializes_canonical_durable_row_nonces
         true,
     )
     .await;
-    for (content, trusted) in [
-        ("custody warning", true),
-        ("retried custody warning", true),
-        ("untrusted caller", false),
-    ] {
-        send(
-            &client,
-            "boot_custody_notice",
-            "45",
-            "boot_custody.notice:boot_custody/claude/",
-            content,
-            trusted,
-        )
-        .await;
-    }
     server.abort();
 
     let payloads = payloads.lock().expect("payload lock");
-    assert_eq!(payloads.len(), 8);
+    assert_eq!(payloads.len(), 5);
     let expected_41 = outbound_fingerprint(&["headless-message-outbox-delivery", "41"]);
     let expected_42 = outbound_fingerprint(&["headless-message-outbox-delivery", "42"]);
     assert_eq!(payloads[0]["nonce"], expected_41);
@@ -274,9 +246,4 @@ async fn production_serenity_inline_path_serializes_canonical_durable_row_nonces
         assert!(payload.get("nonce").is_none());
         assert_eq!(payload.get("enforce_nonce"), Some(&Value::Bool(false)));
     }
-    assert_eq!(payloads[5]["enforce_nonce"], true);
-    assert_eq!(payloads[6]["enforce_nonce"], true);
-    assert_eq!(payloads[5]["nonce"], payloads[6]["nonce"]);
-    assert_ne!(payloads[5]["nonce"], payloads[0]["nonce"]);
-    assert!(payloads[7].get("nonce").is_none());
 }

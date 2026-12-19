@@ -1,7 +1,7 @@
 //! Start before the post-loop controller, not at the later receipt gate.
 
 use super::*;
-use crate::services::discord::{abandon_request_store, turn_bridge::guards::InflightCleanupGuard};
+use crate::services::discord::turn_bridge::guards::InflightCleanupGuard;
 
 #[tokio::test]
 async fn aborted_delivery_future_preserves_same_user_and_zero_id_successor_5071() {
@@ -16,10 +16,7 @@ async fn aborted_delivery_future_preserves_same_user_and_zero_id_successor_5071(
         let mut successor = state.inflight_state.clone();
         successor.turn_nonce = Some("successor-actor".into());
         successor.long_running_placeholder_active = true;
-        let guard = InflightCleanupGuard::for_completion_test(
-            &state.inflight_state,
-            driver.shared.token_hash.clone(),
-        );
+        let guard = InflightCleanupGuard::for_completion_test(&state.inflight_state);
         let mut future = Box::pin(async move {
             let _guard = guard;
             run_terminal_outcome_delivery(ctx, state).await
@@ -43,11 +40,6 @@ async fn aborted_delivery_future_preserves_same_user_and_zero_id_successor_5071(
         )
         .unwrap();
         assert_eq!(after, before, "same user/id-0 is not the same episode");
-        assert!(
-            abandon_request_store::load_pending(&ProviderKind::Claude, &driver.shared.token_hash)
-                .is_empty(),
-            "old actor must not enqueue an abort PATCH for successor's card"
-        );
         assert_eq!(driver.completed_publications(), 0);
     }
 }

@@ -14,7 +14,6 @@ mod relay_probe;
 // The per-channel assembly lives in a child so this registered giant does not grow.
 pub(super) mod health_observation;
 
-use super::liveness_authority::CaptureCoordinateObservation;
 use super::mailbox::{MailboxHealthSnapshot, PersistedQueues};
 use super::provider_probe::{self, ProviderHealthSnapshot};
 #[cfg(unix)]
@@ -24,12 +23,12 @@ use super::reachability::composite::{
 #[cfg(unix)]
 use super::reachability::verdict::ReachabilityVerdict;
 use super::redaction;
+use super::relay_snapshot::{RelayHealthBuildInput, build_relay_health_snapshot};
 use super::session_enrichment::SessionEnrichment;
 use super::transcript_binding_stall::{self, resolve_bound_selector};
-use super::unpaired_active_token::{self, RelayHealthBuildInput, build_relay_health_snapshot};
 use super::{BotTokenReloadScopes, HealthRegistry, bot_token_reload_scopes};
 use crate::services::discord::relay_health::{
-    DurableFrontierObservation, RelayActiveTurn, RelayHealthSnapshot, RelayStallState,
+    RelayActiveTurn, RelayHealthSnapshot, RelayStallState,
 };
 use crate::services::discord::{self, SharedData};
 use crate::services::provider::ProviderKind;
@@ -67,46 +66,16 @@ pub struct WatcherStateSnapshot {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub watcher_owner_channel_id: Option<u64>,
     pub last_relay_offset: u64,
-    /// #5943: the DURABLE half of #5071's pair, which a restart cannot zero.
-    #[serde(skip)]
-    pub(in crate::services::discord) durable_frontier: DurableFrontierObservation,
-    pub inflight_state_present: bool,
     pub last_relay_ts_ms: i64,
-    /// Current tmux output JSONL length when an inflight `output_path` is known.
-    /// `null` means the endpoint could not identify a capture file.
     pub last_capture_offset: Option<u64>,
-    #[serde(skip)]
-    pub(in crate::services::discord) capture_coordinate: CaptureCoordinateObservation,
     /// Bytes present in the capture file but not yet confirmed as relayed.
     /// `null` when `last_capture_offset` is unknown.
     pub unread_bytes: Option<u64>,
     #[serde(default, skip_serializing_if = "super::TailObservation::is_unmeasured")]
     pub(in crate::services::discord) tail_observation: super::TailObservation,
-    /// True when a live tmux-backed turn appears detached/cross-owned or its
-    /// capture file diverges from relay telemetry after
-    /// `WATCHER_STATE_DESYNC_STALE_MS`. Never-relayed turns use the inflight
-    /// `started_at` timestamp as the stale anchor.
     pub desynced: bool,
     /// Process-local watcher reattach/reconnect count for this channel.
     pub reconnect_count: u64,
-    /// #1133: Persisted `started_at` from the inflight JSON
-    /// (`YYYY-MM-DD HH:MM:SS` localtime). `None` when no inflight is on disk.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub inflight_started_at: Option<String>,
-    /// #1133: Persisted `updated_at` from the inflight JSON. Updated on each
-    /// streaming chunk; large skew vs wall clock indicates a stuck turn.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub inflight_updated_at: Option<String>,
-    /// #1133: Discord message ID that originated the inflight turn. `None`
-    /// when no inflight is on disk; `Some(0)` is filtered to `None` because
-    /// rebind-origin inflights use placeholder IDs that do not identify a
-    /// real user-authored message.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub inflight_user_msg_id: Option<u64>,
-    /// #1133: Currently streaming Discord message ID for the inflight turn.
-    /// Same zero-filtering as `inflight_user_msg_id`.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub inflight_current_msg_id: Option<u64>,
     /// #1133: `true` when `tmux::has_session` confirms the tmux session in
     /// `tmux_session` is alive, `false` when the session is gone, `None`
     /// when no `tmux_session` was known to probe. Backed by a
@@ -125,41 +94,14 @@ pub struct WatcherStateSnapshot {
     /// intentionally excluded from operator JSON and only authorizes repair.
     #[serde(skip)]
     pub(in crate::services::discord) mailbox_active_turn_nonce: Option<String>,
-    /// #4408 phase-2 (I1): the transcript path the dcserver actually binds its
-    /// relay tail to. Resolved with per-field precedence — a live inflight row's
-    /// persisted `output_path` wins; otherwise the in-memory tmux runtime
-    /// binding's `relay_output_path` (a sync single-shot lookup, never held
-    /// across an await). Lets the out-of-band watchdog compare the server's
-    /// asserted selector (B) against its own growth-aware transcript pick (F).
-    /// `null`/absent means neither source is known, so the watchdog fails closed
-    /// instead of alarming on an unknown bind. See `resolve_bound_selector`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bound_output_path: Option<String>,
-    /// #4408 phase-2 (I1): the provider session the bound transcript belongs to,
-    /// resolved from the inflight row's `session_id` first, else the runtime
-    /// binding. Read-only; the side-effecting claude-session-id GET (which
-    /// advances a watermark) is intentionally never consulted.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bound_session_id: Option<String>,
     /// `"none"`, or why delivery looks stalled: a binding on a transcript that stopped growing,
     /// or for an O-owned channel O's own verdict. See
     /// [`super::transcript_binding_stall::TranscriptBindingStall`].
     pub transcript_binding_stall: &'static str,
-    /// #3126: `true` when the in-flight row records a turn whose terminal
-    /// assistant response has already been committed
-    /// (`InflightTurnState::terminal_delivery_committed`). A row with this set
-    /// is a completed turn that is now idle (waiting on a `ScheduleWakeup` /
-    /// loop wind-down), NOT a hung provider turn. The stall watchdog uses it as
-    /// a false-positive guard so a normally-finished-then-sleeping session is
-    /// never force-cleaned as a deadlock.
-    pub(in crate::services::discord) inflight_terminal_delivery_committed: bool,
-    #[serde(skip)]
-    pub(in crate::services::discord) inflight_identity:
-        Option<discord::inflight::InflightTurnIdentity>,
-    #[serde(skip)]
-    pub(in crate::services::discord) inflight_finalizer_turn_id: Option<u64>,
-    #[serde(skip)]
-    pub(in crate::services::discord) inflight_output_path: Option<String>,
     /// #5464 T5 S5: fresh, read-only ledger verdict computed with this snapshot.
     /// The field stays live in unit-test builds so consumers and the axis-B
     /// observer share one snapshot shape; producer wiring has separate coverage.
@@ -254,10 +196,6 @@ pub struct DiscordHealthSnapshot {
     expired_relay_ledgers: Vec<String>,
     /// Quiescent channels whose relay verdict is still never observed.
     idle_unobserved_relays: Vec<String>,
-    /// Providers whose latest restart-marking pass left rows unmarked; beside `degraded_reasons`,
-    /// never inside it, because marking runs during every deploy.
-    #[cfg_attr(test, ts(skip))]
-    restart_marking_short_passes: Vec<discord::inflight::ShortPass>,
     providers: Vec<ProviderHealthSnapshot>,
     #[cfg_attr(test, ts(skip))]
     mailboxes: Vec<MailboxHealthSnapshot>,
@@ -299,78 +237,16 @@ impl RelayThreadProofSnapshot {
     }
 }
 
-/// #3631: a rebind-origin inflight row (POST /api/inflight/rebind) is a
-/// synthetic origin marker — `turn_id`/`dispatch_id` null, `user_msg_id`/
-/// `current_msg_id` 0, `full_response` empty — NOT a real user/agent turn.
-/// With no mailbox cancel token there is no live turn, so the channel is idle.
-/// The classifier previously fell through to `Foreground`, falsely reporting
-/// `active_foreground_stream` and stranding queued messages (they never
-/// dispatch because no real turn ever ends to drain the queue). A cancel token
-/// present means a real turn HAS since started on the adopted session, so it is
-/// genuinely active — only treat it as idle when no cancel token is held.
-///
-/// Pure seam so the idle decision is unit-testable without constructing a full
-/// `InflightTurnState`.
-fn rebind_origin_inflight_is_idle(mailbox_has_cancel_token: bool, rebind_origin: bool) -> bool {
-    rebind_origin && !mailbox_has_cancel_token
-}
-
-fn ownerless_external_input_inflight_is_idle(
-    inflight: Option<&discord::inflight::InflightTurnState>,
-) -> bool {
-    inflight.is_some_and(discord::inflight::ownerless_external_input_inflight_is_stale)
-}
-
-fn relay_active_turn_from_inflight(
-    mailbox_has_cancel_token: bool,
-    inflight: Option<&discord::inflight::InflightTurnState>,
+fn relay_active_turn(
+    mailbox: &crate::services::turn_orchestrator::ChannelMailboxSnapshot,
 ) -> RelayActiveTurn {
-    if !mailbox_has_cancel_token && inflight.is_none() {
-        return RelayActiveTurn::None;
-    }
-
-    // #3631: a rebind-origin row (POST /api/inflight/rebind) is a synthetic
-    // origin marker, NOT a real user/agent turn — treat it as idle when there
-    // is no live turn. See `rebind_origin_inflight_is_idle`.
-    if inflight.is_some_and(|state| {
-        rebind_origin_inflight_is_idle(mailbox_has_cancel_token, state.rebind_origin)
-    }) {
-        return RelayActiveTurn::None;
-    }
-
-    // A stale bridge-owned TUI-direct synthetic row has no live relay owner left
-    // after a restart. Restart recovery can recreate a mailbox cancel token for
-    // the persisted row, but that token is not evidence that the lost bridge
-    // tail can still make progress.
-    if ownerless_external_input_inflight_is_idle(inflight) {
-        return RelayActiveTurn::None;
-    }
-    if inflight.is_some_and(|state| {
-        state.long_running_placeholder_active || state.task_notification_kind.is_some()
-    }) {
+    if mailbox.cancel_token.is_none() && mailbox.active_user_message_id.is_none() {
+        RelayActiveTurn::None
+    } else if mailbox.active_turn_kind.is_background() {
         RelayActiveTurn::ExplicitBackground
     } else {
         RelayActiveTurn::Foreground
     }
-}
-
-fn last_outbound_activity_ms(
-    last_relay_ts_ms: i64,
-    inflight: Option<&discord::inflight::InflightTurnState>,
-) -> Option<i64> {
-    if last_relay_ts_ms > 0 {
-        return Some(last_relay_ts_ms);
-    }
-    let inflight = inflight?;
-    let has_discord_write_evidence = inflight.current_msg_len > 0
-        || inflight.response_sent_offset > 0
-        || inflight.last_watcher_relayed_offset.is_some();
-    if !has_discord_write_evidence {
-        return None;
-    }
-
-    discord::inflight::parse_updated_at_unix(&inflight.updated_at)
-        .and_then(|seconds| seconds.checked_mul(1000))
 }
 
 fn trace_relay_health_classification(
@@ -563,8 +439,11 @@ async fn watcher_state_snapshot_for_shared(
             .iter()
             .any(|entry| *entry.value() == channel);
     if !session.attached
-        && !session.has_relay_coord
-        && !session.inflight_state_present
+        && matches!(
+            session.coord_observation,
+            super::super::relay_health::CoordFrontierObservation::Absent
+        )
+        && !session.bridge_active
         && !mailbox_engaged
         && !has_thread_proof
     {
@@ -573,22 +452,12 @@ async fn watcher_state_snapshot_for_shared(
 
     let tmux_session_alive =
         SessionEnrichment::probe_tmux_session_alive(authoritative_tmux_session.as_deref()).await;
-    let desynced = session.desynced(tmux_session_alive == Some(true), session.attached);
-    let active_turn =
-        relay_active_turn_from_inflight(mailbox_has_cancel_token, session.inflight.as_ref());
-    let unpaired_active_token_reconfirmed = unpaired_active_token::reconfirm(
-        &shared,
-        provider_kind.as_ref(),
-        channel,
-        &mailbox_snapshot,
-        session.inflight_state_present,
-    )
-    .await;
+    let desynced = session.desynced;
+    let active_turn = relay_active_turn(&mailbox_snapshot);
     let (relay_thread_proof, _) = health_observation::relay_thread_proof_for_channel(
         &shared,
-        provider_kind.as_ref(),
         channel,
-        mailbox_has_cancel_token || session.inflight_state_present || session.attached,
+        mailbox_has_cancel_token || session.bridge_active || session.attached,
         None,
     )
     .await;
@@ -600,16 +469,15 @@ async fn watcher_state_snapshot_for_shared(
         mailbox_turn_started_at_ms: mailbox_snapshot
             .turn_started_at
             .map(|started_at| started_at.timestamp_millis()),
-        unpaired_active_token_reconfirmed,
         queue_depth: mailbox_snapshot.queue_depth(),
         watcher_attached: session.attached,
         watcher_attached_stale: session.watcher_attached_stale,
         watcher_owner_channel_id: session.watcher_owner_channel_id,
         tmux_session: authoritative_tmux_session.clone(),
         tmux_alive: tmux_session_alive,
-        bridge_inflight_present: session.inflight_state_present,
-        bridge_current_msg_id: session.inflight_current_msg_id(),
-        watcher_owns_live_relay: session.watcher_owns_live_relay(),
+        delivery_active: session.bridge_active,
+        watcher_owns_live_relay: session.watcher_owner_channel_id == Some(channel.get())
+            && !session.watcher_attached_stale,
         last_relay_ts_ms: session.last_relay_ts_ms,
         last_relay_offset: session.last_relay_offset,
         last_capture_offset: session.last_capture_offset,
@@ -617,10 +485,8 @@ async fn watcher_state_snapshot_for_shared(
         desynced,
         thread_proof: relay_thread_proof,
         active_turn,
-        last_outbound_activity_ms: last_outbound_activity_ms(
-            session.last_relay_ts_ms,
-            session.inflight.as_ref(),
-        ),
+        last_outbound_activity_ms: (session.last_relay_ts_ms > 0)
+            .then_some(session.last_relay_ts_ms),
     });
     let relay_stall_state = transcript_binding_stall::classify_relay_stall(&relay_health);
     trace_relay_health_classification(&relay_health, relay_stall_state);
@@ -632,14 +498,7 @@ async fn watcher_state_snapshot_for_shared(
         .as_deref()
         .and_then(crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session);
     let (bound_output_path, bound_session_id) = resolve_bound_selector(
-        session
-            .inflight
-            .as_ref()
-            .and_then(|state| state.output_path.as_deref()),
-        session
-            .inflight
-            .as_ref()
-            .and_then(|state| state.session_id.as_deref()),
+        session.watcher_output_path.as_deref(),
         tmux_runtime_binding.as_ref(),
     );
     let transcript_binding_stall = transcript_binding_stall::resolve_transcript_binding_stall(
@@ -650,22 +509,6 @@ async fn watcher_state_snapshot_for_shared(
         super::e2e_cells::E2eCells::is_configured_cell,
         tmux_session_alive,
         transcript_binding_stall::TurnFacts::new(channel.get(), &mailbox_snapshot, &session),
-    );
-    // #5071 T4-B4 (4987 S4): compare the row's transcript coordinate against the
-    // registry's independently resolved one by FILE IDENTITY. Does NOT replace
-    // T4-B0's path-string record in `SessionEnrichment`, untouched and already
-    // fired for this poll; on a split the two coexist until a follow-up retires
-    // B0's. Descriptive only — no verdict, no classifier, no recovery here (T4-B6
-    // owns composition). Unix-gated with reachability: identity is `(dev, ino)`.
-    #[cfg(unix)]
-    super::reachability::divergence::observe_row_coordinate_divergence(
-        provider_name,
-        channel.get(),
-        session
-            .inflight
-            .as_ref()
-            .and_then(|state| state.output_path.as_deref()),
-        session.watcher_output_path.as_deref(),
     );
     #[cfg(unix)]
     let reachability_observation = provider_kind.as_ref().and_then(|provider| {
@@ -681,13 +524,9 @@ async fn watcher_state_snapshot_for_shared(
             observe_relay_verdict(RelayVerdictProbe {
                 provider: Some(provider),
                 channel_id: channel.get(),
-                row_output_path: session
-                    .inflight
-                    .as_ref()
-                    .and_then(|state| state.output_path.as_deref()),
+                row_output_path: None,
                 registry_output_path: session.watcher_output_path.as_deref(),
                 pane_idle_confirmed: operands.pane_idle_confirmed,
-                rowless_turn: operands.rowless_turn,
                 placeholder_present: operands.placeholder_present,
                 executor: operands.executor,
                 now_epoch_ms: operands.now_epoch_ms,
@@ -704,19 +543,12 @@ async fn watcher_state_snapshot_for_shared(
         tmux_session: authoritative_tmux_session,
         watcher_owner_channel_id: session.watcher_owner_channel_id,
         last_relay_offset: session.last_relay_offset,
-        durable_frontier: session.frontier_provenance.durable_observation,
-        inflight_state_present: session.inflight_state_present,
         last_relay_ts_ms: session.last_relay_ts_ms,
         last_capture_offset: session.last_capture_offset,
-        capture_coordinate: session.capture_coordinate.clone(),
         unread_bytes: session.unread_bytes,
         tail_observation: session.tail_observation,
         desynced,
         reconnect_count: session.reconnect_count,
-        inflight_started_at: session.inflight_started_at(),
-        inflight_updated_at: session.inflight_updated_at(),
-        inflight_user_msg_id: session.inflight_user_msg_id(),
-        inflight_current_msg_id: session.inflight_current_msg_id(),
         tmux_session_alive,
         has_pending_queue,
         mailbox_active_user_msg_id,
@@ -724,19 +556,6 @@ async fn watcher_state_snapshot_for_shared(
         bound_output_path,
         bound_session_id,
         transcript_binding_stall: transcript_binding_stall.as_str(),
-        inflight_terminal_delivery_committed: session.inflight_terminal_delivery_committed(),
-        inflight_identity: session
-            .inflight
-            .as_ref()
-            .map(discord::inflight::InflightTurnIdentity::from_state),
-        inflight_finalizer_turn_id: session
-            .inflight
-            .as_ref()
-            .map(|state| state.effective_finalizer_turn_id()),
-        inflight_output_path: session
-            .inflight
-            .as_ref()
-            .and_then(|state| state.output_path.clone()),
         #[cfg(unix)]
         reachability_observation,
         relay_stall_state,
@@ -930,7 +749,6 @@ async fn build_health_snapshot_inner(
         e2e_cells,
         expired_relay_ledgers,
         idle_unobserved_relays,
-        restart_marking_short_passes: discord::inflight::short_passes(),
         providers: provider_entries,
         mailboxes: mailbox_entries,
         mailbox_observation_failures: read_failures,
@@ -1049,8 +867,7 @@ mod tests {
 
     use super::{
         HealthRegistry, authoritative_tmux_session, build_health_snapshot,
-        build_public_health_snapshot, rebind_origin_inflight_is_idle,
-        relay_active_turn_from_inflight, resolve_bound_selector,
+        build_public_health_snapshot, resolve_bound_selector,
     };
     // #5071 T4-B6: the polarity tests below name the `#[cfg(unix)]` reachability
     // tree, so they are gated with the seam they exercise. `HealthStatus` rides
@@ -1072,10 +889,7 @@ mod tests {
     use crate::services::discord::health::reachability::verdict::{
         ReachabilityUnknownReason, ReachabilityVerdict,
     };
-    use crate::services::discord::inflight::InflightTurnState;
-    use crate::services::discord::relay_health::RelayActiveTurn;
     use crate::services::provider::{CancelToken, ProviderKind};
-    use chrono::TimeZone;
 
     const AGENTDESK_ROOT_DIR_ENV: &str = "AGENTDESK_ROOT_DIR";
     static NEXT_ABSENT_MAILBOX_CHANNEL: AtomicU64 = AtomicU64::new(9_406_800_000_000);
@@ -1481,72 +1295,6 @@ mod tests {
         }
     }
 
-    /// #3631: a rebind-origin row with NO cancel token is idle (so the channel
-    /// is not falsely reported as an active foreground stream and queued
-    /// messages can dispatch). A cancel token present (a real turn started on
-    /// the adopted session) or a non-rebind-origin row is NOT idle.
-    #[test]
-    fn rebind_origin_idle_only_without_cancel_token() {
-        // rebind-origin + no cancel token → idle.
-        assert!(rebind_origin_inflight_is_idle(false, true));
-        // rebind-origin + live cancel token → NOT idle (real turn running).
-        assert!(!rebind_origin_inflight_is_idle(true, true));
-        // not a rebind-origin row → never idle via this seam.
-        assert!(!rebind_origin_inflight_is_idle(false, false));
-        assert!(!rebind_origin_inflight_is_idle(true, false));
-    }
-
-    #[test]
-    fn stale_ownerless_external_input_inflight_is_not_foreground_even_with_cancel_token() {
-        let now_unix = chrono::Utc::now().timestamp();
-        let stale_unix = now_unix
-            - (crate::services::discord::inflight::INFLIGHT_STALENESS_THRESHOLD_SECS as i64)
-            - 1;
-        let stale_updated_at = chrono::Local
-            .timestamp_opt(stale_unix, 0)
-            .single()
-            .expect("valid local time")
-            .format("%Y-%m-%d %H:%M:%S")
-            .to_string();
-        let state: InflightTurnState = serde_json::from_value(serde_json::json!({
-            "version": 9,
-            "provider": "codex",
-            "channel_id": 42,
-            "channel_name": "adk-cdx",
-            "request_owner_user_id": 7,
-            "user_msg_id": 8,
-            "current_msg_id": 0,
-            "current_msg_len": 3,
-            "user_text": "typed in TUI",
-            "source": "text",
-            "session_id": null,
-            "tmux_session_name": "AgentDesk-codex-adk-cdx",
-            "output_path": "/tmp/rollout.jsonl",
-            "input_fifo_path": null,
-            "last_offset": 0,
-            "full_response": "",
-            "response_sent_offset": 0,
-            "started_at": stale_updated_at,
-            "updated_at": stale_updated_at,
-            "terminal_delivery_committed": false,
-            "relay_owner_kind": "none",
-            "turn_source": "external_input",
-            "injected_prompt_message_id": 8
-        }))
-        .expect("deserialize external-input inflight row");
-
-        assert_eq!(
-            relay_active_turn_from_inflight(false, Some(&state)),
-            RelayActiveTurn::None,
-            "stale ownerless TUI-direct synthetic rows must not strand recovery in active_foreground_stream"
-        );
-        assert_eq!(
-            relay_active_turn_from_inflight(true, Some(&state)),
-            RelayActiveTurn::None,
-            "restart recovery can resurrect a cancel token for the stale row, but not the lost bridge tail"
-        );
-    }
-
     /// #4408 phase-2 (I1) case 3 (neither): with no inflight row and no runtime
     /// binding both fields are `None`, so `skip_serializing_if` omits them from
     /// the `watcher-state` JSON and the watchdog reads B as absent (fail-closed).
@@ -1560,7 +1308,7 @@ mod tests {
             bound_session_id: Option<String>,
         }
 
-        let (bound_output_path, bound_session_id) = resolve_bound_selector(None, None, None);
+        let (bound_output_path, bound_session_id) = resolve_bound_selector(None, None);
         assert!(bound_output_path.is_none());
         assert!(bound_session_id.is_none());
         let omitted = serde_json::to_value(BoundFieldsProbe {
@@ -1573,7 +1321,7 @@ mod tests {
 
         // A resolved value IS emitted under the same attribute (blank-guarded).
         let (bound_output_path, bound_session_id) =
-            resolve_bound_selector(Some("/tmp/live.jsonl"), Some("   "), None);
+            resolve_bound_selector(Some("/tmp/live.jsonl"), None);
         let emitted = serde_json::to_value(BoundFieldsProbe {
             bound_output_path,
             bound_session_id,

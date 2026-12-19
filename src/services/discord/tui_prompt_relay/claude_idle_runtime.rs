@@ -1,5 +1,3 @@
-#[cfg(unix)]
-use super::super::recovery_engine::recover_idle_partial_response;
 use super::*;
 
 use super::source_tick::CLAUDE_IDLE_FRESH_TRANSCRIPT_LOOKBACK_BYTES;
@@ -81,19 +79,6 @@ async fn relay_claude_inputs_and_recovery(
         transcript_path,
     } in candidates
     {
-        if let Some(row) =
-            super::super::inflight::load_inflight_state(&ProviderKind::Claude, channel_id.get())
-        {
-            // Recovery offsets belong to the retained row's source, even after rebinding.
-            let Some(source) = row.output_path.as_deref().map(Path::new) else {
-                continue;
-            };
-            if let Some(http) = shared.serenity_http_or_token_fallback() {
-                recover_idle_partial_response(&http, shared, &row, source).await;
-            }
-            continue;
-        }
-
         let Some(transcript_path) = transcript_path else {
             continue;
         };

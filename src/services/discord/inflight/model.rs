@@ -11,7 +11,6 @@ use super::relay_circuit_evidence::CircuitPendingEvidence;
 use circuit_evidence::mix_finalizer_hash;
 mod identity;
 mod legacy_replay_coordinate;
-mod presence_identity;
 mod serde_adapters;
 mod state_ops;
 mod turn_kinds;
@@ -276,34 +275,6 @@ pub struct InflightTurnState {
     /// Restart generation at which this turn was born.
     #[serde(default)]
     pub born_generation: u64,
-    /// #3293: count of restarts whose recovery terminal relay failed
-    /// transiently for this row. Additive `#[serde(default)]` field —
-    /// no `INFLIGHT_STATE_VERSION` bump per the #2235 compat convention.
-    #[serde(default)]
-    pub recovery_relay_attempts: u32,
-    /// #3918: durable per-turn idempotency marker for the committed-then-gone
-    /// anchor-repost fallback (#3607/#3610). Set to `true` immediately AFTER a
-    /// `Delivered` send-new repost and BEFORE the row is cleared, so that if the
-    /// subsequent `clear_inflight_state` fails (returns `false`) or the process
-    /// crashes after this write, the next boot re-loads this row with the marker
-    /// set and `try_recover_anchor_repost` short-circuits to `None` instead of
-    /// re-posting the same answer a SECOND time. This is the primary
-    /// at-most-once guard for the realistic unbounded loop (a silently failing
-    /// clear). Additive `#[serde(default)]` field — legacy rows deserialize as
-    /// `false`, no `INFLIGHT_STATE_VERSION` bump per the #2235 compat convention.
-    #[serde(default)]
-    pub anchor_reposted: bool,
-    /// #3918: count of committed-then-gone anchor-repost send-new ATTEMPTS for
-    /// this turn, bumped durably BEFORE each send. Hard-bounds the residual
-    /// Discord-accept→marker-write crash window (where `anchor_reposted` was not
-    /// yet recorded) to at most `RECOVERY_RELAY_RESTART_ATTEMPT_BUDGET` posts so
-    /// duplication can never be unbounded. Deliberately DISTINCT from
-    /// `recovery_relay_attempts` (the transient-failure retry budget) so the
-    /// pre-send count never double-counts against the `PreserveAndCount` bump —
-    /// a premature force-clear there would re-introduce the #3607 data loss.
-    /// Additive `#[serde(default)]` field; legacy rows deserialize as `0`.
-    #[serde(default)]
-    pub anchor_repost_attempts: u32,
     /// #3976: durable per-row marker stamped ONLY after a genuinely confirmed
     /// `SessionBoundRelay` TUI-direct terminal delivery (the POST landed AND the
     /// identity gate matched AND the `confirmed_end_offset` watermark advance
@@ -320,7 +291,6 @@ pub struct InflightTurnState {
     /// discriminator: `session_bound_relay_external_input_orphan_shape_at`
     /// excludes a row with it set, so a delivered row is NOT reclaimed while a
     /// genuine never-delivered black-hole (flag still `false`) STILL is. Same
-    /// idempotency-marker pattern as `anchor_reposted` (#3918). Additive
     /// `#[serde(default)]` field — legacy rows deserialize as `false`, no
     /// `INFLIGHT_STATE_VERSION` bump per the #2235 compat convention.
     #[serde(default)]
@@ -1147,9 +1117,6 @@ impl InflightTurnState {
             updated_at: now,
             save_generation: 0,
             born_generation,
-            recovery_relay_attempts: 0,
-            anchor_reposted: false,
-            anchor_repost_attempts: 0,
             session_bound_delivered: false,
             any_tool_used: false,
             has_post_tool_text: false,

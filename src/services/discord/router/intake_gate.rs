@@ -19,7 +19,6 @@ mod live_entry_tests;
 mod queue_effects;
 mod remote_agent;
 mod reply_context;
-pub(super) mod stale_turn;
 
 pub(in crate::services::discord) use gate::{
     TurnBotIds, TurnMessageRejection, turn_message_rejection,
@@ -33,7 +32,6 @@ use gate::{
 use queue_effects::IntakeGateQueueEffects;
 pub(in crate::services::discord::router) use queue_effects::should_schedule_post_enqueue_idle_drain;
 use reply_context::build_reply_context;
-use stale_turn::mailbox_has_live_active_turn_or_cleanup_stale_proof;
 
 async fn report_queue_save_failure(
     ctx: &serenity::Context,
@@ -681,13 +679,7 @@ pub(in crate::services::discord) async fn handle_event(
             // Queue messages while AI is in progress (executed as next turn after current finishes)
             let direct = adoption == Ok(true)
                 && crate::services::tui_o::cutover::owns_output(channel_id.get());
-            if !direct && mailbox_has_live_active_turn_or_cleanup_stale_proof(
-                &data.shared,
-                &data.provider,
-                channel_id,
-            )
-            .await
-            {
+            if !direct && mailbox_has_active_turn(&data.shared,channel_id).await {
                 let is_shutting_down = data
                     .shared
                     .restart

@@ -655,14 +655,12 @@ pub(super) struct ProviderWorktreeIsolationOutcome {
 fn reconstruct_unowned_managed_worktree(
     session: &mut DiscordSession,
     conflict: Option<&str>,
-    provider: &ProviderKind,
-    channel_id: ChannelId,
     canonical: &str,
 ) -> bool {
     if conflict.is_some() {
         return false;
     }
-    reconstruct_managed_worktree_metadata(session, provider, channel_id, canonical);
+    reconstruct_managed_worktree_metadata(session, canonical);
     session.worktree.is_some()
 }
 
@@ -714,13 +712,7 @@ pub(super) async fn ensure_provider_worktree_isolation(
             .and_then(|session| session.worktree.as_ref())
             .is_some();
         let reconstructed = data.sessions.get_mut(&channel_id).is_some_and(|session| {
-            reconstruct_unowned_managed_worktree(
-                session,
-                conflict.as_deref(),
-                provider,
-                channel_id,
-                &canonical,
-            )
+            reconstruct_unowned_managed_worktree(session, conflict.as_deref(), &canonical)
         });
         let session_channel_name = data
             .sessions
@@ -747,7 +739,6 @@ pub(super) async fn ensure_provider_worktree_isolation(
         return ProviderWorktreeIsolationOutcome::default();
     };
 
-    let base_commit = crate::services::platform::git_head_commit(&canonical);
     let mut stale_session_id = None;
     {
         let mut data = shared.core.lock().await;
@@ -762,20 +753,6 @@ pub(super) async fn ensure_provider_worktree_isolation(
             });
         }
     }
-    if let Some(mut inflight) =
-        super::super::super::inflight::legacy_channel_state(provider, channel_id.get())
-    {
-        inflight.set_worktree_context(
-            Some(worktree_path.clone()),
-            Some(branch_name.clone()),
-            base_commit,
-        );
-        let _ = super::super::super::inflight::save_inflight_state_if_identity_unchanged(
-            &inflight,
-            "provider_worktree_isolation",
-        );
-    }
-
     let ts = chrono::Local::now().format("%H:%M:%S");
     if let Some(conflict) = conflict {
         tracing::info!(

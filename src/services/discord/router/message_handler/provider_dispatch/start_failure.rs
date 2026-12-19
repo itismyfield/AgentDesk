@@ -10,7 +10,6 @@ use crate::services::discord::queue_io::input_owner::refusal::{
     Attempt, Cause, Failure as EffectFailure, Refusal,
 };
 use crate::services::discord::queue_io::input_owner::{claude_handoff, held_watch};
-use crate::services::discord::turn_finalizer::native_prepare::unwind_untouched_start;
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, PendingQueueItem, RetryWaitCause};
 
 #[derive(Clone, Copy, serde::Serialize)]
@@ -481,18 +480,10 @@ impl Failure {
             self.wait_for_retry(turn.channel_id, cause, Some(read));
         }
         if stopped || unsent {
-            // A cleanup cancel (the producer's own pre-key unwind) publishes no cause; a stop does,
-            // and keeps the row for its own settlement.
             let cleanup =
                 turn.cancel.is_completion_cleanup() && turn.cancel.cancel_source_kind().is_none();
             if unsent && !before_key && (!cancelled || cleanup) {
-                unwind_untouched_start(
-                    turn.provider,
-                    turn.channel_id,
-                    self.front.1.message_id,
-                    &turn.cancel,
-                    turn.native_context.as_ref(),
-                );
+                crate::services::provider::herdr_before_start::seal_untouched_exit(&turn.cancel);
             }
             return Err(error);
         }
@@ -646,7 +637,7 @@ pub(in crate::services::discord) static COMMIT_GATE: std::sync::Mutex<Option<Com
 pub(in crate::services::discord) static BRIDGE_GATE: std::sync::Mutex<Option<CommitGate>> =
     std::sync::Mutex::new(None);
 
-async fn token_released(
+pub(in crate::services::discord) async fn token_released(
     shared: &Shared,
     channel: poise::serenity_prelude::ChannelId,
     mailbox: &ChannelMailboxHandle,

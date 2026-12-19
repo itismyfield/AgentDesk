@@ -331,67 +331,6 @@ pub(in crate::services::discord) fn clear_episode_with(
     }
 }
 
-/// Clears a restart-settled admitted Herdr row only while the locked fresh row is still that
-/// episode: its nonce, a prior generation, its kind, anchor and save generation, and its delivery
-/// ack, its recorded receipt mark, or, with `o_body`, O still owning the destination body that
-/// row would have delivered.
-#[cfg(unix)]
-pub(in crate::services::discord) fn clear_admitted_restart_terminal(
-    provider: &ProviderKind,
-    snapshot: &InflightTurnState,
-    nonce: &str,
-    current_generation: u64,
-    o_body: bool,
-) -> GuardedClearOutcome {
-    let Some(root) = inflight_runtime_root() else {
-        return GuardedClearOutcome::Missing;
-    };
-    let path = inflight_state_path(&root, provider, snapshot.channel_id);
-    let Ok(_lock) = lock_inflight_state_path(&path) else {
-        return GuardedClearOutcome::IoError;
-    };
-    let Ok(data) = fs::read_to_string(&path) else {
-        return GuardedClearOutcome::Missing;
-    };
-    if raw_before_start_receipt(&data) {
-        return GuardedClearOutcome::IoError;
-    }
-    let Ok(fresh) = serde_json::from_str::<InflightTurnState>(&data) else {
-        return GuardedClearOutcome::Missing;
-    };
-    let pin = crate::services::discord::inflight::InflightEpisodePin::from_state(snapshot);
-    let other_kind =
-        fresh.tui_terminal_kind.is_none() || fresh.tui_terminal_kind != snapshot.tui_terminal_kind;
-    let o_owned = o_body
-        && crate::services::discord::turn_bridge::before_start_stop::o_owns_body(&fresh)
-            == Some(true);
-    if nonce.is_empty()
-        || fresh.turn_nonce.as_deref() != Some(nonce)
-        || fresh.born_in_generation(current_generation)
-        || other_kind
-        || !(fresh.terminal_delivery_committed || o_owned || fresh.terminal_receipt.is_some())
-        || fresh.save_generation != snapshot.save_generation
-        || !pin.matches_state(&fresh)
-    {
-        return GuardedClearOutcome::UserMsgMismatch;
-    }
-    let expected = InflightTurnIdentity::from_state(snapshot);
-    let outcome = guarded_identity_clear_outcome(&fresh, &expected, Some(nonce));
-    if outcome != GuardedClearOutcome::Cleared {
-        return outcome;
-    }
-    let reason = "clear_admitted_restart_terminal";
-    remove_identity_matched_state(
-        &path,
-        provider,
-        snapshot.channel_id,
-        &expected,
-        fresh,
-        reason,
-    )
-    .0
-}
-
 impl InflightTurnState {
     /// Clears the row of a restart-settled policy receipt only while the locked fresh row is still
     /// this snapshot's delivered receipt row of a prior generation.

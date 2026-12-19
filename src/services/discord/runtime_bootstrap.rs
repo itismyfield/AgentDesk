@@ -38,7 +38,7 @@ pub(in crate::services::discord) async fn restore_queued_and_inflight_for_tests(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
 ) -> Vec<(ChannelId, MessageId, MessageId)> {
-    queued_recovery::restore_queued_and_inflight_work(http, shared, provider).await
+    queued_recovery::restore_queued_work(http, shared, provider).await
 }
 
 pub(in crate::services::discord) use queued_recovery::{
@@ -53,8 +53,6 @@ mod shared_data;
 pub(crate) use shared_data::shared_data_without_policy_for_tests;
 mod shutdown;
 mod spawns;
-#[cfg(all(test, unix))]
-pub(in crate::services::discord) use spawns::commit_restart_for_tests;
 mod startup_doctor;
 
 pub(in crate::services::discord) use self::framework_setup::run_bot_build_slash_commands;

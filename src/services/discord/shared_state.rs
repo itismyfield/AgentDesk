@@ -20,7 +20,6 @@ use poise::serenity_prelude::{ChannelId, MessageId};
 
 use crate::services::provider::ProviderKind;
 
-use super::outbound::restart_report_types::RestartCompletionReport;
 use super::{
     ModelPickerPendingState, QueueExitVisibleCard, SharedData, placeholder_cleanup,
     placeholder_controller, placeholder_live_events,
@@ -39,19 +38,9 @@ pub type ChannelOwners =
 #[cfg(unix)]
 pub type NativeClearPorts = super::native_owners::NativeClearPorts<SharedData>;
 
-#[derive(Default)]
-pub struct RestartRestore {
-    pub report: Option<RestartCompletionReport>,
-    pub committed: bool,
-}
-
 /// Catch-up, restart and recovery operations installed by the runtime bootstrap.
 pub struct RuntimePorts {
     pub catch_up_retry_sweep: CatchUpRetrySweep,
-    pub clear_restart_report_for_orphan: fn(&ProviderKind, u64),
-    pub load_restart_report:
-        fn(&ProviderKind, &super::inflight::InflightTurnState) -> RestartRestore,
-    pub clear_loaded_restart_report: fn(Option<&RestartCompletionReport>),
     pub idle_tmux_repair_ready_for_input: fn(&ProviderKind, u64, &str) -> bool,
     #[cfg(unix)]
     pub consent_endpoint: fn(u64) -> Option<crate::services::herdr_launch::HerdrLaunchEndpoint>,

@@ -270,8 +270,20 @@ pub(super) fn prompt_failure(
     }
 }
 
+pub fn inline_media_budget_exceeded(message: &str, stderr: &str) -> bool {
+    crate::services::stream_json_cli::stream_error::matches_stream_error(
+        message,
+        stderr,
+        &[
+            ("total inline media exceeds", false),
+            ("request inline media budget exceeded", true),
+            ("exceeds remaining inline media budget", true),
+        ],
+    )
+}
+
 pub(super) fn media_failure(text: &str, reached_model: bool) -> Option<TurnFailure> {
-    crate::services::discord::turn_bridge::stale_resume::inline_media_budget_exceeded(text, "")
+    inline_media_budget_exceeded(text, "")
         .then(|| TurnFailure {
             code: Some(INLINE_MEDIA.into()),
             disposition: Disposition::Broken,

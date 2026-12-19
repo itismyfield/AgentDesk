@@ -4,7 +4,7 @@
 use super::*;
 use crate::config::TestEnvVarGuard;
 use crate::config::test_env_lock::{SharedTestEnvLockGuard, acquire_shared_test_env_lock};
-use crate::services::discord::inflight::{anchor_repost, budget, clear_store, restart_mark};
+use crate::services::discord::inflight::clear_store;
 use crate::services::discord::runtime_store::PARENT_DIR_FSYNC_FLUSHES;
 use crate::services::discord::runtime_store::durable_probe::{Event, Plan, Step, Watch};
 use std::path::{Path, PathBuf};
@@ -87,46 +87,6 @@ fn identity(row: &InflightTurnState) -> InflightTurnIdentity {
 
 fn sites() -> Vec<Site> {
     vec![
-        Site {
-            name: "restart mode marker",
-            seeded: true,
-            removes: false,
-            write: |env, row| {
-                let outcome = set_inflight_restart_mode_under_lock(
-                    &env.path(row.channel_id),
-                    InflightRestartMode::DrainRestart,
-                );
-                matches!(outcome, restart_mark::MarkOutcome::Marked)
-            },
-        },
-        Site {
-            name: "anchor repost guard",
-            seeded: true,
-            removes: false,
-            write: |env, row| {
-                anchor_repost::mark_anchor_reposted_if_matches_identity_in_root(
-                    &env.root,
-                    &P,
-                    row.channel_id,
-                    &identity(row),
-                    row.turn_start_offset,
-                ) == GuardedSaveOutcome::Saved
-            },
-        },
-        Site {
-            name: "recovery attempt counter",
-            seeded: true,
-            removes: false,
-            write: |env, row| {
-                budget::bump_recovery_relay_attempts_if_matches_identity_in_root(
-                    &env.root,
-                    &P,
-                    row.channel_id,
-                    &identity(row),
-                    row.turn_start_offset,
-                ) == GuardedSaveOutcome::Saved
-            },
-        },
         Site {
             name: "delivery mirror",
             seeded: true,

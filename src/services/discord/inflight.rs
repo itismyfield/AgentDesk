@@ -5,8 +5,6 @@
 //! `docs/relay-state-contract.md` (#1222 / #1224). Any change that touches
 //! relay producers/consumers must keep the invariants there satisfied.
 
-pub(in crate::services::discord) mod anchor_repost;
-pub(in crate::services::discord) mod budget;
 mod destructive_commit;
 mod finalizer_identity;
 mod herdr_turn_evidence;
@@ -25,7 +23,7 @@ pub use host_recovery_guard::{
 };
 #[cfg(unix)]
 pub(in crate::services::discord) use host_recovery_guard::{
-    marker_witness, mirror_host_for_lookup, with_inflight_row,
+    marker_witness, mirror_host_for_lookup,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use stale_read_test_support::{
@@ -110,7 +108,6 @@ pub use managed_submission::{SubmissionPhase, fault};
 pub(in crate::services::discord) use store::InflightDeliveryRewindReason;
 #[cfg(any(test, feature = "test-support"))]
 pub use store::boot_observation::Probe as SidecarAttemptProbe;
-use store::inflight_provider_dir;
 pub use store::inflight_state_path;
 pub use store::lock_inflight_state_path;
 pub use store::try_lock_inflight_state_path;
@@ -130,7 +127,8 @@ pub use self::rebind_reap::{
 };
 // Parent-internal helper (private in the parent before the move): re-imported so
 // inflight-core resolves it unchanged, WITHOUT widening it to the discord module.
-use self::rebind_reap::{reap_abandoned_rebind_origin_locked_in_root, rebind_origin_age_secs};
+#[cfg(test)]
+use self::rebind_reap::reap_abandoned_rebind_origin_locked_in_root;
 // Symbols only referenced by the in-file `#[cfg(test)]` modules (their lib callers
 // moved into `rebind_reap`): re-imported test-only so the test modules resolve
 // `super::*` unchanged without emitting unused-import warnings in the lib build.
@@ -141,35 +139,15 @@ pub use self::rebind_reap::{
     reap_dead_watcher_rebind_origin_locked_in_root, should_reap_dead_watcher_rebind_origin,
 };
 pub mod removal;
-pub use removal::fence_custody_notice;
 #[cfg(any(test, feature = "test-support"))]
 #[path = "inflight/removal/stale_read_test_support.rs"]
 pub mod stale_read_test_support;
-#[cfg(unix)]
-pub(in crate::services::discord) use removal::native_activation_custody;
-#[cfg(any(test, feature = "test-support"))]
-pub use removal::{invalidate_stale_generation_scoped, load_inflight_probe_scoped};
-pub mod restart_mark;
-#[cfg(test)]
-pub(in crate::services::discord) use self::removal::custody_notice_text;
-pub use self::removal::invalidate_stale_generation;
-pub use self::removal::reap_inflight_rows_at_boot_blocking;
-#[cfg(test)]
-use self::removal::{
-    invalidate_stale_generation_in_root, set_test_tmux_alive_override, stale_removal_reason,
-};
-pub use self::removal::{
-    load_channel_inflight_for_probe, load_inflight_states_for_probe_from_root,
-};
-use self::removal::{load_inflight_probe_from_root_excluding, load_inflight_states_from_root};
 #[cfg(any(test, feature = "test-support"))]
 pub use self::save_store::save_inflight_state_in_root;
+#[cfg(unix)]
+pub(in crate::services::discord) use removal::native_activation_custody;
 
 pub(super) use self::removal::{log_inflight_remove, log_inflight_remove_for_path};
-#[cfg(any(test, feature = "test-support"))]
-pub use self::restart_mark::short_pass_event_for_test;
-pub use self::restart_mark::{ShortPass, mark_restart_mode_blocking, short_passes};
-
 pub mod watcher_state;
 pub(in crate::services::discord) use self::watcher_state::{
     WatcherProgressOutcome, WatcherRelayWatermarkPatch, WatcherStreamProgressPatch,
@@ -248,13 +226,9 @@ pub use self::save_store::{
     stamp_runtime_handoff_if_matches_identity, touch_inflight_state_if_matches_identity,
 };
 // Clear/Abandon cluster re-exports (original visibility mirrored).
-#[cfg(unix)]
-pub(in crate::services::discord) use self::clear_store::clear_admitted_restart_terminal;
-#[cfg(test)]
-pub(crate) use self::clear_store::request_inflight_abandon_if_matches_zero_owned;
 pub use self::clear_store::{
     GuardedClearOutcome, clear_inflight_state, clear_inflight_state_if_matches,
-    clear_inflight_state_if_matches_zero_owned, request_inflight_abandon_if_matches,
+    clear_inflight_state_if_matches_zero_owned,
 };
 pub use self::clear_store::{
     ReconcileClearOutcome, archive_inflight_state_if_matches_identity_generation,
@@ -266,8 +240,7 @@ pub use self::clear_store::{
     clear_inflight_state_if_matches_identity_turn_nonce,
     clear_lifecycle_inflight_state_if_matches_identity_after_death_evidence,
     clear_rebind_origin_for_reconcile, clear_rebind_origin_inflight_state_if_matches_identity,
-    refresh_inflight_last_offset_if_matches_identity,
-    request_inflight_abandon_for_captured_episode, row_is_current_generation,
+    refresh_inflight_last_offset_if_matches_identity, row_is_current_generation,
 };
 #[cfg(unix)]
 pub(in crate::services::discord) use self::clear_store::{rename_locked_row, unlink_locked_row};
@@ -317,14 +290,6 @@ use crate::services::provider::ProviderKind;
 // (and rows written by binaries that pre-date this field) still deserialize and
 // simply yield empty/None — no recovery regression, full compat each direction.
 const INFLIGHT_STATE_VERSION: u32 = 9;
-const INFLIGHT_MAX_AGE_SECS: u64 = 300; // 5 minutes
-const DRAIN_RESTART_MAX_AGE_SECS: u64 = 1800; // 30 minutes
-const HOT_SWAP_HANDOFF_MAX_AGE_SECS: u64 = 900; // 15 minutes
-/// #3293: restarts-with-failed-terminal-relay budget. `recovery_relay_attempts`
-/// grows at most once per boot (recovery runs once per boot), so this is a
-/// "3 consecutive restarts" budget, not a per-process retry cap.
-pub const RECOVERY_RELAY_RESTART_ATTEMPT_BUDGET: u32 = 3;
-
 /// #3581: current Unix epoch seconds (wall clock). Used to stamp a
 /// rebind-origin row's birth time at creation.
 pub(super) fn now_unix() -> i64 {
@@ -342,55 +307,6 @@ pub use removal::inflight_runtime_root;
 /// constant itself stays private so we control the single bump site.
 pub fn inflight_state_version() -> u32 {
     INFLIGHT_STATE_VERSION
-}
-
-/// Load all inflight states for a provider WITHOUT the verdict filter that
-/// `load_inflight_states_from_root` applies. Returns each state paired
-/// with its file-mtime age in seconds. Used by `placeholder_sweeper` so the
-/// sweeper can read-then-act-then-evict in one pass, including the stale
-/// entries the regular load path hides.
-pub fn load_inflight_states_for_sweep(provider: &ProviderKind) -> Vec<(InflightTurnState, u64)> {
-    let Some(root) = inflight_runtime_root() else {
-        return Vec::new();
-    };
-    let dir = inflight_provider_dir(&root, provider);
-    let Ok(entries) = fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for entry in entries.filter_map(|e| e.ok()) {
-        let path = entry.path();
-        if path.extension().and_then(|e| e.to_str()) != Some("json") {
-            continue;
-        }
-        if path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .and_then(|s| s.parse::<u64>().ok())
-            .is_some_and(crate::services::tui_o::cutover::owns_output)
-        {
-            continue;
-        }
-        let Ok(content) = fs::read_to_string(&path) else {
-            continue;
-        };
-        let Ok(state) = parse_inflight_state_content(&content) else {
-            continue;
-        };
-        if crate::services::tui_o::cutover::owns_output(state.channel_id)
-            || state.provider_kind().as_ref() != Some(provider)
-        {
-            continue;
-        }
-        let age_secs = fs::metadata(&path)
-            .ok()
-            .and_then(|meta| meta.modified().ok())
-            .and_then(|modified| modified.elapsed().ok())
-            .map(|elapsed| elapsed.as_secs())
-            .unwrap_or(0);
-        out.push((state, age_secs));
-    }
-    out
 }
 
 pub fn delete_inflight_state_file<'a>(
@@ -647,145 +563,6 @@ pub fn inflight_state_file_exists(provider: &ProviderKind, channel_id: u64) -> b
     inflight_state_path(&root, provider, channel_id).exists()
 }
 
-#[cfg(any(test, feature = "test-support"))]
-pub fn mark_all_inflight_states_restart_mode(
-    provider: &ProviderKind,
-    restart_mode: InflightRestartMode,
-) -> usize {
-    mark_all_inflight_states_restart_mode_checked(provider, restart_mode).unwrap_or(0)
-}
-
-#[cfg(any(test, feature = "test-support"))]
-pub(super) fn mark_all_inflight_states_restart_mode_checked(
-    provider: &ProviderKind,
-    restart_mode: InflightRestartMode,
-) -> Result<usize, String> {
-    let report = restart_mark::mark_restart_mode_report(provider, restart_mode);
-    match report.failed.first() {
-        Some(channel_id) => Err(format!(
-            "failed to persist restart mode for provider={} channel_id={channel_id}",
-            provider.as_str()
-        )),
-        None => Ok(report.marked),
-    }
-}
-
-/// #3860 — RMW the restart-mode marker on one inflight row under its advisory lock.
-///
-/// Re-reads the CURRENT on-disk state (so a delivery frontier that a concurrent
-/// draining watcher advanced between the unlocked enumeration and this write is
-/// preserved) and persists it with only `restart_mode` / `restart_generation`
-/// changed, under the same lock-then-read pattern as the other row clears.
-/// A row holding a policy or terminal receipt is left byte-identical. Deliberately does NOT route through
-/// `save_inflight_state_in_root` (which writes the *caller's* snapshot): the
-/// whole point is to keep the on-disk frontier rather than carry a stale one.
-fn set_inflight_restart_mode_under_lock(
-    path: &Path,
-    restart_mode: InflightRestartMode,
-) -> restart_mark::MarkOutcome {
-    use restart_mark::MarkOutcome::{Failed, Marked, SkippedPolicyReceipt};
-    let Ok(_lock) = lock_inflight_state_path(path) else {
-        return Failed;
-    };
-    if receipt_protected_path(path) {
-        return SkippedPolicyReceipt;
-    }
-    #[cfg(any(test, feature = "test-support"))]
-    if restart_mark::write_fault_for_test(path) {
-        return Failed;
-    }
-    let Some(mut state) = read_inflight_state_content(path) else {
-        return Failed;
-    };
-    // An execution whose terminal awaits its receipt has nothing to resume after the restart.
-    if state.terminal_receipt.is_some() {
-        return SkippedPolicyReceipt;
-    }
-    state.set_restart_mode(restart_mode);
-    state.ensure_finalizer_turn_id();
-    state.updated_at = now_string();
-    if bump_save_generation_for_write(path, &mut state).is_err() {
-        return Failed;
-    }
-    match serde_json::to_string_pretty(&state) {
-        Ok(json) if store::publish_row(path, &json).is_ok() => Marked,
-        _ => Failed,
-    }
-}
-
-/// Consumes a refused readoption's old marker without claiming the row or refreshing its age.
-pub(in crate::services::discord) fn consume_stale_restart_marker_if_identity_unchanged(
-    provider: &ProviderKind,
-    expected: &InflightTurnState,
-    current_generation: u64,
-) -> GuardedSaveOutcome {
-    use GuardedSaveOutcome::*;
-    let identity = InflightTurnIdentity::from_state(expected);
-    if identity.is_unnameable() {
-        return Unnameable;
-    }
-    let Some(root) = inflight_runtime_root() else {
-        return IoError;
-    };
-    let path = inflight_state_path(&root, provider, expected.channel_id);
-    let Ok(_lock) = lock_inflight_state_path(&path) else {
-        return IoError;
-    };
-    let data = match fs::read_to_string(&path) {
-        Ok(data) => data,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return RowAbsent,
-        Err(_) => return IoError,
-    };
-    let Ok(mut state) = serde_json::from_str::<InflightTurnState>(&data) else {
-        return IoError;
-    };
-    if !identity.matches_state(&state)
-        || state.turn_nonce != expected.turn_nonce
-        || state.born_generation != expected.born_generation
-        || state.channel_id != expected.channel_id
-        || state.provider != expected.provider
-        || state.request_owner_user_id != expected.request_owner_user_id
-    {
-        return SuccessorOwned;
-    }
-    let marker_generation = state.restart_generation.unwrap_or(state.born_generation);
-    if state.provider != provider.as_str()
-        || state.user_msg_id == 0
-        || state.request_owner_user_id == 0
-        || state.request_owner_user_id
-            == super::tui_direct_pending_start::TUI_DIRECT_SYNTHETIC_OWNER_USER_ID
-        || state.rebind_origin
-        || expected.rebind_origin
-        || state.readopted_from_inflight
-        || expected.readopted_from_inflight
-        || state.restart_mode.is_none()
-        || state.restart_mode != expected.restart_mode
-        || state.restart_generation != expected.restart_generation
-        || marker_generation == 0
-        || marker_generation >= current_generation
-        || receipt_protected_path(&path)
-    {
-        return AuthorityPinned;
-    }
-    state.clear_restart_mode();
-    if bump_save_generation_for_write(&path, &mut state).is_err() {
-        return IoError;
-    }
-    let Ok(json) = serde_json::to_string_pretty(&state) else {
-        return IoError;
-    };
-    if store::publish_row(&path, &json).is_err() {
-        return IoError;
-    }
-    tracing::info!(
-        provider = provider.as_str(),
-        channel_id = state.channel_id,
-        user_msg_id = state.user_msg_id,
-        "restart marker consumed: readoption refused"
-    );
-    Saved
-}
-
 /// Load a single inflight state by provider + channel_id (returns None if missing).
 pub fn load_inflight_state(provider: &ProviderKind, channel_id: u64) -> Option<InflightTurnState> {
     #[cfg(any(test, feature = "test-support"))]
@@ -853,29 +630,6 @@ pub fn load_inflight_state_read_only_result(
 #[path = "inflight/o_seed_observation.rs"]
 pub mod o_seed_observation;
 
-/// TUI turns left open on disk with the parent each recorded: a hint for which threads O reserves
-/// at boot, never evidence of the relationship.
-pub fn open_tui_thread_hints() -> Vec<(u64, u64)> {
-    use RuntimeHandoffKind::{ClaudeTui, CodexTui};
-    [ProviderKind::Claude, ProviderKind::Codex]
-        .iter()
-        .flat_map(load_inflight_states)
-        .filter(|state| matches!(state.runtime_kind, Some(ClaudeTui | CodexTui)))
-        .filter_map(|state| {
-            let hinted = state
-                .logical_channel_id
-                .filter(|p| *p != state.channel_id)?;
-            Some((state.channel_id, hinted))
-        })
-        .collect()
-}
-
-pub fn load_inflight_states(provider: &ProviderKind) -> Vec<InflightTurnState> {
-    inflight_runtime_root().map_or_else(Vec::new, |root| {
-        load_inflight_states_from_root(&root, provider)
-    })
-}
-
 #[derive(Debug, Clone)]
 pub enum InflightSignal {
     Completed { channel_id: u64, turn_id: u64 },
@@ -887,12 +641,25 @@ pub enum InflightSignal {
 pub mod synthetic_carry_forward_fixture_tests;
 
 #[cfg(test)]
+fn saved_rows(root: &Path, provider: &ProviderKind) -> Vec<InflightTurnState> {
+    let entries = match fs::read_dir(store::inflight_provider_dir(root, provider)) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+        Err(error) => panic!("{error}"),
+    };
+    entries
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+        .map(|path| read_inflight_state_content(&path).unwrap())
+        .collect()
+}
+
+#[cfg(test)]
 mod stall_recovery_tests {
     use super::clear_store::clear_rebind_origin_inflight_state_if_matches_identity_in_root;
     use super::clear_store::{
         clear_inflight_state_if_matches_identity_in_root,
         clear_inflight_state_if_matches_tmux_response_in_root,
-        request_inflight_abandon_if_matches_in_root,
     };
     use super::ownership_ops::clear_current_msg_if_matches_in_root;
     use super::save_store::identity_gate::save_existing_inflight_rebind_adoption_if_matches_identity_in_root;
@@ -914,8 +681,8 @@ mod stall_recovery_tests {
         clear_inflight_state_if_matches_in_root,
         clear_inflight_state_if_matches_zero_owned_in_root,
         inflight_state_allows_idle_tmux_repair_state, inflight_state_path,
-        load_inflight_states_from_root, refresh_inflight_last_offset_if_matches_identity_in_root,
-        save_inflight_state_in_root, validate_inflight_state_for_save,
+        refresh_inflight_last_offset_if_matches_identity_in_root, save_inflight_state_in_root,
+        saved_rows, validate_inflight_state_for_save,
     };
     use super::{
         INFLIGHT_STALENESS_THRESHOLD_SECS, inflight_state_is_stale,
@@ -1038,7 +805,7 @@ mod stall_recovery_tests {
 
         save_inflight_state_in_root(temp.path(), &state).expect("save inflight state");
 
-        let loaded = load_inflight_states_from_root(temp.path(), &ProviderKind::Claude);
+        let loaded = saved_rows(temp.path(), &ProviderKind::Claude);
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded[0].status_message_id, Some(123_456));
         assert_eq!(loaded[0].current_msg_id, 99);
@@ -1081,7 +848,7 @@ mod stall_recovery_tests {
         );
 
         save_inflight_state_in_root(temp.path(), &state).expect("save inflight state");
-        let loaded = load_inflight_states_from_root(temp.path(), &ProviderKind::Claude);
+        let loaded = saved_rows(temp.path(), &ProviderKind::Claude);
         assert_eq!(loaded.len(), 1);
         assert_eq!(
             loaded[0].followup_reply_context.as_deref(),
@@ -1155,7 +922,7 @@ mod stall_recovery_tests {
     }
 
     fn loaded_row(root: &Path, channel_id: u64) -> InflightTurnState {
-        load_inflight_states_from_root(root, &ProviderKind::Claude)
+        saved_rows(root, &ProviderKind::Claude)
             .into_iter()
             .find(|s| s.channel_id == channel_id)
             .expect("inflight row present")
@@ -1193,78 +960,6 @@ mod stall_recovery_tests {
             None,
             0,
         )
-    }
-
-    /// The failure path on a pure-spinner row: enqueue a durable abandon-request
-    /// (so the sweeper finalizes the "🔄 처리 중" card to "중단됨" by msg id) AND
-    /// DELETE the inflight row — freeing the channel immediately (no flag-on-live-
-    /// row, no busy regression).
-    #[test]
-    fn abandon_request_enqueues_record_and_deletes_row() {
-        let temp = crate::config::TestRuntimeRootGuard::new();
-        let state = spinner_row(4242, 8, 9001);
-        save_inflight_state_in_root(temp.path(), &state).expect("seed inflight row");
-
-        let outcome = request_inflight_abandon_if_matches_in_root(
-            temp.path(),
-            &ProviderKind::Claude,
-            4242,
-            8,
-            "tok",
-        );
-        assert_eq!(outcome, GuardedClearOutcome::Cleared);
-
-        // Row is DELETED (channel free).
-        assert!(
-            load_inflight_states_from_root(temp.path(), &ProviderKind::Claude).is_empty(),
-            "inflight row must be deleted (channel freed immediately)"
-        );
-        // Durable abandon-request carries the placeholder id + render fields.
-        let pending =
-            super::super::abandon_request_store::load_pending(&ProviderKind::Claude, "tok");
-        assert_eq!(pending.len(), 1, "one durable abandon-request");
-        assert_eq!(pending[0].0, 4242);
-        assert_eq!(pending[0].1.msg_id, 9001);
-        assert_eq!(pending[0].1.started_at, state.started_at);
-    }
-
-    /// #3859 r5 (codex P1): if the abandon-request fails to persist for a
-    /// finalizable placeholder, the inflight row MUST be PRESERVED (outcome
-    /// IoError) — never deleted without a record, which would re-strand the
-    /// placeholder forever (the original #3859 bug on the error path).
-    #[test]
-    fn abandon_request_preserves_row_when_enqueue_fails() {
-        let _lock = crate::config::shared_test_env_lock()
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        // Seed the inflight row in its own temp root.
-        let inflight_temp = TempDir::new().unwrap();
-        // Point AGENTDESK_ROOT_DIR (→ abandon-requests root) at a FILE so the
-        // store's atomic_write fails → enqueue returns Err.
-        let bad = TempDir::new().unwrap();
-        let bad_root = bad.path().join("not_a_dir");
-        std::fs::write(&bad_root, b"x").expect("seed file at root path");
-        let _env = set_agentdesk_root_for_test(&bad_root);
-
-        let state = spinner_row(4248, 8, 9001);
-        save_inflight_state_in_root(inflight_temp.path(), &state).expect("seed inflight row");
-
-        let outcome = request_inflight_abandon_if_matches_in_root(
-            inflight_temp.path(),
-            &ProviderKind::Claude,
-            4248,
-            8,
-            "tok",
-        );
-        assert_eq!(
-            outcome,
-            GuardedClearOutcome::IoError,
-            "enqueue failure must NOT delete the row"
-        );
-        assert!(
-            inflight_state_path(inflight_temp.path(), &ProviderKind::Claude, 4248).exists(),
-            "inflight row must be PRESERVED so the placeholder is not stranded"
-        );
     }
 
     /// #3558 core: a streaming progress write must PRESERVE the on-disk
@@ -1529,7 +1224,7 @@ mod stall_recovery_tests {
     // ---- #3351: relay-placeholder (`current_msg_id`) compare-and-clear ----
 
     fn loaded_current_msg_id(root: &Path, channel_id: u64) -> Option<u64> {
-        load_inflight_states_from_root(root, &ProviderKind::Claude)
+        saved_rows(root, &ProviderKind::Claude)
             .into_iter()
             .find(|s| s.channel_id == channel_id)
             .map(|s| s.current_msg_id)
@@ -1611,7 +1306,7 @@ mod stall_recovery_tests {
 
         save_inflight_state_in_root(temp.path(), &state).expect("save inflight state");
 
-        let loaded = load_inflight_states_from_root(temp.path(), &ProviderKind::Claude);
+        let loaded = saved_rows(temp.path(), &ProviderKind::Claude);
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded[0].runtime_kind, Some(RuntimeHandoffKind::ClaudeTui));
         assert_eq!(
@@ -1655,7 +1350,7 @@ mod stall_recovery_tests {
         let path = dir.join("555.json");
         std::fs::write(&path, serde_json::to_string(&value).unwrap()).unwrap();
 
-        let loaded = load_inflight_states_from_root(temp.path(), &ProviderKind::Claude);
+        let loaded = saved_rows(temp.path(), &ProviderKind::Claude);
         assert_eq!(loaded.len(), 1);
         assert!(loaded[0].runtime_kind.is_none());
         assert!(
@@ -1697,7 +1392,7 @@ mod stall_recovery_tests {
 
         save_inflight_state_in_root(temp.path(), &state).expect("save inflight state");
 
-        let loaded = load_inflight_states_from_root(temp.path(), &ProviderKind::Claude);
+        let loaded = saved_rows(temp.path(), &ProviderKind::Claude);
         assert_eq!(loaded.len(), 1);
         assert!(loaded[0].runtime_kind.is_none());
         assert_eq!(
@@ -1741,15 +1436,6 @@ mod stall_recovery_tests {
         state
     }
 
-    type EnvReset = crate::config::TestEnvVarGuard;
-
-    fn set_agentdesk_root_for_test(path: &Path) -> EnvReset {
-        crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-            "AGENTDESK_ROOT_DIR",
-            path,
-        )
-    }
-
     /// #2427 D/A wire — happy path. When the on-disk inflight has a
     /// matching `user_msg_id` and is neither a planned-restart marker
     /// nor a rebind origin, the explicit signal removes it.
@@ -1767,7 +1453,7 @@ mod stall_recovery_tests {
             user_msg_id,
         );
         assert_eq!(outcome, GuardedClearOutcome::Cleared);
-        assert!(load_inflight_states_from_root(temp.path(), &ProviderKind::Claude).is_empty());
+        assert!(saved_rows(temp.path(), &ProviderKind::Claude).is_empty());
     }
 
     /// #3041 P1-3 (Part a, B1): the identity-guarded save must NOT let a stale write
@@ -1804,7 +1490,7 @@ mod stall_recovery_tests {
         );
         assert!(outcome.is_identity_mismatch_legacy());
 
-        let rows = load_inflight_states_from_root(temp.path(), &ProviderKind::Claude);
+        let rows = saved_rows(temp.path(), &ProviderKind::Claude);
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].user_msg_id, 200, "newer turn must be preserved");
         assert_eq!(
@@ -1829,7 +1515,7 @@ mod stall_recovery_tests {
         );
 
         assert_eq!(outcome, GuardedClearOutcome::Cleared);
-        assert!(load_inflight_states_from_root(temp.path(), &ProviderKind::Claude).is_empty());
+        assert!(saved_rows(temp.path(), &ProviderKind::Claude).is_empty());
     }
 
     #[test]
@@ -1854,7 +1540,7 @@ mod stall_recovery_tests {
         );
         assert_eq!(outcome, GuardedClearOutcome::UserMsgMismatch);
 
-        let still_there = load_inflight_states_from_root(temp.path(), &ProviderKind::Claude);
+        let still_there = saved_rows(temp.path(), &ProviderKind::Claude);
         assert_eq!(still_there.len(), 1);
         assert_eq!(still_there[0].started_at, "2026-05-17 10:00:05");
         assert_eq!(
@@ -1897,7 +1583,7 @@ mod stall_recovery_tests {
             GuardedClearOutcome::UserMsgMismatch,
             "an offset-only-diff identity must NOT clear the live row"
         );
-        let still_there = load_inflight_states_from_root(temp.path(), &ProviderKind::Claude);
+        let still_there = saved_rows(temp.path(), &ProviderKind::Claude);
         assert_eq!(
             still_there.len(),
             1,
@@ -1918,7 +1604,7 @@ mod stall_recovery_tests {
             GuardedClearOutcome::Cleared,
             "the exact-offset identity clears the row"
         );
-        assert!(load_inflight_states_from_root(temp.path(), &ProviderKind::Claude).is_empty());
+        assert!(saved_rows(temp.path(), &ProviderKind::Claude).is_empty());
     }
 
     // #3358: pin the EXACT incident at the save level. The synthetic inflight's
@@ -1951,7 +1637,7 @@ mod stall_recovery_tests {
         );
 
         assert!(!refreshed);
-        let loaded = load_inflight_states_from_root(temp.path(), &ProviderKind::Claude);
+        let loaded = saved_rows(temp.path(), &ProviderKind::Claude);
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded[0].last_offset, 200);
     }
@@ -2085,7 +1771,7 @@ mod stall_recovery_tests {
             save_inflight_state_in_root(root.as_ref(), &fresh_turn).unwrap();
             let _ = clear_handle.join().expect("clear thread should not panic");
 
-            let loaded = load_inflight_states_from_root(root.as_ref(), &ProviderKind::Codex);
+            let loaded = saved_rows(root.as_ref(), &ProviderKind::Codex);
             assert_eq!(loaded.len(), 1);
             assert_eq!(loaded[0].started_at, fresh_turn.started_at);
             assert_eq!(loaded[0].user_text, "fresh prompt");
@@ -2107,7 +1793,7 @@ mod stall_recovery_tests {
             9,
         );
         assert_eq!(outcome, GuardedClearOutcome::UserMsgMismatch);
-        let still_there = load_inflight_states_from_root(temp.path(), &ProviderKind::Claude);
+        let still_there = saved_rows(temp.path(), &ProviderKind::Claude);
         assert_eq!(still_there.len(), 1);
         assert_eq!(still_there[0].user_msg_id, 4242);
     }
@@ -2117,7 +1803,7 @@ mod stall_recovery_tests {
         let temp = TempDir::new().unwrap();
         let snapshot = build_inflight_for_guard_tests(ProviderKind::Claude, 10, 4242);
         save_inflight_state_in_root(temp.path(), &snapshot).unwrap();
-        let observed = load_inflight_states_from_root(temp.path(), &ProviderKind::Claude)
+        let observed = saved_rows(temp.path(), &ProviderKind::Claude)
             .into_iter()
             .next()
             .unwrap();
@@ -2140,7 +1826,7 @@ mod stall_recovery_tests {
             );
 
         assert_eq!(outcome, GuardedClearOutcome::UserMsgMismatch);
-        let surviving = load_inflight_states_from_root(temp.path(), &ProviderKind::Claude);
+        let surviving = saved_rows(temp.path(), &ProviderKind::Claude);
         assert_eq!(surviving.len(), 1);
         assert_eq!(surviving[0].save_generation, progressed.save_generation);
         assert_eq!(surviving[0].current_msg_id, progressed.current_msg_id);
@@ -2177,7 +1863,7 @@ mod stall_recovery_tests {
             "holder-cleared inflight must NOT be resurrected by the bridge skip epilogue"
         );
         assert!(
-            load_inflight_states_from_root(temp.path(), &ProviderKind::Claude).is_empty(),
+            saved_rows(temp.path(), &ProviderKind::Claude).is_empty(),
             "no row may be recreated for an already-delivered turn"
         );
     }
@@ -2210,7 +1896,7 @@ mod stall_recovery_tests {
         );
 
         assert_eq!(outcome, GuardedSaveOutcome::Saved);
-        let rows = load_inflight_states_from_root(temp.path(), &ProviderKind::Claude);
+        let rows = saved_rows(temp.path(), &ProviderKind::Claude);
         assert_eq!(rows.len(), 1);
         assert_eq!(
             rows[0].tmux_session_name.as_deref(),
@@ -2268,7 +1954,7 @@ mod stall_recovery_tests {
             );
 
         assert_eq!(outcome, GuardedSaveOutcome::Saved);
-        let rows = load_inflight_states_from_root(temp.path(), &ProviderKind::Codex);
+        let rows = saved_rows(temp.path(), &ProviderKind::Codex);
         assert_eq!(rows.len(), 1);
         assert_eq!(
             rows[0].tmux_session_name.as_deref(),
@@ -2289,8 +1975,6 @@ mod stall_recovery_tests {
         );
     }
 
-    pub(super) use super::stale_read_test_support::stale_override_test_mutex;
-
     #[test]
     fn clear_rebind_origin_identity_clears_matching_synthetic_row() {
         let temp = crate::config::TestRuntimeRootGuard::new();
@@ -2310,244 +1994,7 @@ mod stall_recovery_tests {
         );
 
         assert_eq!(outcome, GuardedClearOutcome::Cleared);
-        assert!(load_inflight_states_from_root(temp.path(), &ProviderKind::Codex).is_empty());
-    }
-
-    #[test]
-    fn stale_preservation_log_does_not_claim_unconfirmed_tmux_alive() {
-        #[derive(Clone, Default)]
-        struct Logs(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
-        impl std::io::Write for Logs {
-            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-                self.0
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .extend_from_slice(bytes);
-                Ok(bytes.len())
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-        struct Reset;
-        impl Drop for Reset {
-            fn drop(&mut self) {
-                super::set_test_tmux_alive_override(None);
-            }
-        }
-        let _guard = stale_override_test_mutex()
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        let _reset = Reset;
-        super::set_test_tmux_alive_override(Some(&[]));
-        let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
-        crate::logging::test_capture::pin_callsite_interest();
-        for mode in [None, Some(InflightRestartMode::DrainRestart)] {
-            let mut state = InflightTurnState::new(
-                ProviderKind::Codex,
-                7770,
-                None,
-                7,
-                42,
-                43,
-                "hello".into(),
-                None,
-                Some("AgentDesk-codex-unconfirmed-7770".into()),
-                None,
-                None,
-                0,
-            );
-            state.runtime_kind_unknown_on_disk = true;
-            state.restart_mode = mode;
-            state.restart_generation = Some(7);
-            let logs = Logs::default();
-            let writer = logs.clone();
-            let subscriber = tracing_subscriber::fmt()
-                .without_time()
-                .with_ansi(false)
-                .with_max_level(tracing::Level::INFO)
-                .with_writer(move || writer.clone())
-                .finish();
-            let result = tracing::subscriber::with_default(subscriber, || {
-                super::stale_removal_reason(&state, super::DRAIN_RESTART_MAX_AGE_SECS + 1, 7)
-            });
-            assert!(
-                result.is_none(),
-                "unconfirmed host must be preserved: {mode:?}"
-            );
-            let text = String::from_utf8(logs.0.lock().unwrap_or_else(|p| p.into_inner()).clone())
-                .unwrap();
-            assert!(
-                text.contains("inflight stale-age"),
-                "missing log for {mode:?}: {text}"
-            );
-            assert!(
-                !text.contains("still alive"),
-                "unconfirmed tmux cannot be claimed alive: {text}"
-            );
-        }
-    }
-
-    /// 2026-05-26 adk-cdx incident regression: a DrainRestart inflight whose
-    /// file mtime aged past 1800s but whose tmux pane is still alive must
-    /// NOT be removed. Wiping it strands the live CLI's eventual response.
-    #[test]
-    fn stale_drain_restart_preserved_when_tmux_pane_alive() {
-        let _guard = stale_override_test_mutex()
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        super::set_test_tmux_alive_override(Some(&["AgentDesk-codex-adk-cdx-stale-alive-77"]));
-
-        let mut state = InflightTurnState::new(
-            ProviderKind::Codex,
-            77,
-            Some("adk-cdx".to_string()),
-            7,
-            42,
-            43,
-            "hello".to_string(),
-            Some("session-77".to_string()),
-            Some("AgentDesk-codex-adk-cdx-stale-alive-77".to_string()),
-            Some("/tmp/out.jsonl".to_string()),
-            Some("/tmp/in.fifo".to_string()),
-            0,
-        );
-        state.restart_mode = Some(InflightRestartMode::DrainRestart);
-        state.restart_generation = Some(7);
-
-        let result = super::stale_removal_reason(&state, 2000, 7);
-        super::set_test_tmux_alive_override(None);
-        assert!(
-            result.is_none(),
-            "alive tmux pane must override stale-age removal; got {:?}",
-            result
-        );
-    }
-
-    #[test]
-    fn destructive_loader_preserves_current_generation_named_row_even_when_stale() {
-        let _guard = stale_override_test_mutex()
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        let temp = crate::config::TestRuntimeRootGuard::new();
-        let current = 54_620;
-        crate::services::discord::runtime_store::set_process_generation_for_tests(Some(current));
-        super::set_test_tmux_alive_override(Some(&[]));
-        let mut state = InflightTurnState::new(
-            ProviderKind::Codex,
-            81,
-            Some("adk-cdx".to_string()),
-            7,
-            42,
-            43,
-            "hello".to_string(),
-            Some("session-81".to_string()),
-            Some("AgentDesk-codex-current-generation-81".to_string()),
-            Some("/tmp/out.jsonl".to_string()),
-            Some("/tmp/in.fifo".to_string()),
-            0,
-        );
-        state.born_generation = current;
-        save_inflight_state_in_root(temp.path(), &state).expect("seed current-generation row");
-        let path = inflight_state_path(temp.path(), &ProviderKind::Codex, state.channel_id);
-        filetime::set_file_mtime(
-            &path,
-            filetime::FileTime::from_unix_time(
-                chrono::Utc::now().timestamp() - super::INFLIGHT_MAX_AGE_SECS as i64 - 2,
-                0,
-            ),
-        )
-        .expect("age row past loader threshold");
-
-        let loaded = load_inflight_states_from_root(temp.path(), &ProviderKind::Codex);
-        super::set_test_tmux_alive_override(None);
-        crate::services::discord::runtime_store::set_process_generation_for_tests(None);
-        assert_eq!(loaded.len(), 1);
-        assert!(
-            path.exists(),
-            "the current process's named live row must survive"
-        );
-    }
-
-    #[test]
-    fn inflight_malformed_json_graceful_skip() {
-        let temp = crate::config::TestRuntimeRootGuard::new();
-        let root = temp.path();
-
-        let dir = root.join(ProviderKind::Claude.as_str());
-        std::fs::create_dir_all(&dir).unwrap();
-
-        let valid_state = InflightTurnState::new(
-            ProviderKind::Claude,
-            111,
-            Some("adk-claude".to_string()),
-            222,
-            333,
-            444,
-            "hello".to_string(),
-            None,
-            Some("AgentDesk-claude-adk-claude".to_string()),
-            Some("/tmp/out.jsonl".to_string()),
-            Some("/tmp/in.fifo".to_string()),
-            0,
-        );
-        let valid_path = dir.join("111.json");
-        std::fs::write(&valid_path, serde_json::to_string(&valid_state).unwrap()).unwrap();
-
-        let malformed_path = dir.join("999.json");
-        std::fs::write(&malformed_path, "{ malformed json ]").unwrap();
-
-        let loaded = load_inflight_states_from_root(root, &ProviderKind::Claude);
-
-        assert_eq!(loaded.len(), 1);
-        assert_eq!(loaded[0].channel_id, 111);
-        assert!(valid_path.exists());
-        assert!(
-            malformed_path.exists(),
-            "a read hides a malformed row, never unlinks it"
-        );
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn load_inflight_states_revalidates_malformed_row_under_lock() {
-        use super::lock_inflight_state_path;
-        use super::store::boot_observation::Probe;
-        use crate::test_support::wait::{WAIT_CAP, join_within, poll_within};
-
-        let temp = TempDir::new().unwrap();
-        let path = inflight_state_path(temp.path(), &ProviderKind::Codex, 18_001);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, "{ definitely not valid json").unwrap();
-        let lock = lock_inflight_state_path(&path).unwrap();
-        let root = temp.path().to_path_buf();
-        let (_release, latch) = tokio::sync::oneshot::channel();
-        let probe = Probe::new(root.clone(), latch);
-
-        let loader =
-            std::thread::spawn(move || load_inflight_states_from_root(&root, &ProviderKind::Codex));
-
-        poll_within(
-            async || match probe.counts().sources.get(&path) {
-                Some([locks, _, _]) if *locks > 0 => Ok(()),
-                _ => Err("loader has not reached the malformed row's sidecar".into()),
-            },
-            WAIT_CAP,
-            "malformed row recheck",
-        )
-        .await
-        .unwrap();
-        let fresh = build_inflight_for_guard_tests(ProviderKind::Codex, 18_001, 88_001);
-        std::fs::write(&path, serde_json::to_string_pretty(&fresh).unwrap()).unwrap();
-        drop(lock);
-
-        let states = join_within(loader, WAIT_CAP);
-        assert_eq!(states.len(), 1);
-        assert_eq!(states[0].user_msg_id, 88_001);
-        assert_eq!(
-            load_inflight_states_from_root(temp.path(), &ProviderKind::Codex).len(),
-            1
-        );
+        assert!(saved_rows(temp.path(), &ProviderKind::Codex).is_empty());
     }
 
     #[test]
@@ -2566,7 +2013,7 @@ mod stall_recovery_tests {
         );
 
         assert_eq!(outcome, GuardedClearOutcome::UserMsgMismatch);
-        let still_there = load_inflight_states_from_root(temp.path(), &ProviderKind::Claude);
+        let still_there = saved_rows(temp.path(), &ProviderKind::Claude);
         assert_eq!(still_there.len(), 1);
         assert_eq!(still_there[0].user_msg_id, 101);
     }
@@ -2594,7 +2041,7 @@ mod stall_recovery_tests {
         );
 
         assert_eq!(outcome, GuardedSaveOutcome::Saved);
-        let rows = load_inflight_states_from_root(temp.path(), &ProviderKind::Claude);
+        let rows = saved_rows(temp.path(), &ProviderKind::Claude);
         assert_eq!(rows.len(), 1);
         assert_eq!(
             rows[0].tmux_session_name.as_deref(),
@@ -2749,204 +2196,6 @@ mod stall_recovery_tests {
 }
 
 #[cfg(test)]
-mod wave_a_cleanup_tests {
-    //! #2437 (#2427 C wire) — unit tests for the boot-time generation
-    //! bulk invalidate. The B wire shares `clear_inflight_state_if_matches`
-    //! with #2427's D / A wires and is already covered by the
-    //! `clear_inflight_state_if_matches_*` tests in the parent mod.
-    use super::{
-        InflightTurnState, invalidate_stale_generation_in_root, load_inflight_states_from_root,
-        save_inflight_state_in_root,
-    };
-    use crate::domain::lifecycle::InflightRestartMode;
-    use crate::services::provider::ProviderKind;
-    use tempfile::TempDir;
-
-    fn make_state(channel_id: u64, user_msg_id: u64) -> InflightTurnState {
-        InflightTurnState::new(
-            ProviderKind::Codex,
-            channel_id,
-            Some("adk-cdx".to_string()),
-            7,
-            user_msg_id,
-            user_msg_id + 1000,
-            "hello".to_string(),
-            None,
-            Some(format!("AgentDesk-codex-adk-cdx-{channel_id}")),
-            Some("/tmp/out.jsonl".to_string()),
-            Some("/tmp/in.fifo".to_string()),
-            0,
-        )
-    }
-
-    #[test]
-    fn invalidate_stale_generation_evicts_non_planned_old_generations() {
-        // C wire: a row whose `restart_generation` does not match the
-        // boot-time `current_generation` AND that is not a planned
-        // restart must be evicted before recovery runs.
-        let temp = TempDir::new().unwrap();
-
-        let mut row_old = make_state(501, 11);
-        row_old.restart_generation = Some(3);
-        save_inflight_state_in_root(temp.path(), &row_old).expect("save");
-
-        let mut row_current = make_state(502, 22);
-        row_current.restart_generation = Some(5);
-        save_inflight_state_in_root(temp.path(), &row_current).expect("save");
-
-        // Pre-condition: both rows on disk.
-        let before = load_inflight_states_from_root(temp.path(), &ProviderKind::Codex);
-        assert_eq!(before.len(), 2);
-
-        let removed = invalidate_stale_generation_in_root(temp.path(), &ProviderKind::Codex, 5);
-        assert_eq!(removed.len(), 1, "only the old-gen row should be removed");
-        assert_eq!(removed[0], (501, Some(3)));
-
-        let after = load_inflight_states_from_root(temp.path(), &ProviderKind::Codex);
-        assert_eq!(after.len(), 1);
-        assert_eq!(after[0].channel_id, 502);
-    }
-
-    #[test]
-    fn invalidate_stale_generation_preserves_planned_restart_rows() {
-        // DrainRestart / HotSwapHandoff rows have their own
-        // generation-mismatch handling in `stale_removal_reason` (auto-
-        // evicts at load time with extended retention) — the C wire
-        // must defer to that path and NOT double-evict.
-        //
-        // We stamp `restart_generation = Some(0)` to match the unit-
-        // test environment's `load_generation()` reading (no generation
-        // file → 0), so the load path itself does not auto-evict the
-        // row. Then we ask `invalidate_stale_generation_in_root` to
-        // run with a different "current_generation" — the helper must
-        // still skip the row because `restart_mode.is_some()`, NOT
-        // because the generations happen to match.
-        // `load_generation()` reads the PROCESS-WIDE `AGENTDESK_ROOT_DIR`, so
-        // serialize on the shared env lock and point the root at our own temp
-        // dir for the whole test. Otherwise a concurrent root-mutating test can
-        // flip the env between this read and the load-path read below, making
-        // `current_runtime_gen` inconsistent and tripping the assertions.
-        let temp = crate::config::TestRuntimeRootGuard::new();
-
-        // With the root isolated to `temp` (no generation file → 0), the load
-        // path's `stale_removal_reason` planned-restart branch hits its
-        // generation-match arm and does not auto-evict.
-        let current_runtime_gen = super::super::runtime_store::process_generation();
-
-        let mut planned = make_state(601, 33);
-        planned.set_restart_mode(InflightRestartMode::DrainRestart);
-        planned.restart_generation = Some(current_runtime_gen);
-        save_inflight_state_in_root(temp.path(), &planned).expect("save");
-
-        // Pre-condition: row survives the load path.
-        let before = load_inflight_states_from_root(temp.path(), &ProviderKind::Codex);
-        assert_eq!(
-            before.len(),
-            1,
-            "load must not auto-evict same-gen planned restart"
-        );
-
-        // Now ask the C wire helper to use a "current_generation"
-        // value that DEFINITELY mismatches the row's stamp. The helper
-        // must still skip the row because `restart_mode.is_some()`.
-        let mismatched_gen = current_runtime_gen.wrapping_add(9_999);
-        let removed =
-            invalidate_stale_generation_in_root(temp.path(), &ProviderKind::Codex, mismatched_gen);
-        assert!(
-            removed.is_empty(),
-            "planned-restart rows must NOT be evicted by C wire bulk invalidate \
-             even when their restart_generation mismatches the current generation"
-        );
-
-        let after = load_inflight_states_from_root(temp.path(), &ProviderKind::Codex);
-        assert_eq!(after.len(), 1);
-        assert!(after[0].restart_mode.is_some());
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn invalidate_stale_generation_revalidates_row_under_lock() {
-        use super::store::boot_observation::Probe;
-        use super::{inflight_state_path, lock_inflight_state_path};
-        use crate::test_support::wait::{WAIT_CAP, join_within, poll_within};
-
-        let temp = crate::config::TestRuntimeRootGuard::new();
-        let mut stale = make_state(951, 77);
-        stale.restart_generation = Some(1);
-        save_inflight_state_in_root(temp.path(), &stale).expect("save stale");
-
-        let path = inflight_state_path(temp.path(), &ProviderKind::Codex, stale.channel_id);
-        let lock = lock_inflight_state_path(&path).unwrap();
-        let root = temp.path().to_path_buf();
-        let (_release, latch) = tokio::sync::oneshot::channel();
-        let probe = Probe::new(root.clone(), latch);
-        let invalidator = std::thread::spawn(move || {
-            invalidate_stale_generation_in_root(&root, &ProviderKind::Codex, 2)
-        });
-
-        poll_within(
-            async || match probe.counts().sources.get(&path) {
-                Some([locks, _, _]) if *locks > 0 => Ok(()),
-                _ => Err("invalidator has not reached the stale row's sidecar".into()),
-            },
-            WAIT_CAP,
-            "generation invalidation recheck",
-        )
-        .await
-        .unwrap();
-        let mut fresh = make_state(951, 78);
-        fresh.restart_generation = Some(2);
-        std::fs::write(&path, serde_json::to_string_pretty(&fresh).unwrap()).unwrap();
-        drop(lock);
-
-        let removed = join_within(invalidator, WAIT_CAP);
-        assert!(
-            removed.is_empty(),
-            "fresh same-generation row written before the delete lock was acquired must survive"
-        );
-        let after = load_inflight_states_from_root(temp.path(), &ProviderKind::Codex);
-        assert_eq!(after.len(), 1);
-        assert_eq!(after[0].restart_generation, Some(2));
-        assert_eq!(after[0].user_msg_id, 78);
-    }
-
-    #[test]
-    fn invalidate_stale_generation_preserves_rebind_origin_rows() {
-        let temp = TempDir::new().unwrap();
-
-        let mut rebind = make_state(701, 44);
-        rebind.rebind_origin = true;
-        rebind.restart_generation = Some(1);
-        save_inflight_state_in_root(temp.path(), &rebind).expect("save");
-
-        let removed = invalidate_stale_generation_in_root(temp.path(), &ProviderKind::Codex, 9);
-        assert!(removed.is_empty());
-        let after = load_inflight_states_from_root(temp.path(), &ProviderKind::Codex);
-        assert_eq!(after.len(), 1);
-        assert!(after[0].rebind_origin);
-    }
-
-    #[test]
-    fn invalidate_stale_generation_preserves_unstamped_rows() {
-        // Codex review HIGH on PR #2460: normal `InflightTurnState::new`
-        // sets `restart_generation = None`. Evicting unstamped rows here
-        // would clear every healthy current-generation row at boot.
-        // Unstamped rows are preserved; the intake-time staleness threshold
-        // path is what bounds genuinely abandoned legacy rows.
-        let temp = TempDir::new().unwrap();
-
-        let unstamped = make_state(901, 66);
-        assert!(unstamped.restart_generation.is_none());
-        save_inflight_state_in_root(temp.path(), &unstamped).expect("save");
-
-        let removed = invalidate_stale_generation_in_root(temp.path(), &ProviderKind::Codex, 4);
-        assert!(removed.is_empty());
-        let after = load_inflight_states_from_root(temp.path(), &ProviderKind::Codex);
-        assert_eq!(after.len(), 1);
-    }
-}
-
-#[cfg(test)]
 mod rebind_origin_reap_tests {
     //! #3581: bounded reap of abandoned `rebind_origin` orphans.
     //!
@@ -2960,9 +2209,9 @@ mod rebind_origin_reap_tests {
     //! no-regression pins).
     use super::{
         InflightTurnState, REBIND_ORIGIN_DEADLINE_SECS_DEFAULT, RebindReapOutcome, RelayOwnerKind,
-        TurnSource, WatcherLiveness, load_inflight_states_from_root, proven_dead_from_signals,
+        TurnSource, WatcherLiveness, proven_dead_from_signals,
         reap_abandoned_rebind_origin_locked_in_root,
-        reap_dead_watcher_rebind_origin_locked_in_root, save_inflight_state_in_root,
+        reap_dead_watcher_rebind_origin_locked_in_root, save_inflight_state_in_root, saved_rows,
         should_reap_abandoned_rebind_origin, should_reap_dead_watcher_rebind_origin,
     };
     use crate::services::platform::tmux::PaneLiveness;
@@ -3082,7 +2331,7 @@ mod rebind_origin_reap_tests {
             RebindReapOutcome::Skipped,
             "a live replacement turn must NOT be reaped by a stale snapshot"
         );
-        let after = load_inflight_states_from_root(temp.path(), &ProviderKind::Codex);
+        let after = saved_rows(temp.path(), &ProviderKind::Codex);
         assert_eq!(after.len(), 1, "the live replacement turn must survive");
         assert_eq!(after[0].user_msg_id, 9999, "survivor is the live turn");
         assert!(!after[0].rebind_origin);
@@ -3217,7 +2466,7 @@ mod rebind_origin_reap_tests {
             CURRENT_GEN,
         );
         assert_eq!(outcome, RebindReapOutcome::Reaped);
-        let after = load_inflight_states_from_root(temp.path(), &ProviderKind::Codex);
+        let after = saved_rows(temp.path(), &ProviderKind::Codex);
         assert!(after.is_empty(), "dead-watcher orphan must be gone");
     }
 
@@ -3253,7 +2502,7 @@ mod rebind_origin_reap_tests {
             RebindReapOutcome::Skipped,
             "a watcher that resumed runtime writes mid-sweep must NOT be reaped"
         );
-        let after = load_inflight_states_from_root(temp.path(), &ProviderKind::Codex);
+        let after = saved_rows(temp.path(), &ProviderKind::Codex);
         assert_eq!(after.len(), 1, "the resumed watcher's row must survive");
         assert!(after[0].rebind_origin);
     }
@@ -3261,19 +2510,7 @@ mod rebind_origin_reap_tests {
 
 #[cfg(test)]
 mod recovery_relay_attempts_tests {
-    //! #3293: the `recovery_relay_attempts` restart-budget counter.
-    //!
-    //! The field is an additive `#[serde(default)]` column (NO
-    //! `INFLIGHT_STATE_VERSION` bump, #2235 convention): legacy rows must
-    //! deserialize with `0`, the value must round-trip, survive the
-    //! boot-time `mark_all_inflight_states_restart_mode` re-marking pass
-    //! (the infinite-WARN-loop carrier), and never weaken the pane-alive
-    //! stale-removal guard.
-    use super::{
-        InflightTurnState, inflight_state_path, load_inflight_states_from_root,
-        save_inflight_state_in_root,
-    };
-    use crate::domain::lifecycle::InflightRestartMode;
+    use super::{InflightTurnState, inflight_state_path, save_inflight_state_in_root, saved_rows};
     use crate::services::provider::ProviderKind;
     use tempfile::TempDir;
 
@@ -3303,32 +2540,32 @@ mod recovery_relay_attempts_tests {
         state.injected_prompt_message_id = Some(555_777);
         save_inflight_state_in_root(temp.path(), &state).expect("save");
 
-        let loaded = load_inflight_states_from_root(temp.path(), &ProviderKind::Codex);
+        let loaded = saved_rows(temp.path(), &ProviderKind::Codex);
         assert_eq!(loaded[0].finalizer_turn_id, 555_777);
 
-        let reloaded = load_inflight_states_from_root(temp.path(), &ProviderKind::Codex);
+        let reloaded = saved_rows(temp.path(), &ProviderKind::Codex);
         assert_eq!(reloaded[0].finalizer_turn_id, loaded[0].finalizer_turn_id);
     }
 
     #[test]
     fn missing_finalizer_turn_id_is_backfilled_and_restart_stable() {
-        let temp = TempDir::new().unwrap();
+        let _runtime = crate::config::TestRuntimeRootGuard::new();
+        let root = super::inflight_runtime_root().unwrap();
         let mut state = make_state(932_933);
         state.user_msg_id = 0;
         state.current_msg_id = 0;
         state.injected_prompt_message_id = None;
-        let path = inflight_state_path(temp.path(), &ProviderKind::Codex, state.channel_id);
-        save_inflight_state_in_root(temp.path(), &state).expect("save");
+        let path = inflight_state_path(&root, &ProviderKind::Codex, state.channel_id);
+        save_inflight_state_in_root(&root, &state).expect("save");
         let mut raw: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         raw.as_object_mut().unwrap().remove("finalizer_turn_id");
         std::fs::write(&path, serde_json::to_string_pretty(&raw).unwrap()).unwrap();
 
-        let loaded = load_inflight_states_from_root(temp.path(), &ProviderKind::Codex);
-        assert_ne!(loaded[0].finalizer_turn_id, 0);
-        let backfilled = loaded[0].finalizer_turn_id;
-        let reloaded = load_inflight_states_from_root(temp.path(), &ProviderKind::Codex);
-        assert_eq!(reloaded[0].finalizer_turn_id, backfilled);
+        let loaded = super::load_inflight_state(&ProviderKind::Codex, state.channel_id).unwrap();
+        assert_ne!(loaded.finalizer_turn_id, 0);
+        let reloaded = super::load_inflight_state(&ProviderKind::Codex, state.channel_id).unwrap();
+        assert_eq!(reloaded.finalizer_turn_id, loaded.finalizer_turn_id);
     }
 
     #[test]
@@ -3348,98 +2585,6 @@ mod recovery_relay_attempts_tests {
         );
         assert_eq!(outcome, super::GuardedClearOutcome::Cleared);
     }
-
-    /// #3860 end-to-end: `mark_all_inflight_states_restart_mode` (the boot/
-    /// shutdown bulk marker) must preserve a frontier a draining watcher
-    /// advanced and still set restart_mode on every live row.
-    #[test]
-    fn mark_all_restart_mode_preserves_advanced_frontier_3860() {
-        let temp = crate::config::TestRuntimeRootGuard::new();
-
-        let inflight_root = super::inflight_runtime_root().expect("env root must resolve");
-        let mut state = make_state(932_940);
-        state.full_response = "Z".repeat(40);
-        state.response_sent_offset = 40;
-        state.last_offset = 40;
-        save_inflight_state_in_root(&inflight_root, &state).expect("seed advanced frontier");
-
-        let updated = super::mark_all_inflight_states_restart_mode(
-            &ProviderKind::Codex,
-            InflightRestartMode::DrainRestart,
-        );
-        assert_eq!(updated, 1, "the seeded row must be re-marked");
-
-        let loaded = load_inflight_states_from_root(&inflight_root, &ProviderKind::Codex);
-        assert_eq!(loaded.len(), 1);
-        assert_eq!(
-            loaded[0].response_sent_offset, 40,
-            "bulk restart-mode mark must not regress the delivery frontier"
-        );
-        assert_eq!(loaded[0].last_offset, 40);
-        assert_eq!(
-            loaded[0].restart_mode,
-            Some(InflightRestartMode::DrainRestart)
-        );
-    }
-
-    /// #3860 SAFETY: the bulk restart-mode marker must NOT undo a legitimate
-    /// same-turn frontier reset, which clears `full_response` and rewinds
-    /// `response_sent_offset` to 0 for the SAME identity. If the marker
-    /// then resurrected an older frontier the re-streamed body would be
-    /// suppressed (or double-relayed). The RMW marker re-reads the FRESH on-disk
-    /// row, so the legitimate rso=0 reset is preserved verbatim — the same-turn
-    /// backward-write guard does not apply (this path bypasses it).
-    #[test]
-    fn restart_marker_preserves_legitimate_frontier_reset_3860() {
-        let temp = crate::config::TestRuntimeRootGuard::new();
-        let provider = ProviderKind::Codex;
-
-        // The turn_bridge persisted the retry reset: body cleared, frontier at 0.
-        let mut reset = make_state(556);
-        reset.full_response.clear();
-        reset.response_sent_offset = 0;
-        reset.last_offset = 0;
-        save_inflight_state_in_root(temp.path(), &reset).unwrap();
-        let path = inflight_state_path(temp.path(), &provider, 556);
-
-        assert!(matches!(
-            super::set_inflight_restart_mode_under_lock(&path, InflightRestartMode::DrainRestart),
-            super::restart_mark::MarkOutcome::Marked
-        ));
-
-        let loaded = load_inflight_states_from_root(temp.path(), &provider);
-        assert_eq!(loaded.len(), 1);
-        assert_eq!(
-            loaded[0].response_sent_offset, 0,
-            "the marker must preserve the legitimate retry reset, not resurrect an old frontier"
-        );
-        assert!(
-            loaded[0].full_response.is_empty(),
-            "the cleared body must survive the restart-mode mark for the re-stream"
-        );
-        assert_eq!(
-            loaded[0].restart_mode,
-            Some(InflightRestartMode::DrainRestart)
-        );
-    }
-}
-
-#[cfg(any(test, feature = "test-support"))]
-pub fn load_inflight_states_for_test(
-    root: &Path,
-    provider: &ProviderKind,
-) -> Vec<InflightTurnState> {
-    load_inflight_states_from_root(root, provider)
-}
-
-#[cfg(any(test, feature = "test-support"))]
-pub fn reap_abandoned_rebind_origin_for_test(
-    root: &Path,
-    provider: &ProviderKind,
-    row: &InflightTurnState,
-    generation: u64,
-) -> RebindReapOutcome {
-    reap_abandoned_rebind_origin_locked_in_root(root, provider, row, generation)
 }
 
 #[cfg(all(test, unix))]

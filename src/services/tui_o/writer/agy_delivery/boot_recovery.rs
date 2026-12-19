@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 #[cfg(unix)]
 use std::sync::Arc;
 
-pub fn scan_before_reap(provider: &ProviderKind) -> Result<(), String> {
+pub fn scan_journal_custody(provider: &ProviderKind) -> Result<(), String> {
     #[cfg(unix)]
     if *provider == ProviderKind::Antigravity
         && let Some(root) = crate::config::runtime_root()

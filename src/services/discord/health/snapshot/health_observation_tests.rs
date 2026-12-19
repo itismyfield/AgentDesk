@@ -261,12 +261,8 @@ fn health_snapshot_parallel_actors_keep_other_channels() {
         (&codex, "codex", channel(6_871_310_000, 5)),
     ];
     main.block_on(async {
-        // Each answering actor reads nothing after its first answer: tokio polls a timed-out read
-        // before its deadline, so a fast actor could still answer a reconfirm started past it.
-        let mut barriers = Vec::new();
         for (shared, _, channel) in answering {
             nameless_turn(shared, channel).await;
-            barriers.push(shared.mailboxes.install_health_barrier_for_test(channel));
         }
         let (json, elapsed) = detail(&registry).await;
         assert!(elapsed < BUDGET, "detail snapshot took {elapsed:?}");
@@ -281,15 +277,10 @@ fn health_snapshot_parallel_actors_keep_other_channels() {
                 "a stalled actor must not become an idle entry"
             );
         }
-        // The stalled first reads hold the deadline and the held reconfirms end at that same
-        // deadline: named as unanswered, never as a failed snapshot.
-        let mut expected: Vec<_> = stalled
+        let expected: Vec<_> = stalled
             .iter()
             .map(|stalled| failed("claude", *stalled, "snapshot"))
             .collect();
-        for (_, provider, channel) in answering {
-            expected.push(failed(provider, channel, "reconfirm"));
-        }
         assert_eq!(read_failures(&json), expected);
         let claude = provider_entry(&json, "claude");
         assert_eq!(claude["runtime_state_complete"], false);
@@ -304,7 +295,6 @@ fn health_snapshot_parallel_actors_keep_other_channels() {
         assert!(reasons(&json).contains(&"mailbox_snapshot_unavailable".to_string()));
         assert_ne!(json["status"], "healthy");
         assert_eq!(json["fully_recovered"], false);
-        barriers.iter_mut().for_each(|barrier| barrier.release());
 
         let started = Instant::now();
         let public = build_public_health_snapshot(&registry).await;
@@ -338,8 +328,6 @@ async fn assert_answers_after_release(
     }
 }
 
-/// A build that starts 800ms (or 350ms more) after its request set the deadline still ends by it:
-/// the reconfirm held at the barrier is cut there and the other channels keep their entries.
 #[test]
 fn health_snapshot_by_late_start_keeps_the_request_deadline() {
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -351,6 +339,7 @@ fn health_snapshot_by_late_start_keeps_the_request_deadline() {
         main.block_on(async {
             nameless_turn(&claude, silent).await;
             nameless_turn(&claude, normal).await;
+            claude.dispatch.thread_parents.insert(normal, silent);
             let mut barrier = claude.mailboxes.install_health_barrier_for_test(silent);
             let started = Instant::now();
             let deadline = tokio::time::Instant::now() + Duration::from_millis(1_500);
@@ -364,7 +353,7 @@ fn health_snapshot_by_late_start_keeps_the_request_deadline() {
             let json = serde_json::to_value(snapshot).unwrap();
             assert_eq!(
                 read_failures(&json),
-                vec![failed("claude", silent, "reconfirm")]
+                vec![failed("claude", normal, "thread_proof")]
             );
             let entry = mailbox(&json, "claude", silent).expect("the first read answered");
             assert_eq!(entry["has_cancel_token"], true);
@@ -456,67 +445,6 @@ fn health_snapshot_timeout_preserves_park_and_episode() {
         after.intervention_queue.len(),
         1,
         "health must not drain the stalled queue"
-    );
-}
-
-/// The reconfirm is a fresh read: an episode replaced after the first read is not confirmed, while
-/// an unchanged one is.
-#[test]
-fn health_snapshot_reconfirm_does_not_confirm_a_replaced_episode() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let main = main_runtime();
-    let registry = HealthRegistry::new();
-    let claude = main.block_on(provider(&registry, "claude"));
-    let (replaced, control) = (channel(6_871_340_000, 3), channel(6_871_340_000, 4));
-    let json = main.block_on(async {
-        // Aged turns behind a watcher: a confirmed unpaired token reads `unpaired_active_token`.
-        for channel in [replaced, control] {
-            nameless_turn(&claude, channel).await;
-            let handle = claude.mailbox_peek(channel).unwrap();
-            handle
-                .age_active_turn_for_test(Duration::from_secs(700))
-                .await;
-            discord::register_resume_watcher_for_tests(
-                &claude,
-                channel,
-                &format!("b2-{}", channel.get()),
-            );
-        }
-        let mut barrier = claude.mailboxes.install_health_barrier_for_test(replaced);
-        // First sample read, then the episode replaced, then the reconfirm let through.
-        let replace = async {
-            barrier.first_answered().await;
-            let handle = barrier.actor();
-            handle.hard_stop().await;
-            let token = Arc::new(CancelToken::new());
-            let user_message = MessageId::new(replaced.get() + 2);
-            assert!(
-                handle
-                    .try_start_turn(token, UserId::new(8), user_message)
-                    .await
-            );
-            barrier.release();
-        };
-        // The replacement's own mailbox commands are bounded too, not just the snapshot.
-        let both = async { tokio::join!(detail(&registry), replace) };
-        let ((json, elapsed), ()) = tokio::time::timeout(Duration::from_secs(6), both)
-            .await
-            .expect("the snapshot and the episode replacement must finish within 6s");
-        assert!(elapsed < BUDGET, "detail snapshot took {elapsed:?}");
-        json
-    });
-    assert_eq!(read_failures(&json), Vec::new());
-    let unpaired = serde_json::to_value(RelayStallState::UnpairedActiveToken).unwrap();
-    let state = |channel| mailbox(&json, "claude", channel).unwrap()["relay_stall_state"].clone();
-    assert_eq!(
-        state(control),
-        unpaired,
-        "the unchanged episode is confirmed"
-    );
-    assert_ne!(
-        state(replaced),
-        unpaired,
-        "a replaced episode must not be confirmed"
     );
 }
 

@@ -15,7 +15,7 @@ import uuid
 
 from . import discord_rest
 from .agy_acp_evidence import delivery_terminal, pending, steering_prefix, turn_state
-from .config import provider_home
+from .turn_evidence import admission_witness
 from .driver_admission import IdentityRefused, admit
 from .files import InstanceError, safe_absolute, _open_parent, read_regular_text
 from .identity import request_json
@@ -34,33 +34,6 @@ def load_assertions(bots):
     module.PROVIDER_BOT_IDS = {role:bots[role] for role in ('claude','codex')}
     try:yield module
     finally:module.OUR_BOT_ID, module.PROVIDER_BOT_IDS = previous
-
-
-def admission_witness(root, provider, parent, thread, message, author):
-    sources = {'claude': ('projects', '*/{}.jsonl'), 'codex': ('sessions', '**/rollout-*-{}.jsonl')}
-    if provider not in sources:
-        return None
-    try:
-        row = read_json(root/'runtime/discord_inflight'/provider/(thread+'.json'))
-        if (row.get('provider') != provider or row.get('channel_id') != int(thread)
-                or row.get('logical_channel_id') != int(parent) or row.get('thread_id') != int(thread)
-                or row.get('request_owner_user_id') != int(author)
-                or type(row.get('user_msg_id')) is not int or row['user_msg_id'] != int(message)
-                or type(row.get('source_message_ids')) is not list
-                or row['source_message_ids'] not in ([],[int(message)])
-                or not isinstance(row.get('turn_nonce'), str) or not row['turn_nonce']
-                or not re.fullmatch(r'[A-Za-z0-9_-]+', row.get('session_id', ''))):
-            return None
-        directory, pattern = sources[provider]
-        home = safe_absolute(provider_home(root, provider) / directory)
-        transcript, = home.glob(pattern.format(row['session_id']))
-        if not safe_absolute(transcript).is_relative_to(root) or not transcript.is_file():
-            return None
-        return {'output_path':str(transcript), 'lineage':'direct_message' if not row['source_message_ids'] else 'source_lineage',
-                **{key:row[key] for key in ('provider','channel_id','logical_channel_id','thread_id','request_owner_user_id',
-                                        'user_msg_id','source_message_ids','turn_nonce','session_id')}}
-    except (InstanceError,OSError,ValueError,TypeError):
-        return None
 
 
 def observation_seconds(manifest, provider='claude'):
@@ -240,11 +213,12 @@ def codex_transcript_persisted(manifest, thread, message, marker, deadline):
 
 def completion_check_mark(row):
     reactions = row.get('reactions')
-    return type(reactions) is list and any(
-        type(reaction) is dict and type(reaction.get('count')) is int and reaction['count'] > 0
-        and type(reaction.get('emoji')) is dict and 'id' in reaction['emoji']
-        and reaction['emoji']['id'] is None and reaction['emoji'].get('name') == '✅'
-        for reaction in reactions)
+    if not isinstance(reactions, list):
+        return False
+    checks = [reaction.get('count') for reaction in reactions
+              if isinstance(reaction, dict) and isinstance(reaction.get('emoji'), dict)
+              and reaction['emoji'].get('id', '') is None and reaction['emoji'].get('name') == '✅']
+    return len(checks) == 1 and type(checks[0]) is int and checks[0] == 1
 
 
 def codex_response_ids(assertions, rows, bot, thread, message, marker):
@@ -297,18 +271,21 @@ def run(base, instance_id, provider, timeout, *, identity_request=None, rest_fac
             message = client.send_prompt(thread,f'DISPATCH:{instance_id}\n{prompt}')
             summary.update(message_id=message,transmissions=2)
             window = assertions.Window(setup_marker_id=message)
-            witness = None
             wake = None
             second = 'ADK_WAKE_'+uuid.uuid4().hex
             while time.monotonic()<deadline:
-                witness = witness or admission_witness(Path(manifest['root']),provider,parent,thread,message,manifest['profile']['bots']['driver'])
                 rows = client.messages(thread, message)
+                witness = None
+                if rows:
+                    original = client.message(thread, message)
+                    witness = admission_witness(manifest['root'], provider, parent, thread, message,
+                                                manifest['profile']['bots']['driver'], original, marker)
                 if provider == 'codex' and not busy_wake:
                     responses = codex_response_ids(assertions, rows, manifest['profile']['bots'][provider],
                                                    thread, message, marker)
                     if witness and responses:
                         try:
-                            complete = (completion_check_mark(client.message(thread, message))
+                            complete = (completion_check_mark(original)
                                         and codex_transcript_persisted(manifest, thread, message, marker, deadline))
                         except (InstanceError, OSError, ValueError, TypeError, AttributeError, RecursionError):
                             complete = False
@@ -339,8 +316,8 @@ def run(base, instance_id, provider, timeout, *, identity_request=None, rest_fac
                                     return summary
                                 summary.update(handoffs_ms=times, owner_front_held=0)
                             assertions.provider_text_present(window,needle=second,author_id=manifest['profile']['bots'][provider])
-                        if witness:
-                            summary.update(status='OBSERVED',admission=witness,
+                        if witness and completion_check_mark(original) and time.monotonic() < deadline:
+                            summary.update(status='OBSERVED',admission=witness,completion_mark='✅',
                                 response_ids=[str(row['id']) for row in window.messages
                                               if str(row.get('author',{}).get('id'))==manifest['profile']['bots'][provider]
                                               and marker in (row.get('content') or '')])

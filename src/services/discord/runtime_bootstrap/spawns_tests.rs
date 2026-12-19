@@ -20,34 +20,6 @@ async fn utility_retries_held_agy_without_catching_up() {
     }
 }
 
-#[cfg(all(test, unix))]
-pub(in crate::services::discord) async fn commit_restart_for_tests(
-    shared: &Arc<SharedData>,
-    context: &crate::services::discord::restart_report::RestartReportContext,
-    nonce: String,
-) -> std::io::Result<()> {
-    let root = runtime_store::agentdesk_root().unwrap();
-    crate::cli::dcserver_restart_marker::create_quick_restart_marker_for_attempt(
-        &root,
-        "test",
-        nonce.clone(),
-        Some(context),
-    )
-    .unwrap();
-    assert!(carried_restart_marked(&context.provider).await);
-    let mut guard =
-        DeferredRestartCancellationGuard::new(shared.clone(), root.clone(), nonce.clone());
-    assert!(commit_deferred_restart_sentinel(
-        &root,
-        &ProviderKind::Codex,
-        &nonce,
-        &guard
-    )?);
-    guard.disarm();
-    identity_safe_dispose_restart_marker(&root, &nonce);
-    Ok(())
-}
-
 #[cfg(unix)]
 #[tokio::test]
 async fn official_restart_records_one_handoff_for_its_turn_and_generation() {
@@ -62,9 +34,9 @@ async fn official_restart_records_one_handoff_for_its_turn_and_generation() {
     let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/_defaults.sh");
     for (index, source) in ["cli", "deploy", "detached"].into_iter().enumerate() {
         let channel_id = 8_764_001 + index as u64;
-        deferred_row(&provider, channel_id);
-        let row = inflight::load_inflight_state(&provider, channel_id).unwrap();
-        let context = RestartReportContext::from_bridge(provider.clone(), channel_id, None, None);
+        let message = (source == "cli").then_some(channel_id + 1);
+        let context =
+            RestartReportContext::from_bridge(provider.clone(), channel_id, message, None);
         let nonce = uuid::Uuid::new_v4().to_string();
         if source == "cli" {
             crate::cli::dcserver_restart_marker::create_quick_restart_marker_for_attempt(
@@ -92,25 +64,13 @@ async fn official_restart_records_one_handoff_for_its_turn_and_generation() {
                 .unwrap();
             assert!(captured.status.success());
             let origin = String::from_utf8(captured.stdout).unwrap();
-            assert!(
-                origin
-                    .trim_end()
-                    .ends_with(row.turn_nonce.as_deref().unwrap())
-            );
-            if source == "detached" {
-                assert!(inflight::clear_inflight_state(&provider, channel_id));
-                let mut successor = row.clone();
-                successor.user_msg_id += 100;
-                successor.turn_nonce = Some(uuid::Uuid::new_v4().to_string());
-                inflight::save_inflight_state_create_new(&successor).unwrap();
-            }
+            assert_eq!(origin.trim_end(), generation.to_string());
             assert!(shell(r#"source "$1" && _restart_stage_marker_identity "$2" "$3" deploy-release release fixture "$4" && _restart_link_canonical_marker "$2" "$3""#)
                 .arg(origin.trim_end())
                 .status()
                 .unwrap()
                 .success());
         }
-        assert!(deferred_restart_marked(&provider).await);
         let shared = crate::services::discord::make_shared_data_for_tests();
         let mut guard =
             DeferredRestartCancellationGuard::new(shared, root.to_path_buf(), nonce.clone());
@@ -133,204 +93,13 @@ async fn official_restart_records_one_handoff_for_its_turn_and_generation() {
         let report: RestartCompletionReport =
             serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
         assert_eq!(report.attempt.as_str(), nonce);
-        assert_eq!(
-            report.turn_id,
-            (source != "detached").then(|| row.effective_finalizer_turn_id())
-        );
         assert_eq!(report.generation, generation);
+        assert_eq!(report.current_msg_id, message);
         assert_eq!(
             crate::cli::restart_terminal_proof::terminal_proof(root, &nonce),
             crate::cli::restart_terminal_proof::RestartTerminalProof::Persisted,
         );
     }
-}
-
-#[cfg(unix)]
-async fn carried_restart_marked(provider: &ProviderKind) -> bool {
-    super::deferred_restart_marked(provider).await
-}
-
-#[tokio::test]
-async fn deferred_marking_backfills_old_rows_and_marks_siblings() {
-    let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    let temp = tempfile::tempdir().unwrap();
-    let _env = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-        "AGENTDESK_ROOT_DIR",
-        temp.path(),
-    );
-    let provider = ProviderKind::Codex;
-    let root = inflight::inflight_runtime_root().unwrap();
-    let (held, legacy) = (6_325_605, 6_325_606);
-    for channel in [held, legacy] {
-        let state = InflightTurnState::new(
-            provider.clone(),
-            channel,
-            None,
-            7,
-            channel + 1,
-            channel + 2,
-            "prescan".into(),
-            None,
-            None,
-            None,
-            None,
-            0,
-        );
-        inflight::save_inflight_state_create_new(&state).unwrap();
-    }
-    let path = inflight::inflight_state_path(&root, &provider, held);
-    let mut old: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    old.as_object_mut().unwrap().remove("finalizer_turn_id");
-    std::fs::write(&path, serde_json::to_vec_pretty(&old).unwrap()).unwrap();
-    assert!(deferred_restart_marked(&provider).await);
-    let legacy_row = inflight::load_inflight_state(&provider, legacy).unwrap();
-    assert_eq!(
-        legacy_row.restart_mode,
-        Some(crate::domain::lifecycle::InflightRestartMode::DrainRestart)
-    );
-    let marked: InflightTurnState = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    assert_eq!(marked.finalizer_turn_id, held + 1);
-    assert_eq!(
-        marked.restart_mode,
-        Some(crate::domain::lifecycle::InflightRestartMode::DrainRestart)
-    );
-}
-
-fn deferred_row(provider: &ProviderKind, channel: u64) -> std::path::PathBuf {
-    let state = InflightTurnState::new(
-        provider.clone(),
-        channel,
-        None,
-        7,
-        channel + 1,
-        channel + 2,
-        "deferred".into(),
-        None,
-        None,
-        None,
-        None,
-        0,
-    );
-    inflight::save_inflight_state_create_new(&state).unwrap();
-    inflight::inflight_state_path(
-        &inflight::inflight_runtime_root().unwrap(),
-        provider,
-        channel,
-    )
-}
-
-fn deferred_row_marked(path: &std::path::Path) -> bool {
-    std::fs::read(path)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<InflightTurnState>(&bytes).ok())
-        .is_some_and(|row| {
-            row.restart_mode == Some(crate::domain::lifecycle::InflightRestartMode::DrainRestart)
-        })
-}
-
-/// Drives paused time while the poller's blocking marking pass runs in real time.
-async fn wait_for_deferred(mut done: impl FnMut() -> bool) {
-    for _ in 0..3_000 {
-        if done() {
-            return;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        std::thread::sleep(std::time::Duration::from_millis(2));
-    }
-    panic!("deferred restart poller never reached the expected state");
-}
-
-/// The actual poller marks an open row from async code and still consumes its slot
-/// when the scan could not read every row, as a short scan always did.
-#[tokio::test(start_paused = true)]
-async fn c2b_deferred_poller_marks_rows_and_proceeds_past_an_incomplete_scan() {
-    let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    let temp = tempfile::tempdir().unwrap();
-    let _env = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-        "AGENTDESK_ROOT_DIR",
-        temp.path(),
-    );
-    let provider = ProviderKind::Codex;
-    let (plain, open, unreadable) = (6_325_950, 6_325_951, 6_325_952);
-    let plain_path = deferred_row(&provider, plain);
-    let open_path = deferred_row(&provider, open);
-    let mut old: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&open_path).unwrap()).unwrap();
-    old.as_object_mut().unwrap().remove("finalizer_turn_id");
-    std::fs::write(&open_path, serde_json::to_vec_pretty(&old).unwrap()).unwrap();
-    std::fs::write(
-        open_path.with_file_name(format!("{unreadable}.json")),
-        [0xff, 0xfe],
-    )
-    .unwrap();
-    std::fs::write(
-        temp.path().join("restart_pending"),
-        "nonce=c2b-incomplete\n",
-    )
-    .unwrap();
-    let shared = crate::services::discord::make_shared_data_for_tests();
-    shared.restart.shutdown_remaining.store(2, Ordering::SeqCst);
-
-    run_bot_spawn_deferred_restart_poller(&shared, &provider);
-    wait_for_deferred(|| {
-        shared
-            .restart
-            .shutdown_slot_consumed
-            .load(Ordering::Acquire)
-    })
-    .await;
-
-    assert_eq!(shared.restart.shutdown_remaining.load(Ordering::Acquire), 1);
-    let event = inflight::short_pass_event_for_test().expect("the short scan is an error event");
-    assert_eq!(event["incomplete"], true);
-    assert_eq!(event["failed"], serde_json::json!([]));
-    assert!(deferred_row_marked(&plain_path));
-    assert!(deferred_row_marked(&open_path), "open row left unmarked");
-}
-
-/// A row whose marker cannot be written retains the runtime: the actual poller marks the rest,
-/// rolls the cycle back and leaves its shutdown slot unconsumed.
-#[tokio::test(start_paused = true)]
-async fn c2b_deferred_poller_retains_the_runtime_when_a_row_marker_fails() {
-    let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    let temp = tempfile::tempdir().unwrap();
-    let _env = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-        "AGENTDESK_ROOT_DIR",
-        temp.path(),
-    );
-    let provider = ProviderKind::Codex;
-    let plain_path = deferred_row(&provider, 6_325_953);
-    let failed_path = deferred_row(&provider, 6_325_954);
-    // A directory where the row lock file belongs makes this row's marker write fail.
-    let lock = failed_path.with_extension("json.lock");
-    std::fs::remove_file(&lock).unwrap();
-    std::fs::create_dir(&lock).unwrap();
-    std::fs::write(temp.path().join("restart_pending"), "nonce=c2b-failed\n").unwrap();
-    let shared = crate::services::discord::make_shared_data_for_tests();
-    shared.restart.shutdown_remaining.store(2, Ordering::SeqCst);
-
-    run_bot_spawn_deferred_restart_poller(&shared, &provider);
-    wait_for_deferred(|| {
-        deferred_row_marked(&plain_path)
-            && (!shared.restart.restart_pending.load(Ordering::Acquire)
-                || shared
-                    .restart
-                    .shutdown_slot_consumed
-                    .load(Ordering::Acquire))
-    })
-    .await;
-
-    assert!(
-        !shared
-            .restart
-            .shutdown_slot_consumed
-            .load(Ordering::Acquire),
-        "a failed row marker must retain the runtime"
-    );
-    assert_eq!(shared.restart.shutdown_remaining.load(Ordering::Acquire), 2);
-    let event = inflight::short_pass_event_for_test().expect("the failed row is an error event");
-    assert_eq!(event["failed"], serde_json::json!([6_325_954]));
 }
 
 #[tokio::test]

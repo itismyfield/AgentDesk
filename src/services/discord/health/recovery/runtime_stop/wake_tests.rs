@@ -61,7 +61,7 @@ fn a_stop_fallback_resumes_the_waiting_input_once_after_its_cleanup() {
             let user_msg = MessageId::new(id + 1);
             let start = discord::mailbox_try_start_turn;
             assert!(start(&shared, channel, judged, UserId::new(7), user_msg).await);
-            super::super::stall_watchdog_auto_heal_tests::seed_runtime_session(&shared, channel)
+            crate::services::discord::health::test_support::seed_runtime_session(&shared, channel)
                 .await;
             let row = Channel::row(channel, 1);
             let mailbox = shared.mailbox(channel);

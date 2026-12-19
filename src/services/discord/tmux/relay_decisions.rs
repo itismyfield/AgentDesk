@@ -265,17 +265,6 @@ pub(super) fn watcher_should_yield_to_inflight_state(
         return false;
     }
 
-    // #4380: a CRASH restart (no graceful drain → no `restart_report`, so
-    // `restart_mode == None`) re-adopts a still-live bridge turn whose bridge died
-    // mid-stream WITHOUT a Watcher handoff, so the row keeps `relay_owner_kind ==
-    // None`. The recovery path stamps `readopted_from_inflight` before spawning the
-    // recovery watcher — honour it exactly like the planned-restart hatch below,
-    // otherwise the recovered watcher yields to the DEAD bridge and black-holes
-    // 100% of the turn's remaining output (the recurring `.stuck-manual-*` wedge).
-    if super::super::recovery_engine::crash_readopt_live_relay_resume_required(state) {
-        return false;
-    }
-
     // After a planned dcserver restart the old bridge owner is gone. If the
     // terminal body has not been durably committed, yielding here black-holes the
     // recovered watcher output instead of preventing a duplicate.

@@ -8,7 +8,6 @@ use serenity::ChannelId;
 use super::super::super::adk_session::build_namespaced_session_key;
 use super::super::super::admin_host_guard::diagnostic_pane;
 use super::super::super::formatting::truncate_str;
-use super::super::super::inflight::{InflightTurnState, load_inflight_states};
 use super::super::super::runtime_store;
 use super::super::super::{Intervention, SharedData, mailbox_queue_snapshots, mailbox_snapshot};
 use crate::services::provider::ProviderKind;
@@ -21,10 +20,6 @@ fn shorten_session_identifier(value: &str) -> String {
     } else {
         value.to_string()
     }
-}
-
-fn inflight_runtime_label(state: &InflightTurnState) -> &'static str {
-    state.runtime_kind_for_recovery().label()
 }
 
 async fn fetch_raw_provider_session_id(
@@ -146,11 +141,6 @@ pub(in crate::services::discord) async fn build_health_report(
             value
         }
     };
-    let inflight_states = load_inflight_states(&provider);
-    let inflight_count = inflight_states.len();
-    let channel_inflight = inflight_states
-        .iter()
-        .find(|s| s.channel_id == channel_id.get());
     let recovering_count = mailbox_snapshots
         .values()
         .filter(|snapshot| snapshot.recovery_started_at.is_some())
@@ -184,16 +174,6 @@ pub(in crate::services::discord) async fn build_health_report(
     } else {
         "idle"
     };
-    let inflight_text = channel_inflight
-        .map(|state| {
-            format!(
-                "yes (offset {}, runtime {})",
-                state.last_offset,
-                inflight_runtime_label(state)
-            )
-        })
-        .unwrap_or_else(|| "no".to_string());
-
     format!(
         "\
 **AgentDesk Health**
@@ -201,7 +181,7 @@ pub(in crate::services::discord) async fn build_health_report(
 - dcserver pid: `{}`
 - release: current `{}`, previous `{}`
 - runtime: sessions `{}`, active `{}`, queued `{}/{}`
-- bridge: watchers `{}`, recovering `{}`, inflight saved `{}`
+- bridge: watchers `{}`, recovering `{}`
 
 **This Channel**
 - state: `{}`
@@ -211,7 +191,7 @@ pub(in crate::services::discord) async fn build_health_report(
 - raw_provider_session_id: `{}`
 - session_key: `{}`
 - tmux: `{}`
-- bridge: active `{}`, watcher `{}`, inflight `{}`
+- bridge: active `{}`, watcher `{}`
 - queue: interventions `{}`, uploads `{}`
 ",
         provider.as_str(),
@@ -224,7 +204,6 @@ pub(in crate::services::discord) async fn build_health_report(
         queued_total,
         watchers,
         recovering_count,
-        inflight_count,
         channel_state,
         queue_namespace,
         current_path_text,
@@ -234,7 +213,6 @@ pub(in crate::services::discord) async fn build_health_report(
         tmux_alive,
         if active_request { "yes" } else { "no" },
         if channel_watcher { "yes" } else { "no" },
-        inflight_text,
         queued_count,
         pending_uploads
     )
@@ -288,19 +266,11 @@ pub(in crate::services::discord) async fn build_status_report(
     let owner_text = active_owner
         .map(|id| format!("<@{}>", id.get()))
         .unwrap_or_else(|| "(none)".to_string());
-    let inflight_states = load_inflight_states(provider);
-    let channel_inflight = inflight_states
-        .iter()
-        .find(|state| state.channel_id == channel_id.get());
-    let inflight_runtime_text = channel_inflight
-        .map(inflight_runtime_label)
-        .unwrap_or("none");
     let details = super::session_details::build_session_details(
         tmux_name,
         live_cwd.as_deref().or(session_path.as_deref()),
         session_id.as_deref(),
         raw_provider_session_id.as_deref(),
-        channel_inflight,
     )
     .await;
 
@@ -314,7 +284,6 @@ pub(in crate::services::discord) async fn build_status_report(
 - raw_provider_session_id: `{}`
 - session_key: `{}`
 - tmux: `{}`
-- runtime: `{}`
 - owner: {}
 - queue: interventions `{}`, uploads `{}`
 - history: items `{}`, cleared `{}`
@@ -326,110 +295,11 @@ pub(in crate::services::discord) async fn build_status_report(
         raw_provider_session_id_text,
         truncate_str(session_key_text, 96),
         tmux_alive,
-        inflight_runtime_text,
         owner_text,
         queued_count,
         pending_uploads,
         history_len,
         if cleared { "yes" } else { "no" }
-    )
-}
-
-pub(in crate::services::discord) async fn build_inflight_report(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    channel_id: ChannelId,
-) -> String {
-    let mut inflight_states = load_inflight_states(provider);
-    inflight_states.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
-
-    let recovering_count = shared
-        .mailboxes
-        .snapshot_all()
-        .await
-        .values()
-        .filter(|snapshot| snapshot.recovery_started_at.is_some())
-        .count();
-    let channel_inflight = inflight_states
-        .iter()
-        .find(|state| state.channel_id == channel_id.get());
-
-    let channel_status = channel_inflight.map(|_| "saved").unwrap_or("none");
-
-    let current_section = if let Some(state) = channel_inflight {
-        let session_id = state.session_id.as_deref().unwrap_or("(none)");
-        let session_id_short = shorten_session_identifier(session_id);
-        let tmux_name = state
-            .tmux_session_name
-            .clone()
-            .unwrap_or_else(|| "(none)".to_string());
-        format!(
-            "\
-**This Channel**
-- started: `{}`
-- updated: `{}`
-- offset: `{}`
-- runtime: `{}`
-- session_id: `{}`
-- tmux: `{}`
-- placeholder_msg: `{}`
-- user_text: `{}`
-",
-            state.started_at,
-            state.updated_at,
-            state.last_offset,
-            inflight_runtime_label(state),
-            session_id_short,
-            tmux_name,
-            state.current_msg_id,
-            truncate_str(&state.user_text, 80)
-        )
-    } else {
-        "\
-**This Channel**
-- status: `none`
-"
-        .to_string()
-    };
-
-    let saved_channels = if inflight_states.is_empty() {
-        "- (none)".to_string()
-    } else {
-        inflight_states
-            .iter()
-            .take(6)
-            .map(|state| {
-                format!(
-                    "- `{}` (`{}`) runtime `{}` offset `{}` updated `{}`",
-                    state.channel_name.as_deref().unwrap_or("unknown"),
-                    state.channel_id,
-                    inflight_runtime_label(state),
-                    state.last_offset,
-                    state.updated_at
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("\n")
-    };
-
-    format!(
-        "\
-**Inflight**
-- provider: `{}`
-- saved turns: `{}`
-- recovering channels: `{}`
-- this channel: `{}`
-
-{}
-**Saved Channels**
-{}
-",
-        provider.as_str(),
-        inflight_states.len(),
-        recovering_count,
-        channel_status,
-        current_section,
-        saved_channels
     )
 }
 

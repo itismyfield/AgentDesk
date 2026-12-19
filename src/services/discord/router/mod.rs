@@ -35,8 +35,6 @@ pub(crate) use intake_dispatch::{
 };
 #[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) use intake_gate::busy_inject::test_support as busy_inject_support;
-#[cfg(test)]
-pub(in crate::services::discord) use intake_gate::stale_turn::thread_guard_test_api;
 pub(super) use intake_gate::{
     TurnBotIds, TurnMessageRejection, handle_event, turn_message_rejection,
 };

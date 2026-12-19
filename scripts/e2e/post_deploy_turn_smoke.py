@@ -516,9 +516,9 @@ def _reset_cell_turn(*, base_url: str, cell: str, channel_id: str, runtime_root:
         reasons = preflight_busy_reasons(base_url=base_url, cell=cell, channel_id=channel_id, runtime_root=runtime_root)
     else:
         reasons = cell_driver._mailbox_busy_reasons(targets[0])
-    if any(not reason.endswith("inflight_state_present=true") for reason in reasons):
+    if reasons:
         raise ValueError("live work or unreadable queue; !clear refused")
-    if not reasons and not cell_session_busy_reasons(
+    if not cell_session_busy_reasons(
             cell=cell, channel_id=channel_id, sessions_payload=cell_driver._read_api_json(base_url, "/api/sessions")[1]):
         log("reset not needed: preserve warm session")
         return
@@ -714,6 +714,11 @@ def main(argv: list[str] | None = None) -> int:
                     herdr_allowed_degraded_reason=args.herdr_allowed_degraded_reason,
                     herdr_foreign_degraded_only=args.herdr_foreign_degraded_only,
                 )
+                if cell_driver.cell_runtime(args.cell) != "herdr" and not busy:
+                    busy.extend(cell_session_busy_reasons(
+                        cell=args.cell, channel_id=args.channel_id,
+                        sessions_payload=cell_driver._read_api_json(args.base_url, "/api/sessions")[1],
+                    ))
         except Exception as error:  # noqa: BLE001 - any unreadable snapshot is "not proven idle"
             return _preflight_failed(args, 2, f"unreadable: {type(error).__name__}: {error}",
                                      stage="health_read" if detail is None else "preflight", detail=detail,

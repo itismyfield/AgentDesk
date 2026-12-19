@@ -34,48 +34,6 @@ pub async fn prepare_channel_input(
     pin_channel_source(shared, namespace, ticket, owner).await
 }
 
-pub fn unwind_untouched_start(
-    provider: &ProviderKind,
-    channel: u64,
-    anchor: u64,
-    token: &CancelToken,
-    context: Option<&serde_json::Value>,
-) {
-    use crate::services::discord::inflight::{
-        InflightTurnIdentity, clear_store::identity::clear_episode_with,
-    };
-    let Some(nonce) = token.turn_nonce().filter(|n| !n.is_empty()) else {
-        return;
-    };
-    if !crate::services::provider::herdr_before_start::seal_untouched_exit(token) {
-        return;
-    }
-    let generation = crate::services::discord::runtime_store::process_generation();
-    let outcome = clear_episode_with(
-        provider,
-        channel,
-        |row| InflightTurnIdentity {
-            user_msg_id: anchor,
-            ..InflightTurnIdentity::from_state(row)
-        },
-        Some(nonce),
-        |row| {
-            row.born_generation == generation
-                && context.is_none_or(|ctx| {
-                    ctx["started_at"].as_str() == Some(row.started_at.as_str())
-                        && ctx["tmux_session_name"].as_str() == row.tmux_session_name.as_deref()
-                        && ctx["turn_start_offset"].as_u64() == row.turn_start_offset
-                })
-        },
-    );
-    tracing::info!(
-        channel_id = channel,
-        turn_nonce = nonce,
-        ?outcome,
-        "herdr start held before its first key: own row rewind"
-    );
-}
-
 async fn verify_hosted_target(
     shared: &SharedData,
     key: TurnKey,

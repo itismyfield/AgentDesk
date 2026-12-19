@@ -44,11 +44,6 @@ pub(in crate::services::discord) fn register_candidates(
             .into_iter()
             .map(|marker| (marker.channel_id, RestartWork::Dispatch)),
     );
-    candidates.extend(
-        inflight::load_inflight_states_for_sweep(provider)
-            .into_iter()
-            .map(|(row, _)| (ChannelId::new(row.channel_id), RestartWork::Inflight)),
-    );
     #[cfg(unix)]
     candidates.extend(
         super::super::router::herdr_consent::startup::pending_channels(provider)
@@ -66,14 +61,14 @@ pub(super) async fn restore_worker_queues(shared: &Arc<SharedData>, provider: &P
         );
         return;
     };
-    let stale_cards = restore_queued_and_inflight_work(&http, shared, provider).await;
+    let stale_cards = restore_queued_work(&http, shared, provider).await;
     delete_stale_queued_placeholder_cards(&http, shared, &stale_cards).await;
     complete_active_reconcile(shared).await;
     spawn_turn_completion_idle_queue_listener(shared.clone(), provider.clone());
     spawns::run_bot_spawn_queue_exit_clear_retry(shared);
 }
 
-pub(super) async fn restore_queued_and_inflight_work(
+pub(super) async fn restore_queued_work(
     http: &Arc<serenity::Http>,
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
@@ -168,11 +163,6 @@ async fn restore_and_hold(
     Vec<(ChannelId, MessageId, MessageId)>,
     Vec<held::HeldRestore>,
 ) {
-    // Restore pending intervention queues saved during previous SIGTERM
-    // before inflight turn recovery. Drain-mode queue snapshots are the
-    // source of truth for restart-gap user input; if inflight recovery
-    // recreates an active turn first, the active message id can make a
-    // persisted queue item look "already known" and incorrectly drop it.
     let (mut restored_queues, mut restored_overrides) =
         load_pending_queues(provider, &shared.token_hash);
     let mut restored_dispatch_markers = load_pending_dispatch_markers(provider, &shared.token_hash);
@@ -296,34 +286,6 @@ async fn restore_and_hold(
             "  [{ts}] 📋 FLUSH: restored {added} pending queue item(s) from disk (skipped {skipped}: unowned={skipped_unowned}, sender={skipped_sender}, duplicate_or_discarded={skipped_duplicate}, persist_error={skipped_persist_error})"
         );
     }
-    // #2437 (#2427 C wire) boot-time generation
-    // invalidate. Remove non-planned-restart inflight
-    // rows whose `restart_generation` does not match
-    // the current generation so recovery does not
-    // revive a row whose tmux session no longer
-    // exists. Must run BEFORE `restore_inflight_turns`
-    // — otherwise recovery would attempt to revive
-    // ghost rows and the placeholder sweeper would
-    // eventually have to time-guess them at 1800s.
-    // Planned-restart / hot-swap rows survive (their
-    // generation gate in `stale_removal_reason`
-    // already handles them with longer retention).
-    let invalidated =
-        super::inflight::invalidate_stale_generation(provider, shared.restart.current_generation);
-    if invalidated > 0 {
-        let ts = chrono::Local::now().format("%H:%M:%S");
-        tracing::info!(
-            "  [{ts}] 🧹 inflight: invalidated {} stale-generation row(s) for {} (current generation {}) — #2437",
-            invalidated,
-            provider.as_str(),
-            shared.restart.current_generation,
-        );
-    }
-
-    #[cfg(test)]
-    held::pause_after_queue_merges().await;
-    restore_inflight_turns(http, shared, provider).await;
-
     if !restored_dispatch_markers.is_empty() {
         let mut added = 0usize;
         let mut skipped_unowned = 0usize;
@@ -381,15 +343,10 @@ async fn restore_and_hold(
         let skipped = skipped_unowned + skipped_sender + skipped_duplicate + skipped_persist_error;
         let ts = chrono::Local::now().format("%H:%M:%S");
         tracing::info!(
-            "  [{ts}] 📋 FLUSH: restored {added} pending dispatch marker item(s) from disk after inflight recovery (skipped {skipped}: unowned={skipped_unowned}, sender={skipped_sender}, duplicate_or_active={skipped_duplicate}, persist_error={skipped_persist_error})"
+            "  [{ts}] 📋 FLUSH: restored {added} pending dispatch marker item(s) from disk (skipped {skipped}: unowned={skipped_unowned}, sender={skipped_sender}, duplicate_or_active={skipped_duplicate}, persist_error={skipped_persist_error})"
         );
     }
 
-    // Restore queued placeholder mappings after both queue snapshots and
-    // dispatch markers have been merged. Marker merge must wait for
-    // `restore_inflight_turns` so active turn ids are visible to mailbox
-    // dedup; the placeholder live-queue filter then sees the final
-    // restored queue state before kickoff.
     let mut restored_queued_placeholders =
         super::queued_placeholders_store::load_queued_placeholders(provider, &shared.token_hash);
     // A held channel's undecided owners are not judged by the queued-only filter here.

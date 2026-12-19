@@ -87,7 +87,7 @@ pub(in crate::services::discord) use control::{
 pub(super) use control::{cmd_cancel_queued, cmd_clear, cmd_stop};
 #[cfg(test)]
 pub(in crate::services::discord) use diagnostics::{build_health_report, build_status_report};
-pub(super) use diagnostics::{cmd_health, cmd_inflight, cmd_queue, cmd_status};
+pub(super) use diagnostics::{cmd_health, cmd_queue, cmd_status};
 pub(super) use fast_mode::cmd_fast;
 pub(super) use help::cmd_help;
 pub(super) use inspect::cmd_adk;

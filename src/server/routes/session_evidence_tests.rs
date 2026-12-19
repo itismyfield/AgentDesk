@@ -127,16 +127,10 @@ async fn session_evidence_ambiguous_owner_and_sessions_fail_closed_pg() {
     db.drop().await;
 }
 
-// Manual rebind restores evidence before the next turn. If every row has ended,
-// the response has no identity. Two live rows still return a conflict.
 #[tokio::test]
 async fn session_evidence_ended_legacy_key_is_not_ambiguous_pg() {
-    use crate::services::discord::{
-        host_teardown_fixture_test_host::runtime, rest_for_test, session_locator,
-        test_fixtures::discord_http::MockDiscord,
-    };
+    use crate::services::discord::{host_teardown_fixture_test_host::runtime, session_locator};
     use crate::services::provider::ProviderKind;
-    use axum::{body::to_bytes, extract::ConnectInfo, http::HeaderMap};
 
     let root = crate::config::TestRuntimeRootGuard::new();
     let _claude_config = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
@@ -170,34 +164,9 @@ async fn session_evidence_ended_legacy_key_is_not_ambiguous_pg() {
     assert!(body.session_key.is_none() && body.raw_provider_session_id.is_none());
 
     let native_id = "48fdb7f3-5340-4000-8000-000000008519";
-    let projects = root.path().join("projects");
-    std::fs::create_dir(&projects).unwrap();
-    let transcript = projects.join(format!("{native_id}.jsonl"));
-    std::fs::write(
-        &transcript,
-        format!("{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"{native_id}\"}}\n"),
-    )
-    .unwrap();
-    let discord = MockDiscord::start().await;
-    let _rest = rest_for_test(discord.http.clone());
+    sqlx::query("UPDATE sessions SET raw_provider_session_id = $1, status = 'working', last_heartbeat = NOW() WHERE session_key = $2")
+        .bind(native_id).bind(&key).execute(&pool).await.unwrap();
     state.health_registry = Some(registry);
-    let rebind = super::super::health_api::rebind_inflight_handler(
-        State(state.clone()),
-        ConnectInfo("127.0.0.1:1234".parse().unwrap()),
-        HeaderMap::new(),
-        serde_json::json!({
-            "provider": "claude", "channel_id": SYNTHETIC_CHANNEL_ID,
-            "tmux_session": pane, "output_path": transcript, "session_id": native_id,
-        })
-        .to_string()
-        .into(),
-    )
-    .await;
-    let status = rebind.status();
-    let bytes = to_bytes(rebind.into_body(), 1 << 20).await.unwrap();
-    let response: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(status, StatusCode::OK, "{response}");
-    assert_eq!(response["watcher_spawned"], true);
     let body = get(State(state.clone()), Path("evidence-agent".into()))
         .await
         .unwrap()

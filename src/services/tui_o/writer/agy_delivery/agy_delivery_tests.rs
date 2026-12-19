@@ -824,7 +824,7 @@ async fn boot_recovers_a_sealed_nonzero_journal_after_its_session_disappears_pg(
         execution
     };
     let execution = seal(7, 100);
-    boot_recovery::scan_before_reap(&provider).unwrap();
+    boot_recovery::scan_journal_custody(&provider).unwrap();
     assert!(idle_scan_complete(root.path()));
     let posts = Arc::new(AtomicUsize::new(0));
     let effects = Probe(AtomicUsize::new(0));

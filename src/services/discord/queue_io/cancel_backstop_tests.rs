@@ -11,9 +11,6 @@ use crate::services::discord::{
 use crate::services::provider::ProviderKind;
 
 use crate::services::discord::health::{HealthRegistry, schedule_pending_queue_drain_after_cancel};
-use crate::services::discord::inflight::{
-    InflightTurnState, inflight_runtime_root, inflight_state_path, save_inflight_state,
-};
 use crate::services::discord::turn_finalizer::test_support::missing_tmux_fixture;
 use crate::services::provider::CancelToken;
 use crate::services::turn_orchestrator::{Intervention, InterventionMode};
@@ -52,9 +49,8 @@ async fn cancelled_anchor_is_rechecked_on_later_slow_backstop_cycle() {
     let shared = make_shared_data_for_tests();
     let registry = HealthRegistry::new();
     registry.register("claude".into(), shared.clone()).await;
-    let (token, row_path) = anchor_fixture(&shared, channel, true, true).await;
-    let row_path = row_path.unwrap();
-    let row_before = std::fs::read(&row_path).unwrap();
+    let token = anchor_fixture(&shared, channel, true).await;
+    let bridge = token.native_stop.register_bridge();
     let kicks_after_release = Arc::new(AtomicUsize::new(0));
     let witnessed_kicks = kicks_after_release.clone();
     let _hook = set_idle_queue_kick_hook_for_tests(Arc::new(move |runtime, _, candidate, _| {
@@ -102,19 +98,18 @@ async fn cancelled_anchor_is_rechecked_on_later_slow_backstop_cycle() {
         held.cancel_token
             .as_ref()
             .is_some_and(|active| Arc::ptr_eq(active, &token)),
-        "the first slow cycle cannot bypass the inflight source owner"
+        "the first slow cycle cannot bypass the live bridge"
     );
-    assert_eq!(std::fs::read(&row_path).unwrap(), row_before);
     assert_eq!(format!("{:?}", held.intervention_queue), queue_before);
     assert_eq!(kicks_after_release.load(Ordering::SeqCst), 0);
 
     // Only the isolated source owner's record disappears; the measured pane is still missing.
-    std::fs::remove_file(&row_path).expect("remove isolated source-owner fixture row");
+    drop(bridge);
     fire(channel).await;
     let after = shared.mailbox(channel).snapshot().await;
     assert!(
         after.cancel_token.is_none(),
-        "a later slow cycle must re-evaluate and release the cancelled anchor after its inflight owner disappears"
+        "a later slow cycle must re-evaluate and release the cancelled anchor after its bridge disappears"
     );
     assert_eq!(format!("{:?}", after.intervention_queue), queue_before);
     assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 0);
@@ -168,8 +163,7 @@ async fn anchor_fixture(
     shared: &Arc<SharedData>,
     channel: ChannelId,
     cancelled: bool,
-    inflight: bool,
-) -> (Arc<CancelToken>, Option<std::path::PathBuf>) {
+) -> Arc<CancelToken> {
     let token = Arc::new(CancelToken::new());
     token.bind_unmanaged_session_name(&format!("AgentDesk-claude-cancel-unit-{}", channel.get()));
     assert!(
@@ -191,32 +185,7 @@ async fn anchor_fixture(
             queue_persistence_context(shared, &ProviderKind::Claude, channel),
         )
         .await;
-    let row = if inflight {
-        let mut row = InflightTurnState::new(
-            ProviderKind::Claude,
-            channel.get(),
-            None,
-            7,
-            channel.get() + 1,
-            0,
-            "held source owner".into(),
-            None,
-            token.tmux_session_name(),
-            None,
-            None,
-            0,
-        );
-        row.turn_nonce = token.turn_nonce().map(str::to_owned);
-        save_inflight_state(&row).unwrap();
-        Some(inflight_state_path(
-            &inflight_runtime_root().unwrap(),
-            &ProviderKind::Claude,
-            channel.get(),
-        ))
-    } else {
-        None
-    };
-    (token, row)
+    token
 }
 
 async fn arm(shared: &Arc<SharedData>, channel: ChannelId) -> Arc<BackstopSlot> {
@@ -287,15 +256,14 @@ fn record_kicks(channel: ChannelId) -> (Arc<AtomicUsize>, IdleQueueKickHookReset
 }
 
 #[tokio::test(flavor = "current_thread", start_paused = true)]
-async fn cancelled_live_inflight_is_preserved_for_five_actual_slow_cycles() {
+async fn cancelled_live_bridge_is_preserved_for_five_actual_slow_cycles() {
     let root = tempfile::tempdir().unwrap();
     let _root = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
     let _tmux = missing_tmux_fixture(&root);
     let shared = make_shared_data_for_tests();
     let channel = ChannelId::new(6_016_202_200);
-    let (token, row) = anchor_fixture(&shared, channel, true, true).await;
-    let row = row.unwrap();
-    let row_before = std::fs::read(&row).unwrap();
+    let token = anchor_fixture(&shared, channel, true).await;
+    let _bridge = token.native_stop.register_bridge();
     let queue_before = format!(
         "{:?}",
         shared.mailbox(channel).snapshot().await.intervention_queue
@@ -311,7 +279,6 @@ async fn cancelled_live_inflight_is_preserved_for_five_actual_slow_cycles() {
         .await;
         assert_eq!(support::completed_fires(channel), before + index);
         assert_owner_kept(&shared, channel, &token, &queue_before).await;
-        assert_eq!(std::fs::read(&row).unwrap(), row_before);
         assert!(Arc::ptr_eq(
             shared
                 .restart
@@ -328,7 +295,7 @@ async fn cancelled_live_inflight_is_preserved_for_five_actual_slow_cycles() {
         assert_eq!(
             kicks.load(Ordering::SeqCst),
             0,
-            "a retained inflight owner cannot reach kickoff"
+            "a retained bridge cannot reach kickoff"
         );
     }
 }
@@ -340,7 +307,7 @@ async fn matching_residue_keeps_release_priority_over_the_cancel_backstop() {
     let _tmux = missing_tmux_fixture(&root);
     let shared = make_shared_data_for_tests();
     let channel = ChannelId::new(6_016_205_000);
-    let (token, _) = anchor_fixture(&shared, channel, true, false).await;
+    let token = anchor_fixture(&shared, channel, true).await;
     let snapshot = shared.mailbox(channel).snapshot().await;
     let queue_before = format!("{:?}", snapshot.intervention_queue);
     let residue = GuardedFinishResidue {
@@ -408,7 +375,7 @@ async fn matching_residue_inserted_after_terminal_evidence_preserves_its_owner()
     let _tmux = missing_tmux_fixture(&root);
     let shared = make_shared_data_for_tests();
     let channel = ChannelId::new(6_016_205_100);
-    let (token, _) = anchor_fixture(&shared, channel, true, false).await;
+    let token = anchor_fixture(&shared, channel, true).await;
     let queue_before = format!(
         "{:?}",
         shared.mailbox(channel).snapshot().await.intervention_queue
@@ -501,7 +468,7 @@ async fn external_arm_at_shutdown_is_inherited_by_the_original_backstop_task() {
     let _root = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
     let shared = make_shared_data_for_tests();
     let channel = ChannelId::new(6_016_215_000);
-    let (token, _) = anchor_fixture(&shared, channel, false, false).await;
+    let token = anchor_fixture(&shared, channel, false).await;
     let queue_before = format!(
         "{:?}",
         shared.mailbox(channel).snapshot().await.intervention_queue

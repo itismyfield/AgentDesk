@@ -81,7 +81,7 @@ async fn check_repair_resume(owner: bool, first_channel: u64) {
         let completion = support::KickoffCompletion::install(channel);
 
         // The stale mailbox repair's own sequence: clear the row, then resume what it held.
-        if discord::clear_inflight_state_for_channel(&provider, id) {
+        if discord::clear_inflight_state(&provider, id) {
             discord::health::repair_cleared_row(Some(&registry), &provider, id).await;
         }
         await_within(completion.processed(0, WAIT_CAP), WAIT_CAP).await;

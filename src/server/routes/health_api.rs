@@ -240,12 +240,8 @@ fn delivery_record_rollout_health_json() -> serde_json::Value {
     outbound::delivery_record_rollout_health_json()
 }
 
-fn stale_mailbox_repair_applied(
-    removed_token: bool,
-    inflight_cleared: bool,
-    session_disconnected_count: usize,
-) -> bool {
-    removed_token || inflight_cleared || session_disconnected_count > 0
+fn stale_mailbox_repair_applied(removed_token: bool, session_disconnected_count: usize) -> bool {
+    removed_token || session_disconnected_count > 0
 }
 
 /// Whether the optional mailbox-registry purge may run after a stale-mailbox
@@ -534,25 +530,6 @@ pub async fn stale_mailbox_repair_handler(
                         Ok(count) => (count, None),
                         Err(error) => (0, Some(error)),
                     };
-                let mut inflight_cleared = false;
-                if let Some(snapshot) = before_watcher_inflight.as_ref()
-                    && snapshot.inflight_state_present
-                    && !snapshot.attached
-                    && let Some(provider) = ProviderKind::from_str(&snapshot.provider)
-                {
-                    if crate::services::discord::clear_inflight_state_for_channel(
-                        &provider,
-                        request.channel_id,
-                    ) {
-                        health::repair_cleared_row(
-                            state.health_registry.as_deref(),
-                            &provider,
-                            request.channel_id,
-                        )
-                        .await;
-                    }
-                    inflight_cleared = true;
-                }
                 let after_watcher_inflight = if let Some(registry) = state.health_registry.as_ref()
                 {
                     if let Some(provider) = provider_filter.as_ref() {
@@ -591,9 +568,9 @@ pub async fn stale_mailbox_repair_handler(
                     )
                     .await,
                 );
-                let residual_inflight = after_watcher_inflight
-                    .as_ref()
-                    .is_some_and(|snapshot| snapshot.inflight_state_present || snapshot.attached);
+                let residual_inflight = after_watcher_inflight.as_ref().is_some_and(|snapshot| {
+                    snapshot.attached || snapshot.mailbox_active_user_msg_id.is_some()
+                });
                 let residual_working_session = after_session_state
                     .as_ref()
                     .and_then(|session| session.status.as_deref())
@@ -629,13 +606,11 @@ pub async fn stale_mailbox_repair_handler(
                         "status": status,
                         "applied": stale_mailbox_repair_applied(
                             repair_had_active_turn,
-                            inflight_cleared,
                             session_disconnected_count
                         ),
                         "skipped": false,
                         "fix_safety": crate::domain::fix_safety::FixSafety::SafeLocalRepair,
                         "safety_gate": "no_live_work_evidence",
-                        "inflight_cleared": inflight_cleared,
                         "session_disconnected_count": session_disconnected_count,
                         "session_disconnect_error": session_disconnect_error,
                         "pre_repair_session": before_session_state,
@@ -763,43 +738,6 @@ pub async fn reload_discord_bot_tokens_handler(
         })),
     )
         .into_response()
-}
-
-/// POST /api/inflight/rebind — orphan recovery endpoint.
-///
-/// Rebinds a live tmux session to fresh inflight state and respawns the output watcher,
-/// for when a prior turn's cleanup cleared the inflight JSON and left no relay path.
-/// Auth and `ConnectInfo` requirements as for `send_handler`.
-pub async fn rebind_inflight_handler(
-    State(state): State<AppState>,
-    ConnectInfo(peer_addr): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    if !discord_control_endpoints_allowed(&state.config, Some(peer_addr), &headers) {
-        return legacy_health_error(AppError::new(
-            StatusCode::FORBIDDEN,
-            ErrorCode::Policy,
-            "auth_token required for non-loopback host",
-        ))
-        .into_response();
-    }
-
-    let Some(ref registry) = state.health_registry else {
-        return legacy_health_error(AppError::new(
-            StatusCode::SERVICE_UNAVAILABLE,
-            ErrorCode::Config,
-            "Discord not available (standalone mode)",
-        ))
-        .into_response();
-    };
-
-    let body_str = String::from_utf8_lossy(&body);
-    let (status_str, response_body) = health::handle_rebind_inflight(registry, &body_str).await;
-    let status = parse_status_code(status_str);
-    let json: serde_json::Value =
-        serde_json::from_str(&response_body).unwrap_or(serde_json::json!({"error": "internal"}));
-    (status, Json(json)).into_response()
 }
 
 #[cfg(test)]
