@@ -27,7 +27,7 @@ async fn legacy_turn(
         })
         .await
         .unwrap();
-    let history = Registry::at(base.join(format!("prior-{channel}.json")));
+    let history = Registry::at(base.join("runtime").join(format!("prior-{channel}.json")));
     let key = json!({"identity":input["identity"], "attempt":input["attempt"]});
     let intent =
         serde_json::from_value(input["payload"]["attribution"]["native_intent"].clone()).unwrap();
