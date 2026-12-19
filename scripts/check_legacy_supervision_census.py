@@ -41,7 +41,7 @@ PROTECTED = {
         'reap_boot_pass': 'e5469bbcd8bcd4743b7c20d088eb32920ee60c5d8d6a3dc0173452fdd3d40543'},
     'src/services/discord/tui_direct_pending_start/turn_retirement.rs': {'confirm_at_boot': '0fcb65b86d20e635dc528875e291f03a060e673ec12bc86484716ce831e4633a'},
     'src/services/discord/runtime_bootstrap/o_writer_host.rs': {'adopted': '0c53d048fbe7eb3bcb28f029373daf4c94f3fd3b5189748af6d3d77f186b214b'},
-    'src/services/discord/health/snapshot.rs': {'build_health_snapshot_inner': '3a227cba5832423cf090c2494bc95408dd24707f7dd02d68958ed86018de494e'}}
+    'src/services/discord/health/snapshot.rs': {'build_health_snapshot_inner': '90ae1f966845b003c080888d31c19c9d80fc2ff02712dd18e8e0693389a6b185'}}
 SYMBOL = re.compile(r"\b(?:Boot(?:Cohort|Slot|Publication|WorkOnce|Roster|Bot|Selection|Result|RetirementHealth)|boot_retirement|boot_status|install_process|wait_released|publish_with)\b")
 # The deleted RETIRED gate (#6325 23C): any production return of its owner or readers fails.
 RETIRED_GATE = re.compile(r"\b(?:legacy_supervision|legacy_retired|retired_in|RetiredForTest)\b")

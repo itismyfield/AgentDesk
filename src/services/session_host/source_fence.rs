@@ -228,6 +228,21 @@ pub fn session_temp_path(session_name: &str, extension: &str) -> String {
     )
 }
 
+pub fn session_temp_path_read_only(session_name: &str, extension: &str) -> String {
+    persistent_sessions_dir().map_or_else(
+        || legacy_tmp_session_path(session_name, extension),
+        |dir| {
+            dir.join(format!(
+                "{}.{}",
+                session_temp_prefix(session_name),
+                extension
+            ))
+            .display()
+            .to_string()
+        },
+    )
+}
+
 pub fn legacy_tmp_session_path(session_name: &str, extension: &str) -> String {
     format!(
         "{}/{}.{}",

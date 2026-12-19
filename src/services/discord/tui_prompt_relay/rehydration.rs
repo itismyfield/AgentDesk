@@ -1488,7 +1488,7 @@ mod tests {
                     assert_eq!(probes, case.admitted(), "{label}: tmux probe");
                     let evicted = herdr || (case.admitted() && name != live);
                     assert_eq!(mirrored, !evicted, "{label}: mirror");
-                    assert_eq!(owned, !evicted, "{label}: restored owner");
+                    assert_eq!(owned, !herdr, "{label}: restored owner without a settled source");
                 }
                 for (name, admitted) in &second {
                     let mirrored = dedupe::runtime_binding_for_tmux_session(name).is_some();

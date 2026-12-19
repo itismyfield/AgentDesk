@@ -29,7 +29,7 @@ pub(in crate::services::discord) fn expired_without_a_producer(
     if !matches!(inputs.executor, ExecutorWitness::Absent) {
         return None;
     }
-    if !ledger.live_obligations().is_empty() {
+    if !ledger.live_obligations().is_empty() || !inputs.receipts.no_pending_delivery() {
         return None;
     }
     if inputs.placeholder_present || inputs.rowless_turn != RowlessTurn::None {
