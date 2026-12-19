@@ -7,6 +7,7 @@ use super::*;
 use crate::services::tui_o::shadow::capture::renumber;
 use crate::services::tui_o::store::rotation::{Boundary, SourceLink};
 use crate::services::tui_o::store::spool::source_key;
+use crate::services::tui_o::writer::boot;
 use crate::services::tui_o::writer::rotation::Sources;
 
 const REBOOT: u64 = 1 << 40;
@@ -169,6 +170,7 @@ async fn a_filled_return_to_an_empty_session_source_survives_restarts_without_re
     let _reboot = renumber::shift(&path, REBOOT);
     bindings.commit(resume(3, &x, &named(&w, "A")));
     for round in 0..3 {
+        boot::capture();
         let (stop, task) = spawn_with(harness.writer(), ShadowProvider::Claude, bindings.clone());
         polls(3).await;
         assert!(!task.is_finished(), "round {round}");
@@ -182,7 +184,20 @@ async fn a_filled_return_to_an_empty_session_source_survives_restarts_without_re
             .get(&source_key(&x))
             .map(|next| &next.source);
         assert_eq!(back, Some(&w), "round {round}");
-        assert_eq!(harness.channel().cursors().count(), 2, "round {round}");
+        let channel = harness.channel();
+        assert_eq!(channel.cursors().count(), 2, "round {round}");
+        assert!(
+            channel.cursor(&w).is_some() && channel.cursor(&x).is_some(),
+            "round {round}"
+        );
+        let reported: Vec<_> = boot::events()
+            .into_iter()
+            .filter(|event| {
+                event.channel == CHANNEL && event.stage == "resume_replay" && event.status == "ok"
+            })
+            .map(|event| event.details.resume_replay.unwrap().sources)
+            .collect();
+        assert_eq!(reported, [2], "round {round}");
         let pending = |link: &SourceLink| matches!(link.boundary, Boundary::Pending { .. });
         assert!(!rotation.links.values().any(pending), "round {round}");
         let alarms = harness.alarms.taken();
