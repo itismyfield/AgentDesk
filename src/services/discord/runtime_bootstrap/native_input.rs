@@ -49,9 +49,9 @@ pub(in crate::services::discord::runtime_bootstrap) async fn prepare_native_boot
             let provider = provider.clone();
             let activated = tokio::task::spawn_blocking(move || {
                 use crate::services::turn_orchestrator::native_settlement::boot::ActivationRoot;
-                let root = ActivationRoot::activate(&owned, &base, &namespace, || {
+                let root = ActivationRoot::activate_with(&owned, &base, &namespace, |active| {
                     if provider == ProviderKind::Claude {
-                        settlement_boot::legacy_quiescent(&owned, &base, &namespace)
+                        settlement_boot::adopt_legacy(active)
                     } else {
                         Ok(())
                     }
@@ -148,6 +148,7 @@ where
                 return reconnect(shared, provider).await;
             }
             NativeBoot::Refused(error) => {
+                tracing::error!(provider = provider.as_str(), ?error, "native boot refused");
                 boot_hold::hold(provider.as_str(), "native_boot_refused", &error);
                 boot_sigterm::release_boot_slot(shared, || *sigterm.borrow());
                 return false;

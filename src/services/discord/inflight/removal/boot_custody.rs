@@ -2,6 +2,9 @@ use super::*;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
+fn revision_index(name: &std::ffi::OsStr) -> Option<u32> {
+    name.to_str()?.strip_prefix("rev-")?.parse().ok()
+}
 pub(super) fn sha(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }

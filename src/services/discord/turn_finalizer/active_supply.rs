@@ -108,6 +108,35 @@ impl Port {
     }
 }
 
+pub(super) fn capture_row(
+    provider: &ProviderKind,
+    channel: u64,
+    ticket: &Ticket,
+) -> Result<Option<crate::services::discord::inflight::InflightTurnState>, String> {
+    let Some(episode) = &ticket.owning_episode else {
+        return Ok(None);
+    };
+    if episode.extra.contains_key("execution") {
+        return Ok(None);
+    }
+    let key = TurnKey::new(
+        ChannelId::new(channel),
+        episode.user_message_id,
+        episode.generation,
+    )
+    .with_episode_nonce(Some(&episode.turn_nonce));
+    let source = ticket
+        .source
+        .as_ref()
+        .ok_or("native result source missing")?;
+    let row = crate::services::discord::inflight::load_inflight_state_read_only_result(
+        provider, channel,
+    )?
+    .filter(|row| native_row_matches(row, key, source))
+    .ok_or("native result row not exact")?;
+    Ok(Some(row))
+}
+
 fn store_error(error: StoreError) -> String {
     format!("{error:?}")
 }
@@ -257,35 +286,6 @@ impl Port {
         Ok(true)
     }
 
-    fn capture_row(
-        &self,
-        ticket: &Ticket,
-    ) -> Result<Option<crate::services::discord::inflight::InflightTurnState>, String> {
-        let Some(episode) = &ticket.owning_episode else {
-            return Ok(None);
-        };
-        if episode.extra.contains_key("execution") {
-            return Ok(None);
-        }
-        let key = TurnKey::new(
-            ChannelId::new(self.channel),
-            episode.user_message_id,
-            episode.generation,
-        )
-        .with_episode_nonce(Some(&episode.turn_nonce));
-        let source = ticket
-            .source
-            .as_ref()
-            .ok_or("native result source missing")?;
-        let row = crate::services::discord::inflight::load_inflight_state_read_only_result(
-            &self.shared.provider,
-            self.channel,
-        )?
-        .filter(|row| native_row_matches(row, key, source))
-        .ok_or("native result row not exact")?;
-        Ok(Some(row))
-    }
-
     async fn publish(
         &self,
         observed: Observation,
@@ -347,7 +347,7 @@ impl Port {
                 }
             }
         }
-        let row = self.capture_row(&proof.ticket)?;
+        let row = capture_row(&self.shared.provider, self.channel, &proof.ticket)?;
         let transcript_version = if let Some(episode) = proof.ticket.owning_episode.as_ref() {
             let pool = self
                 .shared
@@ -519,7 +519,7 @@ impl Port {
             let ticket = state
                 .native_ticket(&id)
                 .ok_or("native abstention original missing")?;
-            let row = self.capture_row(&ticket)?;
+            let row = capture_row(&self.shared.provider, self.channel, &ticket)?;
             let capture = EffectCapture {
                 joined: Vec::new(),
                 origins: row

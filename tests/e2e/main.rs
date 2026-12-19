@@ -370,9 +370,9 @@ mod scenario {
             cmd
         }
 
-        fn spawn_server(&self) -> Process {
+        fn spawn_server(&self, binary: PathBuf) -> Process {
             let r = self.root.path();
-            let mut cmd = self.command(executable(), "dcserver");
+            let mut cmd = self.command(binary, "dcserver");
             if self.provider == "antigravity" {
                 cmd.env("RUST_MIN_STACK", "8388608")
                     .env("AGENTDESK_AGY_PATH", r.join("bin/agy"));
@@ -392,21 +392,20 @@ mod scenario {
         }
 
         pub(crate) async fn restart(&mut self) {
+            self.restart_with(executable()).await;
+        }
+
+        async fn restart_with(&mut self, binary: PathBuf) {
             self.server.take();
             let before = self.mock.ready.load(Ordering::SeqCst);
-            let mut server = self.spawn_server();
-            self.until("loopback READY", || {
-                if let Some(status) = server.0.try_wait().unwrap() {
-                    panic!("dcserver exited before loopback READY ({status})");
-                }
-                self.mock.ready.load(Ordering::SeqCst) > before
-            })
-            .await;
-            self.server = Some(server);
+            let mut server = self.spawn_server(binary);
             let client = reqwest::Client::builder().no_proxy().build().unwrap();
             poll_within(
                 async || {
                     self.assert_handled();
+                    if let Some(status) = server.0.try_wait().unwrap() {
+                        panic!("dcserver exited before loopback READY ({status})");
+                    }
                     let health = client
                         .get(format!("{}/detail", self.health_url))
                         .header(
@@ -419,6 +418,25 @@ mod scenario {
                         .json::<Value>()
                         .await
                         .map_err(|e| e.to_string())?;
+                    let refused = format!("provider:{}:native_boot_refused", self.provider);
+                    if let Some(reason) = health["degraded_reasons"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .find(|reason| reason.starts_with(&refused))
+                    {
+                        panic!("dcserver startup refused: {reason}");
+                    }
+                    if self.mock.ready.load(Ordering::SeqCst) <= before
+                        || !health["providers"].as_array().is_some_and(|providers| {
+                            providers.iter().any(|provider| {
+                                provider["name"] == self.provider && provider["connected"] == true
+                            })
+                        })
+                    {
+                        return Err(format!("waiting for {} loopback READY", self.provider));
+                    }
                     let doctor = &health["latest_startup_doctor"];
                     if doctor["available"] != true {
                         return Err(doctor.to_string());
@@ -438,16 +456,17 @@ mod scenario {
                     }
                     Ok(())
                 },
-                Duration::from_secs(8),
+                Duration::from_secs(12),
                 "startup recovery health",
             )
             .await
             .unwrap();
+            self.server = Some(server);
         }
 
         pub(crate) async fn rejected_gateway(&self, reply: Value) {
             *self.mock.gateway_reply.lock().unwrap() = Some(reply);
-            let mut server = self.spawn_server();
+            let mut server = self.spawn_server(executable());
             self.until("Gateway rejection", || {
                 if let Some(exit) = server.0.try_wait().unwrap() {
                     assert!(!exit.success());
@@ -729,6 +748,15 @@ mod scenario {
         }
 
         pub(crate) async fn start_for(kind: &'static str, name: &str, script: Value) -> Self {
+            Self::start_with(kind, name, script, executable()).await
+        }
+
+        pub(crate) async fn start_with(
+            kind: &'static str,
+            name: &str,
+            script: Value,
+            binary: PathBuf,
+        ) -> Self {
             let mut test = Self::configured(name, kind).await;
             let pane_env = if matches!(name, "new-thread" | "missing-workspace") {
                 "TMUX_PANE"
@@ -736,9 +764,9 @@ mod scenario {
                 "HERDR_PANE_ID"
             };
             let control = json!({"pane_env":pane_env,"steps":script,"endpoint":test.health_url.strip_suffix("/api/health").unwrap(),
-                "agentdesk":executable().canonicalize().unwrap()});
+                "agentdesk":binary.canonicalize().unwrap()});
             fs::write(test.evidence.join("script.json"), control.to_string()).unwrap();
-            test.restart().await;
+            test.restart_with(binary).await;
             test
         }
 
