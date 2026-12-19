@@ -199,6 +199,7 @@ fn actual_slash_clear_and_restarted_runtime_produce_fresh_launch_argv_pg() {
             crate::services::discord::prompt_builder::DispatchProfile::Full,
             None,
             Option::<&()>::None,
+            false,
         )
         .await
         .unwrap();
