@@ -146,6 +146,10 @@ pub(in crate::services::codex) fn create(input: Create<'_>) -> Result<Submitted,
 
     end_observation.spawned(&prepared.context);
     drop(fence);
+    #[cfg(any(test, feature = "test-support"))]
+    crate::services::codex_tui::verified_hold::launch_probe::record(|| {
+        Ok(prepared.context.execution_nonce.clone())
+    });
 
     Ok(Submitted {
         prepared,

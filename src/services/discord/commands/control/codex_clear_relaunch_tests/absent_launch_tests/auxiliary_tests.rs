@@ -1036,11 +1036,26 @@ async fn recover_actual_n2(
         !readiness,
         "boot={boot}: a restored Q3 must pass the real readiness boundary without another clear"
     );
-    let (hold_tx, hold_rx) = mpsc::channel();
-    *crate::services::codex_tui::verified_hold::HOLD_ENTERED_FOR_TESTS
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner()) = Some(hold_tx);
-    let _hold_reset = HoldHookReset;
+    let (decision_tx, decision_rx) = oneshot::channel();
+    let (gates_tx, gates_rx) = mpsc::channel();
+    let q3_setup = crate::services::discord::codex_absence::test_setup::install(
+        CANARY_CHANNEL,
+        Box::new(move |prompt| {
+            assert!(prompt.contains(Q3), "the launch witness must belong to Q3");
+            let admission_tx = gates_tx.clone();
+            crate::services::codex::actual_submit_tests::observe_absence_admission(Box::new(
+                move |observed, _| {
+                    let _ = admission_tx.send(("provider_observation", observed.is_some()));
+                },
+            ));
+            crate::services::codex::actual_submit_tests::after_initial_absence_capture(Box::new(
+                move |captured| {
+                    let _ = gates_tx.send(("initial_capture", captured));
+                },
+            ));
+            Box::new(crate::services::codex_tui::verified_hold::launch_probe::observe(decision_tx))
+        }),
+    );
     let _ = api.take();
     let started = kickoff(fixture, api).await;
     if !started {
@@ -1048,22 +1063,32 @@ async fn recover_actual_n2(
     }
     assert!(started, "boot={boot}; source={:?}", identities[0]);
     let third = fixture.turn_failure_guard().await;
-    let held = async {
-        loop {
-            if let Ok(tmux) = hold_rx.try_recv() {
-                break tmux;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+    let decision = tokio::time::timeout(crate::test_support::wait::WAIT_CAP, decision_rx).await;
+    drop(q3_setup);
+    let outcome = match decision {
+        Ok(Ok(result)) => result.map_err(|site| format!("verified hold at {site}")),
+        Ok(Err(_)) => Err("Q3 worker exited without a launch decision".into()),
+        Err(_) => Err("Q3 launch decision timed out".into()),
     };
-    let n3 = tokio::select! {
-        context = wait_context_after(fixture, &n2.execution_nonce) => context,
-        tmux = held => {
+    let nonce = match outcome {
+        Ok(nonce) => nonce,
+        Err(reason) => {
+            let gates: Vec<_> = gates_rx.try_iter().collect();
+            let creates = fixture
+                .fake
+                .take_calls()
+                .iter()
+                .filter(|call| call.starts_with("new-session "))
+                .count();
+            eprintln!("Q3 launch boot={boot}: {reason}; gates={gates:?}; tmux_creates={creates}");
             third.token.cancelled.store(true, Ordering::SeqCst);
             wait_idle(fixture).await;
-            panic!("boot={boot}: Q3 did not launch a fresh session after transport loss ({tmux})");
+            panic!("boot={boot}: Q3 did not launch a fresh session after transport loss: {reason}");
         }
     };
+    let n3 = super::late_tests::published_context_after(fixture, &n2.execution_nonce)
+        .expect("Q3 must publish the fake CLI receipt and matching production spawn nonce");
+    assert_eq!(n3.execution_nonce, nonce);
     let n3_path = n3
         .provider_root
         .as_ref()

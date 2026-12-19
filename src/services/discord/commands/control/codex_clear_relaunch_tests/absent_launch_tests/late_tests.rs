@@ -505,33 +505,37 @@ async fn late_change_holds(change: LateChange, boundary: Boundary) {
     drop(guard);
 }
 
+pub(super) fn published_context_after(
+    fixture: &CanaryFixture,
+    previous: &str,
+) -> Result<BindingContext, String> {
+    let receipt = fixture.root.path().join("fresh-context");
+    let marker = dedupe::binding_context::observe_spawn_nonce_marker(CANARY_TMUX);
+    let path = fs::read_to_string(receipt)
+        .map_err(|error| format!("CLI receipt: {error}; spawn marker: {marker:?}"))?;
+    let bytes = fs::read(&path)
+        .map_err(|error| format!("CLI context {path}: {error}; spawn marker: {marker:?}"))?;
+    let context: BindingContext = serde_json::from_slice(&bytes)
+        .map_err(|error| format!("invalid CLI context {path}: {error}"))?;
+    if context.execution_nonce == previous
+        || marker != SpawnNonceMarker::Known(context.execution_nonce.clone())
+    {
+        return Err(format!(
+            "previous nonce: {previous}; CLI nonce: {}; spawn marker: {marker:?}",
+            context.execution_nonce,
+        ));
+    }
+    Ok(context)
+}
+
 pub(in crate::services::discord) async fn wait_context_after(
     fixture: &CanaryFixture,
     previous: &str,
 ) -> BindingContext {
     use crate::test_support::wait::{WAIT_CAP, poll_within};
 
-    let receipt = fixture.root.path().join("fresh-context");
     poll_within(
-        async || {
-            let marker = dedupe::binding_context::observe_spawn_nonce_marker(CANARY_TMUX);
-            let path = fs::read_to_string(&receipt)
-                .map_err(|error| format!("CLI receipt: {error}; spawn marker: {marker:?}"))?;
-            let bytes = fs::read(&path).map_err(|error| {
-                format!("CLI context {path}: {error}; spawn marker: {marker:?}")
-            })?;
-            let context: BindingContext = serde_json::from_slice(&bytes)
-                .map_err(|error| format!("invalid CLI context {path}: {error}"))?;
-            if context.execution_nonce == previous
-                || marker != SpawnNonceMarker::Known(context.execution_nonce.clone())
-            {
-                return Err(format!(
-                    "previous nonce: {previous}; CLI nonce: {}; spawn marker: {marker:?}",
-                    context.execution_nonce,
-                ));
-            }
-            Ok(context)
-        },
+        async || published_context_after(fixture, previous),
         WAIT_CAP,
         "fresh CLI and production spawn publication",
     )
