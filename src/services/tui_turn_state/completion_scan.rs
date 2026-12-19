@@ -260,7 +260,7 @@ impl ClaudeClassifierTurn {
         self.opener.is_some()
     }
 
-    pub(crate) fn task(&self) -> Option<&str> {
+    pub fn task(&self) -> Option<&str> {
         match &self.opener {
             Some((id, _, true)) => Some(id),
             _ => None,

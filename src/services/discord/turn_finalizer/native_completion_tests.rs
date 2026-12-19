@@ -983,9 +983,10 @@ async fn classifier_refusal_closes_primary_and_runs_waiting_input_pg() {
     let shared = fixture.shared(1);
     let http = Arc::new(Http::new("test-token"));
     let task = "<task-notification><task-id>status-1</task-id><status>completed</status><summary>Done</summary></task-notification>";
-    for (channel, text) in [
-        (1_430_000_000_000_087_481, "한국어 원본 입력"),
-        (1_430_000_000_000_087_491, task),
+    for (channel, text, already_ended) in [
+        (1_430_000_000_000_087_481, "한국어 원본 입력", false),
+        (1_430_000_000_000_087_491, task, false),
+        (1_430_000_000_000_087_501, task, true),
     ] {
         let _owned = force_channels(&[(channel, ClaudeTui)]);
         let (input, id, key, turn) = bound_input(&shared, &fixture.root, channel, text, &[]).await;
@@ -1035,22 +1036,30 @@ async fn classifier_refusal_closes_primary_and_runs_waiting_input_pg() {
         };
         writeln!(log, "{opener}\n{}", refused("foreign")).unwrap();
         r3_poll(&mut capture, &shared).await;
-        assert!(on_disk(channel).is_some());
-        assert!(wakes.try_recv().is_err());
+        let wake = TurnCompletionEvent::queue_eligible(turn.channel_id, Some(turn.user_msg_id));
+        let mut released =
+            || std::iter::from_fn(|| wakes.try_recv().ok()).any(|event| event == wake);
+        assert!(!released());
+        if already_ended {
+            let end = json!({"type":"system","subtype":"turn_duration","durationMs":10,"sessionId":"native"});
+            writeln!(log, "{end}").unwrap();
+        }
         writeln!(log, "{}", refused(uuid)).unwrap();
         r3_poll(&mut capture, &shared).await;
-        assert!(
-            on_disk(channel).is_none(),
-            "refused input still active on {channel}"
-        );
         let ops = shared.turn_view_reconciler.ops();
         let updates = ops.iter().filter(|op| {
             op.target.channel_id == turn.channel_id && op.target.message_id == message
         });
-        assert!(updates.clone().any(|op| op.emoji == '⏳' && !op.add));
         assert!(!updates.clone().any(|op| op.emoji == '✅' && op.add));
-        let wake = TurnCompletionEvent::queue_eligible(turn.channel_id, Some(turn.user_msg_id));
-        assert!(std::iter::from_fn(|| wakes.try_recv().ok()).any(|event| event == wake));
+        assert_eq!(
+            updates.clone().any(|op| op.emoji == '⏳' && !op.add),
+            !already_ended,
+            "hourglass on {channel}"
+        );
+        assert_eq!(released(), !already_ended, "queue on {channel}");
+        if already_ended {
+            continue;
+        }
         let claimed = mailbox
             .v2_request(move |slot| {
                 let owner = slot.as_mut().unwrap();

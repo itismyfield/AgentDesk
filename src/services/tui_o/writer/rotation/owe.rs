@@ -204,16 +204,9 @@ impl<B: BindingEvents> Sources<B> {
     }
 
     #[cfg(unix)]
-    fn classifier_owner(
-        &self,
-        source: &SourceId,
-        record: &CapturedRecord,
-    ) -> Option<(String, String)> {
+    fn classifier_owner(&self, source: &SourceId, record: &CapturedRecord) -> Option<NoticeOrigin> {
         let events = self.bindings.binding_events_since(self.channel, 0).ok()?;
-        let origin = self
-            .notice_origin_from(source, record, &events, true)
-            .ok()?;
-        Some((origin.logical_session, origin.execution_nonce))
+        self.notice_origin_from(source, record, &events, true).ok()
     }
 
     fn notice_origin_from(
@@ -588,7 +581,7 @@ impl NativeSources {
         origin: &NoticeOrigin,
         snapshot: impl std::borrow::Borrow<super::super::actor::native_input::Snapshot>,
         raw: Option<&super::super::input_facts::native::terminal::RawWitness>,
-        classifier_owner: impl FnOnce() -> Option<(String, String)>,
+        classifier_owner: impl FnOnce() -> Option<NoticeOrigin>,
     ) -> Result<
         (
             super::super::input_facts::native::Observation,
@@ -617,28 +610,22 @@ impl NativeSources {
                 .filter(|r| r.ticket.source.is_none() || r.matches(&binding))
                 .collect()
         })?;
-        let (evidence, barriers, mut receipts) =
+        let (evidence, barriers, receipts) =
             seed.analyzed(|| &stamp.registrations, stamp.spelled, raw)?;
-        if projection.has_classifier_task()
-            && let Some((pane, nonce)) = classifier_owner()
-        {
-            receipts.extend(projection.classifier_receipts(&stamp.registrations, (&pane, &nonce)));
-        }
-        Ok((
-            Observation {
-                binding,
-                devices: devices.to_vec(),
-                generation: snapshot.generation,
-                binding_seq: origin.binding_seq,
-                revision: self.revision,
-                through: projection.through(),
-                registrations_fingerprint: stamp.fingerprint,
-                terminal: raw.cloned(),
-                evidence,
-                receipts,
-            },
-            barriers,
-        ))
+        let mut observed = Observation {
+            binding,
+            devices: devices.to_vec(),
+            generation: snapshot.generation,
+            binding_seq: origin.binding_seq,
+            revision: self.revision,
+            through: projection.through(),
+            registrations_fingerprint: stamp.fingerprint,
+            terminal: raw.cloned(),
+            evidence,
+            receipts,
+        };
+        projection.observe_tasks(&stamp.registrations, classifier_owner, &mut observed);
+        Ok((observed, barriers))
     }
 }
 

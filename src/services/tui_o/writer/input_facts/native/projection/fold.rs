@@ -173,6 +173,7 @@ pub(super) fn reduce(
                         (owned.range, owned.row.as_deref()),
                         (record.range, record.row.as_deref(), hashes),
                     ) {
+                        Ok(Some(_)) if owned.run.task_opener(owned.range.0) => ambiguous[i] = true,
                         Ok(Some(barrier)) => {
                             if replacement(record).is_some()
                                 && owned.range.0 == owned.run.start
@@ -204,6 +205,7 @@ pub(super) fn reduce(
                     let opened = Run {
                         start: range.0,
                         native_id: native_turn_id.clone(),
+                        classifier_task: record.classifier_task,
                     };
                     run = Some(opened.clone());
                     if record.classifier_task {
@@ -268,11 +270,14 @@ pub(super) fn reduce(
                         for (i, membership) in member.iter().enumerate() {
                             if let Some(owned) = membership
                                 && owned.run == closing
-                                && classifier.as_ref().is_none_or(|target| {
-                                    owned.range.0 == closing.start
-                                        && owned.row.as_ref() == Some(target)
-                                        && registered[i].receipts.contains(target)
-                                })
+                                && classifier.as_ref().map_or(
+                                    !closing.task_opener(owned.range.0),
+                                    |target| {
+                                        owned.range.0 == closing.start
+                                            && owned.row.as_ref() == Some(target)
+                                            && registered[i].receipts.contains(target)
+                                    },
+                                )
                                 && !ambiguous[i]
                                 && barriers[i].is_none()
                             {

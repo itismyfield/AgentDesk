@@ -135,6 +135,7 @@ pub fn capture_evidence(
         ),
         _ => None,
     };
+    let classifier = classifier.or_else(|| evidence.task_refusal());
     let detected = if source.provider == "claude"
         && supersedes.is_none()
         && (classifier.is_some() || active)

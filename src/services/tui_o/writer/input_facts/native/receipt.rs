@@ -174,7 +174,7 @@ pub(super) fn candidates(
     binding: &SourceBinding,
     facts: &[&Fact],
     registrations: &[Registration],
-    classifier_owner: Option<(&str, &str)>,
+    classifier_owner: Option<&NoticeOrigin>,
 ) -> Vec<MembershipReceipt> {
     let eligible: Vec<_> = registrations.iter().filter(|r| !r.not_sent).collect();
     if eligible.is_empty() {
@@ -223,14 +223,8 @@ pub(super) fn candidates(
             .copied()
             .filter(|r| {
                 fact.hashes.contains(&r.exact_frame_hash)
-                    && classifier_owner.is_none_or(|(owner, nonce)| {
-                        fact.classifier_member(r)
-                            && !owner.is_empty()
-                            && !nonce.is_empty()
-                            && r.ticket.source.as_ref().is_some_and(|source| {
-                                source.target["owner"].as_str() == Some(owner)
-                                    && source.target["execution_nonce"].as_str() == Some(nonce)
-                            })
+                    && classifier_owner.is_none_or(|owner| {
+                        fact.classifier_member(r) && r.ticket.matches_execution(owner)
                     })
                     && (r.ticket.source.is_none()
                         || r.receipts.is_empty()

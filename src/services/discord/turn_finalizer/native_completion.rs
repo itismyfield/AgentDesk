@@ -153,7 +153,8 @@ pub(in crate::services::discord::turn_finalizer) fn classifier_refusal(
     }
     file.seek(SeekFrom::Start(start))
         .map_err(|error| error.to_string())?;
-    let mut turn = ClaudeClassifierTurn::default();
+    let task = evidence.task_refusal().is_some();
+    let mut turn = ClaudeClassifierTurn::new(task);
     let mut offset = start;
     let mut bytes = Vec::new();
     let mut reader = BufReader::new(file).take(end - start);
@@ -185,6 +186,9 @@ pub(in crate::services::discord::turn_finalizer) fn classifier_refusal(
                 return Ok(None);
             }
             let refused = turn.observe(&value, Some(&source.session_id)) == Some(member);
+            if offset == start && task && turn.task() != Some(member) {
+                return Ok(None);
+            }
             if refusal == Some([offset, next])
                 || (refusal.is_none() && offset >= member_end && refused)
             {

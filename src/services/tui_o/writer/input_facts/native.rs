@@ -9,6 +9,8 @@ use super::{ShadowProvider, SourceBinding};
 use crate::services::tui_input::human_frame::history::v2::native::frame_hashes;
 #[cfg(unix)]
 use crate::services::tui_input::human_frame::history::v2::native::{Disposition, Ticket};
+#[cfg(unix)]
+use crate::services::tui_o::writer::input_notices::NoticeOrigin;
 use serde_json::Value;
 #[cfg(unix)]
 mod codex;
@@ -117,6 +119,13 @@ impl EvidenceRegistration {
 
 #[cfg(unix)]
 impl Ticket {
+    fn matches_execution(&self, origin: &NoticeOrigin) -> bool {
+        self.source.as_ref().is_some_and(|source| {
+            source.target["owner"] == origin.logical_session
+                && source.target["execution_nonce"] == origin.execution_nonce
+        })
+    }
+
     pub fn matches_binding(&self, binding: &SourceBinding, devices: &[u64]) -> bool {
         self.channel_id == binding.channel_id
             && self.source.as_ref().is_some_and(|s| {
@@ -504,12 +513,7 @@ mod projection {
                 })
             };
             analysis.evidence.retain(|e| match &e.membership_row {
-                Some(row) => {
-                    confirmed(&e.namespace, &e.ticket, row)
-                        && !e
-                            .membership_range
-                            .is_some_and(|(start, _)| self.classifier_task_at(start))
-                }
+                Some(row) => confirmed(&e.namespace, &e.ticket, row),
                 None => e.disposition != Disposition::Executed,
             });
             analysis
@@ -576,17 +580,10 @@ mod projection {
         pub(crate) fn receipts(&self, registrations: &[Registration]) -> Vec<MembershipReceipt> {
             self.confirmed_receipts(registrations, None)
         }
-        pub fn classifier_receipts(
-            &self,
-            registrations: &[Registration],
-            owner: (&str, &str),
-        ) -> Vec<MembershipReceipt> {
-            self.confirmed_receipts(registrations, Some(owner))
-        }
         fn confirmed_receipts(
             &self,
             registrations: &[Registration],
-            classifier_owner: Option<(&str, &str)>,
+            classifier_owner: Option<&NoticeOrigin>,
         ) -> Vec<MembershipReceipt> {
             if self.binding.provider == ShadowProvider::Codex {
                 return self.rollout.receipts(&self.binding, registrations);
@@ -672,45 +669,27 @@ mod projection {
             }
             receipts
         }
-        pub(crate) fn has_classifier_task(&self) -> bool {
-            self.classifier_task
-        }
-        fn classifier_task_at(&self, start: u64) -> bool {
-            self.facts
-                .binary_search_by_key(&start, |fact| fact.range.0)
-                .is_ok_and(|at| self.facts[at].classifier_task)
-        }
-        pub fn classifier_refusal(
+        pub(crate) fn observe_tasks(
             &self,
-            evidence: &Evidence,
-            registration: &Registration,
-        ) -> Option<[u64; 2]> {
-            let (id, member, (start, end)) = (
-                evidence.membership_row.as_deref()?,
-                evidence.membership_range?,
-                evidence.closer_range?,
-            );
-            if !registration.matches(&self.binding)
-                || evidence.namespace != registration.namespace
-                || evidence.ticket != registration.ticket
-                || !registration.receipts.iter().any(|row| row == id)
-                || evidence.disposition != Disposition::Cancelled
-                || evidence.range != (member.1, end)
-                || evidence.run.as_ref()?.native_id.as_deref() != Some(id)
-                || evidence.run.as_ref()?.start != member.0
-            {
-                return None;
+            registrations: &[Registration],
+            owner: impl FnOnce() -> Option<NoticeOrigin>,
+            observed: &mut Observation,
+        ) {
+            if !self.classifier_task {
+                return;
             }
-            self.facts
-                .binary_search_by_key(&start, |fact| fact.range.0)
-                .ok()
-                .filter(|&at| {
-                    self.facts[at].boundaries.iter().any(|edge| {
-                        matches!(edge, Edge::Closed { range, classifier: Some(target), .. }
-                        if *range == (start, end) && target == id)
-                    })
-                })
-                .map(|_| [start, end])
+            let owner = owner();
+            observed.evidence.retain(|e| {
+                e.task_refusal().is_none()
+                    || owner
+                        .as_ref()
+                        .is_some_and(|target| e.ticket.matches_execution(target))
+            });
+            if let Some(origin) = &owner {
+                observed
+                    .receipts
+                    .extend(self.confirmed_receipts(registrations, Some(origin)));
+            }
         }
         pub fn idle(&self) -> bool {
             self.state == super::super::TurnState::Idle

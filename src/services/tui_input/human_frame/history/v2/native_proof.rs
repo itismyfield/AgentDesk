@@ -5,6 +5,8 @@ use crate::services::tui_o::shadow::capture::Fingerprint;
 pub struct Run {
     pub start: u64,
     pub(crate) native_id: Option<String>,
+    #[serde(skip)]
+    pub(crate) classifier_task: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -25,7 +27,20 @@ pub struct Evidence {
     pub raw: Option<RawWitness>,
 }
 
+impl Run {
+    pub(crate) fn task_opener(&self, start: u64) -> bool {
+        self.classifier_task && self.start == start
+    }
+}
+
 impl Evidence {
+    pub fn task_refusal(&self) -> Option<[u64; 2]> {
+        self.run
+            .as_ref()?
+            .task_opener(self.membership_range?.0)
+            .then_some(self.closer_range?.into())
+    }
+
     pub fn authenticates_interrupt(&self, digest: &str, row: &str) -> bool {
         self.supersedes
             .as_ref()
