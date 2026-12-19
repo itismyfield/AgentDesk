@@ -279,7 +279,8 @@ fn fresh_launch(
     previous: Option<replacement::Replacement<'_>>,
     child: Option<crate::services::herdr_launch::ChildLaunchPlan>,
 ) -> Result<String, String> {
-    if herdr_parent(turn.channel_id)?.is_some() && child.is_none() {
+    let is_child = herdr_parent(turn.channel_id)?.is_some();
+    if previous.is_none() && is_child && child.is_none() {
         return Err("child launch requires parent authority".into());
     }
     let launchable = codex_herdr_launch_admissible()
@@ -365,10 +366,20 @@ fn fresh_launch(
         )));
     }
     let (mut launch, fallback) = launch_of(turn, Some(&home), ports, ports.owner_port())?;
-    launch.child = child;
+    #[cfg(unix)]
+    let previous_nonce = previous.as_ref().map(replacement::Replacement::nonce);
     let _lease = previous
         .map(|previous| replacement::retire(turn, runtime, ports, previous))
         .transpose()?;
+    #[cfg(unix)]
+    let child = match previous_nonce {
+        Some(nonce) => retired_child(turn, runtime, nonce)?,
+        None => child,
+    };
+    if is_child && child.is_none() {
+        return Err("child launch requires parent authority".into());
+    }
+    launch.child = child;
     launched(
         runtime.block_on(crate::services::herdr_launch::launch_from_predecessor(
             turn.pool,
