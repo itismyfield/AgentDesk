@@ -511,7 +511,10 @@ impl ChannelStore {
                         attempt.phase,
                         AttemptPhase::Keyed { .. } | AttemptPhase::Receipted { .. }
                     ),
-                    not_sent: matches!(attempt.phase, AttemptPhase::NotSent { .. }),
+                    not_sent: matches!(
+                        attempt.phase,
+                        AttemptPhase::NotSent { .. } | AttemptPhase::Abandoned { .. }
+                    ),
                     barrier: attempt.phase.barrier().and_then(Barrier::observed),
                 }))
             })
