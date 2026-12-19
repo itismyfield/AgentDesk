@@ -140,14 +140,19 @@ def observe_stop(turn, client, manifest, lease_url, deadline, *, local, clock, s
     if local is local_json:
         local = partial(local, registered=True)
     while clock() < deadline:
+        polled_at = clock()
         rows = client.channel_messages(channel, turn.after)
+        turn.observed_until = polled_at
         if len(rows) >= 100:
             raise InstanceError("stop observation truncated")
         authored = [row for row in rows if str(row.get("author", {}).get("id")) == bot]
         for row in authored:
             content = row.get("content") or ""
             if any(line.startswith((turn.footer_prefix, "-# ✅", "-# 완료")) for line in content.splitlines()):
-                turn.done_at = clock()
+                turn.done_at = polled_at
+            if (turn.command_id and (row.get("message_reference") or {}).get("message_id") == turn.command_id
+                    and content != "중지하고 있어요..."):
+                turn.rejected = True
         turn.failed_footer = None
         if turn.command_id and not turn.consumed:
             try:
@@ -155,16 +160,15 @@ def observe_stop(turn, client, manifest, lease_url, deadline, *, local, clock, s
                 turn.consumed = isinstance(ids, list) and any(type(item) is int and str(item) == turn.command_id for item in ids)
             except InstanceError:
                 pass
+        try:
+            lease = local(lease_url, deadline)
+        except InstanceError:
+            lease = "unreadable"
+        turn.idle_at = clock() if lease is None and turn.command_id is not None else None
+        ready = False
         current = agy_acp_evidence.turn_state(manifest, int(turn.input_id), turn.proof)
         if current is not None:
             state, turn.proof = current
-            try:
-                log, session, turn.phase = agy_acp_evidence.cancel_evidence(manifest, turn.proof)
-                if turn.log_id is not None and turn.log_id != log:
-                    raise InstanceError("ACP cancel relay changed")
-                turn.log_id, turn.session = log, session
-            except FileNotFoundError:
-                turn.phase = "pending"
             turn.acp = agy_acp_evidence.delivery_terminal(state)
             turn.settled = state["ended"] == "Complete"
             receipt = state.get("footer") or {}
@@ -173,30 +177,34 @@ def observe_stop(turn, client, manifest, lease_url, deadline, *, local, clock, s
                     if (row["id"] == str(receipt.get("message"))
                             and (row.get("content") or "").splitlines()[:1] == ["-# Antigravity 실행 실패"]):
                         turn.failed_footer = row["id"]
-        try:
-            lease = local(lease_url, deadline)
-        except InstanceError:
-            lease = "unreadable"
-        turn.idle_at = clock() if lease is None and turn.command_id is not None else None
-        if isinstance(lease, dict) and current is not None:
-            if (lease.get("provider") != "antigravity" or str(lease.get("channel_id")) != str(channel)
-                    or str(lease.get("user_message_id")) != turn.input_id
-                    or lease.get("turn_nonce") != turn.proof["nonce"]):
-                return
-            turn.lease_turn = lease
-        if turn.done_at is not None or turn.phase == "other_terminal" or isinstance(turn.acp, dict):
+            if isinstance(lease, dict):
+                if (lease.get("provider") != "antigravity" or str(lease.get("channel_id")) != str(channel)
+                        or str(lease.get("user_message_id")) != turn.input_id
+                        or lease.get("turn_nonce") != turn.proof["nonce"]):
+                    return
+                turn.lease_turn = lease
+            ready = (turn.command_id is None and isinstance(lease, dict)
+                     and agy_acp_evidence.pending(manifest, turn.proof))
+            try:
+                log, session, turn.phase, frontier_end = agy_acp_evidence.cancel_evidence(
+                    manifest, turn.proof, after=turn.cancel_after)
+                if turn.log_id is not None and turn.log_id != log:
+                    raise InstanceError("ACP cancel relay changed")
+                turn.log_id, turn.session = log, session
+            except FileNotFoundError:
+                turn.phase = "pending"
+        if turn.rejected or turn.done_at is not None or turn.phase == "other_terminal" or isinstance(turn.acp, dict):
             return
         if turn.command_id is None:
             if turn.phase in ("cancelling", "cancelled") or turn.acp is not None:
                 return
-            if (current is not None and isinstance(lease, dict) and turn.phase == "writable"
-                    and agy_acp_evidence.pending(manifest, turn.proof) and clock() < deadline):
+            if ready and turn.phase == "writable" and clock() < deadline:
                 turn.attempted = True
+                turn.cancel_after = frontier_end
                 turn.command_id = client.send_announce(channel, "!stop")
         now = clock()
         if now >= deadline:
             break
-        turn.observed_until = now
         if current is None or not turn.confirmed():
             turn.quiet_since = None
         elif turn.quiet_since is None:
@@ -273,7 +281,7 @@ def run_e65(admitted, client, spec, *, local=local_json, clock=time.monotonic, s
         if isinstance(turn, judge.StopTurn):
             result["transmissions"] += int(turn.attempted)
             result["stop_command"] = {"observed": turn.terminal(), "message_id": turn.command_id, "consumed": turn.consumed,
-                                      "turn": turn.proof, "relay_id": turn.log_id,
+                                      "turn": turn.proof, "relay_id": turn.log_id, "rejected": turn.rejected,
                                       "cancel_phase": turn.phase, "terminal": "Failed" if turn.acp == "Failed" else None,
                                       "lease_released": turn.idle_at is not None, "failed_footer": turn.failed_footer}
         if turn is not None:

@@ -97,7 +97,7 @@ def _relay_prefix(manifest, proof, channel):
     execution = nonce(proof["execution"])
     relay = Path(manifest["root"]) / "ar" / execution.hex / "relay"
     header, position, frontier = relay_header(relay, execution, destination=channel)
-    return str(uuid.UUID(header["log_id"])), _relay_records(relay, position, frontier)
+    return str(uuid.UUID(header["log_id"])), _relay_records(relay, position, frontier), frontier["end"]
 
 
 def _rpc_frame(row):
@@ -105,10 +105,10 @@ def _rpc_frame(row):
     return json.loads(raw, object_pairs_hook=unique_object)
 
 
-def cancel_evidence(manifest, proof):
+def cancel_evidence(manifest, proof, *, after=None):
     channel = int(manifest["profile"]["channels"][0])
     turn = str(nonce(proof["nonce"]))
-    log, frames = _relay_prefix(manifest, proof, channel)
+    log, frames, frontier_end = _relay_prefix(manifest, proof, channel)
     key = f"foreground-prompt:{turn}"
     prompt = {"kind": "foreground_prompt", "destination": channel, "id": proof["id"], "nonce": turn}
     prompt_intent = cancel_intent = prompt_start = cancel_start = rpc_id = session = response = None
@@ -173,7 +173,10 @@ def cancel_evidence(manifest, proof):
             exited, signalled = True, row["code"] is None and row["signal"] in (15, 9)
         elif kind == "seal":
             sealed = True
-    if prompt_written is True and cancel_written is True and (
+    if after is not None and ((cancel_intent is not None and cancel_intent[0] < after)
+                              or (cancel_start is not None and cancel_start < after)):
+        phase = "other_terminal"
+    elif prompt_written is True and cancel_written is True and (
             response == "cancelled" or (response is None and signalled and sealed)):
         phase = "cancelled"
     elif response == "other" or prompt_written is False or cancel_written is False or sealed:
@@ -182,12 +185,12 @@ def cancel_evidence(manifest, proof):
         phase = "cancelling"
     else:
         phase = "writable" if prompt_written is True else "pending"
-    return log, str(nonce(session)) if session is not None else None, phase
+    return log, str(nonce(session)) if session is not None else None, phase, frontier_end
 
 
 def steering_prefix(manifest, proof, message):
     channel = int(manifest["profile"]["channels"][0])
-    log, frames = _relay_prefix(manifest, proof, channel)
+    log, frames, _ = _relay_prefix(manifest, proof, channel)
     input_body = {"kind": "steering_prompt", "destination": channel,
                   "id": proof["id"], "nonce": proof["nonce"], "message": message}
     key = f"steering-prompt:{proof['nonce']}:{message}"
