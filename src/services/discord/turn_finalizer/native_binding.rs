@@ -5,9 +5,9 @@ use crate::services::claude_tui::source_verify::{
     Observation as FileObservation, PinJudgment, is_top_level_transcript, judge_pin,
     observe_transcript,
 };
-use crate::services::discord::SharedData;
 use crate::services::discord::native_owners::ChannelOwner;
 use crate::services::discord::queue_io::input_owner::refusal::NoKey;
+use crate::services::discord::{SharedData, shared_state::ChannelOwners};
 use crate::services::tui_input::human_frame::history::v2::native::Ticket;
 use crate::services::tui_o::shadow::{ShadowProvider, SourceId};
 use crate::services::tui_o::writer::binding::{
@@ -22,6 +22,14 @@ use crate::services::{session_host, tui_input::human_frame::history::v2::Source}
 use serenity::model::id::ChannelId;
 use std::io::{Read, Seek, SeekFrom};
 use std::sync::Arc;
+
+fn channel_owners(shared: &SharedData) -> Result<&ChannelOwners, &'static str> {
+    shared
+        .restart
+        .native_channel_owners
+        .get()
+        .ok_or("native channel owner inactive")
+}
 
 fn claude_pin(ticket: &Ticket, events: &[BindingEvent]) -> Result<PreKeyPin, NoKey> {
     let target = &ticket.key["attempt"]["target"];
@@ -106,13 +114,8 @@ pub(in crate::services::discord) async fn pin_channel_source(
         return Err("native source domain changed".into());
     }
     let id = channel_attempt(namespace, ticket)?;
-    if owner
-        .lock()
-        .await
-        .native_ticket(&id)
-        .as_ref()
-        .is_none_or(|known| known.key != ticket.key)
-    {
+    let original = owner.lock().await.native_ticket(&id);
+    if original.is_none_or(|known| known.key != ticket.key) {
         return Err("native live original changed".into());
     }
     if shared.provider == ProviderKind::Codex {
@@ -140,11 +143,7 @@ pub(in crate::services::discord) async fn pin_channel_source(
     };
     let verified = bound_source(&events, ticket, &pin)?;
     verify_source(&verified)?;
-    shared
-        .restart
-        .native_channel_owners
-        .get()
-        .ok_or("native channel owner inactive")?
+    channel_owners(shared)?
         .bind_source(ticket.channel_id, &id, source.clone(), pin.binding_seq)
         .await
         .map_err(NoKey::from)
@@ -232,11 +231,7 @@ async fn bind_codex(
         return Err("Codex rollout identity changed".into());
     }
     source.validate(&ticket.key)?;
-    shared
-        .restart
-        .native_channel_owners
-        .get()
-        .ok_or("native channel owner inactive")?
+    channel_owners(shared)?
         .bind_source(channel, id, source, event.seq)
         .await
 }
@@ -267,11 +262,7 @@ pub(in crate::services::discord::turn_finalizer) async fn bind_channel_pending(
     else {
         return Ok(());
     };
-    let owners = shared
-        .restart
-        .native_channel_owners
-        .get()
-        .ok_or("native channel owner inactive")?;
+    let owners = channel_owners(shared)?;
     let owner = owners
         .existing(channel)
         .await?
@@ -540,7 +531,7 @@ mod tests;
 #[cfg(any(test, feature = "test-support"))]
 pub use hook_test_support::BindingRoot;
 
-impl crate::services::discord::shared_state::ChannelOwners {
+impl ChannelOwners {
     pub(in crate::services::discord) async fn bind_source(
         &self,
         channel: u64,
