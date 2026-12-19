@@ -257,7 +257,7 @@ class DriverTests(unittest.TestCase):
                                'session_key':'claude/fixture/node:thread','user_message':self.marker,'assistant_message':self.marker}]
                 return '900009'
             def messages(self,channel,after):
-                return [{'id':'900010','channel_id':channel,'type':0,
+                return [{'id':str(int(after)+1),'channel_id':channel,'type':0,
                          'author':{'id':ids['claude_bot_token'],'bot':True},'content':self.marker}]
         return Fake()
 
@@ -361,13 +361,35 @@ class DriverTests(unittest.TestCase):
                 for refused in (foreign, "987654"):
                     with self.assertRaises(driver.InstanceError):
                         clients[0].send_prompt(refused, "forbidden")
-                if case in ("ok", "tmux"):
-                    with mock.patch.object(driver, "admit", return_value=admitted):
-                        thread_result = driver.run(self.fixture.base, self.root.name, "claude", 2,
-                                                   input_target="thread", rest_factory=self.client)
-                    self.assertEqual((thread_result["input_target"], thread_result["status"], thread_result["thread_id"],
-                                      thread_result["response_ids"]), ("thread", "OBSERVED", "900008", [response]))
-                    self.assertNotIn("herdr_launch_log", thread_result)
+
+    def test_both_inputs_observe_distinct_turns_under_one_instance_identity(self):
+        parent = self.manifest["profile"]["channels"][0]
+
+        def factory(admitted, deadline):
+            client = self.client(admitted, deadline)
+            client.select_parent = lambda provider: parent
+            thread_prompt = client.send_prompt
+
+            def send(channel, text):
+                if channel != parent:
+                    return thread_prompt(channel, text)
+                client.marker = text.split()[-1]
+                self.claude_transcripts[:] = [dict(provider="claude", channel_id=parent,
+                    turn_id=f"discord:{parent}:900011", session_key="claude/fixture/node:parent",
+                    user_message=client.marker, assistant_message=client.marker)]
+                return "900011"
+
+            client.send_prompt = send
+            return client
+
+        result = self.execute(input_target="both", rest_factory=factory)
+        self.assertEqual(result["status"], "OBSERVED")
+        self.assertEqual(result["transmissions"], 3)
+        channel, thread = result["observations"]["channel"], result["observations"]["thread"]
+        self.assertEqual(channel["admission"]["turn_id"], f"discord:{parent}:900011")
+        self.assertEqual(channel["response_ids"], ["900012"])
+        self.assertEqual(thread["admission"]["thread_id"], 900008)
+        self.assertEqual(thread["response_ids"], ["900010"])
 
     def test_run_uses_manifest_observation_window_and_shorter_caller_limit(self):
         from types import SimpleNamespace

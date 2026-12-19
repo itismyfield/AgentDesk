@@ -166,6 +166,14 @@ fn run_health_uses_actual_listener_pid_and_verified_four_identities() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         bound_listener(address).unwrap();
+        assert!(crate::credential::read_bot_token("claude").is_some());
+        let root = &instance::current().unwrap().unwrap().root;
+        assert_eq!(
+            std::fs::symlink_metadata(root.join("config/credential"))
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::NotFound
+        );
         let observed = health_witness().unwrap().unwrap();
         assert_eq!(observed["pid"], std::process::id());
         assert_eq!(observed["port"], address.port());
