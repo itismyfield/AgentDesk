@@ -90,8 +90,11 @@ async fn key_promotion_created_incarnation_and_candidate_seams_pg() {
 
 #[tokio::test]
 async fn key_promotion_current_primary_force_kill_has_physical_effect_pg() {
-    for (channel, alias) in [(81190302, false), (81190312, true)] {
-        let mut rig = PromotionRig::new(channel).await;
+    for (channel, alias) in [
+        (1_481_190_302_000_000_000, false),
+        (1_481_190_312_000_000_000, true),
+    ] {
+        let mut rig = PromotionRig::for_thread(channel).await;
         let alias_pane = format!("s2-old-{channel}");
         let nearby_pane = format!("{}-neighbor", rig.name);
         rig.start(&alias_pane, None);

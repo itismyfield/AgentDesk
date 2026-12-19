@@ -51,6 +51,14 @@ pub(crate) struct PromotionRig {
 }
 impl PromotionRig {
     pub(crate) async fn new(channel: u64) -> Self {
+        Self::create(channel, None).await
+    }
+
+    pub(super) async fn for_thread(channel: u64) -> Self {
+        Self::create(channel, Some(channel.to_string())).await
+    }
+
+    async fn create(channel: u64, thread_channel_id: Option<String>) -> Self {
         use std::os::unix::fs::PermissionsExt;
         let env = crate::config::test_env_lock::acquire_shared_test_env_lock();
         let root = tempfile::tempdir().unwrap();
@@ -95,9 +103,9 @@ impl PromotionRig {
             &ProviderKind::Claude,
             &name,
         );
-        let id = sqlx::query_scalar("INSERT INTO sessions(session_key, provider, identity_kind, discord_token_hash, channel_id, active_turn_nonce, status) VALUES ($1, 'claude', 'discord_channel', $2, $3, 'old', 'idle') RETURNING id")
-            .bind(&old).bind(&shared.token_hash).bind(channel.to_string()).fetch_one(&pool).await.unwrap();
-        let rig = Self {
+        let id = sqlx::query_scalar("INSERT INTO sessions(session_key, provider, identity_kind, discord_token_hash, channel_id, thread_channel_id, active_turn_nonce, status) VALUES ($1, 'claude', 'discord_channel', $2, $3, $4, 'old', 'idle') RETURNING id")
+            .bind(&old).bind(&shared.token_hash).bind(channel.to_string()).bind(thread_channel_id).fetch_one(&pool).await.unwrap();
+        let mut rig = Self {
             pool,
             shared,
             registry,
@@ -108,7 +116,7 @@ impl PromotionRig {
             id,
             _sessions: SessionCleanup {
                 program: program.clone(),
-                names: vec![old_name.clone(), name.clone(), keeper_name.clone()],
+                names: vec![keeper_name.clone()],
             },
             root,
             db,
@@ -127,11 +135,7 @@ impl PromotionRig {
             keeper.status,
             String::from_utf8_lossy(&keeper.stderr)
         );
-        assert!(
-            rig.raw(&["new-session", "-d", "-s", &old_name, "cat"])
-                .status
-                .success()
-        );
+        rig.start(&old_name, None);
         assert!(!observe_old_for_tests(id, &rig.old, channel));
         assert!(
             rig.raw(&["kill-session", "-t", &format!("={old_name}")])
@@ -172,11 +176,7 @@ impl PromotionRig {
             .unwrap()
             .environment_assignment()
             .unwrap();
-        assert!(
-            rig.raw(&["new-session", "-d", "-s", &rig.name, "-e", &marker, "cat"])
-                .status
-                .success()
-        );
+        rig.start(&name, Some(&marker));
         crate::services::tmux_common::write_tmux_owner_marker(&rig.name).unwrap();
         session_host::record_tmux_host_marker(&rig.name);
         let stamped = crate::services::tmux_common::spawn_markers::stamp_spawn_markers(
