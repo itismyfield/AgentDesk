@@ -127,6 +127,9 @@ fn run_heartbeat_sweep_pass_inner(
     }
 
     for candidate in candidates {
+        if crate::services::tui_o::cutover::owns_output(candidate.channel_id) {
+            continue;
+        }
         // Cleanup is best-effort and double-bookkept: even when the
         // inflight row is missing (legitimate turn just completed) we
         // still want to cancel the watcher so the registry slot does

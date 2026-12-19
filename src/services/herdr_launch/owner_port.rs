@@ -23,8 +23,6 @@ pub(crate) type RetireBound = for<'a> fn(
 #[cfg(any(unix, test, feature = "test-support"))]
 #[derive(Clone, Copy)]
 pub struct OwnerPort {
-    /// Keeps the end of execution `nonce` when it is the one a Claude takeover of `channel` took.
-    pub takeover_ended: fn(u64, &str, &str),
     pub close_unrecorded: UnrecordedClose,
     #[cfg(unix)]
     pub retire_bound: RetireBound,

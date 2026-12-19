@@ -452,7 +452,7 @@ async fn recover_messages<A: CatchUpDiscordApi + ?Sized>(
             }
             Phase2PreGate::Proceed { age_secs } => age_secs,
         };
-        let intervention_text = catch_up_intervention_text(msg.content.trim(), msg.author.bot);
+        let intervention_text = catch_up_intervention_text(msg.content.trim());
         let utility_view = CatchUpMessageView {
             message_id: mid,
             author_id: msg.author.id.get(),

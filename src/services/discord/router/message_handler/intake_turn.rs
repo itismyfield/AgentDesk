@@ -1743,6 +1743,8 @@ pub(super) async fn handle_text_message(
                 result
             }).await?);
         }
+        #[cfg(unix)]
+        let native_context = crate::services::discord::turn_finalizer::native_effects::execution_context(&inflight_state);
         tokio::task::spawn_blocking(move || {
             let mut first_admission = first_admission;
             let _original_registration = producer_registration;
@@ -1760,6 +1762,8 @@ pub(super) async fn handle_text_message(
                         }
                         super::provider_dispatch::execute(
                             super::provider_dispatch::StreamingTurn {
+                                #[cfg(unix)]
+                                native_context: Some(native_context),
                                 pool: execution_pool.as_ref(),
                                 registration_origin,
                                 agy_foreground,

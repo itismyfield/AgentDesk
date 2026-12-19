@@ -580,7 +580,7 @@ async fn recover_messages<A: CatchUpDiscordApi + ?Sized>(
             continue;
         }
         let text = msg.content.trim().to_string();
-        let intervention_text = catch_up_intervention_text(&text, msg.author.bot);
+        let intervention_text = catch_up_intervention_text(&text);
         let msg_ts = msg.id.created_at();
         let age_reference = tenure_gate::credited_reference(
             shared,
@@ -743,16 +743,7 @@ async fn recover_messages<A: CatchUpDiscordApi + ?Sized>(
                     newly_recorded =
                         recorded == crate::db::relay_dead_letter::TooOldRecordOutcome::Inserted;
                 }
-                if newly_recorded
-                    && too_old_is_actionable(
-                        outcome,
-                        msg.author.id.get(),
-                        msg.author.bot,
-                        evidence.allowed_bot_ids,
-                        evidence.announce_bot_id,
-                        evidence.notify_bot_id,
-                    )
-                {
+                if newly_recorded {
                     actionable_too_old_count += 1;
                 }
             }

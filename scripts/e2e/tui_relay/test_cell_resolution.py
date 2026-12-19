@@ -27,6 +27,7 @@ class CellHelpers(unittest.TestCase):
         from unittest.mock import Mock, patch
 
         sys.path.insert(0, str(ROOT))
+        from scripts.dev_instance.config import provider_home
         from tui_relay import cli_cell_context, cli_cell_smoke
 
         parent, other, thread, original = "13000", "13001", "14000", "14001"
@@ -68,7 +69,7 @@ class CellHelpers(unittest.TestCase):
                         "thread_id":None if channel == parent else int(thread), "user_msg_id":int(mid),
                         "request_owner_user_id":int(notify), "source_message_ids":[int(mid)],
                         "turn_nonce":"turn-" + mid, "session_id":"native-" + channel, "session_key":skey,
-                        "output_path":str(root / "out"), "full_response":early, "any_tool_used":True,
+                        "output_path":None, "full_response":early, "any_tool_used":True,
                         "has_post_tool_text":False, "terminal_delivery_committed":False,
                     }
                     (row_dir / (channel + ".json")).write_text(json.dumps(row))
@@ -86,6 +87,9 @@ class CellHelpers(unittest.TestCase):
                     if method == "POST" and route == f"/channels/{thread}/messages":
                         early = re.search(r"ADK-CLI-[\w-]+_KILL_STARTED", body["content"]).group()
                         row_key = "claude/testing/other:AgentDesk-live" if fault == "foreign-session" else key
+                        transcript = provider_home(root, "claude") / "projects/fixture" / f"native-{thread}.jsonl"
+                        transcript.parent.mkdir(parents=True)
+                        transcript.write_text(json.dumps(dict(type="user", sessionId=f"native-{thread}", text=body["content"])))
                         inflight(thread, original, early, row_key)
                         session_rows.append(dict(
                             id="42", session_key=row_key, thread_channel_id=thread, resolved_thread_channel_id=thread,
