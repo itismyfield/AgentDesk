@@ -33,6 +33,10 @@ impl BindingContext {
     pub(crate) fn thread_parent_policy(provider: &str, parent: u64) -> String {
         format!("{provider}_thread_writer:{parent}")
     }
+    pub fn codex_herdr_source(&self) -> bool {
+        self.provider == "codex" && (self.source_policy.is_none() || self.thread_parent().is_some())
+    }
+
     pub(crate) fn thread_parent(&self) -> Option<u64> {
         if self.provider == "codex" && matches!(self.launch_mode.as_str(), "fresh" | "resume") {
             return self
@@ -40,7 +44,8 @@ impl BindingContext {
                 .as_deref()?
                 .strip_prefix("codex_thread_writer:")?
                 .parse()
-                .ok();
+                .ok()
+                .filter(|parent| *parent != 0 && self.channel_id.is_some_and(|id| id != *parent));
         }
         self.claude_thread_writer_parent()
     }

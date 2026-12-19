@@ -216,7 +216,7 @@ fn previous(turn: &CodexHerdrTurn<'_>, provider_root: &Path) -> Option<Previous>
                 context.launch_mode.as_str(),
                 context.expected_native_session_id.as_deref(),
             ) {
-                ("fresh", None) if context.source_policy.is_none() => (),
+                ("fresh", None) if context.codex_herdr_source() => (),
                 ("resume", Some(id)) if id == source.session_id => (),
                 _ => return None,
             }

@@ -60,7 +60,7 @@ fn checked(mut inputs: Inputs) -> Result<Snapshot, String> {
             Some("shadow" | "verified")
         ),
         HostPath::Herdr { identity } => {
-            !identity.trim().is_empty() && context.source_policy.is_none()
+            !identity.trim().is_empty() && context.codex_herdr_source()
         }
     };
     let current = &inputs.current;
