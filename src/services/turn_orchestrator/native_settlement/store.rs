@@ -386,10 +386,12 @@ pub(super) fn namespace_dir(
     let dir = runtime
         .join("runtime/native-settlement")
         .join(namespace.replace('/', "~"));
-    for parent in dir
-        .ancestors()
-        .take_while(|path| *path != runtime.as_path())
-    {
+    check_directory(&runtime, &dir)?;
+    Ok((runtime, dir))
+}
+
+pub(super) fn check_directory(runtime: &Path, dir: &Path) -> Result<(), StoreError> {
+    for parent in dir.ancestors().take_while(|path| *path != runtime) {
         match std::fs::symlink_metadata(parent) {
             Ok(metadata) if !metadata.is_dir() => return Err(StoreError::ForeignRoot),
             Ok(_) => {}
@@ -397,7 +399,7 @@ pub(super) fn namespace_dir(
             Err(error) => return Err(StoreError::Unreadable(error.to_string())),
         }
     }
-    Ok((runtime, dir))
+    Ok(())
 }
 
 pub(super) fn read_owned(path: &Path) -> Result<Option<String>, StoreError> {
@@ -573,7 +575,7 @@ pub(super) fn confirmed(written: Result<FlushStatus, String>) -> Result<(), Stor
     }
 }
 
-fn scoped_digest(state: &State, lineage: Option<uuid::Uuid>) -> Result<String, String> {
+pub(super) fn scoped_digest(state: &State, lineage: Option<uuid::Uuid>) -> Result<String, String> {
     let mut hash = blake3::Hasher::new();
     match lineage {
         Some(lineage) => serde_json::to_writer(&mut hash, &(lineage, state)),
@@ -602,7 +604,7 @@ fn encode(
     serde_json::to_string(&envelope).map_err(|error| error.to_string())
 }
 
-fn opening_snapshot(
+pub(super) fn opening_snapshot(
     namespace: &str,
     lineage: Option<uuid::Uuid>,
     settlement: &mut ChannelSettlement,

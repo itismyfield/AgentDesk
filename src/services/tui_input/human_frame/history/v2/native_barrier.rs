@@ -56,6 +56,13 @@ impl Settlement {
         if !self.closed_episode_acked() && (!self.cleanup_complete || self.outcome.is_none()) {
             return self.validate(registration);
         }
+        self.validate_for_activation(registration)
+    }
+
+    pub(super) fn validate_for_activation(
+        &self,
+        registration: &Registration,
+    ) -> Result<(), String> {
         self.validate_registration(registration)?;
         self.barrier_with_source(&registration.namespace, Source::validate_stored_identity)?;
         Ok(())
