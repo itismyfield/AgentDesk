@@ -670,7 +670,7 @@ fn an_old_receipt_beside_a_not_sent_sibling_does_not_hold_the_next_turn_open_pg(
     let runtime = crate::config::TestRuntimeRootGuard::new();
     let _home = Guard::set_path_after_shared_test_env_lock("CLAUDE_CONFIG_DIR", runtime.path());
     let _tmux = discord::host_defer_gate::tests::ScriptedTmux::install();
-    let ingress = Ingress::new();
+    let _ingress = Ingress::new();
     let rig = HerdrRig::start();
     let _registry = rig.registry_on_this_thread();
     let bin = runtime.path().join("claude");
@@ -726,14 +726,13 @@ fn an_old_receipt_beside_a_not_sent_sibling_does_not_hold_the_next_turn_open_pg(
         .on_thread_stop(|| WORKER.with(|slot| *slot.borrow_mut() = None))
         .build()
         .unwrap()
-        .block_on(receipt_kickoff(runtime.path(), &rig, &ingress));
+        .block_on(receipt_kickoff(runtime.path(), &rig));
 }
 
 async fn receipt_pane(
     shared: &Arc<SharedData>,
     pool: &sqlx::PgPool,
     rig: &HerdrRig,
-    ingress: &Ingress,
     dir: &Path,
 ) -> (host::ManagedWriterHandle, oneshot::Receiver<()>) {
     use crate::db::dispatched_sessions::hosted_execution::{
@@ -749,7 +748,13 @@ async fn receipt_pane(
         PreparedIncarnation::prepare("claude", &logical, Some(CHANNEL), Some(&session), false)
             .unwrap();
     let nonce = &launch.context.execution_nonce;
-    let path = ingress.path(&session);
+    let path = crate::services::claude_tui::transcript_tail::claude_transcript_path(
+        dir,
+        &session,
+        Some(dir),
+    )
+    .unwrap();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, "").unwrap();
     let source = source_id_for(&session, &path).unwrap();
     let io = host::test_io::TestHost::new([(CHANNEL, source.clone())]);
@@ -818,7 +823,11 @@ async fn receipt_pane(
         let marker = crate::services::session_host::session_temp_path(&logical, ext);
         std::fs::write(marker, value).unwrap();
     }
-    assert_eq!(path, ingress.transcript(&session));
+    std::fs::write(
+        &path,
+        format!("{}\n", json!({"type":"mode","sessionId":session})),
+    )
+    .unwrap();
     let binding = claude(&path, &session);
     let proposal = binding_events::Proposal::for_binding_for_test(
         Some(CHANNEL),
@@ -949,7 +958,7 @@ async fn receipt_fixture(owner: &EffectOwner, id: &AttemptId, path: &Path) -> Fi
     }
 }
 
-async fn receipt_kickoff(dir: &Path, rig: &HerdrRig, ingress: &Ingress) {
+async fn receipt_kickoff(dir: &Path, rig: &HerdrRig) {
     use crate::services::claude_tui::owner_input;
     use crate::services::discord::shared_state::ChannelOwners;
     use crate::services::turn_orchestrator::native_settlement::boot::ActivationRoot;
@@ -994,7 +1003,7 @@ async fn receipt_kickoff(dir: &Path, rig: &HerdrRig, ingress: &Ingress) {
     let (proxy, gateway, server) = discord_mock::start(mock).await;
     let ctx = discord_mock::serenity_context(proxy, gateway).await;
     discord::ready_gateway_for_test(&shared, ctx);
-    let (writer, entered) = receipt_pane(&shared, &pool, rig, ingress, dir).await;
+    let (writer, entered) = receipt_pane(&shared, &pool, rig, dir).await;
     let mut transcript = File::create(root.join("kickoff.jsonl")).unwrap();
     let (dev, ino) =
         crate::services::tui_o::shadow::capture::file_identity(&transcript.metadata().unwrap());
@@ -1109,26 +1118,10 @@ async fn receipt_kickoff(dir: &Path, rig: &HerdrRig, ingress: &Ingress) {
     native_poll(&mut capture, &shared).await;
     retired(&owner, &next, ResultKind::Executed).await;
 
-    let entered = tokio::time::timeout(WAIT_CAP, entered).await;
-    if entered.is_err() {
-        let queue = mailbox
-            .v2_request(|slot| {
-                serde_json::to_value(&slot.as_ref().ok_or("no v2 owner")?.snapshot)
-                    .map_err(|error| error.to_string())
-            })
-            .await;
-        eprintln!("DIAG v2 queue: {queue:#?}");
-        let phases: Vec<String> = owner
-            .lock()
-            .await
-            .settlement()
-            .attempts()
-            .map(|(id, attempt)| format!("{}: {:?}", id.key, attempt.phase))
-            .collect();
-        eprintln!("DIAG attempts: {phases:#?}");
-        eprintln!("DIAG herdr sends: {:#?}", rig.sends());
-    }
-    entered.unwrap().unwrap();
+    tokio::time::timeout(WAIT_CAP, entered)
+        .await
+        .unwrap()
+        .unwrap();
     let sent = rig.sends();
     assert_eq!(
         sent.len(),

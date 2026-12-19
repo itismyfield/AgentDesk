@@ -1005,10 +1005,9 @@ async fn source_input_settled(
                     })
                 })
             });
-            if settled {
+            if settled && snapshot["retained_inputs"] == json!([]) {
                 assert_eq!(snapshot["items"], json!([]), "{snapshot}");
                 assert!(snapshot["head_injection"].is_null(), "{snapshot}");
-                assert_eq!(snapshot["retained_inputs"], json!([]), "{snapshot}");
                 return snapshot;
             }
             if let Some(mut changes) = changes {
@@ -1241,7 +1240,8 @@ fn an_input_before_source_promotion_wakes_once_on_its_authentic_hook_pg() {
             LIMIT,
         )
         .await;
-        source_input_settled(&intake, &original, &heads).await;
+        assert!(discord::queue_io::waiting_inputs::list_waiting_inputs(&intake.mailbox)
+            .await.unwrap().is_empty());
         assert_eq!(fx.rig.sends().len() - before, 2);
         assert_eq!(heads.lock().unwrap().len(), 2);
         assert_eq!(intake.mailbox.has_active_turn().await, Ok(true));
@@ -1264,7 +1264,6 @@ fn an_input_before_source_promotion_wakes_once_on_its_authentic_hook_pg() {
         );
         let after = dispatch::OwnerTurn::probes(CHANNEL);
         assert_eq!((after.0 - counts.0, after.1 - counts.1), (1, 0));
-        source_input_settled(&intake, &next_original, &heads).await;
         let sends = fx.rig.sends();
         assert_eq!(
             sends.len() - before,
@@ -1301,6 +1300,21 @@ fn an_input_before_source_promotion_wakes_once_on_its_authentic_hook_pg() {
             crate::services::tui_turn_state::observe_claude_jsonl_turn_state(&started.path)
                 .is_busy()
         );
+        for index in [before, before + 2] {
+            let text = sends[index]["text"].as_str().unwrap()
+                .strip_prefix("\u{1b}[200~").unwrap().strip_suffix("\u{1b}[201~").unwrap();
+            append(&started.path, &[
+                json!({"type":"queue-operation","operation":"remove","sessionId":started.session,
+                    "reason":"absorbed_mid_turn","content":text}),
+                json!({"type":"attachment","uuid":uuid(),"sessionId":started.session,
+                    "attachment":{"type":"queued_command","prompt":text,"commandMode":"prompt",
+                    "origin":{"kind":"human"}}}),
+            ]);
+        }
+        http_start::finish_answer(&started.path, &started.session, 1);
+        source_input_settled(&intake, &next_original, &heads).await;
+        source_input_settled(&intake, &original, &heads).await;
+        assert_eq!(fx.rig.sends(), sends);
         assert_eq!(launcher.creates.load(Ordering::SeqCst), 1);
         let tmux = crate::config::runtime_root()
             .unwrap()

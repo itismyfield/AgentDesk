@@ -174,7 +174,7 @@ fn active_herdr_busy_input_rebinds_the_source_after_session_replacement_pg() {
         let before = fx.rig.sends().len();
         let _registry = fx.rig.registry_on_this_thread();
         let _admission = open_admission();
-        let intake = Intake::with_parked_writer(&fx, &started);
+        let intake = Intake::new(&fx, &started);
         let native = uuid();
         let path = started.path.with_file_name(format!("{native}.jsonl"));
         let working = json!({"type":"assistant","sessionId":native,"uuid":uuid(),

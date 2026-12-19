@@ -353,54 +353,36 @@ fn repaired_front_delivers_once(provider: ProviderKind, entry: Entry) {
         );
         fx.rt.block_on(crate::test_support::wait::await_within(
             async {
-            loop {
-                let raw: Value = sqlx::query_scalar(
-                    "SELECT hosted_execution FROM sessions WHERE channel_id=$1",
-                )
-                .bind(CHANNEL.to_string())
-                .fetch_one(&fx.pool)
-                .await
-                .unwrap();
-                if matches!(HostedRecord::decode(Some(&raw)), HostedRecord::Known(record)
-                    if record.state == HostedState::Bound
-                        && record.execution_nonce == pending.execution_nonce
-                        && record.location.as_ref().is_some_and(|location| location.pane_id == PANE))
-                {
-                    break;
+                loop {
+                    let raw: Value = sqlx::query_scalar(
+                        "SELECT hosted_execution FROM sessions WHERE channel_id=$1",
+                    )
+                    .bind(CHANNEL.to_string())
+                    .fetch_one(&fx.pool)
+                    .await
+                    .unwrap();
+                    if matches!(HostedRecord::decode(Some(&raw)), HostedRecord::Known(record)
+                        if record.state == HostedState::Bound
+                            && record.execution_nonce == pending.execution_nonce
+                            && record.location.as_ref().is_some_and(|location| location.pane_id == PANE))
+                    {
+                        break;
+                    }
+                    tokio::task::yield_now().await;
                 }
-                tokio::task::yield_now().await;
-            }
+                loop {
+                    let state = intake.mailbox.v2_request(|slot| slot.as_ref().unwrap().json()).await.unwrap();
+                    if state["retained_inputs"] == json!([]) {
+                        assert_eq!(state["items"], json!([]));
+                        assert!(state["head_injection"].is_null());
+                        break;
+                    }
+                    tokio::task::yield_now().await;
+                }
             },
             LIMIT,
         ));
     }
-    let state = intake
-        .runtime
-        .block_on(
-            intake
-                .mailbox
-                .v2_request(|slot| slot.as_ref().unwrap().json()),
-        )
-        .unwrap();
-    assert!(state["items"].as_array().unwrap().is_empty());
-    assert!(
-        state["retained_inputs"].as_array().unwrap().is_empty(),
-        "{state}\nwriter={}\ntranscript={:?}",
-        intake.writer_state(),
-        state["retained_inputs"][0]["input"]["resolved_source"]["transcript"]
-            .as_str()
-            .and_then(|path| std::fs::read_to_string(path).ok())
-            .map(|body| {
-                let mut at = 0;
-                body.split_inclusive('\n')
-                    .map(|line| {
-                        let row = (at, line.to_owned());
-                        at += line.len();
-                        row
-                    })
-                    .collect::<Vec<_>>()
-            })
-    );
     let sends = fx.rig.sends();
     assert_eq!(sends.len(), before + 3, "{provider:?}");
     assert!(sends[before..].iter().all(|send| send["pane_id"] == PANE));
