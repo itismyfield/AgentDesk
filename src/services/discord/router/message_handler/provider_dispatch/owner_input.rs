@@ -559,14 +559,7 @@ async fn hand_running(
                 return Err(unobserved());
             }
             match &host {
-                TurnHost::Herdr(_) => busy_source::bound_codex_herdr(&provider, &host, &session)
-                    .or_else(|| {
-                        crate::services::discord::inflight::load_inflight_state_read_only(
-                            &provider, channel,
-                        )
-                        .filter(|row| row.tmux_session_name.as_deref() == Some(session.as_str()))
-                        .and_then(|row| busy_source::live_source(&provider, &host, &session, &row))
-                    }),
+                TurnHost::Herdr(_) => busy_source::bound_codex_herdr(&provider, &host, &session),
                 TurnHost::Tmux => {
                     crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(&session)
                         .map(|bound| (bound.output_path, bound.session_id))
