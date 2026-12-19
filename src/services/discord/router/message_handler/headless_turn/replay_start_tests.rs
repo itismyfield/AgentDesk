@@ -338,5 +338,66 @@ fn p4_exact_begin_ack_loss_never_clears_or_starts_again_pg() {
     });
 }
 
+#[test]
+fn headless_turn_start_delivers_3200_korean_chars_without_truncation_pg() {
+    let name = concat!(
+        module_path!(),
+        "::headless_turn_start_delivers_3200_korean_chars_without_truncation_pg"
+    );
+    if !child(name) {
+        return;
+    }
+    intake_replay_rt().block_on(async {
+        let channel = ChannelId::new(7_976_501);
+        let host = Host::new(&[channel]).await;
+        let prompt = format!("{}__ROUTINE_END__", "루틴".repeat(1600));
+        assert!(prompt.len() > 9600);
+        use super::super::provider_dispatch::{INPUT_PROMPT_PROBE, input_result};
+        let _answer = input_result::set_result(channel.get(), "fixture answer".into());
+        let (capture, submitted) = tokio::sync::oneshot::channel();
+        *INPUT_PROMPT_PROBE.lock().unwrap() = Some((channel.get(), capture));
+        let (entered, release) = super::super::hold_input_effect_for_tests(channel.get());
+        let started = health::start_headless_agent_turn(
+            &host.registry,
+            channel,
+            ProviderKind::Claude,
+            prompt.clone(),
+            Some("api".into()),
+            None,
+            Some(Host::channel_name(&ProviderKind::Claude, channel)),
+        )
+        .await;
+        assert!(started.is_ok(), "{started:?}");
+        let wait = Duration::from_secs(20);
+        tokio::time::timeout(wait, entered).await.unwrap().unwrap();
+        let delivered = tokio::time::timeout(wait, submitted)
+            .await
+            .unwrap()
+            .unwrap()
+            .prompt;
+        release.send(()).unwrap();
+        assert!(
+            delivered.contains(&prompt),
+            "{} bytes reached the provider",
+            delivered.len()
+        );
+        assert!(delivered.contains("__ROUTINE_END__"));
+        assert!(!delivered.contains("... [truncated]"));
+        let deadline = tokio::time::Instant::now() + wait;
+        while crate::services::discord::mailbox_snapshot(&host.shared, channel)
+            .await
+            .cancel_token
+            .is_some()
+        {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the started turn released its mailbox"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        host.close().await;
+    });
+}
+
 #[path = "replay_start_origin_tests.rs"]
 mod origin_tests;

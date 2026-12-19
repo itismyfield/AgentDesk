@@ -1111,6 +1111,34 @@ mod fake_discord {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_long_korean_input_reaches_provider_intact_pg() {
+        await_within(
+            async {
+                let body = format!("long9765{}tail9765", "가".repeat(1500));
+                let t = Scenario::start("long", json!({"long9765":{"answer":"long-ok9765"}})).await;
+                let event = t.send(&body);
+                t.visible("long-ok9765").await;
+                t.completed(&event).await;
+                let delivered: Vec<usize> = t
+                    .receipts("inputs")
+                    .iter()
+                    .filter_map(|input| input["prompt"].as_str().map(str::len))
+                    .collect();
+                assert!(
+                    t.receipts("inputs").iter().any(|input| input["prompt"]
+                        .as_str()
+                        .is_some_and(|prompt| prompt.contains(&body))),
+                    "{} bytes sent, provider received {delivered:?}",
+                    body.len()
+                );
+                t.assert_inputs(&["long9765", "tail9765"]);
+            },
+            WAIT_CAP,
+        )
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn fake_discord_replay_duplicate_excerpt_once_pg() {
         await_within(
             async {

@@ -58,19 +58,27 @@ pub fn enqueue_completed_singletons(
         if super::is_synthetic_headless_message_id_raw(binding.panel_message_id) {
             continue;
         }
-        status_panel_orphan_store::enqueue(provider, token_hash, channel, binding.panel_message_id);
-        if status_panel_orphan_store::is_queued(
+        if let Err(error) = status_panel_orphan_store::enqueue_retired_singleton(
             provider,
             token_hash,
             channel,
             binding.panel_message_id,
         ) {
-            queued += 1;
-        } else {
             tracing::warn!(
                 channel,
+                ?error,
                 "could not queue retired completed status-panel singleton"
             );
+            continue;
+        }
+        if status_panel_singleton_store::clear_if_current_generation_in_root(
+            &singletons,
+            provider,
+            token_hash,
+            channel,
+            binding,
+        ) {
+            queued += 1;
         }
     }
     queued
