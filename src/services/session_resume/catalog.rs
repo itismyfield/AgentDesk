@@ -454,7 +454,9 @@ pub(super) async fn validate_codex_target_off_runtime(
             }
         }
         Err(failure.unwrap_or_else(|| {
-            CodexTargetError::TranscriptMissing("Codex 트랜스크립트를 찾지 못해 이어받지 않았어요.".into())
+            CodexTargetError::TranscriptMissing(
+                "Codex 트랜스크립트를 찾지 못해 이어받지 않았어요.".into(),
+            )
         }))
     })
     .await
@@ -493,9 +495,11 @@ fn validate_codex_target(
     match transcript_evidence::inspect(&path, now) {
         Ok(Some((_, _, false))) => Ok(()),
         Ok(Some(_)) => Err(CodexTargetFailure::Expired),
-        Ok(None) => Err(CodexTargetFailure::Other(CodexTargetError::TranscriptMissing(
-            "Codex 트랜스크립트를 찾지 못해 이어받지 않았어요.".into(),
-        ))),
+        Ok(None) => Err(CodexTargetFailure::Other(
+            CodexTargetError::TranscriptMissing(
+                "Codex 트랜스크립트를 찾지 못해 이어받지 않았어요.".into(),
+            ),
+        )),
         Err(error) => Err(CodexTargetFailure::Other(CodexTargetError::Filesystem(
             error.to_string(),
         ))),

@@ -160,11 +160,13 @@ pub async fn auto_restore_session_force(
         let data = intake_stage::lock_wait("restore_lock", shared.core.lock()).await;
         data.sessions
             .get(&channel_id)
-            .map(|session| (
-                session.channel_name.clone(),
-                session.current_path.clone(),
-                Some((session.born_generation, session.selector_generation)),
-            ))
+            .map(|session| {
+                (
+                    session.channel_name.clone(),
+                    session.current_path.clone(),
+                    Some((session.born_generation, session.selector_generation)),
+                )
+            })
             .unwrap_or_default()
     };
     let has_path = current_path.is_some();
@@ -204,19 +206,23 @@ pub async fn auto_restore_session_force(
             None
         };
         let db_cwd_channel_scoped = restored_cwd.as_ref().is_some_and(|r| r.channel_scoped);
-        let mut db_cwd = restored_cwd
-            .map(|restored| restored.path)
-            .filter(|path| {
-                let timing = Span::current("restore_path_probe");
-                let usable = !path.is_empty() && session_path_is_usable(path);
-                timing.finish(if usable { "usable" } else { "not_usable" });
-                usable
-            });
+        let mut db_cwd = restored_cwd.map(|restored| restored.path).filter(|path| {
+            let timing = Span::current("restore_path_probe");
+            let usable = !path.is_empty() && session_path_is_usable(path);
+            timing.finish(if usable { "usable" } else { "not_usable" });
+            usable
+        });
 
         let hosted = restore_hosted_cwd(
-            shared, &provider, channel_id, db_cwd.as_deref(),
-            current_path.as_deref(), configured_path.as_deref(), deadline,
-        ).await;
+            shared,
+            &provider,
+            channel_id,
+            db_cwd.as_deref(),
+            current_path.as_deref(),
+            configured_path.as_deref(),
+            deadline,
+        )
+        .await;
         let hosted_reconciled = matches!(&hosted, Ok(Some(_)));
         match hosted {
             Ok(Some(path)) => db_cwd = Some(path),
@@ -225,7 +231,11 @@ pub async fn auto_restore_session_force(
                     let tmux_name = provider.build_tmux_session_name(ch);
                     let timing = Span::current("restore_pane_probe");
                     let tmux_cwd = crate::services::platform::tmux::pane_current_path(&tmux_name);
-                    timing.finish(if tmux_cwd.is_some() { "found" } else { "unavailable_or_missing" });
+                    timing.finish(if tmux_cwd.is_some() {
+                        "found"
+                    } else {
+                        "unavailable_or_missing"
+                    });
                     if let Some(path) = reconcile_recovery_cwd(
                         db_cwd.as_deref(),
                         tmux_cwd.as_deref(),
@@ -234,9 +244,15 @@ pub async fn auto_restore_session_force(
                     ) {
                         let correction = Span::current("restore_pg_reconcile");
                         correct_session_cwd_to_tmux(
-                            shared.pg_pool.as_ref(), &shared.token_hash, &provider,
-                            ch, channel_id.get(), &path, deadline,
-                        ).await;
+                            shared.pg_pool.as_ref(),
+                            &shared.token_hash,
+                            &provider,
+                            ch,
+                            channel_id.get(),
+                            &path,
+                            deadline,
+                        )
+                        .await;
                         correction.finish("completed");
                         db_cwd = Some(path);
                     }
@@ -564,13 +580,26 @@ async fn apply_thread_bootstrap(
         let deadline = crate::utils::bridge_deadline::current();
         if let Some(pool) = shared.pg_pool.as_ref()
             && let Some(keys) = restore_cwd::cwd_keys(
-                pool, &shared.token_hash, &provider_kind, &ch, thread_channel_id.get(), deadline,
-            ).await
+                pool,
+                &shared.token_hash,
+                &provider_kind,
+                &ch,
+                thread_channel_id.get(),
+                deadline,
+            )
+            .await
         {
             for key in keys {
                 if persist_session_cwd_to_db(
-                    shared, &provider_kind, &key, thread_channel_id, &effective_path, deadline,
-                ).await {
+                    shared,
+                    &provider_kind,
+                    &key,
+                    thread_channel_id,
+                    &effective_path,
+                    deadline,
+                )
+                .await
+                {
                     break;
                 }
             }
@@ -1105,19 +1134,46 @@ mod worktree_reuse_channel_isolation_tests {
         use poise::serenity_prelude::ChannelId;
         let selector = uuid::Uuid::new_v4().to_string();
         sqlx::query("UPDATE sessions SET claude_session_id = $1 WHERE session_key = $2")
-            .bind(&selector).bind(&scoped_key).execute(&pool).await.unwrap();
-        let shared = crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
-        let persist = |channel| super::restore_cwd::persist_session_cwd_to_db(
-            &shared, &provider, &scoped_key, ChannelId::new(channel), live, None,
-        );
+            .bind(&selector)
+            .bind(&scoped_key)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let shared =
+            crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        let persist = |channel| {
+            super::restore_cwd::persist_session_cwd_to_db(
+                &shared,
+                &provider,
+                &scoped_key,
+                ChannelId::new(channel),
+                live,
+                None,
+            )
+        };
         assert!(!persist(channel_id - 1).await);
         assert!(persist(channel_id).await);
         assert_eq!(
-            super::restore_cwd::prior_selector_cwd(&shared, ChannelId::new(channel_id), &provider, &scoped_key, &selector).await.as_deref(),
+            super::restore_cwd::prior_selector_cwd(
+                &shared,
+                ChannelId::new(channel_id),
+                &provider,
+                &scoped_key,
+                &selector
+            )
+            .await
+            .as_deref(),
             Some(phantom),
         );
         assert_eq!(
-            super::restore_cwd::prior_selector_cwd(&shared, ChannelId::new(channel_id), &provider, &scoped_key, "different-selector").await,
+            super::restore_cwd::prior_selector_cwd(
+                &shared,
+                ChannelId::new(channel_id),
+                &provider,
+                &scoped_key,
+                "different-selector"
+            )
+            .await,
             None,
         );
         seed_session(&pool, &session_key, None, phantom).await;

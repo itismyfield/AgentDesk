@@ -257,11 +257,20 @@ pub async fn persist_session_cwd_to_db(
     let Some(pool) = shared.pg_pool.as_ref() else {
         return false;
     };
-    let Some(Ok(Some(ids))) = before_deadline(deadline, load_provider_session_ids_pg(pool, session_key, Some(provider.as_str()))).await else {
+    let Some(Ok(Some(ids))) = before_deadline(
+        deadline,
+        load_provider_session_ids_pg(pool, session_key, Some(provider.as_str())),
+    )
+    .await
+    else {
         return false;
     };
     let channel_text = channel.get().to_string();
-    if ids.channel_id.as_deref().is_some_and(|id| id != channel_text) {
+    if ids
+        .channel_id
+        .as_deref()
+        .is_some_and(|id| id != channel_text)
+    {
         return false;
     }
     if ids.cwd.as_deref() == Some(cwd) && ids.channel_id.is_some() {
@@ -304,8 +313,15 @@ pub(super) async fn correct_session_cwd_to_tmux(
         return;
     };
     let Some(session_keys) = cwd_keys(
-        pool, token_hash, provider, channel_name, channel_id, deadline,
-    ).await else {
+        pool,
+        token_hash,
+        provider,
+        channel_name,
+        channel_id,
+        deadline,
+    )
+    .await
+    else {
         return;
     };
     for session_key in session_keys {
@@ -343,9 +359,16 @@ pub(in crate::services::discord) async fn prior_selector_cwd(
     row_key: &str,
     selector: &str,
 ) -> Option<String> {
-    let slot = shared.prior_selector_cwds.0.get(&channel).map(|entry| Arc::clone(entry.value()))?;
+    let slot = shared
+        .prior_selector_cwds
+        .0
+        .get(&channel)
+        .map(|entry| Arc::clone(entry.value()))?;
     let evidence = slot.lock().await;
-    evidence.as_ref().filter(|old| old.matches(row_key, provider, selector)).map(|old| old.cwd.clone())
+    evidence
+        .as_ref()
+        .filter(|old| old.matches(row_key, provider, selector))
+        .map(|old| old.cwd.clone())
 }
 
 async fn save_cwd_with_source(
@@ -357,7 +380,9 @@ async fn save_cwd_with_source(
     update: impl Future<Output = Result<sqlx::postgres::PgQueryResult, sqlx::Error>>,
 ) -> bool {
     let selector = adk_engine::services::session_selector_validity::selected_provider_session(
-        Some(provider.as_str()), ids, None,
+        Some(provider.as_str()),
+        ids,
+        None,
     );
     let Some((cwd, selector)) = ids.cwd.as_deref().zip(selector) else {
         return finish_cwd_update(deadline, update).await;
@@ -367,7 +392,9 @@ async fn save_cwd_with_source(
         let Some(core) = before_deadline(deadline, shared.core.lock()).await else {
             return false;
         };
-        slots.retain(|key, slot| *key == channel || Arc::strong_count(slot) > 1 || core.sessions.contains_key(key));
+        slots.retain(|key, slot| {
+            *key == channel || Arc::strong_count(slot) > 1 || core.sessions.contains_key(key)
+        });
         Arc::clone(slots.entry(channel).or_default().value())
     };
     let Some(mut old) = before_deadline(deadline, slot.lock()).await else {
@@ -376,10 +403,15 @@ async fn save_cwd_with_source(
     if !finish_cwd_update(deadline, update).await {
         return false;
     }
-    if old.as_ref().is_none_or(|old| !old.matches(&ids.resolved_session_key, provider, selector)) {
+    if old
+        .as_ref()
+        .is_none_or(|old| !old.matches(&ids.resolved_session_key, provider, selector))
+    {
         *old = Some(SelectorSource {
-            key: ids.resolved_session_key.clone(), provider: provider.as_str().to_owned(),
-            selector: selector.to_owned(), cwd: cwd.to_owned(),
+            key: ids.resolved_session_key.clone(),
+            provider: provider.as_str().to_owned(),
+            selector: selector.to_owned(),
+            cwd: cwd.to_owned(),
         });
     }
     true
@@ -394,7 +426,9 @@ pub(super) async fn restore_hosted_cwd(
     configured_path: Option<&str>,
     deadline: Option<Instant>,
 ) -> Result<Option<String>, ()> {
-    use crate::db::dispatched_session_canonical_identity::{CanonicalSessionIdentity, SessionIdentityKind};
+    use crate::db::dispatched_session_canonical_identity::{
+        CanonicalSessionIdentity, SessionIdentityKind,
+    };
     use crate::db::dispatched_sessions::hosted_execution::{
         HostedLookup, HostedLookupKey, HostedRecord, HostedState, load_hosted_execution_pg,
     };
@@ -423,14 +457,20 @@ pub(super) async fn restore_hosted_cwd(
         _ => return Err(()),
     };
     let local_node = crate::config::session_hosts::local_node().ok_or(())?;
-    if record.owner.owner_node != local_node || record.location.as_ref().is_none_or(|location| {
-        location.execution_node != local_node
-    }) {
+    if record.owner.owner_node != local_node
+        || record
+            .location
+            .as_ref()
+            .is_none_or(|location| location.execution_node != local_node)
+    {
         return Err(());
     }
 
     let ids = before_deadline(deadline, row.provider_session_ids(pool))
-        .await.ok_or(())?.map_err(|_| ())?.ok_or(())?;
+        .await
+        .ok_or(())?
+        .map_err(|_| ())?
+        .ok_or(())?;
     if db_cwd.is_some() && db_cwd != ids.cwd.as_deref() {
         return Err(());
     }
@@ -439,15 +479,18 @@ pub(super) async fn restore_hosted_cwd(
     let record = record.clone();
     let endpoints = crate::services::session_host::herdr_endpoints();
     let probe = tokio::task::spawn_blocking(move || {
-        endpoints.working_dir(&record)?
+        endpoints
+            .working_dir(&record)?
             .into_os_string()
             .into_string()
             .ok()
     });
-    let live = before_deadline(deadline, probe).await.ok_or(())?.map_err(|_| ())?.ok_or(())?;
-    if current_path.is_some()
-        && current_path != observed_cwd
-        && current_path != Some(live.as_str())
+    let live = before_deadline(deadline, probe)
+        .await
+        .ok_or(())?
+        .map_err(|_| ())?
+        .ok_or(())?;
+    if current_path.is_some() && current_path != observed_cwd && current_path != Some(live.as_str())
     {
         return Err(());
     }
@@ -458,18 +501,32 @@ pub(super) async fn restore_hosted_cwd(
         observed_cwd,
         Some(&live),
         is_managed_worktree_path(&live)
-            && configured_path.is_none_or(|parent| restored_worktree_belongs_to_parent(parent, &live)),
+            && configured_path
+                .is_none_or(|parent| restored_worktree_belongs_to_parent(parent, &live)),
         session_path_is_usable(&live),
-    ).ok_or(())?;
+    )
+    .ok_or(())?;
 
     {
-        let core = before_deadline(deadline, shared.core.lock()).await.ok_or(())?;
-        if core.sessions.get(&channel_key).and_then(|session| session.current_path.as_deref()) != current_path {
+        let core = before_deadline(deadline, shared.core.lock())
+            .await
+            .ok_or(())?;
+        if core
+            .sessions
+            .get(&channel_key)
+            .and_then(|session| session.current_path.as_deref())
+            != current_path
+        {
             return Err(());
         }
     }
     let row_key = row.session_key().ok_or(())?;
-    if !save_cwd_with_source(shared, provider, channel_key, &ids, deadline,
+    if !save_cwd_with_source(
+        shared,
+        provider,
+        channel_key,
+        &ids,
+        deadline,
         sqlx::query(
             "UPDATE sessions SET cwd = $1
              WHERE id = $2 AND session_key = $3 AND channel_id = $4
@@ -489,10 +546,15 @@ pub(super) async fn restore_hosted_cwd(
         .bind(ids.claude_session_id.as_deref())
         .bind(ids.raw_provider_session_id.as_deref())
         .execute(pool),
-    ).await {
+    )
+    .await
+    {
         return Err(());
     }
-    tracing::info!(channel_id = channel, "reconciled cwd against the local hosted execution");
+    tracing::info!(
+        channel_id = channel,
+        "reconciled cwd against the local hosted execution"
+    );
     Ok(Some(path))
 }
 

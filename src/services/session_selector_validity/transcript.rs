@@ -316,7 +316,8 @@ impl Probe {
             let cwd = cwd.to_str().ok_or(())?;
             let proven = (self.codex_proof)(Some(&self.id), Some(cwd), Some(&sessions));
             if let Ok(path) = &proven
-                && let Some((_, _, false)) = transcript_evidence::inspect(path, now).map_err(|_| ())?
+                && let Some((_, _, false)) =
+                    transcript_evidence::inspect(path, now).map_err(|_| ())?
             {
                 return Err(());
             }
@@ -326,7 +327,11 @@ impl Probe {
         let named = named_rollout(&[&sessions, &archive], &suffix).map_err(|_| ())?;
         for (cwd, proven) in active {
             let proven = proven.or_else(|reason| {
-                if named.as_ref().is_some_and(|(root, _)| *root == archive.as_path()) && missing(&reason) {
+                if named
+                    .as_ref()
+                    .is_some_and(|(root, _)| *root == archive.as_path())
+                    && missing(&reason)
+                {
                     (self.codex_proof)(Some(&self.id), Some(cwd), Some(&archive))
                 } else {
                     Err(reason)
@@ -335,9 +340,14 @@ impl Probe {
             match (&named, proven) {
                 (Some((_, path)), Ok(proven)) if proven == *path => {
                     let (metadata, modified, expired) = transcript_evidence::inspect(path, now)
-                        .map_err(|_| ())?.ok_or(())?;
-                    if !expired { return Err(()); }
-                    return stamped(path.clone(), metadata, modified).map(Some).ok_or(());
+                        .map_err(|_| ())?
+                        .ok_or(())?;
+                    if !expired {
+                        return Err(());
+                    }
+                    return stamped(path.clone(), metadata, modified)
+                        .map(Some)
+                        .ok_or(());
                 }
                 (_, Err(reason)) if missing(&reason) => {}
                 _ => return Err(()),

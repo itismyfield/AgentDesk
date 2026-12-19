@@ -819,7 +819,15 @@ pub(super) async fn ensure_provider_worktree_isolation(
         );
     }
     if let Some(key) = build_adk_session_key(shared, channel_id, provider, None).await {
-        persist_session_cwd_to_db(shared, provider, &key, channel_id, &worktree_path, crate::utils::bridge_deadline::current()).await;
+        persist_session_cwd_to_db(
+            shared,
+            provider,
+            &key,
+            channel_id,
+            &worktree_path,
+            crate::utils::bridge_deadline::current(),
+        )
+        .await;
     }
     *current_path = worktree_path;
     ProviderWorktreeIsolationOutcome {

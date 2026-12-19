@@ -175,9 +175,7 @@ async fn codex_direct_resume_rechecks_the_transcript_at_the_seven_day_boundary()
     backdate(seven_days);
     assert!(check().is_ok());
     backdate(seven_days + Duration::from_secs(1));
-    assert!(
-        matches!(check(), Err(CodexTargetFailure::Expired))
-    );
+    assert!(matches!(check(), Err(CodexTargetFailure::Expired)));
     backdate(Duration::from_secs(6 * 86400));
     assert!(check().is_ok());
     let resume = || {

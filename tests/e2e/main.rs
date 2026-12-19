@@ -800,8 +800,10 @@ mod scenario {
             test.visible("old-worktree9804").await;
             test.completed(&first).await;
             let moved = test.evidence.join("moved.json");
-            test.until("same provider changed working directory", || moved.is_file())
-                .await;
+            test.until("same provider changed working directory", || {
+                moved.is_file()
+            })
+            .await;
             let moved: Value = serde_json::from_slice(&fs::read(moved).unwrap()).unwrap();
             assert_eq!(moved["cwd"], json!(live));
             let source = PathBuf::from(moved["source"].as_str().unwrap());
@@ -822,15 +824,19 @@ mod scenario {
                 .write(true)
                 .open(&source)
                 .unwrap()
-                .set_times(fs::FileTimes::new().set_modified(
-                    std::time::SystemTime::now() - Duration::from_secs(2 * 86_400),
-                ))
+                .set_times(
+                    fs::FileTimes::new().set_modified(
+                        std::time::SystemTime::now() - Duration::from_secs(2 * 86_400),
+                    ),
+                )
                 .unwrap();
 
             let row = "SELECT cwd, claude_session_id, hosted_execution->>'execution_nonce'
                 FROM sessions WHERE channel_id=$1 AND provider='claude' AND hosted_execution->>'state'='bound'";
             let channel = test.channel.to_string();
-            let mut db = sqlx::PgConnection::connect(&test.database.url).await.unwrap();
+            let mut db = sqlx::PgConnection::connect(&test.database.url)
+                .await
+                .unwrap();
             let before: (String, String, String) = sqlx::query_as(row)
                 .bind(&channel)
                 .fetch_one(&mut db)
