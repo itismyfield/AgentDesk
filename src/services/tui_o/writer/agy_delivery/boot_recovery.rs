@@ -138,7 +138,10 @@ pub async fn recover_pending<P, O, M>(
     connect: impl Future<Output = Option<P>> + Send,
     lease: &impl crate::services::tui_o::writer::DeliveryLease,
     projection: &(impl super::Projection + Sync),
-    (observe, mailbox_active): (impl Fn(u64) -> O + Send + Sync, impl Fn(u64) -> M + Send + Sync),
+    (observe, mailbox_active): (
+        impl Fn(u64) -> O + Send + Sync,
+        impl Fn(u64) -> M + Send + Sync,
+    ),
     permit: impl Fn(u64) -> Result<Option<BootHost>, String> + Send + Sync,
 ) where
     P: super::LiveTransport + Send,
@@ -318,10 +321,14 @@ pub async fn recover_pending<P, O, M>(
         if !selected_destination(&snapshot, channel).await {
             continue;
         }
-        if let Err(error) = close_orphaned(&scope, (&gate, epoch), channel, false, &mailbox_active).await {
+        if let Err(error) =
+            close_orphaned(&scope, (&gate, epoch), channel, false, &mailbox_active).await
+        {
             tracing::warn!(channel, %error, "agy orphan custody could not be established");
         }
-        if let Err(error) = reconcile_cleared(&scope, (&gate, epoch), channel, None, &mailbox_active).await {
+        if let Err(error) =
+            reconcile_cleared(&scope, (&gate, epoch), channel, None, &mailbox_active).await
+        {
             tracing::warn!(channel, %error, "agy cleared custody projection held");
         }
         let plans = match sealed_plans(root, channel) {
@@ -398,15 +405,28 @@ where
     use crate::services::herdr_launch::unplaced::launch_in_flight;
     let node = crate::config::session_hosts::local_node();
     let turns = super::unfinished(scope.root, channel).map_err(|error| format!("{error:?}"))?;
-    for turn in turns.into_iter().filter(|turn| explicit_clear || !turn.sealed) {
+    for turn in turns
+        .into_iter()
+        .filter(|turn| explicit_clear || !turn.sealed)
+    {
         let nonce = turn.execution.simple().to_string();
         let mut retry = super::recovery::LockRetry::new();
         loop {
             if launch_in_flight(&nonce) || mailbox_active(channel).await? {
                 break;
             }
-            let mut tx = scope.pool.begin().await.map_err(|error| error.to_string())?;
-            type Row = (Option<String>, Option<String>, bool, Option<String>, Option<Value>);
+            let mut tx = scope
+                .pool
+                .begin()
+                .await
+                .map_err(|error| error.to_string())?;
+            type Row = (
+                Option<String>,
+                Option<String>,
+                bool,
+                Option<String>,
+                Option<Value>,
+            );
             let rows: Vec<Row> = sqlx::query_as(
                 "SELECT discord_token_hash, instance_id, active_dispatch_id IS NOT NULL, active_turn_nonce::text, hosted_execution
                    FROM sessions WHERE provider=$1 AND identity_kind='discord_channel' AND channel_id=$2
@@ -414,17 +434,24 @@ where
             ).bind(scope.provider.as_str()).bind(channel.to_string()).fetch_all(&mut *tx).await.map_err(|error| error.to_string())?;
             let orphaned = match rows.as_slice() {
                 [] => true,
-                [(token, owner, false, active, raw)] if token.as_deref() == Some(scope.token_hash)
-                    && owner.as_deref().is_none_or(|owner| Some(owner) == node.as_deref()) => {
+                [(token, owner, false, active, raw)]
+                    if token.as_deref() == Some(scope.token_hash)
+                        && owner
+                            .as_deref()
+                            .is_none_or(|owner| Some(owner) == node.as_deref()) =>
+                {
                     match HostedRecord::decode(raw.as_ref()) {
                         HostedRecord::Legacy => active.is_none(),
-                        HostedRecord::Known(record) if record.owner.provider == scope.provider.as_str()
-                            && record.owner.channel_id == channel.to_string()
-                            && record.owner.discord_token_hash == scope.token_hash
-                            && Some(record.owner.owner_node.as_str()) == node.as_deref()
-                            && Path::new(&record.owner.runtime_root) == scope.root => {
-                            uuid::Uuid::parse_str(&record.execution_nonce).is_ok_and(|id|
-                                id != turn.execution || record.state == HostedState::Retired)
+                        HostedRecord::Known(record)
+                            if record.owner.provider == scope.provider.as_str()
+                                && record.owner.channel_id == channel.to_string()
+                                && record.owner.discord_token_hash == scope.token_hash
+                                && Some(record.owner.owner_node.as_str()) == node.as_deref()
+                                && Path::new(&record.owner.runtime_root) == scope.root =>
+                        {
+                            uuid::Uuid::parse_str(&record.execution_nonce).is_ok_and(|id| {
+                                id != turn.execution || record.state == HostedState::Retired
+                            })
                         }
                         _ => false,
                     }
@@ -434,10 +461,15 @@ where
             if !orphaned || launch_in_flight(&nonce) || mailbox_active(channel).await? {
                 break;
             }
-            let result = super::recovery::close_turn(scope.root, gate, epoch, turn, !explicit_clear);
+            let result =
+                super::recovery::close_turn(scope.root, gate, epoch, turn, !explicit_clear);
             tx.rollback().await.map_err(|error| error.to_string())?;
             match result {
-                Err(error) => if !retry.wait(&error).await { return Err(format!("{error:?}")) },
+                Err(error) => {
+                    if !retry.wait(&error).await {
+                        return Err(format!("{error:?}"));
+                    }
+                }
                 Ok(_) => break,
             }
         }
@@ -480,10 +512,19 @@ where
                     AND other.provider=s.provider AND other.identity_kind=s.identity_kind
                     AND other.channel_id=s.channel_id)";
     let candidate: Option<(i64, String, Value)> = sqlx::query_as(sql)
-        .bind(scope.provider.as_str()).bind(&channel_key).bind(scope.token_hash).bind(&node)
-        .fetch_optional(scope.pool).await.map_err(|error| error.to_string())?;
-    let Some((row, turn_nonce, raw)) = candidate else { return Ok(()) };
-    let HostedRecord::Known(record) = HostedRecord::decode(Some(&raw)) else { return Ok(()) };
+        .bind(scope.provider.as_str())
+        .bind(&channel_key)
+        .bind(scope.token_hash)
+        .bind(&node)
+        .fetch_optional(scope.pool)
+        .await
+        .map_err(|error| error.to_string())?;
+    let Some((row, turn_nonce, raw)) = candidate else {
+        return Ok(());
+    };
+    let HostedRecord::Known(record) = HostedRecord::decode(Some(&raw)) else {
+        return Ok(());
+    };
     if record.state != HostedState::Retired
         || record.owner.provider != scope.provider.as_str()
         || record.owner.channel_id != channel_key
@@ -511,7 +552,8 @@ where
     ).bind(row).bind(raw).bind(turn_nonce)
         .bind(scope.provider.as_str()).bind(channel_key).bind(scope.token_hash).bind(node)
         .execute(scope.pool);
-    super::guarded(gate, epoch, write, || Ok(())).await
+    super::guarded(gate, epoch, write, || Ok(()))
+        .await
         .map_err(|error| format!("{error:?}"))?
         .map_err(|error| error.to_string())?;
     Ok(())

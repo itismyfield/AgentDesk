@@ -20,8 +20,8 @@ pub use producer::{
 mod recovery;
 #[cfg(unix)]
 pub use recovery::{
-    Unfinished, close_for_clear, custody_open, finish_recorded, finish_unreserved, has_clear_work, idle_clear, idle_scan_complete,
-    record_custody_scan, recover_custody, unfinished,
+    Unfinished, close_for_clear, custody_open, finish_recorded, finish_unreserved, has_clear_work,
+    idle_clear, idle_scan_complete, record_custody_scan, recover_custody, unfinished,
 };
 
 use std::future::{Future, poll_fn};
@@ -83,7 +83,10 @@ pub(crate) enum Error {
     Authority,
     Store(StoreError),
     Unconfirmed(String),
-    PostEvidence { ambiguous: bool, reason: &'static str },
+    PostEvidence {
+        ambiguous: bool,
+        reason: &'static str,
+    },
 }
 
 impl From<StoreError> for Error {
@@ -258,13 +261,28 @@ impl<'a> Replay<'a> {
             return Ok(Progress::Held("agy activity remains in custody".into()));
         }
         let Some(bot) = port.bot().filter(|bot| {
-            state.receipts.iter().chain(&state.footer).all(|receipt| receipt.bot == *bot)
+            state
+                .receipts
+                .iter()
+                .chain(&state.footer)
+                .all(|receipt| receipt.bot == *bot)
         }) else {
-            if matches!(state.attempt, Some(Attempt::HandedOff | Attempt::HandedOffWithHistory { .. })) {
-                return post_held(port, self.gate, self.epoch, lease.key, UnconfirmedPost {
-                    serial: state.receipts.len() as u64, is_card: false, ambiguous: false,
-                    reason: "attempt_bot_unverified",
-                });
+            if matches!(
+                state.attempt,
+                Some(Attempt::HandedOff | Attempt::HandedOffWithHistory { .. })
+            ) {
+                return post_held(
+                    port,
+                    self.gate,
+                    self.epoch,
+                    lease.key,
+                    UnconfirmedPost {
+                        serial: state.receipts.len() as u64,
+                        is_card: false,
+                        ambiguous: false,
+                        reason: "attempt_bot_unverified",
+                    },
+                );
             }
             let reason = if port.bot().is_none() {
                 "agy delivery bot identity is missing"
@@ -357,7 +375,12 @@ impl<'a> Replay<'a> {
         let Some(_held) = lease.try_acquire(channel, serial) else {
             return Ok(Progress::Held("agy delivery lease busy".into()));
         };
-        let held = |ambiguous, reason| UnconfirmedPost { serial, is_card: false, ambiguous, reason };
+        let held = |ambiguous, reason| UnconfirmedPost {
+            serial,
+            is_card: false,
+            ambiguous,
+            reason,
+        };
         let message = match self.journal.state().attempt {
             None => return self.commit(|state| state.attempt = Some(Attempt::Prepared)),
             Some(Attempt::Prepared) => {
@@ -382,7 +405,13 @@ impl<'a> Replay<'a> {
                         return Ok(Progress::Held(reason));
                     }
                     Post::Unknown(_) => {
-                        return post_held(port, self.gate, self.epoch, self.lease.key, held(false, "post_acknowledgment_missing"));
+                        return post_held(
+                            port,
+                            self.gate,
+                            self.epoch,
+                            self.lease.key,
+                            held(false, "post_acknowledgment_missing"),
+                        );
                     }
                 }
             }
@@ -393,7 +422,13 @@ impl<'a> Replay<'a> {
                         (floor, true)
                     }
                     Attempt::HandedOffWithHistory { .. } => {
-                        return post_held(port, self.gate, self.epoch, self.lease.key, held(false, "attempt_bot_changed"));
+                        return post_held(
+                            port,
+                            self.gate,
+                            self.epoch,
+                            self.lease.key,
+                            held(false, "attempt_bot_changed"),
+                        );
                     }
                     _ => (
                         HistoryFloor::After(
@@ -410,14 +445,26 @@ impl<'a> Replay<'a> {
                 match confirmed.await {
                     Ok(id) => id,
                     Err(Error::PostEvidence { ambiguous, reason }) => {
-                        return post_held(port, self.gate, self.epoch, self.lease.key, held(ambiguous, reason));
+                        return post_held(
+                            port,
+                            self.gate,
+                            self.epoch,
+                            self.lease.key,
+                            held(ambiguous, reason),
+                        );
                     }
                     Err(error) => return Err(error),
                 }
             }
         };
         if self.journal.state().has_receipt(message) {
-            return post_held(port, self.gate, self.epoch, self.lease.key, held(true, "receipt_already_used"));
+            return post_held(
+                port,
+                self.gate,
+                self.epoch,
+                self.lease.key,
+                held(true, "receipt_already_used"),
+            );
         }
         let result = self.commit(|state| {
             let receipt = Receipt { message, bot };
@@ -478,11 +525,17 @@ async fn confirm_piece(
             || Ok(()),
         )
         .await?
-        .map_err(|_| Error::PostEvidence { ambiguous: false, reason: "history_unavailable" })?;
+        .map_err(|_| Error::PostEvidence {
+            ambiguous: false,
+            reason: "history_unavailable",
+        })?;
         if let Some(before) = before
             && page.iter().any(|evidence| evidence.id >= before)
         {
-            return Err(Error::PostEvidence { ambiguous: false, reason: "history_no_progress" });
+            return Err(Error::PostEvidence {
+                ambiguous: false,
+                reason: "history_no_progress",
+            });
         }
         for evidence in page.iter().filter(|evidence| evidence.id.get() >= from) {
             if evidence.channel != channel
@@ -494,7 +547,10 @@ async fn confirm_piece(
                 continue;
             }
             if candidate.is_some_and(|id| id != evidence.id) {
-                return Err(Error::PostEvidence { ambiguous: true, reason: "multiple_matching_messages" });
+                return Err(Error::PostEvidence {
+                    ambiguous: true,
+                    reason: "multiple_matching_messages",
+                });
             }
             candidate = Some(evidence.id);
         }
@@ -508,10 +564,15 @@ async fn confirm_piece(
                     || Ok(()),
                 )
                 .await?
-                .map_err(|_| Error::PostEvidence { ambiguous: false, reason: "history_unavailable" })?;
+                .map_err(|_| Error::PostEvidence {
+                    ambiguous: false,
+                    reason: "history_unavailable",
+                })?;
             }
-            return candidate
-                .ok_or_else(|| Error::PostEvidence { ambiguous: false, reason: "matching_message_missing" });
+            return candidate.ok_or_else(|| Error::PostEvidence {
+                ambiguous: false,
+                reason: "matching_message_missing",
+            });
         }
         before = oldest;
     }

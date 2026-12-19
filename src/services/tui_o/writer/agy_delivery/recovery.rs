@@ -54,7 +54,8 @@ pub(super) fn execution_complete(
     };
     let mut found = false;
     for state in states {
-        if !state.is_terminal() || (state.ended == Some(Stage::Complete) && state.restore_plan().is_err())
+        if !state.is_terminal()
+            || (state.ended == Some(Stage::Complete) && state.restore_plan().is_err())
         {
             return false;
         }
@@ -235,24 +236,40 @@ pub fn unfinished(root: &Path, channel: u64) -> Result<Vec<Unfinished>, StoreErr
 }
 
 pub fn has_clear_work(root: &Path, channel: u64) -> Result<bool, StoreError> {
-    Ok(survey(root, channel)?.iter().any(|state| state.live.is_some() && (!state.is_terminal() || state.cleared())))
+    Ok(survey(root, channel)?
+        .iter()
+        .any(|state| state.live.is_some() && (!state.is_terminal() || state.cleared())))
 }
 
-pub(super) fn cleared_turns(root: &Path, channel: u64) -> Result<Vec<(TurnLease, Uuid)>, StoreError> {
-    Ok(survey(root, channel)?.into_iter().filter(|state| state.cleared()).filter_map(|state| {
-        Some((state.lease(), state.live.as_ref()?.execution_nonce))
-    }).collect())
+pub(super) fn cleared_turns(
+    root: &Path,
+    channel: u64,
+) -> Result<Vec<(TurnLease, Uuid)>, StoreError> {
+    Ok(survey(root, channel)?
+        .into_iter()
+        .filter(|state| state.cleared())
+        .filter_map(|state| Some((state.lease(), state.live.as_ref()?.execution_nonce)))
+        .collect())
 }
 
 pub(super) fn close_turn(
-    root: &Path, gate: &OwnershipGate, epoch: u64, turn: Unfinished, only_unsealed: bool,
+    root: &Path,
+    gate: &OwnershipGate,
+    epoch: u64,
+    turn: Unfinished,
+    only_unsealed: bool,
 ) -> Result<bool, StoreError> {
-    gate.admit(|current| (current == epoch).then(|| {
-        let closed = Journal::close_cleared(root, turn.lease, turn.execution, only_unsealed)?;
-        if closed { crate::services::tui_o::alarm::clear_agy_post(turn.lease.key); }
-        Ok(closed)
-    }))
-        .flatten().ok_or_else(|| StoreError::Rejected("agy clear authority changed".into()))?
+    gate.admit(|current| {
+        (current == epoch).then(|| {
+            let closed = Journal::close_cleared(root, turn.lease, turn.execution, only_unsealed)?;
+            if closed {
+                crate::services::tui_o::alarm::clear_agy_post(turn.lease.key);
+            }
+            Ok(closed)
+        })
+    })
+    .flatten()
+    .ok_or_else(|| StoreError::Rejected("agy clear authority changed".into()))?
 }
 
 pub(super) struct LockRetry {
@@ -262,23 +279,42 @@ pub(super) struct LockRetry {
 
 impl LockRetry {
     pub(super) fn new() -> Self {
-        Self { release: crate::services::tui_o::store::agy_delivery::journal_release(), deadline: tokio::time::Instant::now() + std::time::Duration::from_millis(200) }
+        Self {
+            release: crate::services::tui_o::store::agy_delivery::journal_release(),
+            deadline: tokio::time::Instant::now() + std::time::Duration::from_millis(200),
+        }
     }
 
     pub(super) async fn wait(&mut self, error: &StoreError) -> bool {
         if !matches!(error, StoreError::Io(io) if io.kind() == std::io::ErrorKind::WouldBlock)
-            || tokio::time::Instant::now() >= self.deadline { return false; }
+            || tokio::time::Instant::now() >= self.deadline
+        {
+            return false;
+        }
         let _ = tokio::time::timeout_at(self.deadline, self.release.changed()).await;
         true
     }
 }
 
-pub async fn close_for_clear(root: &Path, gate: &OwnershipGate, epoch: u64, channel: u64, expected_exec: Uuid) -> Result<(), StoreError> {
-    for turn in unfinished(root, channel)?.into_iter().filter(|turn| turn.execution == expected_exec) {
+pub async fn close_for_clear(
+    root: &Path,
+    gate: &OwnershipGate,
+    epoch: u64,
+    channel: u64,
+    expected_exec: Uuid,
+) -> Result<(), StoreError> {
+    for turn in unfinished(root, channel)?
+        .into_iter()
+        .filter(|turn| turn.execution == expected_exec)
+    {
         let mut retry = LockRetry::new();
         loop {
             match close_turn(root, gate, epoch, turn, false) {
-                Err(error) => if !retry.wait(&error).await { return Err(error) },
+                Err(error) => {
+                    if !retry.wait(&error).await {
+                        return Err(error);
+                    }
+                }
                 Ok(_) => break,
             }
         }
@@ -321,11 +357,7 @@ pub(super) fn seal_unbound(
 pub(super) fn sealed_plans(root: &Path, channel: u64) -> Result<Vec<Plan>, StoreError> {
     survey(root, channel)?
         .into_iter()
-        .filter(|state| {
-            state.live.is_some()
-                && state.sealed()
-                && (!state.is_terminal())
-        })
+        .filter(|state| state.live.is_some() && state.sealed() && (!state.is_terminal()))
         .map(|state| state.restore_plan())
         .collect()
 }
@@ -378,7 +410,11 @@ pub async fn finish_recorded(
                 return Ok(true);
             }
             Ok(Progress::UnconfirmedPost(incident)) => {
-                tracing::warn!(channel=plan.key.destination.get(), ?incident, "agy terminal POST held");
+                tracing::warn!(
+                    channel = plan.key.destination.get(),
+                    ?incident,
+                    "agy terminal POST held"
+                );
                 return Ok(false);
             }
             Ok(Progress::Held(reason)) => {

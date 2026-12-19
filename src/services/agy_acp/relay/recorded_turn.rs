@@ -96,7 +96,14 @@ pub async fn prompt_recorded(
     let mut handed_off = false;
     let result = {
         let (setup_done, mut setup) = tokio::sync::oneshot::channel();
-        let forward = drive(launch, request, authority, observer, &mut handed_off, setup_done);
+        let forward = drive(
+            launch,
+            request,
+            authority,
+            observer,
+            &mut handed_off,
+            setup_done,
+        );
         tokio::pin!(forward);
         let bounded_setup = async {
             tokio::select! {
@@ -358,7 +365,8 @@ async fn drive(
             });
             let heartbeat_interval = observer.heartbeat_interval();
             let mut last_heartbeat = Instant::now();
-            let mut tick = tokio::time::interval_at(last_heartbeat + heartbeat_interval, heartbeat_interval);
+            let mut tick =
+                tokio::time::interval_at(last_heartbeat + heartbeat_interval, heartbeat_interval);
             tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             let mut seen = 0;
             let mut advanced = false;

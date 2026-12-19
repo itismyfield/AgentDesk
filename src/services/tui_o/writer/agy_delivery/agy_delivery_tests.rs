@@ -769,34 +769,63 @@ async fn clear_discards_only_unposted_changes_of_the_retired_execution() {
     let epoch = gate.acquired();
     let wire = Wire::default();
     let turn = |id_num| TurnLease {
-        key: TurnKey { destination: id(7), id: id(id_num), nonce: Uuid::new_v4() },
+        key: TurnKey {
+            destination: id(7),
+            id: id(id_num),
+            nonce: Uuid::new_v4(),
+        },
         revision: id(1),
     };
     let old = turn(101);
     let next = turn(102);
     let execution = Uuid::new_v4();
     let successor = Uuid::new_v4();
-    let card = |ordinal, text: &str| RenderedActivity { ordinal, piece: 0, body_offset: 0, payload: text.into() };
-    let mut live = LiveReplay::reserve_recorded(root, &gate, epoch, old, (execution, &[], None), None).unwrap();
-    live.queue(card(0,"published"), true).unwrap();
-    assert_eq!(live.drain_all(&wire, &Delivery).await.unwrap(), Progress::Complete);
-    live.queue(card(0,"unpublished edit"), true).unwrap();
-    live.queue(card(0,"latest edit"), true).unwrap();
-    live.queue(card(1,"never sent"), true).unwrap();
+    let card = |ordinal, text: &str| RenderedActivity {
+        ordinal,
+        piece: 0,
+        body_offset: 0,
+        payload: text.into(),
+    };
+    let mut live =
+        LiveReplay::reserve_recorded(root, &gate, epoch, old, (execution, &[], None), None)
+            .unwrap();
+    live.queue(card(0, "published"), true).unwrap();
+    assert_eq!(
+        live.drain_all(&wire, &Delivery).await.unwrap(),
+        Progress::Complete
+    );
+    live.queue(card(0, "unpublished edit"), true).unwrap();
+    live.queue(card(0, "latest edit"), true).unwrap();
+    live.queue(card(1, "never sent"), true).unwrap();
     drop(live);
     let receipt = wire.messages.lock().unwrap()[0].id;
-    drop(LiveReplay::reserve_recorded(root, &gate, epoch, next, (successor, &[], None), None).unwrap());
-    assert!(close_for_clear(root, &gate, epoch + 1, 7, execution).await.is_err());
+    drop(
+        LiveReplay::reserve_recorded(root, &gate, epoch, next, (successor, &[], None), None)
+            .unwrap(),
+    );
+    assert!(
+        close_for_clear(root, &gate, epoch + 1, 7, execution)
+            .await
+            .is_err()
+    );
     assert_eq!(unfinished(root, 7).unwrap().len(), 2);
-    close_for_clear(root, &gate, epoch, 7, execution).await.unwrap();
-    close_for_clear(root, &gate, epoch, 7, execution).await.unwrap();
+    close_for_clear(root, &gate, epoch, 7, execution)
+        .await
+        .unwrap();
+    close_for_clear(root, &gate, epoch, 7, execution)
+        .await
+        .unwrap();
     let pending = unfinished(root, 7).unwrap();
     assert_eq!(pending.len(), 1);
     assert_eq!((pending[0].execution, pending[0].lease), (successor, next));
     assert!(!holds_recorded(root, old.key, execution).unwrap());
     assert!(holds_recorded(root, next.key, successor).unwrap());
     assert!(LiveReplay::open_recorded(root, &gate, epoch, old, execution, None).is_err());
-    let state = survey(root,7).unwrap().into_iter().find(|state| state.lease() == old).unwrap();
+    let state = survey(root, 7)
+        .unwrap()
+        .into_iter()
+        .find(|state| state.lease() == old)
+        .unwrap();
     assert!(state.cleared() && state.attempt.is_none());
     let saved = state.live.unwrap();
     assert_eq!(saved.execution_nonce, execution);
@@ -880,25 +909,63 @@ async fn boot_recovers_a_sealed_nonzero_journal_after_its_session_disappears_pg(
     let execution = seal(7, 100);
     let orphan = Uuid::new_v4();
     let abandoned = TurnLease {
-        key: TurnKey { destination: id(7), id: id(102), nonce: Uuid::new_v4() },
+        key: TurnKey {
+            destination: id(7),
+            id: id(102),
+            nonce: Uuid::new_v4(),
+        },
         revision: id(1),
     };
     {
-        let mut live = LiveReplay::reserve_recorded(root.path(), &gate, epoch, abandoned, (orphan, &[], None), None).unwrap();
-        live.queue(crate::services::agy_acp::relay::output::RenderedActivity {
-            ordinal: 0, piece: 0, body_offset: 0, payload: "stranded".into(),
-        }, true).unwrap();
+        let mut live = LiveReplay::reserve_recorded(
+            root.path(),
+            &gate,
+            epoch,
+            abandoned,
+            (orphan, &[], None),
+            None,
+        )
+        .unwrap();
+        live.queue(
+            crate::services::agy_acp::relay::output::RenderedActivity {
+                ordinal: 0,
+                piece: 0,
+                body_offset: 0,
+                payload: "stranded".into(),
+            },
+            true,
+        )
+        .unwrap();
     }
     let another_orphan = Uuid::new_v4();
     let another = TurnLease {
-        key: TurnKey { destination: id(7), id: id(103), nonce: Uuid::new_v4() },
+        key: TurnKey {
+            destination: id(7),
+            id: id(103),
+            nonce: Uuid::new_v4(),
+        },
         revision: id(1),
     };
     {
-        let mut live = LiveReplay::reserve_recorded(root.path(), &gate, epoch, another, (another_orphan, &[], None), None).unwrap();
-        live.queue(crate::services::agy_acp::relay::output::RenderedActivity {
-            ordinal: 0, piece: 0, body_offset: 0, payload: "another stranded card".into(),
-        }, true).unwrap();
+        let mut live = LiveReplay::reserve_recorded(
+            root.path(),
+            &gate,
+            epoch,
+            another,
+            (another_orphan, &[], None),
+            None,
+        )
+        .unwrap();
+        live.queue(
+            crate::services::agy_acp::relay::output::RenderedActivity {
+                ordinal: 0,
+                piece: 0,
+                body_offset: 0,
+                payload: "another stranded card".into(),
+            },
+            true,
+        )
+        .unwrap();
     }
     boot_recovery::scan_before_reap(&provider).unwrap();
     assert!(idle_scan_complete(root.path()));
@@ -920,13 +987,21 @@ async fn boot_recovers_a_sealed_nonzero_journal_after_its_session_disappears_pg(
             &Delivery,
             &effects,
             (
-                |channel| std::future::ready(
-                    if unfinished(root.path(), channel).unwrap().into_iter().filter(|turn| !turn.sealed).count() > 1 {
-                        Err("agy recorded custody names more than one unsealed turn".into())
-                    } else {
-                        Ok(None)
-                    }
-                ),
+                |channel| {
+                    std::future::ready(
+                        if unfinished(root.path(), channel)
+                            .unwrap()
+                            .into_iter()
+                            .filter(|turn| !turn.sealed)
+                            .count()
+                            > 1
+                        {
+                            Err("agy recorded custody names more than one unsealed turn".into())
+                        } else {
+                            Ok(None)
+                        },
+                    )
+                },
                 |_| std::future::ready(Ok(mailbox_active.load(Ordering::Relaxed))),
             ),
             |_| Ok(None),
@@ -957,7 +1032,9 @@ async fn boot_recovers_a_sealed_nonzero_journal_after_its_session_disappears_pg(
     assert!(LiveReplay::open_recorded(root.path(), &gate, epoch, abandoned, orphan, None).is_err());
 
     {
-        use crate::db::dispatched_sessions::hosted_execution::{HostedExecution, HostedOwner, HostedState, SourceRef};
+        use crate::db::dispatched_sessions::hosted_execution::{
+            HostedExecution, HostedOwner, HostedState, SourceRef,
+        };
 
         let _host = crate::config::session_hosts::force_for_test(Some("agy-boot-fixture"), &[]);
         let retired = |execution: Uuid| {
@@ -971,31 +1048,47 @@ async fn boot_recovers_a_sealed_nonzero_journal_after_its_session_disappears_pg(
             };
             let nonce = execution.simple().to_string();
             let source_ref = SourceRef {
-                channel: owner.channel_id.clone(), provider: owner.provider.clone(),
-                logical_key: owner.logical_key.clone(), runtime_root: owner.runtime_root.clone(),
-                execution_nonce: nonce.clone(), initial_source: None, baseline_event_seq: None,
+                channel: owner.channel_id.clone(),
+                provider: owner.provider.clone(),
+                logical_key: owner.logical_key.clone(),
+                runtime_root: owner.runtime_root.clone(),
+                execution_nonce: nonce.clone(),
+                initial_source: None,
+                baseline_event_seq: None,
             };
             let mut record = HostedExecution::pending(owner, nonce, source_ref);
             record.state = HostedState::Retired;
             serde_json::to_value(record).unwrap()
         };
-        let write = |raw, nonce| sqlx::query(
+        let write = |raw, nonce| {
+            sqlx::query(
             "INSERT INTO sessions (session_key,provider,status,identity_kind,discord_token_hash,channel_id,instance_id,hosted_execution,active_turn_nonce)
              VALUES ('agy-boot-fixture-session','antigravity','turn_active','discord_channel','fixture','7','agy-boot-fixture',$1,$2)
              ON CONFLICT (session_key) DO UPDATE SET status='turn_active',hosted_execution=EXCLUDED.hosted_execution,active_turn_nonce=EXCLUDED.active_turn_nonce",
-        ).bind(raw).bind(nonce).execute(&pool);
-        let read = || sqlx::query_as::<_, (String, Option<String>)>("SELECT status,active_turn_nonce FROM sessions WHERE session_key='agy-boot-fixture-session'").fetch_one(&pool);
+        ).bind(raw).bind(nonce).execute(&pool)
+        };
+        let read = || {
+            sqlx::query_as::<_, (String, Option<String>)>("SELECT status,active_turn_nonce FROM sessions WHERE session_key='agy-boot-fixture-session'").fetch_one(&pool)
+        };
         let read_active = || async { read().await.unwrap() };
 
         let mismatched = Uuid::new_v4().to_string();
         write(retired(orphan), mismatched.clone()).await.unwrap();
         recover().await;
-        assert_eq!(read_active().await, ("turn_active".into(), Some(mismatched)));
+        assert_eq!(
+            read_active().await,
+            ("turn_active".into(), Some(mismatched))
+        );
 
         let old_nonce = abandoned.key.nonce.to_string();
-        write(retired(Uuid::new_v4()), old_nonce.clone()).await.unwrap();
+        write(retired(Uuid::new_v4()), old_nonce.clone())
+            .await
+            .unwrap();
         recover().await;
-        assert_eq!(read_active().await, ("turn_active".into(), Some(old_nonce.clone())));
+        assert_eq!(
+            read_active().await,
+            ("turn_active".into(), Some(old_nonce.clone()))
+        );
 
         write(retired(orphan), old_nonce).await.unwrap();
         recover().await;
@@ -1003,7 +1096,9 @@ async fn boot_recovers_a_sealed_nonzero_journal_after_its_session_disappears_pg(
         assert_eq!(posts.load(Ordering::Relaxed), 1);
         assert_eq!(effects.0.load(Ordering::Relaxed), 2);
         sqlx::query("DELETE FROM sessions WHERE session_key='agy-boot-fixture-session'")
-            .execute(&pool).await.unwrap();
+            .execute(&pool)
+            .await
+            .unwrap();
     }
 
     let child = seal(55, 101);
@@ -1514,7 +1609,10 @@ async fn recorded_post_alarm_stays_until_exact_evidence_without_any_repost() {
     let gate = OwnershipGate::default();
     let epoch = gate.acquired();
     let health = Arc::new(AlarmHealth::default());
-    let wire = Wire { alarms: Some(AlarmRouter::new(None, None, health.clone())), ..Wire::default() };
+    let wire = Wire {
+        alarms: Some(AlarmRouter::new(None, None, health.clone())),
+        ..Wire::default()
+    };
     let effects = Effects::default();
     effects.session.set(Some(lease));
     effects.active.set(Some(lease));
@@ -1526,7 +1624,10 @@ async fn recorded_post_alarm_stays_until_exact_evidence_without_any_repost() {
     assert!(!finish().await.unwrap());
     assert!(!finish().await.unwrap());
     assert_eq!(wire.calls.load(Ordering::Relaxed), 1);
-    assert_eq!(health.current_at(std::time::Instant::now()), ["tui_o:agy_delivery_unconfirmed_post:7"]);
+    assert_eq!(
+        health.current_at(std::time::Instant::now()),
+        ["tui_o:agy_delivery_unconfirmed_post:7"]
+    );
     assert_eq!(effects.active.get(), Some(lease));
     wire.messages.lock().unwrap().push(saved);
     assert!(finish().await.unwrap());
@@ -1770,7 +1871,10 @@ async fn receipt_write_rejection_recovers_the_exact_post() {
     wire.history_access_denied.store(true, Ordering::Relaxed);
     assert!(matches!(
         replay.advance(&wire, &Delivery, &effects).await.unwrap(),
-        Progress::UnconfirmedPost(UnconfirmedPost { reason: "history_unavailable", .. })
+        Progress::UnconfirmedPost(UnconfirmedPost {
+            reason: "history_unavailable",
+            ..
+        })
     ));
     assert_eq!(replay.confirmed_bytes(), 0);
     assert_eq!(wire.calls.load(Ordering::Relaxed), 1);
@@ -1864,7 +1968,10 @@ async fn confirm_accepts_discord_trimmed_trailing_newline_piece() {
     *wire.next.lock().unwrap() = Some(Post::Unknown("missing ACK".into()));
     assert!(matches!(
         replay.advance(&wire, &Delivery, &effects).await.unwrap(),
-        Progress::UnconfirmedPost(UnconfirmedPost { reason: "post_acknowledgment_missing", .. })
+        Progress::UnconfirmedPost(UnconfirmedPost {
+            reason: "post_acknowledgment_missing",
+            ..
+        })
     ));
     assert!(matches!(
         replay.journal.state().attempt,
@@ -1876,14 +1983,22 @@ async fn confirm_accepts_discord_trimmed_trailing_newline_piece() {
     wire.messages.lock().unwrap()[1].content.insert(1, ' ');
     assert!(matches!(
         replay.advance(&wire, &Delivery, &effects).await.unwrap(),
-        Progress::UnconfirmedPost(UnconfirmedPost { reason: "matching_message_missing", ambiguous: false, .. })
+        Progress::UnconfirmedPost(UnconfirmedPost {
+            reason: "matching_message_missing",
+            ambiguous: false,
+            ..
+        })
     ));
     assert!(replay.journal.state().receipts.is_empty());
     wire.messages.lock().unwrap()[1].content = piece.payload.trim_end().to_owned();
     wire.messages.lock().unwrap().push(echo(1002));
     assert!(matches!(
         replay.advance(&wire, &Delivery, &effects).await.unwrap(),
-        Progress::UnconfirmedPost(UnconfirmedPost { reason: "multiple_matching_messages", ambiguous: true, .. })
+        Progress::UnconfirmedPost(UnconfirmedPost {
+            reason: "multiple_matching_messages",
+            ambiguous: true,
+            ..
+        })
     ));
     assert!(replay.journal.state().receipts.is_empty());
     wire.messages.lock().unwrap().pop();
@@ -1895,7 +2010,10 @@ async fn confirm_accepts_discord_trimmed_trailing_newline_piece() {
     assert_eq!(replay.confirmed_bytes(), 1940);
     assert_eq!(wire.calls.load(Ordering::Relaxed), 1);
     while replay.journal.state().ended != Some(Stage::Footer) {
-        assert_eq!(replay.advance(&wire, &Delivery, &effects).await.unwrap(), Progress::More);
+        assert_eq!(
+            replay.advance(&wire, &Delivery, &effects).await.unwrap(),
+            Progress::More
+        );
     }
     *wire.next.lock().unwrap() = Some(Post::Unknown("missing ACK".into()));
     assert_eq!(
@@ -1905,7 +2023,10 @@ async fn confirm_accepts_discord_trimmed_trailing_newline_piece() {
     assert!(matches!(
         replay.advance(&wire, &Delivery, &effects).await.unwrap(),
         Progress::UnconfirmedPost(UnconfirmedPost {
-            serial: 3, is_card: false, reason: "post_acknowledgment_missing", ..
+            serial: 3,
+            is_card: false,
+            reason: "post_acknowledgment_missing",
+            ..
         })
     ));
     drop(replay);
@@ -2514,7 +2635,8 @@ mod pending {
     }
 
     #[test]
-    fn recorded_turn_past_setup_budget_streams_in_order_keeps_session_active_and_elapsed_footer_pg() {
+    fn recorded_turn_past_setup_budget_streams_in_order_keeps_session_active_and_elapsed_footer_pg()
+    {
         pending_recovery_cases(&[9], None);
     }
 
@@ -2537,8 +2659,7 @@ mod pending {
         let epoch = gate.acquired();
         let identity = SessionIdentityKind::DiscordChannel;
         let wire = Wire::default();
-        let pause = (case == 9)
-            .then(|| tempfile::tempdir_in("/tmp").unwrap());
+        let pause = (case == 9).then(|| tempfile::tempdir_in("/tmp").unwrap());
         let signal_path = pause.as_ref().map(|dir| dir.path().join("release"));
         let sequence = signal_path.as_ref().map(|path| {
             let server = tokio::net::UnixListener::bind(path).unwrap();
@@ -2722,15 +2843,22 @@ IFS= read -r stop
                 tokio::time::sleep(budget).await;
                 let (state, fresh) = status().await;
                 assert_eq!(state, "turn_active");
-                assert!(fresh > initial, "open tool must advance heartbeat without output");
-                assert!(chrono::Utc::now().signed_duration_since(fresh) < chrono::Duration::minutes(15));
+                assert!(
+                    fresh > initial,
+                    "open tool must advance heartbeat without output"
+                );
+                assert!(
+                    chrono::Utc::now().signed_duration_since(fresh) < chrono::Duration::minutes(15)
+                );
                 drop(tool);
             };
             let (result, ()) = await_within(
-                producer::AGY_TEST_HEARTBEAT_INTERVAL.scope(
-                    Duration::from_millis(150),
-                    async { tokio::join!(deliver(launch.clone(), first, None, false, budget), progress) },
-                ),
+                producer::AGY_TEST_HEARTBEAT_INTERVAL.scope(Duration::from_millis(150), async {
+                    tokio::join!(
+                        deliver(launch.clone(), first, None, false, budget),
+                        progress
+                    )
+                }),
                 WAIT_CAP,
             )
             .await;
@@ -2740,25 +2868,48 @@ IFS= read -r stop
             while let Some(entry) = log.next_until(frontier).unwrap() {
                 if let agy_acp::relay::Record::Inbound { raw } = entry.record {
                     let frame: serde_json::Value = serde_json::from_slice(&raw).unwrap();
-                    if let Some(event) = frame.pointer("/params/update/sessionUpdate").and_then(|v| v.as_str()) {
+                    if let Some(event) = frame
+                        .pointer("/params/update/sessionUpdate")
+                        .and_then(|v| v.as_str())
+                    {
                         source.push(event.to_owned());
                     }
                 }
             }
-            assert_eq!(source, ["tool_call", "tool_call_update", "agent_message_chunk"]);
+            assert_eq!(
+                source,
+                ["tool_call", "tool_call_update", "agent_message_chunk"]
+            );
             let plan = result.unwrap();
             assert_eq!(plan.done_body(), Some("after-budget-answer"));
             assert!(
-                finish_recorded(root, &gate, epoch, &plan, &wire, &Delivery, &Effects::default())
-                    .await
-                    .unwrap()
+                finish_recorded(
+                    root,
+                    &gate,
+                    epoch,
+                    &plan,
+                    &wire,
+                    &Delivery,
+                    &Effects::default()
+                )
+                .await
+                .unwrap()
             );
             let messages = wire.messages.lock().unwrap();
-            let posted = messages.iter().map(|message| message.content.as_str()).collect::<Vec<_>>();
+            let posted = messages
+                .iter()
+                .map(|message| message.content.as_str())
+                .collect::<Vec<_>>();
             assert_eq!(posted.len(), 3, "{posted:?}");
-            assert!(posted[0].contains("Bash") && posted[0].contains('✓'), "{posted:?}");
+            assert!(
+                posted[0].contains("Bash") && posted[0].contains('✓'),
+                "{posted:?}"
+            );
             assert_eq!(posted[1], "after-budget-answer");
-            assert!(posted[2].contains("⏱️") && posted[2].contains("초"), "{posted:?}");
+            assert!(
+                posted[2].contains("⏱️") && posted[2].contains("초"),
+                "{posted:?}"
+            );
             assert_eq!(wire.calls.load(Ordering::Relaxed), 3);
             assert_eq!(wire.edits.load(Ordering::Relaxed), 1);
             drop(messages);

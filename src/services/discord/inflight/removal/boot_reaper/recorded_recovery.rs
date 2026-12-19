@@ -37,7 +37,10 @@ pub async fn recover_pending(
         connect,
         &lease,
         &projection,
-        (|channel| observe_turn(shared, channel), |channel| mailbox_active(shared, channel)),
+        (
+            |channel| observe_turn(shared, channel),
+            |channel| mailbox_active(shared, channel),
+        ),
         |channel| shared.try_agy_boot_host(channel).map(Some),
     )
     .await;
@@ -114,7 +117,10 @@ pub(in crate::services::discord) async fn mailbox_active(
     shared: &crate::services::discord::SharedData,
     channel: u64,
 ) -> Result<bool, String> {
-    Ok(mailbox_snapshot(shared, channel).await?.as_ref().is_some_and(is_active))
+    Ok(mailbox_snapshot(shared, channel)
+        .await?
+        .as_ref()
+        .is_some_and(is_active))
 }
 
 #[cfg(unix)]

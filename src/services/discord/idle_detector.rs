@@ -707,12 +707,18 @@ mod tests {
             .await
             .unwrap();
         }
-        let heartbeat = load_channel_heartbeat(&pool, &ProviderKind::Antigravity, ChannelId::new(700))
-            .await.unwrap().unwrap();
+        let heartbeat =
+            load_channel_heartbeat(&pool, &ProviderKind::Antigravity, ChannelId::new(700))
+                .await
+                .unwrap()
+                .unwrap();
         assert_eq!((now - heartbeat).num_minutes(), 14);
         let fallback = std::cell::Cell::new(false);
         let classification = classify_with_evidence(
-            true, false, Some(now - chrono::Duration::minutes(20)), now,
+            true,
+            false,
+            Some(now - chrono::Duration::minutes(20)),
+            now,
             || std::future::ready(Some(heartbeat)),
             || {
                 fallback.set(true);

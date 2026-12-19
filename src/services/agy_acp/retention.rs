@@ -59,9 +59,13 @@ fn delivery_complete(version: &Path, destination: u64, replay: &AgyReplay) -> bo
     };
     if state.cleared() {
         let key = state.lease().key;
-        return key.destination.get() == destination && key.id.get() == replay.key.id && key.nonce == replay.key.nonce;
+        return key.destination.get() == destination
+            && key.id.get() == replay.key.id
+            && key.nonce == replay.key.nonce;
     }
-    let AgyOutcome::Sealed(spool) = &replay.outcome else { return false };
+    let AgyOutcome::Sealed(spool) = &replay.outcome else {
+        return false;
+    };
     if state.ended != Some(Stage::Complete) || state.restore_plan().is_err() {
         return false;
     }

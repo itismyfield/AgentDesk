@@ -161,34 +161,61 @@ impl DiscordMockState {
     }
 
     fn agy_slash_route(&self, path: &str) -> Option<(&'static str, bool)> {
-        self.agy_slash.lock().unwrap().iter().find_map(|(&token, exchange)| {
-            if path == format!("/api/v10/interactions/{}/{token}/callback", exchange.interaction) {
-                Some((token, true))
-            } else if path == format!("/api/v10/webhooks/{BOT_ID}/{token}") {
-                Some((token, false))
-            } else {
-                None
-            }
-        })
+        self.agy_slash
+            .lock()
+            .unwrap()
+            .iter()
+            .find_map(|(&token, exchange)| {
+                if path
+                    == format!(
+                        "/api/v10/interactions/{}/{token}/callback",
+                        exchange.interaction
+                    )
+                {
+                    Some((token, true))
+                } else if path == format!("/api/v10/webhooks/{BOT_ID}/{token}") {
+                    Some((token, false))
+                } else {
+                    None
+                }
+            })
     }
 
     async fn answer_agy_slash(
-        &self, token: &'static str, deferred: bool, request: Request<Body>,
+        &self,
+        token: &'static str,
+        deferred: bool,
+        request: Request<Body>,
     ) -> Response {
         let body = axum::body::to_bytes(request.into_body(), 64 * 1024).await;
-        let payload: Option<Value> = body.ok().and_then(|body| serde_json::from_slice(&body).ok());
+        let payload: Option<Value> = body
+            .ok()
+            .and_then(|body| serde_json::from_slice(&body).ok());
         let mut exchanges = self.agy_slash.lock().unwrap();
-        let exchange = exchanges.get_mut(token).expect("registered agy slash exchange");
-        if deferred && !exchange.deferred && payload.as_ref().is_some_and(|value| value["type"] == 5) {
+        let exchange = exchanges
+            .get_mut(token)
+            .expect("registered agy slash exchange");
+        if deferred
+            && !exchange.deferred
+            && payload.as_ref().is_some_and(|value| value["type"] == 5)
+        {
             exchange.deferred = true;
             return StatusCode::NO_CONTENT.into_response();
         }
-        if !deferred && exchange.deferred && exchange.reply.is_none()
+        if !deferred
+            && exchange.deferred
+            && exchange.reply.is_none()
             && let Some(content) = payload.as_ref().and_then(|value| value["content"].as_str())
             && !content.is_empty()
         {
             exchange.reply = Some(content.to_owned());
-            return mint_message(self, payload.as_ref().unwrap(), content, exchange.channel, BOT_ID);
+            return mint_message(
+                self,
+                payload.as_ref().unwrap(),
+                content,
+                exchange.channel,
+                BOT_ID,
+            );
         }
         self.reject(format!("invalid fixture slash exchange: {token}"));
         StatusCode::BAD_REQUEST.into_response()
@@ -415,12 +442,19 @@ impl DiscordMockState {
 async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Body>) -> Response {
     let method = request.method().clone();
     let path = request.uri().path();
-    if method == Method::POST && let Some((token, deferred)) = state.agy_slash_route(path) {
-        if request.headers().get("authorization").is_some_and(|auth| auth != "Bot fake-claude") {
+    if method == Method::POST
+        && let Some((token, deferred)) = state.agy_slash_route(path)
+    {
+        if request
+            .headers()
+            .get("authorization")
+            .is_some_and(|auth| auth != "Bot fake-claude")
+        {
             state.reject(format!("{method} {path}"));
             return StatusCode::UNAUTHORIZED.into_response();
         }
-        state.record(json!({"method":method.as_str(),"uri":request.uri().to_string(),"bot":BOT_ID}));
+        state
+            .record(json!({"method":method.as_str(),"uri":request.uri().to_string(),"bot":BOT_ID}));
         return state.answer_agy_slash(token, deferred, request).await;
     }
     let public = (method == Method::GET && matches!(path, "/" | "/api/v10/gateway"))

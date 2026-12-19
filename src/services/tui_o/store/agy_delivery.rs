@@ -248,8 +248,11 @@ impl State {
         let mut bot = None;
         matches!(self.version, 4 | 5)
             && (self.ended != Some(Stage::Cleared)
-                || (self.version == 5 && self.attempt.is_none() && live.cards.iter().all(|card|
-                    card.receipt.is_some() && card.desired.is_none() && card.pending.is_none())))
+                || (self.version == 5
+                    && self.attempt.is_none()
+                    && live.cards.iter().all(|card| {
+                        card.receipt.is_some() && card.desired.is_none() && card.pending.is_none()
+                    })))
             && !live.execution_nonce.is_nil()
             && live.cards.len() <= 4096
             && live.cards.iter().all(|card| {
@@ -326,11 +329,14 @@ enum Backing<'a> {
 }
 
 #[cfg(unix)]
-static JOURNAL_RELEASE: std::sync::OnceLock<tokio::sync::watch::Sender<()>> = std::sync::OnceLock::new();
+static JOURNAL_RELEASE: std::sync::OnceLock<tokio::sync::watch::Sender<()>> =
+    std::sync::OnceLock::new();
 
 #[cfg(unix)]
 pub(crate) fn journal_release() -> tokio::sync::watch::Receiver<()> {
-    JOURNAL_RELEASE.get_or_init(|| tokio::sync::watch::channel(()).0).subscribe()
+    JOURNAL_RELEASE
+        .get_or_init(|| tokio::sync::watch::channel(()).0)
+        .subscribe()
 }
 
 struct JournalLock(Option<durable::LockedFile>);
@@ -339,7 +345,10 @@ impl Drop for JournalLock {
     fn drop(&mut self) {
         drop(self.0.take());
         #[cfg(unix)]
-        if let Some(release) = JOURNAL_RELEASE.get().filter(|release| release.receiver_count() > 0) {
+        if let Some(release) = JOURNAL_RELEASE
+            .get()
+            .filter(|release| release.receiver_count() > 0)
+        {
             release.send_modify(|_| {});
         }
     }
@@ -526,7 +535,12 @@ impl<'a> Journal<'a> {
         };
         let (path, lock, state) = Self::locked(&dir, lease.key)?;
         let Some(state) = state else { return Ok(false) };
-        if state.lease() != lease || state.live.as_ref().is_none_or(|live| live.execution_nonce != execution) {
+        if state.lease() != lease
+            || state
+                .live
+                .as_ref()
+                .is_none_or(|live| live.execution_nonce != execution)
+        {
             return Ok(false);
         }
         if state.version != 5 || !state.valid_live() {
@@ -535,7 +549,12 @@ impl<'a> Journal<'a> {
         if state.is_terminal() || (only_unsealed && state.sealed()) {
             return Ok(false);
         }
-        let mut journal = Self { backing: Backing::Recorded { failed: false }, path, state, _lock: lock };
+        let mut journal = Self {
+            backing: Backing::Recorded { failed: false },
+            path,
+            state,
+            _lock: lock,
+        };
         journal.commit(|state| {
             state.ended = Some(Stage::Cleared);
             state.attempt = None;

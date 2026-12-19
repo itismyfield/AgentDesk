@@ -437,8 +437,20 @@ impl<'a> LiveReplay<'a> {
         let channel = self.lease.key.destination.get();
         let serial = (1 << 62) + u64::try_from(index).map_err(|_| Error::Authority)?;
         let (gate, epoch, key) = (self.gate, self.epoch, self.lease.key);
-        let held = |ambiguous, reason| super::post_held(port, gate, epoch, key,
-            super::UnconfirmedPost { serial, is_card: true, ambiguous, reason });
+        let held = |ambiguous, reason| {
+            super::post_held(
+                port,
+                gate,
+                epoch,
+                key,
+                super::UnconfirmedPost {
+                    serial,
+                    is_card: true,
+                    ambiguous,
+                    reason,
+                },
+            )
+        };
         let Some(bot) = port.bot().filter(|bot| {
             card.receipt
                 .as_ref()
@@ -526,7 +538,9 @@ impl<'a> LiveReplay<'a> {
                     {
                         Ok(message) if !self.journal.state().has_receipt(message) => message,
                         Ok(_) => return held(true, "receipt_already_used"),
-                        Err(Error::PostEvidence { ambiguous, reason }) => return held(ambiguous, reason),
+                        Err(Error::PostEvidence { ambiguous, reason }) => {
+                            return held(ambiguous, reason);
+                        }
                         Err(error) => return Err(error),
                     }
                 }

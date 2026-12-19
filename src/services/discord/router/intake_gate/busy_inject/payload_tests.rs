@@ -116,7 +116,14 @@ pub(in crate::services::discord::router) fn acp_child(
         esac
     done"#;
     tokio::process::Command::new("/bin/sh")
-        .args(["-c", script, "fixture", &reply, &format!("{steered}\n"), &format!("{person_steered}\n")])
+        .args([
+            "-c",
+            script,
+            "fixture",
+            &reply,
+            &format!("{steered}\n"),
+            &format!("{person_steered}\n"),
+        ])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .kill_on_drop(true)

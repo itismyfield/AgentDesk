@@ -204,28 +204,56 @@ fn record_herdr_end(
 
 #[cfg(unix)]
 pub(super) async fn close_agy_journal(
-    shared: &SharedData, provider: &ProviderKind, channel: u64, execution: Option<&str>,
+    shared: &SharedData,
+    provider: &ProviderKind,
+    channel: u64,
+    execution: Option<&str>,
 ) -> Result<(), String> {
     use crate::services::tui_o::{ownership, writer::agy_delivery};
-    if *provider != ProviderKind::Antigravity { return Ok(()) }
+    if *provider != ProviderKind::Antigravity {
+        return Ok(());
+    }
     let root = crate::config::runtime_root().ok_or("agy clear runtime unavailable")?;
     if !agy_delivery::has_clear_work(&root, channel).map_err(|error| format!("{error:?}"))? {
         return Ok(());
     }
     let gate = ownership::gate(provider.as_str());
-    let epoch = gate.current().epoch().ok_or("agy clear authority unavailable")?;
+    let epoch = gate
+        .current()
+        .epoch()
+        .ok_or("agy clear authority unavailable")?;
     let scope = agy_delivery::boot_recovery::RecoveryScope {
-        root: &root, pool: shared.pg_pool.as_ref().ok_or("agy clear database unavailable")?,
-        provider, token_hash: &shared.token_hash,
+        root: &root,
+        pool: shared
+            .pg_pool
+            .as_ref()
+            .ok_or("agy clear database unavailable")?,
+        provider,
+        token_hash: &shared.token_hash,
     };
-    let observe = |channel| crate::services::discord::inflight::removal::recorded_mailbox_active(shared, channel);
-    let nonce = execution.map(uuid::Uuid::parse_str).transpose().map_err(|error| error.to_string())?;
+    let observe = |channel| {
+        crate::services::discord::inflight::removal::recorded_mailbox_active(shared, channel)
+    };
+    let nonce = execution
+        .map(uuid::Uuid::parse_str)
+        .transpose()
+        .map_err(|error| error.to_string())?;
     if let Some(nonce) = nonce {
-        agy_delivery::close_for_clear(&root, &gate, epoch, channel, nonce).await.map_err(|error| format!("{error:?}"))?;
+        agy_delivery::close_for_clear(&root, &gate, epoch, channel, nonce)
+            .await
+            .map_err(|error| format!("{error:?}"))?;
     } else {
-        agy_delivery::boot_recovery::close_orphaned(&scope, (&gate, epoch), channel, true, &observe).await?;
+        agy_delivery::boot_recovery::close_orphaned(
+            &scope,
+            (&gate, epoch),
+            channel,
+            true,
+            &observe,
+        )
+        .await?;
     }
-    agy_delivery::boot_recovery::reconcile_cleared(&scope, (&gate, epoch), channel, nonce, &observe).await
+    agy_delivery::boot_recovery::reconcile_cleared(&scope, (&gate, epoch), channel, nonce, &observe)
+        .await
 }
 
 /// What a clear's end found stored for a Herdr execution.
@@ -337,7 +365,9 @@ pub(super) async fn end_herdr(
         if let Err(reason) = record_herdr_end(channel, record) {
             report.fail("codex_retirement_capture", &reason);
         }
-        if let Err(error) = close_agy_journal(shared, provider, channel, Some(&record.execution_nonce)).await {
+        if let Err(error) =
+            close_agy_journal(shared, provider, channel, Some(&record.execution_nonce)).await
+        {
             report.fail("agy_delivery_clear", &error);
         }
         let cleared = clear_retired_selector_pg(pool, session_id, record).await;

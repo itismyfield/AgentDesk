@@ -8,9 +8,9 @@ use std::time::{Duration, Instant};
 use sqlx::PgPool;
 
 use super::shadow::tap::TuiOConfig;
+use super::store::agy_delivery::TurnKey;
 #[cfg(test)]
 use super::writer::AlarmSink;
-use super::store::agy_delivery::TurnKey;
 use super::writer::{WriterAlarm, agy_delivery::UnconfirmedPost};
 
 mod sink;
@@ -183,9 +183,11 @@ impl AlarmHealth {
     /// Conditions in force at `now`; NotFound frequency is re-counted against the window here.
     pub fn current_at(&self, now: Instant) -> Vec<String> {
         let mut current = locked(&self.active).clone();
-        current.extend(locked(&self.agy_posts).keys().map(|(channel, _)| {
-            format!("tui_o:{AGY_POST}:{channel}")
-        }));
+        current.extend(
+            locked(&self.agy_posts)
+                .keys()
+                .map(|(channel, _)| format!("tui_o:{AGY_POST}:{channel}")),
+        );
         locked(&self.not_found).retain(|channel, hits| {
             hits.retain(|hit| within_window(*hit, now));
             if hits.len() >= NOT_FOUND_THRESHOLD {
@@ -294,9 +296,14 @@ impl AlarmRouter {
             .or_default()
             .insert(post.serial);
         let alarm = if post.ambiguous {
-            WriterAlarm::Ambiguous { serial: post.serial }
+            WriterAlarm::Ambiguous {
+                serial: post.serial,
+            }
         } else {
-            WriterAlarm::Unresolved { serial: post.serial, reason: post.reason.into() }
+            WriterAlarm::Unresolved {
+                serial: post.serial,
+                reason: post.reason.into(),
+            }
         };
         if self.health.latch(&incident) {
             tracing::warn!(channel, %incident, is_card = post.is_card, ?alarm, "agy output POST held");
@@ -324,7 +331,11 @@ impl AlarmRouter {
             return;
         }
         if let Some(attempt) = NotificationAttempt::begin(self.health.clone(), incident.clone()) {
-            let kind = if post.is_card { "tool card" } else { "body/footer" };
+            let kind = if post.is_card {
+                "tool card"
+            } else {
+                "body/footer"
+            };
             notifier.notify(alert_channel, AlarmNotification {
                 channel,
                 kind: AGY_POST,
@@ -696,20 +707,36 @@ mod tests {
             nonce: uuid::Uuid::new_v4(),
         };
         let incident = format!("agy:discord:{FAILING}:700:0");
-        let mut post = UnconfirmedPost { serial: 0, is_card: false, ambiguous: false, reason: "post_acknowledgment_missing" };
+        let mut post = UnconfirmedPost {
+            serial: 0,
+            is_card: false,
+            ambiguous: false,
+            reason: "post_acknowledgment_missing",
+        };
         router.agy_post(key, &post);
         post.ambiguous = true;
         post.reason = "multiple_matching_messages";
         router.agy_post(key, &post);
         let events = crate::services::observability::events::recent(512);
-        assert_eq!(events.iter().filter(|e| e.payload["correlation_id"] == incident && e.payload["quality_event_type"] == AGY_POST).count(), 1);
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| e.payload["correlation_id"] == incident
+                    && e.payload["quality_event_type"] == AGY_POST)
+                .count(),
+            1
+        );
         let waiting = format!("tui_o:{AGY_POST}:{FAILING}");
         assert_eq!(health.current_at(Instant::now()), [waiting.clone()]);
         let notices = sent(&recorder);
         assert_eq!(notices.len(), 1);
         assert_eq!(notices[0].0, ALERT);
         assert!(notices[0].1.contains(&incident));
-        let successor = TurnKey { id: std::num::NonZeroU64::new(701).unwrap(), nonce: uuid::Uuid::new_v4(), ..key };
+        let successor = TurnKey {
+            id: std::num::NonZeroU64::new(701).unwrap(),
+            nonce: uuid::Uuid::new_v4(),
+            ..key
+        };
         let no_alert = AlarmRouter::new(None, None, health.clone());
         post.serial = 1 << 62;
         post.is_card = true;
@@ -1025,8 +1052,10 @@ mod postgres_tests {
     #[tokio::test]
     async fn agy_post_notification_does_not_repeat_after_a_router_restart_pg() {
         let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
-            "agentdesk_agy_post_alarm", "agy POST alarm incident identity",
-        ).await;
+            "agentdesk_agy_post_alarm",
+            "agy POST alarm incident identity",
+        )
+        .await;
         let pool = db.connect_and_migrate().await;
         let key = TurnKey {
             destination: std::num::NonZeroU64::new(7).unwrap(),
@@ -1036,9 +1065,15 @@ mod postgres_tests {
         for ambiguous in [false, true] {
             let health = Arc::new(AlarmHealth::default());
             let router = pg_router(&pool, health.clone());
-            router.agy_post(key, &UnconfirmedPost {
-                serial: 0, is_card: false, ambiguous, reason: "matching_message_missing",
-            });
+            router.agy_post(
+                key,
+                &UnconfirmedPost {
+                    serial: 0,
+                    is_card: false,
+                    ambiguous,
+                    reason: "matching_message_missing",
+                },
+            );
             settled(&health).await;
         }
         let row: (i64, i64) = sqlx::query_as(
