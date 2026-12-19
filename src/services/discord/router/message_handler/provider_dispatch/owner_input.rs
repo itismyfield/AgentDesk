@@ -479,7 +479,10 @@ async fn busy_target(
     if InputOrigin::from_context(kept) == InputOrigin::Decision
         && crate::utils::format::normalize_line_separators(&front.1.text) != front.1.text
     {
-        return Err(Failure::veto(NoKey::new(Cause::NotSteerable, "frame_mismatch")));
+        return Err(Failure::veto(NoKey::new(
+            Cause::NotSteerable,
+            "frame_mismatch",
+        )));
     }
     let target = if crate::services::tui_o::cutover::owns_output(channel) {
         let shared = shared.ok_or_else(unobserved)?;
