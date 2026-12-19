@@ -540,7 +540,7 @@ async fn active_agy_relay_unknown_is_diagnostic_only_pg() {
     assert_eq!(reachability["governs_health_polarity"], false, "{mailbox}");
 }
 
-fn state(
+pub(super) fn state(
     pool: &sqlx::PgPool,
     registry: Option<Arc<HealthRegistry>>,
     config: crate::config::Config,
