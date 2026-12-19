@@ -13,6 +13,16 @@ StampRaced == Scenario \in {"StampRace", "StoredStampRace"}
 Partial == Scenario \in {"Partial", "ClassifierPartial"}
 Raw == ~Interrupt /\ ~Classifier
 ScopeOK == terminal.scope = "Exact"
+ClassifierInputs ==
+    CASE Scenario = "Classifier" -> {"Human", "OwnTask"} \X {"Exact"} \X BOOLEAN
+      [] Scenario = "ClassifierForeign" ->
+          ({"ForeignTask", "NestedTask", "UnwitnessedTask"} \X {"Exact"} \X BOOLEAN)
+          \cup ({"OwnTask"} \X {"ForeignUuid", "ForeignSource", "ForeignSession", "ForeignNonce",
+                               "ForeignEpisode", "ForeignGeneration", "ForeignRange", "ForeignMembership"} \X {TRUE})
+      [] Classifier -> {"Human", "OwnTask"} \X {"Exact"} \X {TRUE}
+      [] OTHER -> {<<"None", IF Scenario \in {"ForeignNonce", "ForeignSource", "ForeignKey"}
+                                  THEN Scenario ELSE "Exact", TRUE>>}
+ClassifierOwn == terminal.opener \in {"Human", "OwnTask"} /\ ScopeOK /\ terminal.whole /\ terminal.strict
 BeforeInterrupt == Mode \in {"BeforeInterrupt", "NoPrecedence"}
 BeforeRaw == Mode = "BeforeRaw"
 \* The result CAS compares the barrier stored now, never the one the candidate observed.
@@ -30,8 +40,8 @@ TerminalInit == /\ phase = "Unknown" /\ role = "Primary" /\ pin = "Primary"
                 /\ result = "None" /\ source = IF KeyBindRace THEN "PreSource" ELSE "Bound"
                 /\ restored = TRUE
                 /\ admitted = FALSE /\ review = [terminalRefinement |-> TRUE]
-                /\ terminal = [
-                     scope |-> IF Scenario \in {"ForeignNonce", "ForeignSource", "ForeignKey", "ClassifierForeign"} THEN Scenario ELSE "Exact",
+                /\ terminal \in {[
+                     opener |-> input[1], scope |-> input[2], nativeTicket |-> input[3],
                      ended |-> ~Classifier /\ Scenario # "Unconfirmed", whole |-> ~Partial,
                      strict |-> Scenario \notin {"Mention", "ClassifierMention"} /\ ~Partial,
                      classified |-> FALSE, probed |-> FALSE,
@@ -43,13 +53,15 @@ TerminalInit == /\ phase = "Unknown" /\ role = "Primary" /\ pin = "Primary"
                      captureCursor |-> 1, terminalEnd |-> 2,
                      committedKind |-> "None", committedScope |-> "None",
                      committedAuthority |-> FALSE, durable |-> FALSE, commits |-> 0,
-                     classifierNotices |-> 0, classifierReplayed |-> FALSE, nextInputs |-> 0,
+                     classifierNoticeReady |-> FALSE, classifierNotices |-> 0, classifierReplayed |-> FALSE,
+                     classifierView |-> "Waiting", classifierReceipt |-> 0,
+                     queueEligible |-> FALSE, nextInputs |-> 0, admittedInput |-> "None",
                      row |-> TRUE, deleted |-> FALSE, deleteAuthority |-> FALSE,
                      deleteDurable |-> FALSE, crashed |-> FALSE, booted |-> TRUE,
                      changed |-> FALSE,
                      readable |-> Scenario \notin {"RetryIO", "PermanentUnread"},
                      keyStage |-> IF KeyBindRace THEN "Sent" ELSE "Inactive",
-                     keyReadSource |-> "None"]
+                     keyReadSource |-> "None"] : input \in ClassifierInputs}
 
 ReadAnyKeyTicket == /\ KeyBindRace /\ Mode = "BeforeAtomicAnyKey"
                     /\ terminal.keyStage = "Sent"
@@ -81,24 +93,38 @@ InterruptTerminalRow == /\ Interrupt /\ terminal.booted /\ ~terminal.classified
 
 ClassifierTerminalRow == /\ Classifier /\ terminal.booted /\ terminal.readable
                          /\ ~terminal.classified /\ result = "None"
-                         /\ LET accepted == Mode # "BeforeClassifier" /\ ScopeOK
-                                             /\ terminal.whole /\ terminal.strict
-                            IN terminal' = [terminal EXCEPT !.classified = TRUE,
+                         /\ LET notice == ClassifierOwn /\ (Mode # "BeforeClassifier" \/ terminal.opener = "Human")
+                                accepted == notice /\ Mode # "BeforeClassifier" /\ terminal.nativeTicket
+                            IN terminal' = [terminal EXCEPT !.classified = TRUE, !.classifierNoticeReady = notice,
                                  !.proofKind = IF accepted THEN "Classifier" ELSE "None",
                                  !.proofReady = accepted, !.proofScope = terminal.scope,
                                  !.proofVersion = terminal.version]
                          /\ UNCHANGED result
 
-PublishClassifierNotice == /\ terminal.proofKind = "Classifier" /\ terminal.classifierNotices = 0
-                           /\ terminal' = [terminal EXCEPT !.classifierNotices = 1]
+PublishClassifierNotice == /\ terminal.classifierNoticeReady /\ terminal.classifierNotices = 0
+                           /\ terminal' = [terminal EXCEPT !.classifierNotices = @ + 1]
                            /\ UNCHANGED result
 
 ReplayClassifier == /\ terminal.classifierNotices = 1 /\ ~terminal.classifierReplayed
                     /\ terminal' = [terminal EXCEPT !.classifierReplayed = TRUE]
                     /\ UNCHANGED result
 
-AdmitNextInput == /\ Classifier /\ terminal.durable /\ ~terminal.row /\ terminal.nextInputs = 0
-                  /\ terminal' = [terminal EXCEPT !.nextInputs = 1]
+CloseClassifierView == /\ terminal.committedKind = "Classifier" /\ terminal.durable
+                       /\ terminal.classifierView = "Waiting"
+                       /\ terminal' = [terminal EXCEPT !.classifierView = result]
+                       /\ UNCHANGED result
+
+RecordClassifierReceipt == /\ terminal.classifierView = "Cancelled" /\ terminal.classifierReceipt = 0
+                           /\ terminal' = [terminal EXCEPT !.classifierReceipt = @ + 1]
+                           /\ UNCHANGED result
+
+ClassifierQueueEligible == /\ terminal.committedKind = "Classifier" /\ terminal.durable
+                           /\ terminal.classifierReceipt = 1 /\ ~terminal.row /\ ~terminal.queueEligible
+                           /\ terminal' = [terminal EXCEPT !.queueEligible = TRUE]
+                           /\ UNCHANGED result
+
+AdmitNextInput == /\ Classifier /\ terminal.queueEligible /\ terminal.nextInputs = 0
+                  /\ terminal' = [terminal EXCEPT !.nextInputs = @ + 1, !.admittedInput = "B"]
                   /\ UNCHANGED result
 
 \* This is a terminal-only overlay; complete capture cursor 1 never becomes raw EOF 2.
@@ -168,6 +194,7 @@ FlushTerminalResult == /\ result # "None" /\ ~terminal.durable /\ terminal.boote
                        /\ UNCHANGED result
 CleanupTerminalRow == /\ result # "None" /\ terminal.row /\ terminal.booted /\ terminal.readable
                       /\ (terminal.durable \/ Mode = "NoDurableOrdering")
+                      /\ (terminal.committedKind # "Classifier" \/ terminal.classifierReceipt = 1)
                       /\ (Scenario \notin {"BootAfter", "SavedMissing", "PermanentSavedUnread"} \/ terminal.crashed)
                       /\ terminal' = [terminal EXCEPT !.row = FALSE, !.deleted = TRUE,
                            !.deleteAuthority = terminal.committedAuthority,
@@ -191,7 +218,8 @@ RepairRead == /\ Scenario \in {"RetryIO", "SavedMissing"} /\ ~terminal.readable
 
 TerminalWork == /\ ~KeyBindRace
                 /\ (InterruptTerminalRow \/ RawEOFCloser \/ MetadataRace \/ BarrierRace \/ Reobserve
-                   \/ ClassifierTerminalRow \/ PublishClassifierNotice \/ ReplayClassifier \/ AdmitNextInput
+                   \/ ClassifierTerminalRow \/ PublishClassifierNotice \/ ReplayClassifier
+                   \/ CloseClassifierView \/ RecordClassifierReceipt \/ ClassifierQueueEligible \/ AdmitNextInput
                    \/ NativeTerminalCommit \/ ExistingControl \/ ExistingEndNotice
                    \/ FlushTerminalResult \/ CleanupTerminalRow \/ CrashAtBoundary \/ BootRetry \/ RepairRead)
                 /\ UNCHANGED StableBase
@@ -206,6 +234,9 @@ TerminalSpec == TerminalInit /\ [][TerminalNext]_TerminalVars
                            /\ WF_TerminalVars(ClassifierTerminalRow /\ UNCHANGED StableBase)
                            /\ WF_TerminalVars(PublishClassifierNotice /\ UNCHANGED StableBase)
                            /\ WF_TerminalVars(ReplayClassifier /\ UNCHANGED StableBase)
+                           /\ WF_TerminalVars(CloseClassifierView /\ UNCHANGED StableBase)
+                           /\ WF_TerminalVars(RecordClassifierReceipt /\ UNCHANGED StableBase)
+                           /\ WF_TerminalVars(ClassifierQueueEligible /\ UNCHANGED StableBase)
                            /\ WF_TerminalVars(AdmitNextInput /\ UNCHANGED StableBase)
                            /\ WF_TerminalVars(RawEOFCloser /\ UNCHANGED StableBase)
                            /\ WF_TerminalVars(MetadataRace /\ UNCHANGED StableBase)
@@ -232,11 +263,31 @@ NoStaleTerminalCommit == terminal.committedKind \in {"Interrupt", "Raw", "Classi
 NoCaptureGuardWidening == terminal.captureCursor = 1
 NoCleanupBeforeDurable == terminal.deleted => terminal.deleteDurable
 AtMostOneTerminalResult == terminal.commits <= 1
-ClassifierIsolation == Classifier /\ (~ScopeOK \/ ~terminal.whole \/ ~terminal.strict)
-                       => result = "None" /\ terminal.classifierNotices = 0 /\ terminal.nextInputs = 0
+ClassifierUnchanged == /\ result = "None" /\ terminal.row /\ original
+                       /\ terminal.classifierView = "Waiting" /\ terminal.classifierReceipt = 0
+                       /\ ~terminal.queueEligible /\ terminal.nextInputs = 0 /\ terminal.admittedInput = "None"
+ClassifierIsolation == Classifier /\ Scenario # "Classifier"
+                       => ClassifierUnchanged /\ ~terminal.proofReady
+                          /\ ~terminal.classifierNoticeReady /\ terminal.classifierNotices = 0
+ClassifierNoInventedOwner == Classifier /\ ~terminal.nativeTicket => ClassifierUnchanged /\ ~terminal.proofReady
 ClassifierNoticeOnce == terminal.classifierNotices <= 1 /\ terminal.nextInputs <= 1
-ClassifierProgress == Scenario = "Classifier" => <>(result = "Cancelled" /\ ~terminal.row
-                      /\ terminal.classifierNotices = 1 /\ terminal.classifierReplayed /\ terminal.nextInputs = 1)
+ClassifierSettlementOrder ==
+    /\ (terminal.classifierView # "Waiting" => terminal.durable /\ result = "Cancelled"
+                                              /\ terminal.classifierView = "Cancelled")
+    /\ (terminal.classifierReceipt = 1 => terminal.classifierView = "Cancelled")
+    /\ terminal.classifierReceipt <= 1
+    /\ (terminal.queueEligible => terminal.durable /\ terminal.classifierReceipt = 1 /\ ~terminal.row)
+    /\ (terminal.nextInputs = 1 => terminal.queueEligible /\ terminal.admittedInput = "B" /\ original)
+ClassifierFinished == /\ result = "Cancelled" /\ terminal.classifierView = "Cancelled"
+                      /\ terminal.classifierReceipt = 1 /\ ~terminal.row
+                      /\ terminal.classifierNotices = 1 /\ terminal.classifierReplayed
+                      /\ terminal.queueEligible /\ terminal.nextInputs = 1 /\ terminal.admittedInput = "B"
+ClassifierProgress == Scenario = "Classifier" /\ terminal.nativeTicket /\ terminal.opener = "OwnTask"
+                      => <>ClassifierFinished
+ClassifierHumanProgress == Scenario = "Classifier" /\ terminal.nativeTicket /\ terminal.opener = "Human"
+                           => <>ClassifierFinished
+ClassifierNoticeWithoutNativeOwner == Scenario = "Classifier" /\ ~terminal.nativeTicket
+                                      => <>(terminal.classifierNotices = 1 /\ terminal.classifierReplayed)
 SentKeyEventuallyDurable == KeyBindRace => <>anyKey
 ClosedExecutionEventuallySettles == (terminal.ended /\ ScopeOK)
                                    ~> ~terminal.row

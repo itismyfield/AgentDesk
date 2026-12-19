@@ -360,91 +360,25 @@ impl IdleCompaction {
 }
 
 impl Kind {
-    pub(crate) fn reply_close(self) -> bool {
-        matches!(self, Self::TurnDuration | Self::StopSummary)
-    }
-
     fn turn_state(self, interrupted: bool) -> Option<TuiTurnState> {
         use TuiTurnState::*;
         Some(match self {
             Self::Result | Self::TurnDuration | Self::StopSummary | Self::Init => Idle,
             Self::Assistant => Streaming,
             Self::User if interrupted => Idle,
-            Self::User | Self::ScheduledFire => UserSubmitted,
+            kind if kind.submits_input() => UserSubmitted,
             Self::PermissionMode => Unknown,
             _ => return None,
         })
     }
 }
 
-pub(crate) fn claude_interrupt_text(text: &str) -> bool {
-    matches!(
-        text,
-        "[Request interrupted by user]" | "[Request interrupted by user for tool use]"
-    )
-}
-
 impl<'a> ClaudeRecord<'a> {
-    fn interrupted(self) -> bool {
-        self.kind == Kind::User
-            && self
-                .content
-                .as_str()
-                .or_else(|| match self.blocks() {
-                    [block] if block["type"] == "text" => block["text"].as_str(),
-                    _ => None,
-                })
-                .is_some_and(|text| claude_interrupt_text(text.trim()))
-    }
-
-    pub(crate) fn root_prompt(self) -> bool {
-        self.kind == Kind::User
-            && !self.sidechain
-            && !self.meta
-            && !self.compact_summary
-            && !self.interrupted()
-            && (self
-                .content
-                .as_str()
-                .is_some_and(|text| !text.trim().is_empty())
-                || (self.blocks_of("text").next().is_some()
-                    && self.blocks_of("tool_result").next().is_none()))
-    }
-
-    pub(crate) fn root_output(self) -> bool {
-        !self.sidechain && matches!(self.kind, Kind::Assistant | Kind::Result)
-    }
-
-    pub(crate) fn classifier_target(self, session: Option<&str>) -> Option<&'a str> {
-        if self.kind != Kind::Refusal
-            || self.sidechain
-            || session
-                .zip(self.raw["sessionId"].as_str())
-                .is_some_and(|(a, b)| a != b)
-        {
-            return None;
-        }
-        self.raw["refusedUserMessageUuid"]
-            .as_str()
-            .filter(|id| !id.trim().is_empty())
-    }
-
-    pub(crate) fn prompt_id(self) -> Option<&'a str> {
-        self.root_prompt()
-            .then(|| self.raw["uuid"].as_str())
-            .flatten()
-            .filter(|id| !id.trim().is_empty())
-    }
-
     pub(super) fn turn_state(self) -> Option<TuiTurnState> {
         if self.sidechain {
             return None;
         }
         self.kind.turn_state(self.interrupted())
-    }
-
-    pub(crate) fn turn_end(self) -> bool {
-        self.kind == Kind::Result || self.kind.reply_close() || self.interrupted()
     }
 
     pub(crate) fn record_session(self, native: &mut Option<String>) -> Option<bool> {
@@ -552,10 +486,6 @@ impl<'a> ClaudeRecord<'a> {
             }
             _ => false,
         }
-    }
-
-    fn native_notification(self) -> bool {
-        self.kind == Kind::User && self.meta && self.raw["origin"]["kind"] == "task-notification"
     }
 
     fn requests_tool(self) -> bool {

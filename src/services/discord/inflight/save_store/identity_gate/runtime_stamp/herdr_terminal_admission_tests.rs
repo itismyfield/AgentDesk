@@ -11,6 +11,7 @@ use std::os::unix::fs::MetadataExt;
 use std::sync::Arc;
 
 const SESSION: &str = "herdr-session";
+const CLAUDE_SESSION: &str = "56e56ae6-b045-4d87-aa1b-ea31b781202b";
 
 fn codex(kind: &str, turn: Option<&str>) -> String {
     let record =
@@ -61,7 +62,13 @@ impl Case {
     ) -> Self {
         let channel = 5_340_340_000 + n;
         let logical = format!("AgentDesk-{}-admit-{n}", provider.as_str());
-        let path = root.join(format!("{logical}.jsonl"));
+        let path = if provider == ProviderKind::Claude {
+            let dir = root.join(&logical);
+            std::fs::create_dir_all(&dir).unwrap();
+            dir.join(format!("{CLAUDE_SESSION}.jsonl"))
+        } else {
+            root.join(format!("{logical}.jsonl"))
+        };
         std::fs::write(&path, body).unwrap();
         let path = std::fs::canonicalize(path).unwrap();
         let marker = session_host::session_temp_path(&logical, "host_kind");
@@ -145,7 +152,12 @@ impl Case {
             execution_nonce: Some(nonce.to_owned()),
             old: None,
             new: events::BindingTarget::Source(events::SourceId {
-                session_id: SESSION.into(),
+                session_id: if self.provider == ProviderKind::Claude {
+                    CLAUDE_SESSION
+                } else {
+                    SESSION
+                }
+                .into(),
                 path: self.path.clone(),
                 dev,
                 ino,
@@ -500,6 +512,53 @@ fn unanswered_frame(case: &Case) -> StreamMessage {
         actor: Arc::downgrade(&case.actor),
         kind: NativeTerminalKind::Aborted,
     }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn classifier_background_task_cannot_settle_a_herdr_submission() {
+    use serde_json::json;
+    let temp = tempfile::tempdir().unwrap();
+    let _env = env(temp.path());
+    let at = chrono::Utc::now();
+    let task = "806e77ba-bb13-4f28-bad6-c3424ae8449d";
+    let body = claude(
+        json!({"type":"user","sessionId":CLAUDE_SESSION,"isMeta":true,
+        "origin":{"kind":"task-notification"},"uuid":task,
+        "message":{"role":"user","content":"<task-notification><task-id>abc</task-id><status>completed</status></task-notification>"}}),
+        at,
+    ) + &claude(
+        json!({"type":"system","sessionId":CLAUDE_SESSION,"subtype":"model_refusal_no_fallback",
+            "uuid":"stop","refusedUserMessageUuid":task}),
+        at,
+    );
+    let mut case = Case::new(temp.path(), 92, ProviderKind::Claude, &body, 0, Some(at)).await;
+    let state = case.actor.herdr_interrupt_state().unwrap();
+    let observed = observed_own_terminal(
+        case.channel,
+        &case.logical,
+        &case.provider,
+        &state,
+        &case.actor,
+    );
+    let mut frame = unanswered_frame(&case);
+    if let StreamMessage::ClaudeTuiTerminalDone { session_id, .. } = &mut frame {
+        *session_id = Some(CLAUDE_SESSION.into());
+    }
+    let admitted = case
+        .local
+        .admit_tui_terminal_frame(
+            &mut case.baseline,
+            &case.expected,
+            true,
+            (&case.shared, &case.actor),
+            "",
+            frame,
+        )
+        .await;
+    assert_eq!(
+        (admitted.err(), case.durable_kind(), observed),
+        (Some(GuardedSaveOutcome::AuthorityPinned), None, None)
+    );
 }
 
 /// A stop delivered before any reply ends the quiet turn as an admitted abort, even when its

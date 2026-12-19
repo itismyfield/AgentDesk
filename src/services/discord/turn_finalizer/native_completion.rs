@@ -14,11 +14,9 @@ use crate::services::tui_input::human_frame::history::v2::Source;
 use crate::services::tui_input::human_frame::history::v2::native::Disposition;
 #[cfg(any(test, feature = "test-support"))]
 use crate::services::tui_input::human_frame::history::v2::native::Settlement;
+use crate::services::tui_o::shadow::capture::MAX_PARTIAL_BYTES;
 use crate::services::tui_o::writer::input_facts::native::Evidence;
-use crate::services::tui_o::{
-    shadow::{ShadowProvider, capture::MAX_PARTIAL_BYTES},
-    writer::pieces::UnitDeriver,
-};
+use crate::services::tui_turn_state::ClaudeClassifierTurn;
 use crate::services::turn_orchestrator::native_settlement::{Attempt, AttemptId, ReceiptKind};
 use adk_runtime::services::provider::CancelToken;
 use poise::serenity_prelude::MessageId;
@@ -155,7 +153,8 @@ pub(in crate::services::discord::turn_finalizer) fn classifier_refusal(
     }
     file.seek(SeekFrom::Start(start))
         .map_err(|error| error.to_string())?;
-    let mut deriver = UnitDeriver::new(evidence.ticket.channel_id, ShadowProvider::Claude);
+    let task = evidence.task_refusal().is_some();
+    let mut turn = ClaudeClassifierTurn::new(task);
     let mut offset = start;
     let mut bytes = Vec::new();
     let mut reader = BufReader::new(file).take(end - start);
@@ -186,7 +185,10 @@ pub(in crate::services::discord::turn_finalizer) fn classifier_refusal(
             {
                 return Ok(None);
             }
-            let refused = deriver.classifier_target(&value) == Some(member);
+            let refused = turn.observe(&value, Some(&source.session_id)) == Some(member);
+            if offset == start && task && turn.task() != Some(member) {
+                return Ok(None);
+            }
             if refusal == Some([offset, next])
                 || (refusal.is_none() && offset >= member_end && refused)
             {

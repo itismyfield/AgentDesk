@@ -48,7 +48,10 @@ pub(super) fn exact_hashes(body: &str) -> Vec<String> {
     hashes
 }
 pub(super) fn read(value: &Value, line: &[u8], range: (u64, u64)) -> Option<Fact> {
-    if ["isMeta", "isSidechain"].iter().any(|k| value[*k] == true)
+    if (value["isMeta"] == true
+        && !crate::services::agent_protocol::claude_record::ClaudeRecord::new(value)
+            .classifier_task_notice())
+        || value["isSidechain"] == true
         || crate::services::tui_o::shadow::identity::record_is_compact_summary(value)
     {
         return None;
@@ -116,28 +119,20 @@ pub(super) fn exact(facts: &[&Fact], registration: &Registration, row: Option<&s
     if let Some(row) = row {
         return registration.receipts.iter().any(|known| known == row);
     }
-    let offset = registration
-        .ticket
-        .source
-        .as_ref()
-        .map_or(u64::MAX, |s| s.offset);
-    let enqueue = |f: &&&Fact| f.kind == "enqueue" && f.range.0 >= offset;
-    let hash = |f: &&&Fact| f.hashes.contains(&registration.exact_frame_hash);
-    facts.iter().filter(enqueue).filter(hash).count() == 1
+    count(facts, registration, "enqueue") == 1
 }
 
-/// More than one row of a kind after the ticket's offset carries its exact hash.
+fn count(facts: &[&Fact], r: &Registration, kind: &str) -> usize {
+    let offset = r.ticket.source.as_ref().map_or(u64::MAX, |s| s.offset);
+    facts
+        .iter()
+        .filter(|f| f.kind == kind && f.range.0 >= offset && f.hashes.contains(&r.exact_frame_hash))
+        .count()
+}
 pub(super) fn repeated(facts: &[&Fact], registration: &Registration) -> bool {
-    let offset = registration
-        .ticket
-        .source
-        .as_ref()
-        .map_or(u64::MAX, |s| s.offset);
-    ["user", "command", "enqueue"].iter().any(|kind| {
-        let same = |f: &&&Fact| f.kind == *kind && f.range.0 >= offset;
-        let hash = |f: &&&Fact| f.hashes.contains(&registration.exact_frame_hash);
-        facts.iter().filter(same).filter(hash).count() > 1
-    })
+    ["user", "command", "enqueue"]
+        .iter()
+        .any(|k| count(facts, registration, k) > 1)
 }
 pub(super) fn candidates(
     binding: &SourceBinding,
@@ -215,25 +210,7 @@ pub(super) fn candidates(
             held("binding_mismatch");
             continue;
         }
-        let offset = owner.ticket.source.as_ref().map_or(u64::MAX, |s| s.offset);
-        let matching = |other: &&Fact| {
-            other.range.0 >= offset && other.hashes.contains(&owner.exact_frame_hash)
-        };
-        if facts
-            .iter()
-            .copied()
-            .filter(matching)
-            .filter(|other| other.kind == fact.kind)
-            .count()
-            != 1
-            || facts
-                .iter()
-                .copied()
-                .filter(matching)
-                .filter(|other| other.kind == "enqueue")
-                .count()
-                > 1
-        {
+        if count(facts, owner, &fact.kind) != 1 || count(facts, owner, "enqueue") > 1 {
             held("repeated_body");
             continue;
         }

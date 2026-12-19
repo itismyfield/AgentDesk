@@ -969,6 +969,203 @@ fn on_disk(channel: u64) -> Option<inflight::InflightTurnState> {
 }
 
 #[tokio::test]
+async fn classifier_refusal_closes_primary_and_runs_waiting_input_pg() {
+    use super::native_redesign_red::{bound_input, flush, r3_keyed, r3_poll};
+    use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
+    use crate::services::discord::turn_completion_events::TurnCompletionEvent;
+    use crate::services::discord::turn_view_reconciler::note_intake_turn_started_current;
+    use crate::services::tui_o::cutover::test_override::force_channels;
+    use crate::services::turn_orchestrator::PendingQueueItem;
+    use poise::serenity_prelude::{Http, MessageId};
+    use std::io::Write;
+
+    let fixture = CompletionFixture::new().await;
+    let shared = fixture.shared(1);
+    let http = Arc::new(Http::new("test-token"));
+    let task = "<task-notification><task-id>status-1</task-id><status>completed</status><summary>Done</summary></task-notification>";
+    let human = "한국어 원본 입력";
+    let meta = [
+        json!({"type":"system","subtype":"init","sessionId":"native"}),
+        json!({"type":"permission-mode","sessionId":"native"}),
+        json!({"type":"file-history-snapshot","sessionId":"native"}),
+    ];
+    let mut failures = Vec::new();
+    for (channel, text, scenario, settles) in [
+        (1_430_000_000_000_087_481, human, "human", true),
+        (1_430_000_000_000_087_491, task, "task", true),
+        (1_430_000_000_000_087_501, task, "ended", false),
+        (1_430_000_000_000_087_511, task, "meta", true),
+        (1_430_000_000_000_087_521, human, "implicit", true),
+        (1_430_000_000_000_087_531, task, "missing", false),
+        (1_430_000_000_000_087_541, task, "nested", false),
+        (1_430_000_000_000_087_551, task, "foreign", false),
+        (1_430_000_000_000_087_561, task, "resumed", true),
+        (1_430_000_000_000_087_571, task, "prior", false),
+    ] {
+        let _owned = force_channels(&[(channel, ClaudeTui)]);
+        let prefix = if scenario == "meta" {
+            meta.as_slice()
+        } else {
+            &[]
+        };
+        let rebound = matches!(scenario, "resumed" | "prior");
+        let binding_seq = if rebound { 2 } else { 1 };
+        let (input, id, key, turn) =
+            bound_input(&shared, &fixture.root, channel, text, prefix, binding_seq).await;
+        r3_keyed(&shared, channel, &id, &key).await;
+        let message = MessageId::new(turn.user_msg_id);
+        assert!(
+            note_intake_turn_started_current(&shared, &http, turn.channel_id, message, "fixture")
+                .await
+        );
+        let waiting = turn.user_msg_id + 1;
+        let item: PendingQueueItem = serde_json::from_value(json!({
+            "author_id":7, "message_id":waiting, "channel_id":channel,
+            "text":"waiting original", "queued_generation":1
+        }))
+        .unwrap();
+        let mailbox = shared.mailbox(turn.channel_id);
+        assert!(
+            mailbox
+                .v2_request(move |slot| slot.as_mut().unwrap().enqueue(&item).map_err(String::from))
+                .await
+                .unwrap()
+        );
+        let mut wakes = shared.turn_completion_events.subscribe();
+        let capture_root = fixture.root.join(format!("classifier-{channel}"));
+        let mut capture = if rebound {
+            use crate::services::tui_o::writer::binding::{
+                BindingCause, BindingRecord, BindingTarget,
+            };
+            use sha2::Digest;
+            let rig = SupplyCapture::resume_at_scope(
+                &input.ticket,
+                &capture_root,
+                true,
+                (0, hex::encode(sha2::Sha256::digest(b""))),
+                input.ticket.source.as_ref().unwrap().file[0],
+                ("fixture-pane", "earlier-execution"),
+            );
+            let mut event = rig.bindings.events.lock().unwrap()[0].clone();
+            event.seq = binding_seq;
+            event.execution_nonce = "incarnation-1".into();
+            event.committed_at = chrono::Utc::now();
+            if let BindingRecord::Bound {
+                old,
+                new: BindingTarget::Source(source),
+                cause,
+                ..
+            } = &mut event.record
+            {
+                *old = Some(source.clone());
+                *cause = BindingCause::Resume;
+            }
+            rig.bindings.events.lock().unwrap().push(event);
+            rig.bindings.notice.send_replace(binding_seq);
+            rig
+        } else {
+            SupplyCapture::new(&input, &capture_root, true)
+        };
+        let mut log = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&input.ticket.source.as_ref().unwrap().transcript)
+            .unwrap();
+        let uuid = "a7f6680e-1c83-41f1-a56f-aaa8ce886d43";
+        let mut opener = json!({
+            "type":"user", "uuid":uuid, "sessionId":"native",
+            "message":{"role":"user","content":text}
+        });
+        if text == task {
+            opener["isMeta"] = true.into();
+            opener["origin"] = json!({"kind":"task-notification"});
+        }
+        let refused = |target: &str| {
+            json!({
+                "type":"system", "subtype":"model_refusal_no_fallback", "sessionId":"native",
+                "refusedUserMessageUuid":target, "uuid":format!("stop-{target}")
+            })
+        };
+        if rebound {
+            let at = chrono::Utc::now()
+                - chrono::Duration::seconds(if scenario == "prior" { 60 } else { 0 });
+            opener["timestamp"] = at.to_rfc3339().into();
+        }
+        if scenario == "nested" {
+            let parent = json!({"type":"user","uuid":"parent","sessionId":"native","message":{"role":"user","content":"other input"}});
+            writeln!(log, "{parent}").unwrap();
+        }
+        writeln!(log, "{opener}\n{}", refused("foreign")).unwrap();
+        r3_poll(&mut capture, &shared).await;
+        let wake = TurnCompletionEvent::queue_eligible(turn.channel_id, Some(turn.user_msg_id));
+        let mut released =
+            || std::iter::from_fn(|| wakes.try_recv().ok()).any(|event| event == wake);
+        assert!(!released());
+        if scenario == "ended" {
+            let end = json!({"type":"system","subtype":"turn_duration","durationMs":10,"sessionId":"native"});
+            writeln!(log, "{end}").unwrap();
+        }
+        flush(&mut capture).await.unwrap();
+        assert!(capture.posts.to(channel).is_empty(), "{scenario}");
+        let mut stop = refused(uuid);
+        if rebound {
+            stop["timestamp"] = chrono::Utc::now().to_rfc3339().into();
+        }
+        if matches!(scenario, "implicit" | "missing") {
+            stop.as_object_mut().unwrap().remove("sessionId");
+        } else if scenario == "foreign" {
+            stop["sessionId"] = "foreign".into();
+        }
+        let recorded = std::time::Instant::now();
+        writeln!(log, "{stop}").unwrap();
+        r3_poll(&mut capture, &shared).await;
+        flush(&mut capture).await.unwrap();
+        let posts = capture.posts.to(channel);
+        let expected = if settles {
+            vec!["Claude의 응답이 안전 분류기에 의해 중단되었습니다."]
+        } else {
+            Vec::new()
+        };
+        let ops = shared.turn_view_reconciler.ops();
+        let updates = ops.iter().filter(|op| {
+            op.target.channel_id == turn.channel_id && op.target.message_id == message
+        });
+        assert!(!updates.clone().any(|op| op.emoji == '✅' && op.add));
+        let cleared = updates.clone().any(|op| op.emoji == '⏳' && !op.add);
+        let runnable = released();
+        if (cleared, runnable) != (settles, settles) || posts != expected {
+            failures.push((scenario, cleared, runnable, posts));
+            continue;
+        }
+        if !settles {
+            continue;
+        }
+        let claimed = mailbox
+            .v2_request(move |slot| {
+                let owner = slot.as_mut().unwrap();
+                let front = owner.front().ok_or("no runnable input")?;
+                if !owner.grant_front(&front)? {
+                    return Err("waiting input held".into());
+                }
+                let claimed = owner.claim_turn(waiting, &front);
+                assert!(owner.claim_turn(waiting, &front).is_none());
+                Ok(claimed)
+            })
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(claimed.1.message_id, waiting);
+        assert_eq!(claimed.1.text, "waiting original");
+        assert!(
+            recorded.elapsed() <= std::time::Duration::from_secs(30),
+            "{scenario}"
+        );
+    }
+    drop(shared);
+    fixture.close().await;
+    assert!(failures.is_empty(), "{failures:?}");
+}
+
+#[tokio::test]
 async fn native_completion_retires_only_its_unconfirmed_placeholder() {
     use crate::services::discord::busy_followup_retry_store as retries;
     use crate::services::discord::test_fixtures::discord_http::{MockDiscord, message_json};

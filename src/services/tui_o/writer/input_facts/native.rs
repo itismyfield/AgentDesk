@@ -116,6 +116,13 @@ impl EvidenceRegistration {
 }
 
 #[cfg(unix)]
+pub(crate) struct ClassifierOwner {
+    pub session: String,
+    pub nonce: String,
+    pub since: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+#[cfg(unix)]
 impl Ticket {
     pub fn matches_binding(&self, binding: &SourceBinding, devices: &[u64]) -> bool {
         self.channel_id == binding.channel_id
@@ -191,12 +198,14 @@ pub use projection::closed_episode;
 mod projection {
     mod fold;
     mod membership;
+    use super::super::TurnState;
     use super::*;
+    use crate::services::agent_protocol::claude_record::{ClaudeClassifierTurn, ClaudeRecord};
     use crate::services::tui_o::shadow::capture::{
         MAX_PARTIAL_BYTES, PrefixConsumer, SourceCapture,
     };
     use crate::services::tui_o::shadow::identity::{RecordFact, row_key};
-    use crate::services::tui_o::shadow::seal::{TurnEvent, TurnTracker};
+    use crate::services::tui_o::shadow::seal::TurnTracker;
     use std::io;
 
     use fold::{BodyIndex, reduce, same_body};
@@ -225,12 +234,14 @@ mod projection {
         Closed {
             range: (u64, u64),
             aborted: bool,
+            classifier: Option<String>,
         },
     }
     struct Fact {
         range: (u64, u64),
         row: Option<String>,
         meta: bool,
+        classifier_task: bool,
         event: Option<Event>,
         boundaries: Vec<Edge>,
         receipt: Option<receipt::Fact>,
@@ -242,9 +253,12 @@ mod projection {
         rollout: codex::Rollout,
         binding: SourceBinding,
         facts: Vec<Fact>,
+        task_times: std::collections::BTreeMap<u64, Option<chrono::DateTime<chrono::Utc>>>,
+        classifier: ClaudeClassifierTurn,
+        task_classifier_idle: bool,
         tracker: TurnTracker,
         awaiting_first_reply: Option<usize>,
-        state: super::super::TurnState,
+        state: TurnState,
         through: u64,
     }
     struct Decoder {
@@ -280,19 +294,12 @@ mod projection {
             return None;
         }
         let mut capture = ObservationCapture::open(source.clone(), offset).ok()?;
-        let mut projection = Projection {
-            binding: SourceBinding {
-                channel_id: 0,
-                provider: ShadowProvider::Claude,
-                source,
-            },
-            rollout: Default::default(),
-            facts: Vec::new(),
-            tracker: TurnTracker::starting_at(0),
-            awaiting_first_reply: None,
-            state: super::super::TurnState::Idle,
-            through: offset,
+        let binding = SourceBinding {
+            channel_id: 0,
+            provider: ShadowProvider::Claude,
+            source,
         };
+        let mut projection = Projection::new(binding, TurnState::Idle, offset);
         let mut queued = super::super::new_queue_tracker();
         let (mut opened, mut ended, mut closed) = (None, false, false);
         let (mut summary_seen, mut alternate_end) = (false, false);
@@ -344,16 +351,20 @@ mod projection {
                         .is_some_and(|blocks| {
                             blocks.iter().any(|block| block["type"] == "tool_use")
                         });
-                let facts = if summary {
-                    Vec::new()
+                let (facts, task_refused) = if summary {
+                    (Vec::new(), false)
                 } else if completed_reply
                     && value["message"]["content"]
                         .as_array()
                         .is_some_and(Vec::is_empty)
                 {
-                    vec![RecordFact::Assistant]
+                    (vec![RecordFact::Assistant], false)
                 } else {
-                    super::super::scoped_facts(&projection.binding, &projection.state, &value)
+                    super::super::scoped_facts(
+                        &projection.binding,
+                        &mut projection.classifier,
+                        &value,
+                    )
                 };
                 if (closed || alternate_end) && (duration || !facts.is_empty())
                     || abnormal && (closed || opened.is_none())
@@ -371,7 +382,7 @@ mod projection {
                 alternate_end |= abnormal;
                 let range = (record.start, record.end);
                 projection
-                    .read_value(range, &value, &record.line, facts)
+                    .read_value(range, &value, &record.line, facts, task_refused)
                     .ok()?;
                 let edges = projection
                     .facts
@@ -422,6 +433,20 @@ mod projection {
         Some((opened?, closed))
     }
     impl Projection {
+        fn new(binding: SourceBinding, state: TurnState, through: u64) -> Self {
+            Self {
+                binding,
+                rollout: Default::default(),
+                facts: Vec::new(),
+                task_times: Default::default(),
+                classifier: ClaudeClassifierTurn::new(through == 0),
+                task_classifier_idle: false,
+                tracker: TurnTracker::starting_at(0),
+                awaiting_first_reply: None,
+                state,
+                through,
+            }
+        }
         /// Kept facts and an estimate of their bytes, rows and boundaries included.
         pub fn size(&self) -> (usize, usize) {
             let heap = self.facts.iter().map(|fact| {
@@ -439,15 +464,7 @@ mod projection {
             hash: &str,
         ) -> io::Result<(SourceCapture, Result<Self, String>)> {
             let decoder = Decoder {
-                projection: Self {
-                    binding: binding.clone(),
-                    rollout: Default::default(),
-                    facts: Vec::new(),
-                    tracker: TurnTracker::starting_at(0),
-                    awaiting_first_reply: None,
-                    state: super::super::TurnState::Unknown,
-                    through: 0,
-                },
+                projection: Self::new(binding.clone(), TurnState::Unknown, 0),
                 partial: Vec::new(),
                 error: None,
             };
@@ -527,10 +544,12 @@ mod projection {
                 range: raw.range(),
                 row: None,
                 meta: false,
+                classifier_task: false,
                 event: None,
                 boundaries: vec![Edge::Closed {
                     range: raw.range(),
                     aborted: raw.aborted,
+                    classifier: None,
                 }],
                 receipt: None,
                 notice_absorption: None,
@@ -633,8 +652,44 @@ mod projection {
             }
             receipts
         }
+        pub(crate) fn observe_tasks(
+            &self,
+            owner: impl FnOnce() -> Option<ClassifierOwner>,
+            observed: &mut Observation,
+        ) {
+            if self.task_times.is_empty() {
+                return;
+            }
+            let owner = owner();
+            let owns = |ticket: &Ticket, at: u64| {
+                let (Some(source), Some(owner)) = (&ticket.source, &owner) else {
+                    return false;
+                };
+                source.target["owner"] == owner.session
+                    && source.target["execution_nonce"] == owner.nonce
+                    && owner.since.is_none_or(|since| {
+                        self.task_times
+                            .get(&at)
+                            .is_some_and(|stamp| *stamp >= Some(since))
+                    })
+            };
+            observed.evidence.retain(|e| {
+                e.task_refusal().is_none_or(|[stop, _]| {
+                    owns(&e.ticket, stop)
+                        && e.membership_range
+                            .is_some_and(|(at, _)| owns(&e.ticket, at))
+                })
+            });
+            observed.receipts.retain(|r| {
+                let at = r.record().2.0;
+                !self.task_times.contains_key(&at) || owns(r.identity().1, at)
+            });
+        }
         pub fn idle(&self) -> bool {
-            self.state == super::super::TurnState::Idle
+            self.state == TurnState::Idle
+        }
+        pub(crate) fn idle_for_settlement(&self) -> bool {
+            self.idle() && !self.task_classifier_idle
         }
         pub(crate) fn append(
             &mut self,
@@ -670,8 +725,9 @@ mod projection {
             if !terminal::parent_row(&self.binding, &value)? {
                 return Ok(());
             }
-            let facts = super::super::scoped_facts(&self.binding, &self.state, &value);
-            self.read_value(range, &value, line, facts)
+            let (facts, task_refused) =
+                super::super::scoped_facts(&self.binding, &mut self.classifier, &value);
+            self.read_value(range, &value, line, facts, task_refused)
         }
         fn read_value(
             &mut self,
@@ -679,60 +735,51 @@ mod projection {
             value: &Value,
             line: &[u8],
             facts: Vec<RecordFact>,
+            task_refused: bool,
         ) -> Result<(), String> {
             let row = row_key(value);
             let mut boundaries = Vec::new();
             let strict = terminal::strict(&facts);
+            let classifier_task = matches!(facts.as_slice(), [RecordFact::TurnStart(Some(_))]);
             for fact in facts {
                 if let (
                     RecordFact::Idle(Some(close)),
-                    super::super::TurnState::Open {
+                    TurnState::Open {
                         native_turn_id: Some(open),
                     },
                 ) = (&fact, &self.state)
                     && open != close
                 {
+                    self.classifier.idle = false;
                     continue;
                 }
-                let next = match self.tracker.observe(&fact, row.as_ref()) {
-                    TurnEvent::Opened(id) => Some(super::super::TurnState::Open {
-                        native_turn_id: Some(id),
-                    }),
-                    TurnEvent::Closed(_) | TurnEvent::StrayIdle | TurnEvent::EdgeTurn => {
-                        Some(super::super::TurnState::Idle)
-                    }
-                    TurnEvent::None => {
-                        if let RecordFact::Blocked(reason) = &fact {
-                            return Err(reason.clone());
-                        }
-                        if matches!(fact, RecordFact::TurnStart(_))
-                            || (self.state == super::super::TurnState::Idle
-                                && matches!(fact, RecordFact::Assistant))
-                            || (row.is_none() && matches!(fact, RecordFact::Prompt(true, _)))
-                        {
-                            Some(super::super::TurnState::Open {
-                                native_turn_id: None,
-                            })
-                        } else {
-                            matches!(fact, RecordFact::Idle(_))
-                                .then_some(super::super::TurnState::Idle)
-                        }
-                    }
-                };
+                if let RecordFact::Blocked(reason) = &fact {
+                    return Err(reason.clone());
+                }
+                let (next, _) =
+                    super::super::transition(&mut self.tracker, &self.state, &fact, row.as_ref());
                 if let Some(next) = next {
                     match &next {
-                        super::super::TurnState::Open { native_turn_id } => {
+                        TurnState::Open { native_turn_id } => {
+                            self.task_classifier_idle = false;
                             boundaries.push(Edge::Opened {
                                 range,
                                 native_turn_id: native_turn_id.clone(),
                             })
                         }
-                        _ if self.state != super::super::TurnState::Idle => {
+                        _ if self.state != TurnState::Idle => {
+                            let classifier = match fact {
+                                RecordFact::Idle(id) => id,
+                                _ => None,
+                            };
+                            self.task_classifier_idle = task_refused;
                             boundaries.push(Edge::Closed {
                                 range,
                                 aborted: super::super::aborted(self.binding.provider, value),
+                                classifier,
                             })
                         }
+                        _ if strict => self.task_classifier_idle = false,
                         _ => {}
                     }
                     self.state = next;
@@ -782,12 +829,17 @@ mod projection {
                 self.awaiting_first_reply = Some(self.facts.len());
             }
             if event.is_some() || !boundaries.is_empty() {
+                if classifier_task || task_refused {
+                    self.task_times
+                        .insert(range.0, ClaudeRecord::new(value).timestamp());
+                }
                 self.facts.push(Fact {
                     range,
                     row: value["uuid"].as_str().map(str::to_string),
-                    receipt: (!strict)
+                    receipt: (!strict && (value["isMeta"] != true || classifier_task))
                         .then(|| receipt::read(value, line, range))
                         .flatten(),
+                    classifier_task,
                     notice_absorption: notice_absorption::removal(value, line),
                     interrupt: strict.then(|| terminal::interrupt_hashes(value)).flatten(),
                     event,
