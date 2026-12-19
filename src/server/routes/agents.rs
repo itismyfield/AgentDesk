@@ -557,26 +557,16 @@ pub async fn start_agent_turn(
         );
     };
 
-    let channel = poise::serenity_prelude::ChannelId::new(channel_id_num);
-    let hint = (target.thread.is_none()
-        && !target.primary_channel.chars().all(|ch| ch.is_ascii_digit()))
-    .then_some(target.primary_channel);
     let origin = crate::services::agents::input_result::metadata_origin_id(metadata.as_ref())
         .filter(|_| {
             !metadata
                 .as_ref()
                 .is_some_and(|value| value.get("routine_id").is_some())
         });
-    let start = crate::services::discord::health::HttpStart::prepare(
-        registry,
-        channel,
-        &target.provider,
-        target.thread,
-        body.source,
-        metadata,
-    )
-    .await;
-    let start = match start {
+    let start = match target
+        .prepare_http_start(registry, body.source, metadata)
+        .await
+    {
         Ok(start) => start,
         Err(error) => {
             super::imessage_input_notice::not_echoed(
@@ -600,7 +590,7 @@ pub async fn start_agent_turn(
         static STARTS: std::sync::LazyLock<KeyedLocks> =
             std::sync::LazyLock::new(KeyedLocks::default);
         let guard = STARTS
-            .lock_for(&format!("{channel}:{origin}"))
+            .lock_for(&format!("{channel_id_num}:{origin}"))
             .lock_owned()
             .await;
         match start.previous(pool, &origin).await {
@@ -642,7 +632,7 @@ pub async fn start_agent_turn(
             );
         }
     }
-    match Box::pin(start.start(prompt.to_string(), hint)).await {
+    match Box::pin(start.start(prompt.to_string())).await {
         Ok(outcome) => {
             super::imessage_input_notice::echo(
                 pool,

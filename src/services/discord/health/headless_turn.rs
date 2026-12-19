@@ -131,6 +131,7 @@ pub(crate) struct HttpStart {
     runtime: (serenity::Context, String),
     reservation: HeadlessAgentTurnReservation,
     thread: Option<ThreadTurnRuntime>,
+    channel_name_hint: Option<String>,
     source: Option<String>,
     metadata: Option<serde_json::Value>,
 }
@@ -141,6 +142,7 @@ impl HttpStart {
         channel: ChannelId,
         provider: &ProviderKind,
         thread: Option<ThreadTurnRuntime>,
+        channel_name_hint: Option<String>,
         source: Option<String>,
         mut metadata: Option<serde_json::Value>,
     ) -> Result<Self, router::HeadlessTurnStartError> {
@@ -196,6 +198,7 @@ impl HttpStart {
             runtime,
             reservation,
             thread,
+            channel_name_hint,
             source,
             metadata,
         })
@@ -304,7 +307,6 @@ impl HttpStart {
     pub(crate) async fn start(
         self,
         prompt: String,
-        hint: Option<String>,
     ) -> Result<router::HeadlessTurnStartOutcome, router::HeadlessTurnStartError> {
         if let Some(thread) = &self.thread {
             thread
@@ -313,7 +315,10 @@ impl HttpStart {
                 .map_err(|error| router::HeadlessTurnStartError::Internal(error.into()))?;
         }
         let is_thread = self.thread.is_some();
-        let hint = self.thread.and_then(|thread| thread.start_name).or(hint);
+        let hint = self
+            .thread
+            .and_then(|thread| thread.start_name)
+            .or(self.channel_name_hint);
         start_with_runtime(
             &self.shared,
             &self.runtime,

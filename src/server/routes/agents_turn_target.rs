@@ -9,7 +9,7 @@ mod thread;
 
 pub(super) use super::respond::fail as target_error;
 
-use crate::services::discord::health::{HealthRegistry, ThreadTurnRuntime};
+use crate::services::discord::health::{HealthRegistry, HttpStart, ThreadTurnRuntime};
 
 pub(super) struct AgentTurnTarget {
     pub(super) provider: ProviderKind,
@@ -60,6 +60,27 @@ impl AgentTurnTarget {
         self.thread
             .as_ref()
             .map_or(self.channel_id, ThreadTurnRuntime::parent_id)
+    }
+
+    pub(super) async fn prepare_http_start(
+        self,
+        registry: &HealthRegistry,
+        source: Option<String>,
+        metadata: Option<serde_json::Value>,
+    ) -> Result<HttpStart, crate::services::discord::HeadlessTurnStartError> {
+        let channel_name_hint = (self.thread.is_none()
+            && !self.primary_channel.chars().all(|ch| ch.is_ascii_digit()))
+        .then_some(self.primary_channel);
+        HttpStart::prepare(
+            registry,
+            poise::serenity_prelude::ChannelId::new(self.channel_id),
+            &self.provider,
+            self.thread,
+            channel_name_hint,
+            source,
+            metadata,
+        )
+        .await
     }
 }
 
