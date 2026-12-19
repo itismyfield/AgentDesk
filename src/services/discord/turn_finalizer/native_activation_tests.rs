@@ -142,7 +142,7 @@ async fn native_9837_latest_custody_revision_recovers_a_keyed_primary() {
     let _bindings = BindingRoot::enter(Some(&base));
     let root = adk_runtime::services::dcserver_singleton::acquire_for_tests(&base).unwrap();
     let shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
-    let (_, early, late) = legacy_turn(&base, &shared, 91).await;
+    let (queue, early, late) = legacy_turn(&base, &shared, 91).await;
     let (_, _, control) = legacy_turn(&base, &shared, 92).await;
     drop(shared);
     for record in [&early, &late, &control] {
@@ -159,6 +159,19 @@ async fn native_9837_latest_custody_revision_recovers_a_keyed_primary() {
         protected.contains(&91),
         "earlier custody revision hid the keyed primary"
     );
+    let ticket = &late.settlement.ticket;
+    let source = ticket.source.as_ref().unwrap();
+    let (id, _) =
+        SourceBinding::for_source(&late.namespace, 91, source, legacy_ordinal(ticket).unwrap())
+            .unwrap();
+    let route = active
+        .source_route(&id, source.file[0], &source.session_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(route.1.binding.channel, 91);
+    let restored = Owner::adopt(queue, late.namespace.clone()).unwrap();
+    let message = ticket.owning_episode.as_ref().unwrap().user_message_id;
+    assert_eq!(restored.decision_held(message, ""), DecisionHeld::InFlight);
 }
 
 #[test]

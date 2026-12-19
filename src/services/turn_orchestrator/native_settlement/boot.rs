@@ -12,6 +12,10 @@ use crate::services::tui_input::human_frame::history::v2::native;
 use store::BootStamp;
 pub use store::confirm_legacy_file;
 
+fn unconfirmed(error: std::io::Error) -> StoreError {
+    StoreError::Unconfirmed(error.to_string())
+}
+
 #[derive(Clone, serde::Deserialize, serde::Serialize)]
 struct Activation {
     namespace: String,
@@ -149,10 +153,9 @@ impl ActivationRoot {
         if existing.is_some() {
             store::confirmed(store::write(&owner.runtime, &manifest, &encoded))?;
         } else {
-            let io = |e: std::io::Error| StoreError::Unconfirmed(e.to_string());
             let parent = owner.directory.parent().ok_or(StoreError::ForeignRoot)?;
-            std::fs::create_dir_all(parent).map_err(io)?;
-            let stage = tempfile::tempdir_in(parent).map_err(io)?;
+            std::fs::create_dir_all(parent).map_err(unconfirmed)?;
+            let stage = tempfile::tempdir_in(parent).map_err(unconfirmed)?;
             let target = std::mem::replace(&mut owner.directory, stage.path().to_owned());
             first_check(&owner)?;
             store::confirmed(store::write(
@@ -160,10 +163,21 @@ impl ActivationRoot {
                 &owner.directory.join("activation"),
                 &encoded,
             ))?;
-            std::fs::rename(stage.path(), &target).map_err(io)?;
-            crate::domain::file_sync::fsync_parent_dir(&target).map_err(io)?;
+            if target.try_exists().map_err(unconfirmed)?
+                && std::fs::read_dir(&target)
+                    .map_err(unconfirmed)?
+                    .next()
+                    .is_some()
+            {
+                let previous = target.with_file_name(format!(".previous-{}", owner.active.lineage));
+                std::fs::rename(&target, previous).map_err(unconfirmed)?;
+            }
+            std::fs::rename(stage.path(), &target).map_err(unconfirmed)?;
+            let _ = stage.keep();
+            crate::domain::file_sync::fsync_parent_dir(&target).map_err(unconfirmed)?;
             owner.directory = target;
         }
+        owner.publish_legacy_files()?;
         Ok(owner)
     }
 
@@ -207,7 +221,24 @@ impl ActivationRoot {
         binding: &super::SourceBinding,
         serial: u64,
     ) -> Result<(), StoreError> {
-        let (path, mut addresses) = self.source_addresses(source)?;
+        self.pin_address(source, device, binding, serial, None)
+    }
+
+    fn pin_address(
+        &self,
+        source: &super::SourceId,
+        device: u64,
+        binding: &super::SourceBinding,
+        serial: u64,
+        stage: Option<&Path>,
+    ) -> Result<(), StoreError> {
+        let (mut path, mut addresses) = self.source_addresses(source)?;
+        if let Some(stage) = stage {
+            path = stage.join(format!("{}.address", source.ino));
+            if let Some(raw) = store::read_owned(&path)? {
+                addresses = decode_manifest(&raw)?;
+            }
+        }
         if binding.namespace != self.namespace()
             || binding.channel == 0
             || binding.file != [device, source.ino]
@@ -532,6 +563,51 @@ fn channel_files(dir: &Path) -> Result<BTreeSet<u64>, StoreError> {
 }
 
 impl ActivationRoot {
+    fn legacy_stage(&self) -> PathBuf {
+        self.directory.join(self.active.lineage.to_string())
+    }
+
+    fn legacy_queue_dir(&self) -> Result<PathBuf, StoreError> {
+        let runtime = self.legacy_root()?;
+        let dir = runtime
+            .join("runtime/discord_pending_queue")
+            .join(self.namespace());
+        store::check_directory(runtime, &dir)?;
+        Ok(dir)
+    }
+
+    fn publish_legacy_files(&self) -> Result<(), StoreError> {
+        let stage = self.legacy_stage();
+        store::check_directory(&self.runtime, &stage)?;
+        let files = match std::fs::read_dir(&stage) {
+            Ok(files) => files,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(unconfirmed(e)),
+        };
+        for file in files.collect::<Result<Vec<_>, _>>().map_err(unconfirmed)? {
+            let path = file.path();
+            let target = match path.extension().and_then(|ext| ext.to_str()) {
+                Some("queue") => self
+                    .legacy_queue_dir()?
+                    .join(format!("{}.json", channel_number(&path)?)),
+                Some("address") => {
+                    let (_, dir) =
+                        store::namespace_dir(&self.root, &self.runtime, "source-addresses")?;
+                    std::fs::create_dir_all(&dir).map_err(unconfirmed)?;
+                    dir.join(channel_number(&path)?.to_string())
+                }
+                _ => continue,
+            };
+            if !file.file_type().map_err(unconfirmed)?.is_file() {
+                return Err(StoreError::ForeignRoot);
+            }
+            std::fs::rename(&path, &target).map_err(unconfirmed)?;
+            confirm_legacy_file(&self.runtime, &target)?;
+            crate::domain::file_sync::fsync_parent_dir(&path).map_err(unconfirmed)?;
+        }
+        Ok(())
+    }
+
     pub fn adopt_legacy_queues(
         &self,
         writer_live: impl Fn(u64) -> bool,
@@ -540,23 +616,15 @@ impl ActivationRoot {
         use crate::services::turn_orchestrator::queued_head::v2::{Owner, sources};
         let runtime = self.legacy_root()?;
         let namespace = self.namespace();
-        let (provider, token) = namespace
-            .split_once('/')
-            .ok_or(StoreError::InvalidNamespace)?;
-        let dir = runtime
-            .join("runtime/discord_pending_queue")
-            .join(provider)
-            .join(token);
-        store::check_directory(runtime, &dir)?;
+        let dir = self.legacy_queue_dir()?;
+        let stage = self.legacy_stage();
         let entries = match std::fs::read_dir(&dir) {
             Ok(entries) => entries,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(error) => return Err(StoreError::Unconfirmed(error.to_string())),
+            Err(error) => return Err(unconfirmed(error)),
         };
         for entry in entries {
-            let path = entry
-                .map_err(|error| StoreError::Unconfirmed(error.to_string()))?
-                .path();
+            let path = entry.map_err(unconfirmed)?.path();
             if path.extension().is_none_or(|extension| extension != "json") {
                 continue;
             }
@@ -597,30 +665,31 @@ impl ActivationRoot {
             {
                 continue;
             }
+            let staged = stage.join(format!("{channel}.queue"));
+            store::confirmed(store::write(runtime, &staged, &raw))?;
             let mut owner =
-                Owner::adopt(path, namespace.into()).map_err(StoreError::Reservation)?;
-            let mut adopted = None;
-            if let Some((key, (mut state, source, binding))) = transfer {
-                let lineage = Some(self.active.lineage);
-                let bytes = store::opening_snapshot(namespace, lineage, &mut state)?;
-                let digest =
-                    store::scoped_digest(&state.committed, lineage).map_err(StoreError::Corrupt)?;
-                match self.pin_source_address(&source, binding.file[0], &binding, 1) {
-                    Ok(()) => {}
-                    Err(StoreError::Reservation(_)) => {
-                        owner.adopt_legacy(None).map_err(StoreError::Reservation)?;
-                        continue;
+                Owner::restore(staged, namespace.into()).map_err(StoreError::Reservation)?;
+            let adopted = if let Some((key, (mut state, source, binding))) = transfer {
+                match self.pin_address(&source, binding.file[0], &binding, 1, Some(&stage)) {
+                    Ok(()) => {
+                        let lineage = Some(self.active.lineage);
+                        let bytes = store::opening_snapshot(namespace, lineage, &mut state)?;
+                        let digest = store::scoped_digest(&state.committed, lineage)
+                            .map_err(StoreError::Corrupt)?;
+                        store::confirmed(store::write(
+                            runtime,
+                            &self.directory.join(format!("{channel}.json")),
+                            &bytes,
+                        ))?;
+                        self.stamp(&state, digest)?;
+                        Some(key)
                     }
+                    Err(StoreError::Reservation(_)) => None,
                     Err(error) => return Err(error),
                 }
-                store::confirmed(store::write(
-                    runtime,
-                    &self.directory.join(format!("{channel}.json")),
-                    &bytes,
-                ))?;
-                self.stamp(&state, digest)?;
-                adopted = Some(key);
-            }
+            } else {
+                None
+            };
             owner
                 .adopt_legacy(adopted.as_ref())
                 .map_err(StoreError::Reservation)?;
