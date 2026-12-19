@@ -16,6 +16,8 @@ use crate::services::provider_usage::{policy, snapshots};
 pub(crate) mod backoff;
 mod codex_usage;
 mod openai_usage;
+#[cfg(test)]
+mod tracker_snapshot;
 
 pub(super) use codex_usage::fetch_codex_oauth_usage;
 use openai_usage::fetch_openai_rate_limits;
@@ -489,6 +491,11 @@ mod tests {
     use crate::services::provider_usage::{policy, pressure, snapshots};
     use reqwest::{StatusCode, header::HeaderMap};
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn tracker_snapshot_preserves_account_windows() {
+        super::tracker_snapshot::verify_contract();
+    }
 
     fn secs(value: u64) -> Duration {
         Duration::from_secs(value)
