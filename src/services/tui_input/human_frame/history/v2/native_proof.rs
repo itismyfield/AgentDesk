@@ -13,6 +13,8 @@ pub struct Evidence {
     pub ticket: Ticket,
     pub run: Option<Run>,
     pub range: (u64, u64),
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub absorbed_range: Option<(u64, u64)>,
     pub membership_range: Option<(u64, u64)>,
     pub membership_row: Option<String>,
     pub closer_range: Option<(u64, u64)>,
@@ -21,6 +23,14 @@ pub struct Evidence {
     pub(crate) supersedes: Option<super::barrier::Supersession>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub raw: Option<RawWitness>,
+}
+
+impl Evidence {
+    pub fn authenticates_interrupt(&self, digest: &str, row: &str) -> bool {
+        self.supersedes
+            .as_ref()
+            .is_some_and(|proof| proof.barrier_digest == digest && proof.interrupt_row == row)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

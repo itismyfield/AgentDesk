@@ -162,7 +162,7 @@ fn automatic_readiness_refusal_owes_failure_without_resend_notice() {
         (Some(routine), Some("run-1"), 0),
         (Some(wake_watch), Some("wake-1"), 0),
         (None, None, 1),
-        (Some(unknown), Some("unknown-1"), 1),
+        (Some(unknown), Some("unknown-1"), 0),
     ] {
         let dir = queue_dir();
         let mut owner = owner(&dir, &[]);

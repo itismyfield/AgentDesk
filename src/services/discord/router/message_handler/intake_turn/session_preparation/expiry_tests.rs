@@ -329,20 +329,10 @@ async fn live_expiry_needs_exact_missing_source_and_idle_host_evidence() {
         .unwrap();
 
         let capture = || {
-            StoredExpiry::from_ids(
-                crate::db::dispatched_sessions::ProviderSessionIds {
-                    channel_id: None,
-                    instance_id: None,
-                    resolved_session_key: logical.clone(),
-                    claude_session_id: Some(native.clone()),
-                    raw_provider_session_id: Some(uuid::Uuid::new_v4().to_string()),
-                    cwd: Some(cwd.display().to_string()),
-                    cache_entry_age_secs: None,
-                    raw_provider_transcript_len_watermark: None,
-                    raw_provider_transcript_watermark_session_id: None,
-                    raw_provider_transcript_growth_proven: false,
-                },
+            StoredExpiry::capture(
                 provider.clone(),
+                cwd.display().to_string(),
+                native.clone(),
                 poise::serenity_prelude::ChannelId::new(channel),
                 logical.clone(),
             )
@@ -362,9 +352,7 @@ async fn live_expiry_needs_exact_missing_source_and_idle_host_evidence() {
         if provider == ProviderKind::Claude {
             assert!(rows.len() > 4 * 1024 * 1024);
         }
-        let old = capture()
-            .await
-            .expect("bound expiry must use the restored selector");
+        let old = capture().await.unwrap();
         assert_eq!(old.0[0].1.path(), Some(path.as_path()));
         check_foreground(&old);
         fs::remove_file(&path).unwrap();

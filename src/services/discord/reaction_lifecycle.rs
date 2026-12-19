@@ -5,12 +5,7 @@ use super::SharedData;
 use crate::logging::intake_stage::{Reaction, defer_reaction};
 use std::time::Instant;
 
-const MIN_REAL_DISCORD_MESSAGE_ID: u64 = 100_000_000_000_000;
-
-/// Synthetic ids, including external input keys, have no Discord message to react on.
-pub fn is_real_discord_message_id_value(id: u64) -> bool {
-    id >= MIN_REAL_DISCORD_MESSAGE_ID && crate::services::tui_input::input_key::is_discord_key(id)
-}
+pub use crate::services::tui_input::input_key::is_real_discord_message_id_value;
 
 pub fn is_real_discord_message_id(message_id: serenity::MessageId) -> bool {
     is_real_discord_message_id_value(message_id.get())
@@ -220,7 +215,7 @@ async fn thread_parent_channel_from_http(
     is_thread.then_some(channel.parent_id).flatten()
 }
 
-async fn try_reaction_raw_once_on_channel_detailed(
+pub(in crate::services::discord) async fn try_reaction_raw_once_on_channel_detailed(
     http: &serenity::Http,
     at: (ChannelId, ChannelId, serenity::MessageId),
     request: ReactionRequest,

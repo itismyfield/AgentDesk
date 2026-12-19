@@ -1,5 +1,6 @@
 use super::test_support::seed_row;
 use super::*;
+use crate::db::dispatched_sessions::hosted_execution::{HostedLookupKey, load_hosted_execution_pg};
 
 fn label(lookup: &HostedLookup) -> String {
     match lookup {

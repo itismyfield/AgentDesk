@@ -225,7 +225,6 @@ impl Herdr {
             resume: false,
             provider_root,
             resume_start: None,
-            takeover_ended: crate::services::discord::HERDR_OWNER_PORT.takeover_ended,
         };
         let host: Arc<dyn HerdrLaunchHost> = Arc::new(launcher);
         let outcome = self

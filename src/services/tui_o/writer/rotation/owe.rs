@@ -546,7 +546,7 @@ impl NativeSources {
         let projection = seed.projection()?;
         let binding = crate::services::tui_o::shadow::SourceBinding {
             channel_id: channel,
-            provider: crate::services::tui_o::shadow::ShadowProvider::Claude,
+            provider: projection.provider(),
             source: source.clone(),
         };
         let snapshot = snapshot.borrow();
@@ -613,7 +613,7 @@ impl<B: BindingEvents> Sources<B> {
     }
 
     pub fn with_native_inputs(mut self, enabled: bool) -> Self {
-        if enabled && self.provider == crate::services::tui_o::shadow::ShadowProvider::Claude {
+        if enabled && self.provider != crate::services::tui_o::shadow::ShadowProvider::Antigravity {
             self.native = Some(NativeSources::default());
         }
         self
@@ -716,8 +716,6 @@ impl<B: BindingEvents> Sources<B> {
         port: &super::super::actor::native_input::NativePort,
         retry: Option<(u64, u64)>,
     ) {
-        use crate::services::tui_input::human_frame::history::v2::native::ReceiptDecision;
-
         let channel = self.channel;
         port.inner.retry().await;
         let mut log = OfferLog::default();
@@ -864,7 +862,6 @@ impl<B: BindingEvents> Sources<B> {
                     continue;
                 }
             };
-            let receipt_decisions = std::mem::take(&mut kept.receipt_decisions);
             let has_open_barrier = kept.has_open_barrier;
             let Some(native) = self.native.as_ref() else {
                 continue;
@@ -889,7 +886,7 @@ impl<B: BindingEvents> Sources<B> {
                     &source,
                     (&kept.registrations, &kept.registry_revisions),
                 );
-                let quiet = settled && receipt_decisions.is_empty();
+                let quiet = settled;
                 if quiet && Fingerprint::path(&source).ok().as_ref() == Some(&capture) {
                     next.quiet(&kept.registry_revisions);
                 }
@@ -912,7 +909,8 @@ impl<B: BindingEvents> Sources<B> {
             let Some(native) = self.native.as_ref() else {
                 continue;
             };
-            for (index, receipt) in observed.receipts.iter().enumerate() {
+            let mut index = 0;
+            while let Some(receipt) = observed.receipts.get(index) {
                 let ticket = receipt.identity().1;
                 let note = |seq, step: &'static str| {
                     move |e: &String| held(channel, (Some(ticket), seq), step, e)
@@ -933,15 +931,6 @@ impl<B: BindingEvents> Sources<B> {
                 };
                 let seq = origin.binding_seq;
                 observed.binding_seq = seq;
-                if let Some(held) = receipt_decisions
-                    .iter()
-                    .find(|held| held.holds(&observed, receipt, &origin))
-                {
-                    if held.decision.is_contested() {
-                        continue;
-                    }
-                    continue 'sources;
-                }
                 in_progress = true;
                 let Ok((mut current, _)) = port
                     .inner
@@ -962,12 +951,17 @@ impl<B: BindingEvents> Sources<B> {
                 }
                 offered.receipts.swap(0, index);
                 current.receipts.swap(0, index);
-                if let Err(error) = port.inner.receipt(offered, current, origin.clone()).await {
-                    note(seq, "receipt_submit")(&error);
-                    if error == ReceiptDecision::CONTESTED {
+                match port.inner.receipt(offered, current, origin.clone()).await {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        note(seq, "receipt_submit")(&"native receipt ownership unresolved".into());
+                        index += 1;
                         continue;
                     }
-                    continue 'sources;
+                    Err(error) => {
+                        note(seq, "receipt_submit")(&error);
+                        continue 'sources;
+                    }
                 }
                 let snapshot = port.inner.snapshot(origin.clone()).await;
                 let Ok(snapshot) = snapshot.inspect_err(note(seq, "recheck_snapshot")) else {
@@ -978,14 +972,16 @@ impl<B: BindingEvents> Sources<B> {
                 let Ok(fresh) = fresh.inspect_err(note(seq, "recheck_observe")) else {
                     continue 'sources;
                 };
-                if fresh.0.receipts != observed.receipts[..index] {
+                let remaining = observed.receipts[..index]
+                    .iter()
+                    .chain(&observed.receipts[index + 1..]);
+                if !fresh.0.receipts.iter().eq(remaining) {
                     if fresh.0.receipts.iter().any(|r| r.identity().1 == ticket) {
                         note(seq, "receipt_still_pending")(&"recorded receipt unseen".into());
                     }
                     continue 'sources;
                 }
                 (observed, barriers) = fresh;
-                break;
             }
             native.settle_anchors(
                 scope,
@@ -1042,6 +1038,7 @@ impl<B: BindingEvents> Sources<B> {
             let Some(native) = self.native.as_ref() else {
                 continue;
             };
+            let mut offer_held = false;
             for index in 0..observed.evidence.len() {
                 let Some(target) = observed.evidence[index]
                     .ticket
@@ -1054,11 +1051,13 @@ impl<B: BindingEvents> Sources<B> {
                 let Ok(origin) =
                     self.native_origin(&mut log, &source, &record, Lookup::Ticket(target))
                 else {
+                    offer_held = true;
                     continue;
                 };
                 let mut offered = observed.clone();
                 offered.binding_seq = origin.binding_seq;
                 let Ok(snapshot) = port.inner.snapshot(origin.clone()).await else {
+                    offer_held = true;
                     break;
                 };
                 // A proof holds only while the capture still shows the tail it was read from.
@@ -1067,17 +1066,26 @@ impl<B: BindingEvents> Sources<B> {
                     .and_then(|(_, raw)| self.reuse_raw_witness(&source, raw));
                 let Ok((current, _)) = native.observe(scope, &source, &origin, &snapshot, raw)
                 else {
+                    offer_held = true;
                     break;
                 };
-                if let Err(error) = port
+                match port
                     .inner
                     .offer(offered, current, index, origin.clone())
                     .await
                 {
-                    tracing::debug!(channel=self.channel, %error, "native input offer held");
+                    Ok(true) => {}
+                    Ok(false) => offer_held = true,
+                    Err(error) => {
+                        offer_held = true;
+                        tracing::debug!(channel=self.channel, %error, "native input offer held");
+                    }
                 }
             }
-            if (kept.has_open_barrier || !barriers.is_empty()) && self.native_idle(&source) {
+            if !offer_held
+                && (kept.has_open_barrier || !barriers.is_empty())
+                && self.native_idle(&source)
+            {
                 let Ok(origin) = self.native_origin(&mut log, &source, &record, Lookup::Latest)
                 else {
                     continue;

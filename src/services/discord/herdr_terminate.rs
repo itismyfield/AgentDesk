@@ -395,6 +395,12 @@ pub async fn settle_captured(
     else {
         return TerminationResult::Retired;
     };
+    #[cfg(unix)]
+    if !matches!(shared.native_episode(key).await, Ok(None)) {
+        return TerminationResult::Indeterminate(
+            "retired native turn still owes owner settlement".into(),
+        );
+    }
     let outcome = shared
         .turn_finalizer
         .submit_terminal_with_claim_snapshot(
@@ -530,7 +536,7 @@ pub async fn require_resume_idle(
     match tokio::task::spawn_blocking(move || {
         crate::services::claude::herdr_turn::not_held(&nonce).is_ok()
             && matches!(
-                super::inflight::load_inflight_state_read_only_result(&provider, channel.get()),
+                super::inflight::legacy_channel_state_result(&provider, channel.get()),
                 Ok(None)
             )
     })
@@ -701,50 +707,114 @@ async fn terminate_with_scope(
     let unsent = UnsentClose((!retired).then(|| fence.clone()));
     #[cfg(any(test, feature = "test-support"))]
     run_probe(&AFTER_FENCE).await;
-    if load(pool, &request.session_key).await.as_ref() != Ok(&row)
-        || !http_force::dispatch_holds(pool, &row, expected.as_ref()).await
-    {
-        if !retired {
-            fence.reopen();
-        }
-        return Err(Refused("row changed under fence".into()));
-    }
-    match target {
-        CloseTarget::Placed(target, created) => {
-            let current = async {
-                if load(pool, &request.session_key).await.as_ref() != Ok(&row) {
-                    return Err(Refused("placed Pending changed under fence".into()));
-                }
-                if let Some(asked) = never_started {
-                    asked.qualify(&shared, channel, true).await?;
-                }
-                Ok(())
-            };
-            never_started::end_placed(*target, created, &fence, unsent, current).await?;
-            retire_confirmed(pool, &row, record).await?;
-        }
-        CloseTarget::Retired => {}
-        CloseTarget::Recorded(target) => {
-            let idle = match &proof {
-                ExplicitProof::Idle(guard) => Some((request.session_key.as_str(), guard)),
-                _ => None,
-            };
-            end_recorded(
-                target,
-                (pool, &row, record),
-                (&fence, unsent),
-                idle,
-                idle_only.then_some((shared.as_ref(), &provider, channel)),
-                || idle_channel_unoccupied(&shared, actor.as_ref(), &provider, channel),
+    #[cfg(unix)]
+    let native_claim = if provider == ProviderKind::Claude && proof != ExplicitProof::Clear {
+        use super::native_owners::control::{self, Authority};
+        match turn.as_ref() {
+            Some(turn) => match control::begin_end(
+                shared.restart.native_channel_owners.get(),
+                channel.get(),
+                &turn.token,
+                || shared.mailbox_peek(channel),
             )
-            .await?;
+            .await
+            {
+                Ok(Authority::Claimed(claim)) => {
+                    if claim.fence().execution_nonce() != record.execution_nonce {
+                        claim
+                            .record_failed_end(false)
+                            .await
+                            .map_err(Indeterminate)?;
+                        return Err(Refused("native terminate authority differs".into()));
+                    }
+                    Some(claim)
+                }
+                Ok(Authority::Ordinary) => None,
+                Ok(Authority::AlreadyRequested) => {
+                    return Err(Refused("native terminate already settled".into()));
+                }
+                Err(detail) => return Err(Refused(detail)),
+            },
+            None => None,
         }
+    } else {
+        None
+    };
+    let closed = async {
+        if load(pool, &request.session_key).await.as_ref() != Ok(&row)
+            || !http_force::dispatch_holds(pool, &row, expected.as_ref()).await
+        {
+            if !retired {
+                fence.reopen();
+            }
+            return Err(Refused("row changed under fence".into()));
+        }
+        match target {
+            CloseTarget::Placed(target, created) => {
+                let current = async {
+                    if load(pool, &request.session_key).await.as_ref() != Ok(&row) {
+                        return Err(Refused("placed Pending changed under fence".into()));
+                    }
+                    if let Some(asked) = never_started {
+                        asked.qualify(&shared, channel, true).await?;
+                    }
+                    Ok(())
+                };
+                never_started::end_placed(*target, created, &fence, unsent, current).await?;
+                retire_confirmed(pool, &row, record).await?;
+            }
+            CloseTarget::Retired => {}
+            CloseTarget::Recorded(target) => {
+                let idle = match &proof {
+                    ExplicitProof::Idle(guard) => Some((request.session_key.as_str(), guard)),
+                    _ => None,
+                };
+                end_recorded(
+                    target,
+                    (pool, &row, record),
+                    (&fence, unsent),
+                    idle,
+                    idle_only.then_some((shared.as_ref(), &provider, channel)),
+                    || idle_channel_unoccupied(&shared, actor.as_ref(), &provider, channel),
+                )
+                .await?;
+            }
+        }
+        Ok::<(), TerminationResult>(())
     }
+    .await;
+    if let Err(error) = closed {
+        #[cfg(unix)]
+        if let Some(claim) = native_claim {
+            let alive = error == TerminationResult::ProviderSurvivedClose;
+            if let Err(detail) = claim.record_failed_end(alive).await {
+                tracing::warn!(channel_id = channel.get(), %detail, "native terminate result unconfirmed");
+            }
+        }
+        return Err(error);
+    }
+    #[cfg(unix)]
+    let native_result = if provider == ProviderKind::Claude {
+        settle_owned_termination(&shared, channel, &row, record, turn.as_ref(), native_claim)
+            .await?
+    } else {
+        false
+    };
+    #[cfg(not(unix))]
+    let native_result = false;
     let token = turn.as_ref().map(|turn| turn.token.clone());
     let nonce = record.execution_nonce.clone();
     let exclusion = (transition, fence);
-    let (transition, fence) =
-        settle_and_release(&shared, &provider, &nonce, turn, exclusion).await?;
+    let (transition, fence) = if native_result {
+        if release_hold(&nonce) != HoldRelease::Released {
+            return Err(Indeterminate(
+                "retired but native hold release incomplete".into(),
+            ));
+        }
+        exclusion
+    } else {
+        settle_and_release(&shared, &provider, &nonce, turn, exclusion).await?
+    };
     let parts = (transition, fence, actor, token);
     let held = RetiredExclusion::new(
         parts,
@@ -756,8 +826,99 @@ async fn terminate_with_scope(
         channel,
     );
     let wake = retired_wake::RetiredWake::clear_under(&shared, &held, !retired).await;
+    let wake = if native_result {
+        wake.without_wake()
+    } else {
+        wake
+    };
     Ok((held, wake))
 }
+#[cfg(unix)]
+async fn settle_owned_termination(
+    shared: &Arc<SharedData>,
+    channel: ChannelId,
+    persisted: &HostedObservation,
+    execution: &HostedExecution,
+    turn: Option<&CapturedTurn>,
+    claim: Option<Box<super::native_owners::control::Claim>>,
+) -> Result<bool, TerminationResult> {
+    let Some(owners) = shared.restart.native_channel_owners.get() else {
+        return Ok(false);
+    };
+    let failure = TerminationResult::Indeterminate;
+    let Some(owner) = owners.existing(channel.get()).await.map_err(failure)? else {
+        return Ok(false);
+    };
+    if let Err(error) = owners
+        .seal_execution(
+            channel.get(),
+            &execution.owner.logical_key,
+            &execution.execution_nonce,
+        )
+        .await
+    {
+        tracing::warn!(channel_id = channel.get(), %error, "native source closure remains unconfirmed");
+    }
+    let target = {
+        let state = owner.lock().await;
+        state
+            .settlement()
+            .clear_fence()
+            .filter(|clear| !clear.confirmed())
+            .and_then(|clear| {
+                let host = clear.fence().host.as_ref()?;
+                let mut expected = host.execution.clone();
+                expected.state = execution.state;
+                (host.row == persisted.session_id() && expected == *execution).then(|| {
+                    (
+                        clear.fence().request,
+                        host.clone(),
+                        clear
+                            .fence()
+                            .episode
+                            .as_ref()
+                            .map(|item| item.attempt.clone()),
+                    )
+                })
+            })
+    };
+    if let Some((request, host, id)) = target {
+        owners
+            .confirm_ended_host(shared, channel, &owner, request, host)
+            .await
+            .map_err(failure)?;
+        if let Some(id) = id {
+            (owners.effects().drive)(shared, &owner, &id)
+                .await
+                .map_err(failure)?;
+        }
+        return Ok(true);
+    }
+    if let Some(claim) = claim {
+        let id = claim.attempt().clone();
+        claim.record_ended().await.map_err(failure)?;
+        let turn = turn.ok_or_else(|| failure("native terminated turn is unconfirmed".into()))?;
+        let row = super::inflight::load_inflight_state_read_only_result(
+            &ProviderKind::Claude,
+            channel.get(),
+        )
+        .map_err(failure)?
+        .filter(|row| {
+            row.turn_nonce.as_deref() == turn.nonce()
+                && row.hosted_execution_nonce.as_deref() == Some(execution.execution_nonce.as_str())
+        })
+        .ok_or_else(|| failure("native terminated row changed".into()))?;
+        (owners.effects().cancel)(&owner, &id, &row)
+            .await
+            .map_err(failure)?;
+        (owners.effects().drive)(shared, &owner, &id)
+            .await
+            .map_err(failure)?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
 async fn end_recorded<C, F>(
     target: HerdrTarget,
     (pool, row, record): (&PgPool, &HostedObservation, &HostedExecution),
@@ -848,7 +1009,7 @@ async fn idle_channel_unoccupied(
         }
     }
     matches!(
-        super::inflight::load_inflight_state_read_only_result(provider, channel.get()),
+        super::inflight::legacy_channel_state_result(provider, channel.get()),
         Ok(None)
     )
 }

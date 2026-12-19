@@ -105,15 +105,6 @@ pub(in crate::services::discord) async fn owner_channel_start_key(
     Some((key, false))
 }
 
-#[cfg(unix)]
-pub(in crate::services::discord) async fn can_reuse_owner_pane(
-    _: &Arc<SharedData>,
-    _: ChannelId,
-    _: &serde_json::Value,
-) -> bool {
-    true
-}
-
 /// A start whose pane its channel's name gives, while the lookup of that name failed.
 #[derive(Debug)]
 pub(in crate::services::discord) struct Unnamed;

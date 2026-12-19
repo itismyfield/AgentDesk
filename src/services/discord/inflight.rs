@@ -138,17 +138,13 @@ pub use self::rebind_reap::{
 };
 pub mod removal;
 pub use removal::fence_custody_notice;
-#[cfg(all(test, unix))]
-use removal::persist_native_boot_record;
 #[cfg(any(test, feature = "test-support"))]
 #[path = "inflight/removal/stale_read_test_support.rs"]
 pub mod stale_read_test_support;
+#[cfg(unix)]
+pub(in crate::services::discord) use removal::native_activation_custody;
 #[cfg(any(test, feature = "test-support"))]
 pub use removal::{invalidate_stale_generation_scoped, load_inflight_probe_scoped};
-#[cfg(unix)]
-pub(in crate::services::discord) use removal::{
-    native_boot_records_held, persist_native_boot_record_off_worker, preserve_native_before_discard,
-};
 pub mod restart_mark;
 #[cfg(test)]
 pub(in crate::services::discord) use self::removal::custody_notice_text;
@@ -269,6 +265,8 @@ pub use self::clear_store::{
     refresh_inflight_last_offset_if_matches_identity,
     request_inflight_abandon_for_captured_episode, row_is_current_generation,
 };
+#[cfg(unix)]
+pub(in crate::services::discord) use self::clear_store::{rename_locked_row, unlink_locked_row};
 // `clear_*_in_root` seams reached by inflight-core in production (health recovery
 // engine): the clear child declares them `pub(in crate::services::discord)`.
 pub use self::clear_store::{
@@ -279,9 +277,10 @@ pub use self::clear_store::{
 use self::clear_store::normalize_response_sent_offset;
 #[cfg(any(test, feature = "test-support"))]
 pub use self::clear_store::refresh_inflight_last_offset_if_matches_identity_in_root;
+pub(in crate::services::discord) use finalizer_identity::parse_inflight_state_content;
 use finalizer_identity::{
-    backfill_finalizer_turn_id_under_lock, parse_inflight_state_content,
-    parse_inflight_state_content_with_finalizer_backfill, read_inflight_state_content,
+    backfill_finalizer_turn_id_under_lock, parse_inflight_state_content_with_finalizer_backfill,
+    read_inflight_state_content,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -360,13 +359,23 @@ pub fn load_inflight_states_for_sweep(provider: &ProviderKind) -> Vec<(InflightT
         if path.extension().and_then(|e| e.to_str()) != Some("json") {
             continue;
         }
+        if path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .and_then(|s| s.parse::<u64>().ok())
+            .is_some_and(crate::services::tui_o::cutover::owns_output)
+        {
+            continue;
+        }
         let Ok(content) = fs::read_to_string(&path) else {
             continue;
         };
         let Ok(state) = parse_inflight_state_content(&content) else {
             continue;
         };
-        if state.provider_kind().as_ref() != Some(provider) {
+        if crate::services::tui_o::cutover::owns_output(state.channel_id)
+            || state.provider_kind().as_ref() != Some(provider)
+        {
             continue;
         }
         let age_secs = fs::metadata(&path)
@@ -788,6 +797,22 @@ pub fn load_inflight_state(provider: &ProviderKind, channel_id: u64) -> Option<I
     } else {
         Some(state)
     }
+}
+
+pub fn legacy_channel_state_result(
+    provider: &ProviderKind,
+    channel: u64,
+) -> Result<Option<InflightTurnState>, String> {
+    if crate::services::tui_o::cutover::owns_output(channel) {
+        return Ok(None);
+    }
+    load_inflight_state_read_only_result(provider, channel)
+}
+
+pub fn legacy_channel_state(provider: &ProviderKind, channel: u64) -> Option<InflightTurnState> {
+    legacy_channel_state_result(provider, channel)
+        .ok()
+        .flatten()
 }
 
 /// Load a single inflight state without compatibility backfills or cleanup.

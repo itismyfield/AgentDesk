@@ -40,8 +40,6 @@ impl<'de> Deserialize<'de> for Digested<Passive> {
                 state: record.state,
                 retired_at: record.retired_at,
             },
-            #[cfg(unix)]
-            digest: None,
             registered_at: record.registered_at,
         })
     }

@@ -656,7 +656,7 @@ fn launch(
     turn: &HerdrTurn<'_>,
     session_id: Option<String>,
     resume: bool,
-    owner_port: OwnerPort,
+    _owner_port: OwnerPort,
 ) -> HerdrLaunch {
     HerdrLaunch {
         endpoint: Some(turn.endpoint.clone()),
@@ -666,7 +666,6 @@ fn launch(
         resume,
         provider_root: None,
         resume_start: None,
-        takeover_ended: owner_port.takeover_ended,
     }
 }
 

@@ -256,7 +256,7 @@ pub async fn record_native_turn_receipt(pool: &PgPool, receipt: &TurnReceipt<'_>
     record_turn_receipt_checked(&mut conn, receipt, true).await
 }
 
-async fn record_turn_receipt_checked(
+pub(crate) async fn record_turn_receipt_checked(
     conn: &mut sqlx::PgConnection,
     receipt: &TurnReceipt<'_>,
     exact: bool,
@@ -297,6 +297,7 @@ async fn record_turn_receipt_checked(
             AND turns.provider = EXCLUDED.provider AND turns.channel_id = EXCLUDED.channel_id
             AND (turns.terminal_outcome IS NULL OR (
                 turns.started_at = EXCLUDED.started_at AND turns.terminal_outcome = EXCLUDED.terminal_outcome
+                AND turns.consumed_origin_ids @> EXCLUDED.consumed_origin_ids
             ))
          )
          RETURNING session_key, started_at, terminal_outcome",

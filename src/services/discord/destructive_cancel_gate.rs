@@ -294,7 +294,7 @@ pub async fn evaluate(
     for _ in 0..DESTRUCTIVE_CANCEL_REPROBE_ATTEMPTS {
         tokio::time::sleep(DESTRUCTIVE_CANCEL_REPROBE_DELAY).await;
 
-        let Some(current) = inflight::load_inflight_state(provider, channel.get()) else {
+        let Some(current) = inflight::legacy_channel_state(provider, channel.get()) else {
             return DestructiveCancelGate::Denied("inflight_missing_on_reprobe");
         };
         let Ok(mailbox_active_user_msg_id) =
