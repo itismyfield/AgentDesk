@@ -308,6 +308,7 @@ pub(in crate::services::discord) mod codex_resume_companion_queue_tests;
 mod turn_context;
 use input_payload::TurnContext;
 pub(super) use turn_context::render_input_chunks;
+pub(in crate::services::discord) use turn_context::retired_dm_target;
 
 #[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) fn input_result_for_tests(at: (u64, String)) -> impl Drop {

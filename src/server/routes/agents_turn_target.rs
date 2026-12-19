@@ -172,6 +172,7 @@ fn resolve_direct_bound_target(
     }
     let channel_id = crate::config::resolve_channel_alias(&primary_channel)
         .or_else(|| primary_channel.parse::<u64>().ok())
+        .filter(|channel| *channel != 0)
         .ok_or_else(|| {
             target_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -199,64 +200,73 @@ pub(super) fn start_metadata(
             "unsupported dm_user_id",
         ));
     }
-    start_metadata_with_origin(metadata, origin_id.as_deref())
+    if metadata.as_ref().is_some_and(|value| {
+        !value.is_object()
+            || value.get("human_input").is_some_and(|human| {
+                !human.is_object() || human.get("origin_id").is_some_and(|id| !id.is_string())
+            })
+    }) {
+        return Err(target_error(StatusCode::BAD_REQUEST, "invalid metadata"));
+    }
+    let nested = metadata
+        .as_ref()
+        .and_then(|value| value.pointer("/human_input/origin_id"))
+        .and_then(serde_json::Value::as_str);
+    let origin = origin_id
+        .as_deref()
+        .filter(|id| !id.trim().is_empty())
+        .or(nested)
+        .map(str::to_owned);
+    start_metadata_with_origin(metadata, origin.as_deref())
         .map_err(|error| target_error(StatusCode::BAD_REQUEST, error))
 }
 
-/// 409 when a turn that never claimed the mailbox (TUI-direct, adopted or monitor) still
-/// holds the channel, or a turn-mode transcript reads busy or unknown: a start there would
-/// report `started` and then lose the prompt.
-pub(super) async fn external_turn_conflict(
-    registry: Option<&crate::services::discord::health::HealthRegistry>,
-    provider: &ProviderKind,
-    channel_id: u64,
-) -> Option<(StatusCode, Json<serde_json::Value>)> {
-    use crate::domain::human_input::ExternalHold;
-    use crate::services::discord::health::external_turn_hold_for_start;
-    let hold = external_turn_hold_for_start(registry, provider, channel_id).await?;
-    let error = match hold {
-        ExternalHold::Unknown => format!("channel {channel_id}'s TUI turn state is unknown"),
-        _ => format!("an external TUI turn holds channel {channel_id}"),
-    };
-    let reason = hold.reason();
-    let body = json!({"ok": false, "status": "conflict", "reason": reason, "error": error});
-    Some((StatusCode::CONFLICT, Json(body)))
-}
-
 pub(super) async fn check_http_start(
-    registry: Option<&HealthRegistry>,
-    target: &AgentTurnTarget,
+    target: &mut AgentTurnTarget,
     (source, metadata): (Option<&str>, Option<&serde_json::Value>),
-    notice: Option<&str>,
+    agent: &str,
+    raw: Option<&str>,
 ) -> Option<(StatusCode, Json<serde_json::Value>)> {
     if let Some(response) =
         super::agents_turn_deliver::agy_input::start_redirect(target, source, metadata)
     {
         return Some(response);
     }
-    let conflict = check_start_target(registry, target).await?;
-    super::imessage_input_notice::not_echoed(notice, target.channel_id, "start", "conflict");
-    Some(conflict)
-}
-
-/// Initial availability is checked before the normal start conflict test tries the channel.
-async fn check_start_target(
-    registry: Option<&HealthRegistry>,
-    target: &AgentTurnTarget,
-) -> Option<(StatusCode, Json<serde_json::Value>)> {
-    if let Some(thread) = &target.thread
-        && let Err(error) = thread.check_live().await
+    let thread = target.thread.as_mut()?;
+    let raw = raw.unwrap_or_default();
+    if thread.archived_or_locked {
+        return Some(target_error(
+            StatusCode::FORBIDDEN,
+            format!("thread {raw} is archived or locked"),
+        ));
+    }
+    match tokio::time::timeout(std::time::Duration::from_secs(5), thread.start_allowed()).await {
+        Ok(Ok(true)) => {}
+        Ok(Ok(false)) => {
+            return Some(target_error(
+                StatusCode::FORBIDDEN,
+                format!("channel override {raw} is not allowed for agent {agent}"),
+            ));
+        }
+        _ => return Some(thread::parent_unverified()),
+    }
+    if ["routine_id", "routine_run_id", "routine_run_mode"]
+        .iter()
+        .any(|key| metadata.is_some_and(|value| value.get(*key).is_some()))
     {
+        return Some(target_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "thread input cannot select a separate execution",
+        ));
+    }
+    if let Err(error) = thread.check_ready().await {
         return Some((
             StatusCode::SERVICE_UNAVAILABLE,
             Json(json!({"ok":false,"status":"thread_execution_unavailable",
                 "error":error,"retryable":true})),
         ));
     }
-    if crate::services::discord::owner_takes_start(&target.provider, target.channel_id) {
-        return None;
-    }
-    external_turn_conflict(registry, &target.provider, target.channel_id).await
+    None
 }
 
 /// The supervised presence of the agent's turn channel; null outside turn mode.
@@ -269,35 +279,6 @@ pub(super) fn turn_presence(
     target
         .and_then(|target| status(target.channel_id))
         .unwrap_or(serde_json::Value::Null)
-}
-
-/// Starts a headless turn on a resolved agent target; returns its turn id and start status.
-pub(super) async fn start_headless_turn_on_target(
-    registry: &crate::services::discord::health::HealthRegistry,
-    target: AgentTurnTarget,
-    prompt: String,
-    source: Option<String>,
-    metadata: Option<serde_json::Value>,
-) -> Result<(String, &'static str), crate::services::discord::HeadlessTurnStartError> {
-    if let Some(thread) = target.thread {
-        return thread
-            .start(prompt, source, metadata)
-            .await
-            .map(|outcome| (outcome.turn_id, outcome.status.as_str()));
-    }
-    let channel_name_hint = (!target.primary_channel.chars().all(|ch| ch.is_ascii_digit()))
-        .then_some(target.primary_channel);
-    crate::services::discord::health::start_headless_agent_turn(
-        registry,
-        poise::serenity_prelude::ChannelId::new(target.channel_id),
-        target.provider,
-        prompt,
-        source,
-        metadata,
-        channel_name_hint,
-    )
-    .await
-    .map(|outcome| (outcome.turn_id, outcome.status.as_str()))
 }
 
 #[cfg(test)]

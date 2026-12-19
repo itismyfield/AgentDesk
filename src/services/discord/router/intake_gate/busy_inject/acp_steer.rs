@@ -11,35 +11,53 @@ pub(super) async fn offer(data: &Data, live: &LiveText<'_>) -> Option<InjectAtte
     {
         return None;
     }
-    let channel = live.channel_id.get();
-    if !crate::services::tui_o::writer::agy_delivery::custody_open(channel) {
-        return None;
-    }
-    let pool = shared.pg_pool.as_ref()?;
-    let message = live.message.id.get();
-    let result = if let Some(seat) = recorded_steering::active(channel) {
-        let uploads = super::super::super::input_payload::prepare_busy_uploads(
-            live.channel_id,
-            live.uploads,
-            Some(pool),
-        )
-        .await
-        .ok()?;
-        if !offerable(live, shared) {
-            return None;
-        }
-        seat.offer(pool, &shared.token_hash, message, body(live, &uploads))
+    let result = offer_body(
+        shared,
+        live.channel_id.get(),
+        live.message.id.get(),
+        async {
+            let uploads = super::super::super::input_payload::prepare_busy_uploads(
+                live.channel_id,
+                live.uploads,
+                shared.pg_pool.as_ref(),
+            )
             .await
-    } else {
-        match owns_message(pool, channel, message).await {
-            Ok(true) => Joined,
-            Ok(false) => Queue,
-            Err(_) => Held,
-        }
-    };
+            .ok()?;
+            offerable(live, shared).then(|| body(live, &uploads))
+        },
+    )
+    .await?;
     match result {
         Queue => None,
         Joined => Some(InjectAttempt::Injected { turn_id: None }),
         Held => Some(InjectAttempt::OwnerFailed { turn_id: None }),
     }
+}
+
+pub(in crate::services::discord::router) async fn offer_body(
+    shared: &super::SharedData,
+    channel: u64,
+    message: u64,
+    content: impl Future<Output = Option<String>>,
+) -> Option<recorded_steering::SteeringOffer> {
+    use recorded_steering::SteeringOffer::{Held, Joined, Queue};
+    if shared.provider != ProviderKind::Antigravity
+        || !crate::services::tui_o::writer::agy_delivery::custody_open(channel)
+    {
+        return None;
+    }
+    let Some(pool) = shared.pg_pool.as_ref() else {
+        return Some(Held);
+    };
+    if let Some(seat) = recorded_steering::active(channel) {
+        return Some(
+            seat.offer(pool, &shared.token_hash, message, content.await?)
+                .await,
+        );
+    }
+    Some(match owns_message(pool, channel, message).await {
+        Ok(true) => Joined,
+        Ok(false) => Queue,
+        Err(_) => Held,
+    })
 }

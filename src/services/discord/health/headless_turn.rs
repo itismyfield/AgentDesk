@@ -39,17 +39,12 @@ pub async fn start_headless_agent_turn(
 #[derive(Debug, Clone)]
 pub struct HeadlessAgentTurnReservation {
     channel_id: ChannelId,
-    turn_id: String,
     inner: router::HeadlessTurnReservation,
 }
 
 pub fn reserve_headless_agent_turn(channel_id: ChannelId) -> HeadlessAgentTurnReservation {
     let inner = router::reserve_headless_turn();
-    HeadlessAgentTurnReservation {
-        channel_id,
-        turn_id: inner.turn_id(channel_id),
-        inner,
-    }
+    HeadlessAgentTurnReservation { channel_id, inner }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -75,10 +70,11 @@ pub async fn start_reserved_headless_agent_turn(
         .await
         .map_err(router::HeadlessTurnStartError::Internal)?;
 
-    start_reserved_headless_agent_turn_with_shared(
-        shared,
-        channel_id,
-        owner_provider,
+    let runtime = HealthRegistry::live_delivery_runtime(&shared)
+        .map_err(|error| router::HeadlessTurnStartError::Internal(error.into()))?;
+    start_with_runtime(
+        &shared,
+        &runtime,
         prompt,
         source,
         metadata,
@@ -90,10 +86,9 @@ pub async fn start_reserved_headless_agent_turn(
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn start_reserved_headless_agent_turn_with_shared(
-    shared: Arc<SharedData>,
-    channel_id: ChannelId,
-    _owner_provider: ProviderKind,
+async fn start_with_runtime(
+    shared: &Arc<SharedData>,
+    (ctx, token): &(serenity::Context, String),
     prompt: String,
     source: Option<String>,
     metadata: Option<serde_json::Value>,
@@ -101,57 +96,25 @@ async fn start_reserved_headless_agent_turn_with_shared(
     is_dm_hint: Option<bool>,
     reservation: HeadlessAgentTurnReservation,
 ) -> Result<router::HeadlessTurnStartOutcome, router::HeadlessTurnStartError> {
-    if reservation.channel_id != channel_id {
-        return Err(router::HeadlessTurnStartError::Internal(format!(
-            "headless turn reservation channel mismatch: reserved {} but starting {}",
-            reservation.channel_id.get(),
-            channel_id.get()
-        )));
-    }
-
-    let ctx = shared
-        .http
-        .cached_serenity_ctx
-        .get()
-        .cloned()
-        .ok_or_else(|| {
-            router::HeadlessTurnStartError::Internal(format!(
-                "provider runtime is not ready for channel {}",
-                channel_id.get()
-            ))
-        })?;
-    let token = shared
-        .http
-        .cached_bot_token
-        .get()
-        .cloned()
-        .or_else(|| crate::services::discord::resolve_discord_token_by_hash(&shared.token_hash))
-        .ok_or_else(|| {
-            router::HeadlessTurnStartError::Internal(format!(
-                "provider token unavailable for channel {}",
-                channel_id.get()
-            ))
-        })?;
-
-    // The router derives its outcome id from this same opaque reservation.
-    // Keep mismatches as a debug invariant instead of a post-spawn error: an
-    // error after `Started` would invite callers to launch a duplicate retry.
-    let expected_turn_id = reservation.turn_id.clone();
+    let channel_id = reservation.channel_id;
+    let inner = reservation
+        .inner
+        .for_input(channel_id, source.as_deref(), metadata.as_ref());
+    let expected_turn_id = inner.turn_id(channel_id);
     let outcome = router::start_reserved_headless_turn(
-        &ctx,
+        ctx,
         channel_id,
         &prompt,
         source.as_deref().unwrap_or("system"),
-        &shared,
-        &token,
+        shared,
+        token,
         source.as_deref(),
         metadata,
         channel_name_hint,
         is_dm_hint,
-        reservation.inner,
+        inner,
     )
     .await?;
-
     if outcome.turn_id != expected_turn_id {
         tracing::error!(
             expected_turn_id = %expected_turn_id,
@@ -163,41 +126,203 @@ async fn start_reserved_headless_agent_turn_with_shared(
     Ok(outcome)
 }
 
-impl ThreadTurnRuntime {
+pub(crate) struct HttpStart {
+    shared: Arc<SharedData>,
+    runtime: (serenity::Context, String),
+    reservation: HeadlessAgentTurnReservation,
+    thread: Option<ThreadTurnRuntime>,
+    source: Option<String>,
+    metadata: Option<serde_json::Value>,
+}
+
+impl HttpStart {
+    pub(crate) async fn prepare(
+        registry: &HealthRegistry,
+        channel: ChannelId,
+        provider: &ProviderKind,
+        thread: Option<ThreadTurnRuntime>,
+        source: Option<String>,
+        mut metadata: Option<serde_json::Value>,
+    ) -> Result<Self, router::HeadlessTurnStartError> {
+        use router::HeadlessTurnStartError::{Internal, InvalidTarget};
+        if metadata
+            .as_ref()
+            .is_some_and(router::message_handler::retired_dm_target)
+        {
+            return Err(InvalidTarget("DM turn targets are retired".into()));
+        }
+        let shared = if let Some(thread) = &thread {
+            metadata = Some(thread.scope_metadata(metadata));
+            thread.shared.clone()
+        } else {
+            if let Some(fields) = metadata.as_mut().and_then(serde_json::Value::as_object_mut) {
+                fields.remove("parent_channel_id");
+            }
+            resolve_direct_channel_shared(registry, channel, provider)
+                .await
+                .map_err(Internal)?
+        };
+        if shared.provider != *provider {
+            return Err(InvalidTarget(
+                "provider runtime differs from channel binding".into(),
+            ));
+        }
+        let runtime = HealthRegistry::live_delivery_runtime(&shared)
+            .map_err(|error| Internal(error.into()))?;
+        let mut reservation = reserve_headless_agent_turn(channel);
+        let routine = metadata
+            .as_ref()
+            .is_some_and(|value| value.get("routine_id").is_some());
+        if !routine {
+            reservation.inner = reservation.inner.http_start().for_input(
+                channel,
+                source.as_deref(),
+                metadata.as_ref(),
+            );
+        }
+        if adk_runtime::services::remote_agent_mailbox::local_input_excluded(
+            shared.pg_pool.as_ref(),
+            channel.get(),
+            reservation.inner.user_msg_id().get(),
+        )
+        .await
+        {
+            return Err(InvalidTarget(
+                crate::config::remote_agents::LOCAL_BLOCKED.into(),
+            ));
+        }
+        Ok(Self {
+            shared,
+            runtime,
+            reservation,
+            thread,
+            source,
+            metadata,
+        })
+    }
+
+    pub(crate) async fn previous(
+        &self,
+        pool: &sqlx::PgPool,
+        origin: &str,
+    ) -> Result<Option<(String, &'static str)>, String> {
+        use crate::services::agents::input_result::{InputResult, OriginChannel, lookup};
+        use crate::services::discord::queue_io::input_owner::{admission, origin::InputOrigin};
+        let channel = self.reservation.channel_id;
+        let provider = &self.shared.provider;
+        let message = self.reservation.inner.user_msg_id();
+        let turn = self.reservation.inner.turn_id(channel);
+        let mailbox = self.shared.mailbox(channel);
+        let snapshot = mailbox
+            .try_snapshot()
+            .await
+            .map_err(|_| "input mailbox unavailable")?;
+        if snapshot.v2_queue.is_some()
+            && let Some((_, ticket)) = InputOrigin::stable_identity(
+                channel.get(),
+                self.source.as_deref(),
+                self.metadata.as_ref(),
+            )
+        {
+            match admission::status(&mailbox, &admission::AdmissionTicket::stored(&ticket)).await? {
+                admission::AdmissionState::Committed => return Ok(Some((turn, "accepted"))),
+                admission::AdmissionState::Pending => return Err("input admission pending".into()),
+                admission::AdmissionState::Absent => {}
+            }
+        }
+        if snapshot.pending_user_dispatch == Some(message)
+            || snapshot.pending_user_dispatch_source_ids.contains(&message)
+            || snapshot
+                .intervention_queue
+                .iter()
+                .any(|item| item.source_message_ids.contains(&message))
+        {
+            return Ok(Some((turn, "queued")));
+        }
+        if snapshot.active_user_message_id == Some(message)
+            || snapshot.active_absorbed_source_ids.contains(&message)
+        {
+            return Ok(Some((turn, "started")));
+        }
+        let marker =
+            crate::services::turn_orchestrator::load_channel_pending_dispatch_marker_checked(
+                provider,
+                &self.shared.token_hash,
+                channel,
+            )?;
+        if marker.is_some_and(|(item, _)| {
+            item.message_id == message || item.source_message_ids.contains(&message)
+        }) {
+            return Ok(Some((turn, "queued")));
+        }
+        let target = OriginChannel {
+            provider: provider.as_str().into(),
+            channel_id: channel.get(),
+        };
+        match lookup(pool, "", origin, &[target]).await? {
+            Some(InputResult::Terminal(receipt)) => return Ok(Some((receipt.turn_id, "started"))),
+            Some(InputResult::Running { execution_id, .. }) => {
+                return Ok(Some((execution_id, "started")));
+            }
+            Some(InputResult::Accepted { .. }) => {
+                let status = if super::super::owner_takes_start(provider, channel.get()) {
+                    "accepted"
+                } else {
+                    "queued"
+                };
+                return Ok(Some((turn, status)));
+            }
+            None => {}
+        }
+        #[cfg(unix)]
+        if *provider == ProviderKind::Antigravity
+            && crate::services::agy_acp::steering::owns_message(pool, channel.get(), message.get())
+                .await
+                .map_err(|error| error.to_string())?
+        {
+            return Ok(Some((turn, "injected")));
+        }
+        Ok(None)
+    }
+
+    pub(crate) async fn clear(&self, actor: &str) -> Result<(), String> {
+        let outcome = HealthRegistry::clear_resolved_target(
+            &self.runtime.0.http,
+            &self.shared,
+            self.reservation.channel_id,
+            actor,
+            "turn/start:new_session".into(),
+        )
+        .await;
+        if outcome.cleared {
+            Ok(())
+        } else {
+            Err(outcome.reason.unwrap_or(outcome.notice))
+        }
+    }
+
     pub(crate) async fn start(
         self,
         prompt: String,
-        source: Option<String>,
-        metadata: Option<serde_json::Value>,
+        hint: Option<String>,
     ) -> Result<router::HeadlessTurnStartOutcome, router::HeadlessTurnStartError> {
-        if ["routine_id", "routine_run_id", "routine_run_mode"]
-            .iter()
-            .any(|key| {
-                metadata
-                    .as_ref()
-                    .is_some_and(|value| value.get(*key).is_some())
-            })
-        {
-            return Err(router::HeadlessTurnStartError::InvalidTarget(
-                "thread input cannot select a separate execution".into(),
-            ));
+        if let Some(thread) = &self.thread {
+            thread
+                .check_ready()
+                .await
+                .map_err(|error| router::HeadlessTurnStartError::Internal(error.into()))?;
         }
-        self.check_live()
-            .await
-            .map_err(|error| router::HeadlessTurnStartError::Internal(error.into()))?;
-        let channel = self.channel;
-        let provider = self.shared.provider.clone();
-        let metadata = Some(self.scope_metadata(metadata));
-        start_reserved_headless_agent_turn_with_shared(
-            self.shared,
-            channel,
-            provider,
+        let is_thread = self.thread.is_some();
+        let hint = self.thread.and_then(|thread| thread.start_name).or(hint);
+        start_with_runtime(
+            &self.shared,
+            &self.runtime,
             prompt,
-            source,
-            metadata,
-            None,
-            Some(false),
-            reserve_headless_agent_turn(channel),
+            self.source,
+            self.metadata,
+            hint,
+            is_thread.then_some(false),
+            self.reservation,
         )
         .await
     }

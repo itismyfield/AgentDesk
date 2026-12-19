@@ -15,10 +15,10 @@ fn child(name: &str) -> bool {
 }
 
 pub(crate) struct Host {
-    shared: Arc<SharedData>,
+    pub(crate) shared: Arc<SharedData>,
     pub(crate) registry: Arc<health::HealthRegistry>,
     pub(crate) pool: sqlx::PgPool,
-    mock: discord_mock::DiscordMockState,
+    pub(crate) mock: discord_mock::DiscordMockState,
     servers: Vec<tokio::task::JoinHandle<()>>,
     calls: std::path::PathBuf,
     channels: Vec<ChannelId>,
@@ -206,8 +206,28 @@ impl Host {
         }
     }
 
-    pub(crate) async fn with_thread(parent: ChannelId, thread: ChannelId) -> Self {
-        let mut host = Self::new(&[parent]).await;
+    pub(crate) async fn with_thread(
+        parent: ChannelId,
+        thread: ChannelId,
+        provider: ProviderKind,
+    ) -> Self {
+        let mut host = Self::with_provider(&[parent], true, provider.clone()).await;
+        let name = provider.as_str();
+        let binding = serde_json::json!({
+            "server": {}, "data": {"dir":"data"},
+            "agents": [{"id":"thread-start-agent","name":"Thread fixture","provider":name,
+                "channels":{(name):{"id":parent.to_string(),"name":Self::channel_name(&provider,parent),
+                    "workspace":host._workspace.path(),"thread_inherit":true}}}]
+        });
+        std::fs::write(
+            host._workspace.path().join("fixture.yaml"),
+            binding.to_string(),
+        )
+        .unwrap();
+        assert!(settings::resolve_workspace(parent, None).is_some());
+        host.mock
+            .park_first_placeholder
+            .store(false, std::sync::atomic::Ordering::SeqCst);
         std::fs::write(
             host._workspace.path().join("tmux"),
             "#!/bin/sh\necho \"can't find session: fixture\" >&2\nexit 1\n",
@@ -221,6 +241,75 @@ impl Host {
             .bot_connected
             .store(true, std::sync::atomic::Ordering::SeqCst);
         host
+    }
+
+    pub(crate) fn hold_managed_row(&self, channel: ChannelId) {
+        let row = InflightTurnState::new(
+            self.shared.provider.clone(),
+            channel.get(),
+            None,
+            7,
+            9747999,
+            0,
+            "previous input".into(),
+            None,
+            None,
+            None,
+            None,
+            0,
+        );
+        crate::services::discord::inflight::save_inflight_state_create_new(&row).unwrap();
+    }
+
+    pub(crate) async fn assert_managed_row_preserved(&self, channel: ChannelId) {
+        let row = crate::services::discord::inflight::load_inflight_state_read_only(
+            &self.shared.provider,
+            channel.get(),
+        )
+        .unwrap();
+        assert_eq!(row.user_msg_id, 9747999);
+        assert!(
+            self.shared
+                .mailbox(channel)
+                .snapshot()
+                .await
+                .cancel_token
+                .is_none()
+        );
+    }
+
+    pub(crate) fn fail_termination(&self) {
+        std::fs::write(
+            self._workspace.path().join("tmux"),
+            "#!/bin/sh\necho 'permission denied' >&2\nexit 1\n",
+        )
+        .unwrap();
+    }
+
+    pub(crate) fn count_dispatches(channel: ChannelId) {
+        *super::super::provider_dispatch::COUNTED_DISPATCHES
+            .lock()
+            .unwrap() = Some((channel.get(), 0));
+    }
+
+    pub(crate) fn dispatches(channel: ChannelId) -> usize {
+        let (target, count) = super::super::provider_dispatch::COUNTED_DISPATCHES
+            .lock()
+            .unwrap()
+            .take()
+            .unwrap();
+        assert_eq!(target, channel.get());
+        count
+    }
+
+    pub(crate) async fn session(&self, channel: ChannelId) -> Option<String> {
+        self.shared
+            .core
+            .lock()
+            .await
+            .sessions
+            .get(&channel)
+            .and_then(|session| session.session_id.clone())
     }
 
     pub(crate) fn capture_turn(
