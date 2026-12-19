@@ -239,6 +239,15 @@ impl Request<'_> {
         else {
             return Ok(Headless::Queued);
         };
+        if http_input && saved {
+            super::super::intake_turn::inflight_create_log::record_turn_start_origin(
+                self.shared,
+                self.provider,
+                self.channel,
+                state,
+            )
+            .await;
+        }
         Ok(Headless::Proceed(AgyForeground::from_http_claim(
             saved,
             state,

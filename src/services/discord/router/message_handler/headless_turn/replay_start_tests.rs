@@ -19,6 +19,7 @@ pub(crate) struct Host {
     pub(crate) registry: Arc<health::HealthRegistry>,
     pub(crate) pool: sqlx::PgPool,
     pub(crate) mock: discord_mock::DiscordMockState,
+    terminal_ack: Arc<std::sync::Mutex<Option<String>>>,
     servers: Vec<tokio::task::JoinHandle<()>>,
     calls: std::path::PathBuf,
     channels: Vec<ChannelId>,
@@ -44,6 +45,12 @@ impl Host {
     }
 
     async fn with_provider(channels: &[ChannelId], storage: bool, provider: ProviderKind) -> Self {
+        use crate::app_state::AppState;
+        use crate::services::dispatched_sessions::{
+            HookSessionBody, HookSessionQuery, hook_session_with_query,
+        };
+        use axum::extract::{Query, State};
+
         let root = crate::config::TestRuntimeRootGuard::new();
         let _ = tracing_subscriber::fmt()
             .with_max_level(tracing::Level::INFO)
@@ -84,7 +91,7 @@ impl Host {
             .unwrap();
         assert!(version.contains("PostgreSQL"));
         let broadcast_tx = crate::eventbus::new_broadcast();
-        let app_state = crate::app_state::AppState::<health::HealthRegistry> {
+        let app_state = AppState::<health::HealthRegistry> {
             pg_pool: Some(pool.clone()),
             config: Arc::new(config),
             batch_buffer: crate::eventbus::spawn_batch_flusher(broadcast_tx.clone()),
@@ -105,39 +112,35 @@ impl Host {
         } else {
             router
         };
-        let app =
-            router
-                .route(
-                    "/api/dispatched-sessions/webhook",
-                    axum::routing::post(
-                        |state: axum::extract::State<
-                            crate::app_state::AppState<health::HealthRegistry>,
-                        >,
-                         query: axum::extract::Query<
-                            crate::services::dispatched_sessions::HookSessionQuery,
-                        >,
-                         body: axum::Json<
-                            crate::services::dispatched_sessions::HookSessionBody,
-                        >| async move {
-                            let terminal = body.status.as_deref() == Some("idle");
-                            let result =
-                                crate::services::dispatched_sessions::hook_session_with_query(
-                                    state, query, body,
-                                )
-                                .await;
-                            if terminal
-                                && std::env::var("ADK_TEST_REPLAY_PEER_ROLE").ok().as_deref()
-                                    == Some("owner")
-                            {
-                                println!("P5_TERMINAL_SNAPSHOT_BARRIER");
-                                tokio::time::sleep(Duration::from_millis(500)).await;
-                            }
-                            result
-                        },
-                    ),
-                )
-                .fallback(|| async { axum::Json(serde_json::json!({"ok": true})) })
-                .with_state(app_state);
+        let terminal_ack = Arc::new(std::sync::Mutex::new(None));
+        let confirmed = terminal_ack.clone();
+        let app = router
+            .route(
+                "/api/dispatched-sessions/webhook",
+                axum::routing::post(
+                    move |state: State<AppState<health::HealthRegistry>>,
+                          query: Query<HookSessionQuery>,
+                          body: axum::Json<HookSessionBody>| async move {
+                        let terminal = body.status.as_deref() == Some("idle");
+                        let channel = body.channel_id.clone();
+                        let fenced = query.expected_turn_nonce.is_some();
+                        let result = hook_session_with_query(state, query, body).await;
+                        if terminal && fenced && result.is_ok() {
+                            *confirmed.lock().unwrap() = channel;
+                        }
+                        if terminal
+                            && std::env::var("ADK_TEST_REPLAY_PEER_ROLE").ok().as_deref()
+                                == Some("owner")
+                        {
+                            println!("P5_TERMINAL_SNAPSHOT_BARRIER");
+                            tokio::time::sleep(Duration::from_millis(500)).await;
+                        }
+                        result
+                    },
+                ),
+            )
+            .fallback(|| async { axum::Json(serde_json::json!({"ok": true})) })
+            .with_state(app_state);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -195,6 +198,7 @@ impl Host {
             registry,
             pool,
             mock,
+            terminal_ack,
             servers: vec![server, discord],
             calls,
             channels: channels.to_vec(),
@@ -339,12 +343,24 @@ impl Host {
                 .await
                 .expect("bridge completion")
                 .unwrap();
-            assert_eq!(
-                self.mock.post_count(channel.get(), &response),
-                1,
-                "{response}"
+            let messages = self.mock.delivered_texts();
+            let mut matching = messages.iter().filter(|text| {
+                crate::services::discord::session_banner::relays_body(text, &response)
+            });
+            let Some(wire) = matching.next() else {
+                panic!("missing {response} in {messages:?}");
+            };
+            assert!(
+                matching.next().is_none(),
+                "duplicate {response} in {messages:?}"
             );
-            assert_eq!(self.mock.visible_delivery_count(&response), 1, "{response}");
+            assert_eq!(self.mock.post_count(channel.get(), wire), 1, "{response}");
+            assert_eq!(self.mock.visible_delivery_count(wire), 1, "{response}");
+            assert_eq!(
+                self.terminal_ack.lock().unwrap().take(),
+                Some(channel.to_string()),
+                "unconfirmed terminal session update for {response}"
+            );
             (input.prompt, input.session_id)
         }
     }
