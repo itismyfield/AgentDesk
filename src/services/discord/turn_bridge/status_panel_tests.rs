@@ -421,8 +421,6 @@ async fn refresh_sequence_keeps_wip_warning(worktree: &Path) {
 // durable-singleton commit failure must NOT be reported as a completion
 // failure: the watcher tail reads that `false` as "recover this panel" and
 // hands it to `status_panel_orphan_store::drain()`, which `delete_message`s it.
-// The 2026-07-24 operator repro lost two live panels this way
-// (`panel_message_id=1546054800000000000` / `…333334000000`).
 //
 // The inflight row here has already moved on to the NEXT turn's panel and no
 // durable singleton was ever written, so `commit_if_owned_or_current` genuinely
