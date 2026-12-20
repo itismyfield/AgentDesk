@@ -2,8 +2,8 @@ use chrono::{DateTime, Utc};
 use sqlx::{Row, postgres::PgRow};
 
 use crate::services::agents::serialization::{
-    agent_skill, build_channel_deeplinks, dedup_dispatched_sessions, dispatched_session_json,
-    timeline_event_json,
+    DispatchedSessionView, agent_skill, build_channel_deeplinks, dedup_dispatched_sessions,
+    dispatched_session_view, timeline_event_json,
 };
 use crate::services::session_activity::SessionActivityResolver;
 use adk_runtime::services::analytics::routing_audit;
@@ -186,11 +186,11 @@ pub async fn list_agent_skills_pg(
         .collect())
 }
 
-async fn list_agent_dispatched_sessions_pg_json(
+async fn list_agent_dispatched_sessions_pg(
     pool: &sqlx::PgPool,
     agent_id: &str,
     guild_id: Option<&str>,
-) -> Result<Vec<serde_json::Value>, sqlx::Error> {
+) -> Result<Vec<DispatchedSessionView>, sqlx::Error> {
     // SQL only orders by recency. Dedupe + activity-aware ranking are done in
     // application code with SessionActivityResolver because raw status can lag.
     let rows = sqlx::query(
@@ -211,19 +211,19 @@ async fn list_agent_dispatched_sessions_pg_json(
         .map(agent_dispatched_session_row_from_pg)
         .collect::<Result<Vec<_>, sqlx::Error>>()?;
 
-    Ok(build_agent_dispatched_sessions_json(rows, guild_id))
+    Ok(build_agent_dispatched_sessions(rows, guild_id))
 }
 
-pub async fn load_agent_dispatched_sessions_pg_json(
+pub async fn load_agent_dispatched_sessions_pg(
     pool: &sqlx::PgPool,
     agent_id: &str,
     guild_id: Option<&str>,
-) -> Result<Vec<serde_json::Value>, AgentQueryLookupError> {
+) -> Result<Vec<DispatchedSessionView>, AgentQueryLookupError> {
     if !agent_exists_pg(pool, agent_id).await? {
         return Err(AgentQueryLookupError::AgentNotFound);
     }
 
-    Ok(list_agent_dispatched_sessions_pg_json(pool, agent_id, guild_id).await?)
+    Ok(list_agent_dispatched_sessions_pg(pool, agent_id, guild_id).await?)
 }
 
 fn agent_dispatched_session_row_from_pg(
@@ -261,16 +261,16 @@ fn agent_dispatched_session_row_from_pg(
     })
 }
 
-fn build_agent_dispatched_sessions_json(
+fn build_agent_dispatched_sessions(
     rows: Vec<AgentDispatchedSessionRow>,
     guild_id: Option<&str>,
-) -> Vec<serde_json::Value> {
+) -> Vec<DispatchedSessionView> {
     let guild_id = guild_id
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string);
     let mut resolver = SessionActivityResolver::new();
-    let resolved: Vec<serde_json::Value> = rows
+    let resolved: Vec<DispatchedSessionView> = rows
         .into_iter()
         .map(|row| {
             let effective = resolver.resolve(
@@ -283,7 +283,7 @@ fn build_agent_dispatched_sessions_json(
             let (channel_web_url, channel_deeplink_url) =
                 build_channel_deeplinks(row.thread_channel_id.as_deref(), guild_id.as_deref());
 
-            dispatched_session_json(
+            dispatched_session_view(
                 row.id,
                 row.session_key,
                 row.agent_id,
@@ -426,7 +426,7 @@ mod tests {
 
     #[test]
     fn dispatched_session_service_maps_happy_row() {
-        let sessions = build_agent_dispatched_sessions_json(
+        let sessions = build_agent_dispatched_sessions(
             vec![AgentDispatchedSessionRow {
                 id: 7,
                 session_key: Some("remote:agentdesk-1".to_string()),
@@ -445,7 +445,7 @@ mod tests {
         );
 
         assert_eq!(sessions.len(), 1);
-        let session = &sessions[0];
+        let session = serde_json::json!(&sessions[0]);
         assert_eq!(session["id"], 7);
         assert_eq!(session["session_key"], "remote:agentdesk-1");
         assert_eq!(session["agent_id"], "project-agentdesk");
@@ -469,7 +469,7 @@ mod tests {
 
     #[test]
     fn dispatched_session_service_maps_empty_rows() {
-        let sessions = build_agent_dispatched_sessions_json(Vec::new(), Some("guild-1"));
+        let sessions = build_agent_dispatched_sessions(Vec::new(), Some("guild-1"));
 
         assert!(sessions.is_empty());
     }

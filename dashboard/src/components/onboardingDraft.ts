@@ -1,3 +1,8 @@
+import type {
+  OnboardingChannel, OnboardingConnectionStatus, OnboardingGuild,
+  OnboardingProviderCheckResponse, OnboardingValidateTokenResponse,
+} from "../api/generated/dashboardResponses";
+export type { OnboardingResumeState, OnboardingSetupMode } from "../api/generated/dashboardResponses";
 import { STORAGE_KEYS } from "../lib/storageKeys";
 import {
   readLocalStorageValue,
@@ -5,12 +10,11 @@ import {
   writeLocalStorageValue,
 } from "../lib/useLocalStorage";
 
-export interface BotInfo {
-  valid: boolean;
-  bot_id?: string;
-  bot_name?: string;
-  error?: string;
-}
+export type BotInfo = Pick<OnboardingValidateTokenResponse, "valid" | "bot_id" | "bot_name" | "error">;
+
+export type SelectableOnboardingGuild = Omit<OnboardingGuild, "channels"> & {
+  channels: Array<OnboardingChannel & { id: string; name: string }>;
+};
 
 export interface ProviderBotEntry {
   provider: "claude" | "codex" | "gemini";
@@ -36,42 +40,10 @@ export interface ChannelAssignment {
   channelName: string;
 }
 
-export interface ProviderStatus {
-  installed: boolean;
-  logged_in: boolean;
-  version?: string;
-}
+type ProviderCheck = Extract<OnboardingProviderCheckResponse, { installed: boolean }>;
+export type ProviderStatus = Pick<ProviderCheck, "installed" | "logged_in"> & Partial<Pick<ProviderCheck, "version">>;
 
-export interface OnboardingCompletionState {
-  stage?: string;
-  partial_apply?: boolean;
-  retry_recommended?: boolean;
-  last_error?: string | null;
-}
-
-export type OnboardingSetupMode = "fresh" | "rerun";
-export type OnboardingResumeState = "none" | "draft_available" | "partial_apply";
-
-export interface OnboardingStatusResponse {
-  owner_id?: string;
-  guild_id?: string;
-  bot_tokens?: {
-    provider?: string;
-    announce?: string;
-    notify?: string;
-    provider2?: string;
-  };
-  bot_providers?: {
-    provider?: ProviderBotEntry["provider"];
-    provider2?: ProviderBotEntry["provider"];
-  };
-  completion_state?: OnboardingCompletionState;
-  partial_apply?: boolean;
-  retry_recommended?: boolean;
-  draft_available?: boolean;
-  setup_mode?: OnboardingSetupMode;
-  resume_state?: OnboardingResumeState;
-}
+type OnboardingDraftLocation = Pick<OnboardingConnectionStatus, "owner_id" | "guild_id">;
 
 export interface OnboardingDraft {
   version: 1;
@@ -306,20 +278,10 @@ export function pickPreferredOnboardingDraft(
     : meaningfulLocal;
 }
 
-/**
- * Build the draft to apply when a (newer) SERVER draft was preferred over the
- * local one. Server drafts are always persisted with bot tokens CLEARED
- * (redacted) for safety, so applying one verbatim would overwrite the locally
- * held raw tokens with blanks on the suppressed first sync. Restore each missing
- * token from the existing local draft FIRST, then fall back to
- * `/api/onboarding/status` (which returns no per-slot token in production). The
- * returned draft is a fresh object; inputs are not mutated.
- */
 export function restoreServerDraftTokens(
   serverDraft: OnboardingDraft,
   localDraft: OnboardingDraft | null,
-  statusData: OnboardingStatusResponse,
-  serverHasExistingSetup: boolean,
+  statusData: OnboardingDraftLocation,
 ): OnboardingDraft {
   const restored: OnboardingDraft = {
     ...serverDraft,
@@ -350,45 +312,6 @@ export function restoreServerDraftTokens(
     }
     if (!restored.notifyToken && localDraft.notifyToken) {
       restored.notifyToken = localDraft.notifyToken;
-    }
-  }
-
-  // Secondary fallback: tokens surfaced by the status endpoint (fresh setups).
-  if (!serverHasExistingSetup) {
-    if (
-      statusData.bot_tokens?.provider &&
-      restored.providerBots.length > 0 &&
-      !restored.providerBots[0].token
-    ) {
-      restored.providerBots[0] = {
-        ...restored.providerBots[0],
-        provider: statusData.bot_providers?.provider ?? restored.providerBots[0].provider,
-        token: statusData.bot_tokens.provider,
-      };
-    }
-    if (statusData.bot_tokens?.provider2) {
-      if (restored.providerBots.length < 2) {
-        restored.providerBots = [
-          ...restored.providerBots,
-          {
-            provider: statusData.bot_providers?.provider2 ?? "codex",
-            token: statusData.bot_tokens.provider2,
-            botInfo: null,
-          },
-        ];
-      } else if (!restored.providerBots[1].token) {
-        restored.providerBots[1] = {
-          ...restored.providerBots[1],
-          provider: statusData.bot_providers?.provider2 ?? restored.providerBots[1].provider,
-          token: statusData.bot_tokens.provider2,
-        };
-      }
-    }
-    if (statusData.bot_tokens?.announce && !restored.announceToken) {
-      restored.announceToken = statusData.bot_tokens.announce;
-    }
-    if (statusData.bot_tokens?.notify && !restored.notifyToken) {
-      restored.notifyToken = statusData.bot_tokens.notify;
     }
   }
 

@@ -35,7 +35,6 @@ Pending == {"queued", "held"}
 Delivered == {"composing", "pasted", "joined", "running", "ended", "answered"}
 \* i8432: the watcher refuses A's soft terminal, so A's token outlives A's answer.
 TerminalOk == Scenario # "i8432"
-\* A turn AgentDesk did not start has no Discord anchor and no mailbox token.
 AnchoredA == Scenario # "external"
 Fixed == <<refl, mark, merged, aLost, aTo, bTo, leases>>
 \* The anchor A's one answer must reply to.
@@ -51,7 +50,9 @@ Overwrites == Mutant = "NonceOverwrite" /\ leases >= 1 /\ a = "running"
 
 Init == /\ a = IF Scenario = "idle" THEN "none" ELSE "running"
         /\ screen = IF Scenario = "idle" THEN "Idle" ELSE "Busy"
-        /\ token = IF Scenario \in {"idle", "external"} THEN "none" ELSE "A"
+        /\ token \in CASE Scenario = "idle" -> {"none"}
+                         [] Scenario = "external" -> {"none", "A"}
+                         [] OTHER -> {"A"}
         /\ b = "absent" /\ keys = 0 /\ aReplies = 0 /\ bReplies = 0
         /\ wake = FALSE /\ blocker = Blocker
         /\ refl = FALSE /\ mark = FALSE /\ merged = FALSE /\ aLost = FALSE
