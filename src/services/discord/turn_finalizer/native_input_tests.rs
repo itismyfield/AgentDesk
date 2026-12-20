@@ -1123,7 +1123,10 @@ mod native_redesign_red {
             );
             let result = deliver_fixture(&shared, capture, &id).await;
             if between_executions {
-                assert_eq!(result, Err(format!("native effect receipt not retired for {channel}")));
+                assert_eq!(
+                    result,
+                    Err(format!("native effect receipt not retired for {channel}"))
+                );
             } else {
                 assert_eq!(result, Ok(true));
             }

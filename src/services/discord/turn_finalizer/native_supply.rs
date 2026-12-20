@@ -17,7 +17,11 @@ fn receipt_link(event: &BindingEvent) -> Option<(&SourceId, &SourceId)> {
         BindingRecord::Bound {
             old: Some(old),
             new: BindingTarget::Source(new),
-            cause: BindingCause::Startup | BindingCause::Resume | BindingCause::SameSessionVerified | BindingCause::Unknown,
+            cause:
+                BindingCause::Startup
+                | BindingCause::Resume
+                | BindingCause::SameSessionVerified
+                | BindingCause::Unknown,
             parent_hint: None,
             evidence,
         } if event.provider == ShadowProvider::Claude && !evidence.reclaims && old == new => {
@@ -74,24 +78,38 @@ pub(in crate::services::discord::turn_finalizer) fn check_origin(
         if !same_file(old, new) {
             return Err("native source refresh changed physical identity".into());
         }
-        let mut prior = || history.next().filter(|row| row.seq < event.seq && scoped(row));
+        let mut prior = || {
+            history
+                .next()
+                .filter(|row| row.seq < event.seq && scoped(row))
+        };
         let Some(mut row) = prior() else { break };
         if matches!(&event.record, BindingRecord::Bound { evidence, .. } if evidence.reclaims)
             && matches!(&row.record, BindingRecord::Bound { new: BindingTarget::Pending { payload_session_id, .. }, .. }
                 if !payload_session_id.is_empty() && payload_session_id != &old.session_id)
         {
-            let Some(kept) = prior().filter(|kept| kept.seq < row.seq) else { break };
+            let Some(kept) = prior().filter(|kept| kept.seq < row.seq) else {
+                break;
+            };
             row = kept;
         }
         let previous = match &row.record {
-            BindingRecord::Bound { new: BindingTarget::Source(source), .. } if source == old => row,
-            BindingRecord::Resolved { resolves_seq, source } if source == old => {
+            BindingRecord::Bound {
+                new: BindingTarget::Source(source),
+                ..
+            } if source == old => row,
+            BindingRecord::Resolved {
+                resolves_seq,
+                source,
+            } if source == old => {
                 let Some(pending) = prior().filter(|pending| {
                     pending.seq == *resolves_seq
                         && matches!(&pending.record, BindingRecord::Bound {
                             new: BindingTarget::Pending { payload_session_id, .. }, ..
                         } if payload_session_id == &source.session_id)
-                }) else { break };
+                }) else {
+                    break;
+                };
                 if pending.resolved_source(&events)? != Some((source, row.seq)) {
                     break;
                 }
