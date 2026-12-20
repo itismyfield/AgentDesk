@@ -227,33 +227,26 @@ async fn s1b_activated_legacy_watcher_start_409_delivers_the_same_original_once_
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn s1b_watcher_409_deliver_injects_once_into_busy_claude_pane_pg() {
+async fn s1b_watcher_start_queues_once_behind_busy_claude_pg() {
     let fixture = Fixture::with_provider(7_896_453, ProviderKind::Claude).await;
+    let _gateway = crate::services::discord::health::test_support::gateway_ready_for_tests(
+        &fixture.shared,
+        &[fixture.destination],
+    )
+    .await;
     let pane = InjectPane::new(fixture.destination, "external");
     let mut input = assistant_input(fixture.destination);
     input["provider"] = json!("claude");
 
     let start = fixture.watcher_start(&input).await;
-    assert_eq!(start.0, StatusCode::CONFLICT, "{}", start.1);
-    assert_eq!(start.1["reason"], "external_turn_active");
+    assert_eq!(start.0, StatusCode::OK, "{}", start.1);
+    assert_eq!(start.1["status"], "queued");
     assert_eq!(imsg_reply_obligation_count(&fixture.pool).await, 0);
     assert!(pane.records().is_empty());
-
-    let body = input.to_string();
-    let request = || ADMISSION_ENABLED_FOR_TEST.scope(false, deliver(&fixture.app, AGENT, &body));
-    let response = request().await;
-    assert_eq!(response.0, StatusCode::OK, "{}", response.1);
-    assert_eq!(response.1["delivery"], "injected");
-    assert_eq!(pane.records().len(), 1);
-    assert!(pane.transcript_recorded_the_paste());
-    assert_eq!(request().await, response);
-    assert_eq!(pane.records().len(), 1);
-    assert!(
-        queue_texts(&fixture.shared, fixture.destination)
-            .await
-            .is_empty()
+    assert_eq!(
+        queue_texts(&fixture.shared, fixture.destination).await,
+        ["status?"]
     );
-    assert_eq!(imsg_reply_obligation_count(&fixture.pool).await, 1);
     drop(pane);
     fixture.finish().await;
 }

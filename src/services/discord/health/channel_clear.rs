@@ -73,8 +73,19 @@ impl HealthRegistry {
         let (http, shared) = resolve_direct_channel_runtime(self, channel_id, &provider)
             .await
             .map_err(ChannelClearError::Runtime)?;
+        Ok(Self::clear_resolved_target(&http, &shared, channel_id, actor, reason).await)
+    }
+
+    pub(super) async fn clear_resolved_target(
+        http: &std::sync::Arc<poise::serenity_prelude::Http>,
+        shared: &std::sync::Arc<super::SharedData>,
+        channel_id: ChannelId,
+        actor: &str,
+        reason: String,
+    ) -> ChannelClearOutcome {
+        let provider = &shared.provider;
         let result = ClearCommand::Http { reason }
-            .run(&http, &shared, &provider, channel_id, actor)
+            .run(http, shared, provider, channel_id, actor)
             .await;
         let (cleared, refused, turn_stopped, discarded_count, notice, reason) = match result {
             Ok(report) => {
@@ -90,11 +101,11 @@ impl HealthRegistry {
                 (false, true, false, None, error.clone(), Some(error))
             }
         };
-        let posted = channel_id.say(&http, &notice).await;
+        let posted = channel_id.say(http, &notice).await;
         if let Err(error) = &posted {
             tracing::warn!(channel_id = channel_id.get(), %error, "clear notice not posted");
         }
-        Ok(ChannelClearOutcome {
+        ChannelClearOutcome {
             cleared,
             refused,
             turn_stopped,
@@ -103,6 +114,6 @@ impl HealthRegistry {
             provider: provider.as_str().to_string(),
             notice,
             notice_message_id: posted.ok().map(|message| message.id.get().to_string()),
-        })
+        }
     }
 }
