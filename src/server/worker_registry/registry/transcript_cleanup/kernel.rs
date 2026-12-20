@@ -11,7 +11,7 @@ use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, SystemTime};
 use uuid::Uuid;
 
-const MAX_AGE: Duration = Duration::from_secs(30 * 86_400);
+pub(in super::super) const MAX_AGE: Duration = Duration::from_secs(30 * 86_400);
 const MAX_RECORD: u64 = 1024 * 1024;
 const MAX_ENTRIES: usize = 32_768;
 const MAX_DEPTH: usize = 32;
@@ -415,11 +415,15 @@ fn codex_rollout(file: &File, expected: Uuid, held: &TranscriptProtection) -> bo
     };
     let parse = |value: &serde_json::Value| value.as_str().and_then(|id| Uuid::parse_str(id).ok());
     let payload = &event["payload"];
-    let parent = &payload["parent_thread_id"];
+    let parents = [
+        &payload["parent_thread_id"],
+        &payload["source"]["subagent"]["thread_spawn"]["parent_thread_id"],
+    ];
     event["type"] == "session_meta"
         && parse(&payload["id"]) == Some(expected)
-        && (parent.is_null() || parse(parent).is_some_and(|parent| !held.ids.contains(&parent)))
-        && payload["source"].get("subagent").is_none()
+        && parents.into_iter().all(|parent| {
+            parent.is_null() || parse(parent).is_some_and(|parent| !held.ids.contains(&parent))
+        })
 }
 
 #[derive(Clone, Copy)]
@@ -715,6 +719,50 @@ mod tests {
         );
         assert_eq!(report.codex_deleted_files, 0);
         assert!(file.exists());
+    }
+
+    #[test]
+    fn expired_subagent_rollout_is_kept_only_while_its_parent_is_protected() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().canonicalize().unwrap();
+        let root = home.join(".codex/sessions/2026/09/27");
+        fs::create_dir_all(&root).unwrap();
+        let held = Uuid::from_u128(40);
+        let gone = Uuid::from_u128(41);
+        let now = SystemTime::now();
+        let rollouts = [
+            (Uuid::from_u128(42), gone, serde_json::Value::Null),
+            (Uuid::from_u128(43), held, serde_json::Value::Null),
+            (Uuid::from_u128(44), gone, serde_json::json!(held)),
+        ]
+        .map(|(id, spawn_parent, parent)| {
+            let path = root.join(format!("rollout-2026-09-27T00-00-00-{id}.jsonl"));
+            let header = serde_json::json!({
+                "type": "session_meta",
+                "payload": {
+                    "id": id,
+                    "parent_thread_id": parent,
+                    "source": {"subagent": {"thread_spawn": {"parent_thread_id": spawn_parent}}},
+                },
+            });
+            fs::write(&path, format!("{header}\n")).unwrap();
+            stamp(&path, now - Duration::from_secs(31 * 86_400));
+            path
+        });
+        let report = cleanup(
+            &home,
+            now,
+            || false,
+            || {
+                both(TranscriptProtection {
+                    ids: HashSet::from([held]),
+                    ..Default::default()
+                })
+            },
+        );
+        assert_eq!(report.codex_deleted_files, 1);
+        assert!(!rollouts[0].exists());
+        assert!(rollouts[1].exists() && rollouts[2].exists());
     }
 
     #[test]

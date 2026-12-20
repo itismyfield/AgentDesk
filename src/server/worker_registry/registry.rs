@@ -12,7 +12,10 @@ async fn protected_transcript_ids(
 ) -> Option<std::collections::HashSet<uuid::Uuid>> {
     let ids = tokio::time::timeout(
         wait,
-        crate::db::dispatched_sessions::load_live_bound_session_ids_pg(&pool),
+        crate::db::dispatched_sessions::load_transcript_retained_session_ids_pg(
+            &pool,
+            transcript_cleanup::MAX_AGE,
+        ),
     )
     .await
     .ok()
