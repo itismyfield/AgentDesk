@@ -919,6 +919,9 @@ class LandingRequiredCI(unittest.TestCase):
             script.parent.mkdir(parents=True)
             script.write_text(
                 "import sys\nfrom pathlib import Path\n"
+                "artifact = Path(sys.argv[sys.argv.index('--artifact-dir') + 1])\n"
+                "artifact.mkdir(parents=True, exist_ok=True)\n"
+                "(artifact / 'manifest.json').touch(exist_ok=False)\n"
                 "assert Path(sys.argv[4], '.git').is_file()\n"
                 "Path(sys.argv[4], 'FEATURES.md').write_text('regenerated\\n')\n"
             )
