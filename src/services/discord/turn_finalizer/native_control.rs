@@ -2,8 +2,7 @@ use super::SharedData;
 use crate::domain::human_input::native_source::Execution;
 use crate::services::discord::inflight::InflightTurnState;
 use crate::services::turn_orchestrator::native_settlement::{
-    AttemptId, ChannelStore, Disposition, EffectClaim, EffectConfirmation, NativeControlResult,
-    OriginalGroup,
+    AttemptId, ChannelStore, Disposition, EffectClaim, EffectConfirmation, OriginalGroup,
 };
 use poise::serenity_prelude::ChannelId;
 use serde_json::Value;
@@ -24,62 +23,12 @@ impl InflightTurnState {
     }
 }
 
-pub(super) async fn recover_terminated(
-    owner: &crate::services::discord::native_owners::ChannelOwner,
-    channel: u64,
-) -> Result<(), String> {
-    let attempts = {
-        let state = owner.lock().await;
-        state
-            .settlement()
-            .attempts()
-            .filter(|(id, attempt)| {
-                attempt.phase.unresolved()
-                    && state.settlement().native_control_result(id)
-                        == Some(NativeControlResult::Ended)
-            })
-            .map(|(id, _)| id.clone())
-            .collect::<Vec<_>>()
-    };
-    for id in attempts {
-        cancel_captured(
-            owner,
-            &crate::domain::provider::ProviderKind::Claude,
-            channel,
-            &id,
-        )
-        .await?;
-    }
-    Ok(())
-}
-
-pub async fn cancel_captured(
-    store: &crate::services::discord::native_owners::ChannelOwner,
-    provider: &crate::domain::provider::ProviderKind,
-    channel: u64,
-    id: &AttemptId,
-) -> Result<(), String> {
-    let ticket = store
-        .lock()
-        .await
-        .native_ticket(id)
-        .ok_or("native control ticket missing")?;
-    let row = super::active_supply::capture_row(provider, channel, &ticket)?;
-    settle_owned(
-        &mut *store.lock().await,
-        id,
-        row.as_ref(),
-        Settle::Cancelled,
-    )
-    .await
-}
-
-pub async fn cancel_owned(
+pub async fn cancel_owned<'a>(
     store: &crate::services::discord::native_owners::ChannelOwner,
     id: &AttemptId,
-    row: &crate::services::discord::inflight::InflightTurnState,
+    row: impl Into<Option<&'a InflightTurnState>>,
 ) -> Result<(), String> {
-    settle_owned(&mut *store.lock().await, id, Some(row), Settle::Cancelled).await
+    settle_owned(&mut *store.lock().await, id, row.into(), Settle::Cancelled).await
 }
 
 enum Settle {

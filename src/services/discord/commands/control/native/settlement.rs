@@ -16,7 +16,7 @@ use adk_discord::services::discord::{
     previous_provider_session::for_hosted_execution,
     shared_data::SharedData,
     shared_state::PortFuture,
-    turn_finalizer::{native_control::cancel_captured, native_effects::NativeEffectPorts},
+    turn_finalizer::{active_supply::cancel_captured, native_effects::NativeEffectPorts},
 };
 use poise::serenity_prelude::ChannelId;
 
