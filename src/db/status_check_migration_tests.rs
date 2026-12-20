@@ -990,6 +990,11 @@ async fn assert_schema_objects(pool: &PgPool, version: i64, objects: &[&str]) {
                      AND column_name=split_part($1,'.',2) AND is_nullable='NO')"
             }
             "constraint" => "SELECT EXISTS(SELECT 1 FROM pg_constraint WHERE conname=$1)",
+            "enum" => {
+                "SELECT EXISTS(SELECT 1 FROM pg_enum
+                   WHERE enumtypid=to_regtype(split_part($1, ':', 1))
+                     AND enumlabel=split_part($1, ':', 2))"
+            }
             "validated_constraint" => {
                 "SELECT EXISTS(SELECT 1 FROM pg_constraint
                    WHERE conrelid=to_regclass(split_part($1, ':', 1))
