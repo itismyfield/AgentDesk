@@ -126,24 +126,19 @@ module PrNextestWiring
     Digest::SHA256.hexdigest(JSON.generate(shape))
   end
 
-  def self.fake_uploads(action)
-    {
-      "pr_fake_build" => [{"name" => "Upload fake E2E binaries", "uses" => action, "with" => {
-        "name" => "fake-e2e-bin", "path" => "${{ runner.temp }}/fake-e2e-bin",
-        "if-no-files-found" => "error", "retention-days" => 1, "compression-level" => 0, "overwrite" => true}}],
-      "pr_fake_e2e" => [{"name" => "Upload fake E2E evidence", "if" => "failure() || cancelled()", "uses" => action,
-        "with" => {"name" => "fake-e2e-evidence-${{ github.run_attempt }}", "path" => "${{ runner.temp }}/fake-e2e-evidence",
-          "if-no-files-found" => "error", "retention-days" => 7}}],
-    }
-  end
+  FAKE_WORKFLOW = ".github/workflows/fake-e2e.yml"
+  MAIN_FAKE = {"uses" => "./#{FAKE_WORKFLOW}"}.freeze
+  PR_FAKE = MAIN_FAKE.merge("needs" => "changes", "if" => "${{ !github.event.pull_request.draft }}").freeze
 
-  def self.check_fake_e2e(jobs, errors)
-    {
-      "pr_fake_build" => "bf5e04ca009f85b5e6561f2b0cbdb287cadc807a975ae70f31df7798c02b4e7e",
-      "pr_fake_e2e" => "4032e3c28add775edba929a0f4c6d4708894851d59764d90b8eb0c70c4d62d4f",
-    }.each do |id, digest|
-      errors << "#{id} must retain its advisory job contract" unless jobs[id] && job_fingerprint(jobs[id]) == digest
-    end
+  def self.check_fake_e2e(main_jobs, pr_jobs, workflow, errors)
+    errors << "CI Main must require fake E2E" unless main_jobs["fake_e2e"] == MAIN_FAKE
+    errors << "CI PR must run fake E2E on non-drafts" unless pr_jobs["fake_e2e"] == PR_FAKE
+    jobs = workflow.fetch("jobs")
+    expected = {
+      "build" => "03b2f4409ed32ebb96e3c5d0b01a1424fe14a3c1897d05d5787f9fa009e0c568",
+      "test" => "596ecabf052cc651002e2da97daffbe2cae42b991649e4c0ef920a37b7501a30",
+    }
+    errors << "fake E2E must retain its build and test contract" unless jobs.transform_values { |job| job_fingerprint(job) } == expected
   end
 
   def self.proof_upload(upload_action)
