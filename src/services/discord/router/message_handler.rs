@@ -64,6 +64,8 @@ mod agy_claim {
             && state.input_origin_ids.contains(&claim.guid)
     }
 }
+#[cfg(unix)]
+mod live_tui_binding;
 mod provider_isolation;
 mod tui_followup;
 mod turn_lifecycle;
