@@ -151,17 +151,13 @@ pub(super) fn retry_screen(
         .map_or(Screen::Unknown, |((), screen, _)| screen)
 }
 
-pub(super) fn run_attached(
+pub(super) fn run_followup(
     session: &str,
-    attached: &super::Attached,
+    path: &Path,
+    target: &HerdrTarget,
     plan: &[TuiInputAction],
     cancel: Option<&CancelToken>,
 ) -> InputRun {
-    let path = attached.transcript.as_path();
-    let target = &attached.target;
-    if !attached.bound || attached.awaiting_clear {
-        return run_ready(session, path, target, plan, cancel);
-    }
     if cancel_requested(cancel) {
         return InputRun::Cancelled { confirmed: 0 };
     }

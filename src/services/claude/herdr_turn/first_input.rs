@@ -360,7 +360,12 @@ fn write(
                 .transpose();
             let run = clear.map_or_else(std::convert::identity, |_| {
                 let _ = composer::take_touched();
-                composer::run_attached(logical, &attached, &plan, cancel)
+                let submit = if attached.bound && !attached.awaiting_clear {
+                    composer::run_followup
+                } else {
+                    composer::run_ready
+                };
+                submit(logical, path, &attached.target, &plan, cancel)
             });
             record_outcome(record.clone(), &run);
             run
