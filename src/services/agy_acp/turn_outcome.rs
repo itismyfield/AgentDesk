@@ -271,15 +271,13 @@ pub(super) fn prompt_failure(
 }
 
 pub fn inline_media_budget_exceeded(message: &str, stderr: &str) -> bool {
-    crate::services::stream_json_cli::runner::matches_stream_error(
-        message,
-        stderr,
-        &[
-            ("total inline media exceeds", false),
-            ("request inline media budget exceeded", true),
-            ("exceeds remaining inline media budget", true),
-        ],
-    )
+    static SINGLE_REQUEST: LazyLock<Regex> =
+        LazyLock::new(|| re(r"(?i-u:total inline media exceeds)"));
+    static CONVERSATION: LazyLock<Regex> = LazyLock::new(|| {
+        re(r"(?i-u:request inline media budget exceeded|exceeds remaining inline media budget)")
+    });
+    let reported = |pattern: &Regex| pattern.is_match(message) || pattern.is_match(stderr);
+    !reported(&SINGLE_REQUEST) && reported(&CONVERSATION)
 }
 
 pub(super) fn media_failure(text: &str, reached_model: bool) -> Option<TurnFailure> {

@@ -86,9 +86,6 @@
   "src/services/session_host/herdr/policy/consent/settlement.rs": {
     "contains": 1
   },
-  "src/services/stream_json_cli/runner.rs": {
-    "contains": 1
-  },
   "src/services/tui_o/writer/actor/fresh_resume.rs": {
     "==": 1
   },
