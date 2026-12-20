@@ -55,7 +55,9 @@ mod scenario {
     }
 
     const THREAD_ID: u64 = CHANNEL_ID + 20;
-    const FAKE_E2E_WAIT_CAP: Duration = Duration::from_secs(60);
+    pub(crate) const FAKE_E2E_WAIT_CAP: Duration = Duration::from_secs(60);
+    pub(crate) const FAKE_E2E_OUTER_CAP: Duration =
+        Duration::from_secs(FAKE_E2E_WAIT_CAP.as_secs() * 2);
 
     fn binary_name(provider: &str) -> &str {
         match provider {
