@@ -255,6 +255,20 @@ mod scenario {
                 .replace("__ROOT__", &json!(r).to_string())
                 .replace("__CASE__", &json!(evidence).to_string())
                 .replace("__PROVIDER__", &json!(kind).to_string());
+            let script = if name == "placed9636" {
+                fs::write(
+                    r.join("bin/probe.py"),
+                    script.replace("pathlib.Path(sys.argv[0]).name", "PROVIDER"),
+                )
+                .unwrap();
+                r#"#!/bin/sh
+if [ -n "$HERDR_PANE_ID" ]; then exit 73; fi
+exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
+"#
+                .to_string()
+            } else {
+                script
+            };
             fs::write(&provider, script).unwrap();
             fs::set_permissions(&provider, fs::Permissions::from_mode(0o700)).unwrap();
             fs::write(r.join("prompt.md"), "Answer the current message.").unwrap();
@@ -277,6 +291,10 @@ mod scenario {
                 "github":{"repos":[],"sync_interval_minutes":0},
                 "data":{"dir":r.join("data"),"db_name":"test.sqlite"},"database":{"enabled":true}
             });
+            if name == "owned9636" {
+                config["session_hosts"]["tmux_channels"] = json!([CHANNEL_ID.to_string()]);
+                config["tui_o"] = json!({"turn":{"all_owned":false}});
+            }
             if kind == "antigravity" {
                 config["discord"]["bots"]["provider"]["provider"] = json!(kind);
                 config["agy_acp"] = json!({"enabled":true});
@@ -971,8 +989,10 @@ mod scenario {
             binary: PathBuf,
         ) -> Self {
             let mut test = Self::configured(name, kind).await;
-            let pane_env = if matches!(name, "new-thread" | "upgrade-thread" | "missing-workspace")
-            {
+            let pane_env = if matches!(
+                name,
+                "owned9636" | "new-thread" | "upgrade-thread" | "missing-workspace"
+            ) {
                 "TMUX_PANE"
             } else {
                 "HERDR_PANE_ID"

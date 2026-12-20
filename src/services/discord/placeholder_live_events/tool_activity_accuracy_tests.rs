@@ -170,7 +170,7 @@ fn accuracy_codex_spawn_wait_rollout_keeps_launch_ack_out_of_running_count() {
             );
             for surface in [&panel, &footer] {
                 assert!(
-                    !surface.contains("Subagents")
+                    surface.contains("Subagents")
                         && !surface.contains("✓ Task")
                         && !surface.contains("PRIVATE_"),
                     "{surface}"

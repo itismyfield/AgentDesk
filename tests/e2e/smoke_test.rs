@@ -1061,6 +1061,57 @@ mod fake_discord {
         resume_and_busy_replay_deliver_once("codex").await;
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_codex_owned_stop_pg() {
+        await_within(
+            async {
+                let t = Scenario::start_for(
+                    "codex",
+                    "owned9636",
+                    json!({"warm9636":{"answer":"ready9636","background":true}}),
+                )
+                .await;
+                let event = t.send("warm9636");
+                t.completed(&event).await;
+                std::fs::write(t.evidence.join("background"), "").unwrap();
+                t.until("native turn", || t.evidence.join("streaming.json").exists())
+                    .await;
+                t.send("busy9636");
+                t.until("native receipt", || {
+                    t.evidence.join("absorbed.json").exists()
+                })
+                .await;
+                t.send("!stop");
+                t.until("Escape", || !t.receipts("interrupts").is_empty())
+                    .await;
+                assert_eq!(t.receipts("interrupts").len(), 1);
+                t.assert_inputs(&["warm9636", "busy9636"]);
+            },
+            WAIT_CAP,
+        )
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_codex_placed_clear_pg() {
+        await_within(
+            async {
+                let t = Scenario::start_for("codex", "placed9636", json!({})).await;
+                t.send("original9636");
+                t.until("placed without launch evidence", || {
+                    std::fs::read_to_string(t.root.path().join("logs/dcserver.stdout.log"))
+                        .is_ok_and(|log| log.contains("evidence: Err("))
+                })
+                .await;
+                t.send("!clear");
+                t.visible("세션을 초기화했어요.").await;
+                assert!(t.receipts("inputs").is_empty());
+            },
+            WAIT_CAP,
+        )
+        .await;
+    }
+
     async fn resume_and_busy_replay_deliver_once(provider: &'static str) {
         await_within(async{
             let t=Scenario::start_for(provider,"duplicate",json!({

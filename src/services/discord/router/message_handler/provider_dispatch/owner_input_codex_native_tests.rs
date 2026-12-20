@@ -178,7 +178,32 @@ async fn a_codex_start_joins_the_busy_turn_once() {
     assert_eq!(next_settle(&mut settled, &rig.trace).await, Ok(()));
     let body = fs::read_to_string(rig.renderer.join("body")).unwrap();
     assert!(body.contains(PROMPT), "{body}");
+    use discord::turn_stop::{CommandStop, begin_user_stop};
+    let _mode = crate::services::tui_o::cutover::test_override::force_channels(&[]);
+    let stop = || {
+        begin_user_stop(
+            &rig.shared,
+            &ProviderKind::Codex,
+            rig.channel,
+            true,
+            "/stop",
+        )
+    };
+    assert!(!rig.mailbox.has_active_turn().await.unwrap());
+    assert!(matches!(stop().await, CommandStop::NoActiveTurn));
+    append(&row(
+        json!({"type":"response_item","payload":{"type":"message","role":"user",
+        "content":[{"type":"input_text","text":body}],
+        "internal_chat_message_metadata_passthrough":{"turn_id":"native-turn"}}}),
+    ));
+    assert!(
+        matches!(stop().await, CommandStop::Observed(true)),
+        "absorbed input must authorize Escape"
+    );
     append(&answer_for("native-turn", "the pane turn finished"));
+    append(&opening("successor", "another direct input"));
+    assert!(matches!(stop().await, CommandStop::NoActiveTurn));
+    append(&answer_for("successor", "done"));
     tokio::time::sleep(Duration::from_secs(6)).await;
     let delivered = rig.state().await;
     assert_eq!(
@@ -253,4 +278,42 @@ async fn a_codex_start_delivers_during_a_named_turn_pg() {
 async fn a_codex_start_runs_after_its_turns_own_abort_pg() {
     let name = "a_codex_start_runs_after_its_turns_own_abort_pg";
     codex_pg(name, 7_772_204, Rollout::Aborted).await;
+}
+
+#[tokio::test]
+async fn codex_lost_selector_recovers_only_the_live_parent() {
+    use crate::services::discord::router::message_handler::provider_isolation::restore_live_tui_provider_session_from_binding as restore;
+    if !creator_child(concat!(
+        module_path!(),
+        "::codex_lost_selector_recovers_only_the_live_parent"
+    )) {
+        return;
+    }
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let id = 7_772_223;
+    let provider = ProviderKind::Codex;
+    let rig = IntakeRig::build(id, false, provider.clone(), None, Some(false), None, None).await;
+    let name = provider.build_tmux_session_name(&format!("a1-rollback-{id}"));
+    let recover = || restore(&rig.shared, rig.channel, &provider, Some(&name), None);
+    let mut core = rig.shared.core.lock().await;
+    let session = core.sessions.get_mut(&rig.channel).unwrap();
+    let sid = session.session_id.take().unwrap();
+    drop(core);
+    assert_eq!(recover().await.map(|v| v.0), Some(sid.clone()));
+    assert_eq!(
+        rig.shared.core.lock().await.sessions[&rig.channel]
+            .session_id
+            .as_ref(),
+        Some(&sid)
+    );
+    let parent = fs::read_to_string(&rig.transcript).unwrap();
+    fs::write(
+        &rig.transcript,
+        parent.replace(r#""cli""#, r#"{"subagent":"review"}"#),
+    )
+    .unwrap();
+    assert!(recover().await.is_none());
+    fs::write(&rig.transcript, parent).unwrap();
+    crate::services::tui_prompt_dedupe::clear_tmux_runtime_binding(&name);
+    assert!(recover().await.is_none());
 }
