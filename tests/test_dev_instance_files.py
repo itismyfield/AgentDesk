@@ -313,6 +313,78 @@ class InstanceLiveFilesTests(unittest.TestCase):
         result = self.publish({"alive": True}, live_sockets={path: identity})
         self.assertEqual(result[1], (self.root / "runtime/resources-owner.json").stat().st_ino)
 
+    def test_codex_arg0_links_allow_runtime_publication(self):
+        cli = self.base / "codex"
+        cli.touch(mode=0o700)
+        directory = self.root / "home/.adk/profiles/codex/test-codex/tmp/arg0-macos/codex-arg0A_9-x"
+        directory.mkdir(parents=True)
+        for name in ("applypatch", "apply_patch"):
+            (directory / name).symlink_to(cli)
+        with self.assertRaises(files.InstanceError):
+            files.validate_tree(self.root)
+        self.declaration["codex_login"] = {"cli": str(cli)}
+        (self.root / "manifest.json").write_text(json.dumps(self.declaration))
+        with self.subTest(operation="validate"):
+            files.validate_tree(self.root)
+        with self.subTest(operation="publish"):
+            self.publish({"owned": True})
+            self.assertTrue((self.root / "runtime/resources-owner.json").is_file())
+
+    def test_codex_arg0_rejects_forged_links_and_unsafe_cli(self):
+        cli = self.base / "codex"
+        other = self.base / "other"
+        for binary in (cli, other):
+            binary.touch(mode=0o700)
+        self.declaration["codex_login"] = {"cli": str(cli)}
+        (self.root / "manifest.json").write_text(json.dumps(self.declaration))
+        directory = self.root / "home/.adk/profiles/codex/test-codex/tmp/arg0-macos/codex-arg0A9"
+        link = directory / "applypatch"
+        for path, target in (
+            (self.root / "outputs" / directory.name / link.name, cli),
+            (directory.with_name("codex-arg0") / link.name, cli),
+            (directory.with_name("codex-arg0.bad") / link.name, cli),
+            (directory / "other", cli),
+            (link, other),
+        ):
+            with self.subTest(path=path, target=target):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.symlink_to(target)
+                with self.assertRaises(files.InstanceError):
+                    files.validate_tree(self.root)
+                path.unlink()
+        link.symlink_to(cli)
+        duplicate = self.base / "duplicate"
+        os.link(link, duplicate, follow_symlinks=False)
+        with self.assertRaises(files.InstanceError):
+            files.validate_tree(self.root)
+        duplicate.unlink()
+        original_stat, original_readlink = os.stat, os.readlink
+
+        def foreign_link(name, **kwargs):
+            entry = original_stat(name, **kwargs)
+            if name == link.name:
+                fields = list(entry)
+                fields[stat.ST_UID] += 1
+                return os.stat_result(fields)
+            return entry
+
+        def replace_link(name, **kwargs):
+            target = original_readlink(name, **kwargs)
+            duplicate.symlink_to(other)
+            duplicate.replace(link)
+            return target
+
+        with patch.object(os, "stat", foreign_link), self.assertRaises(files.InstanceError):
+            files.validate_tree(self.root)
+        with patch.object(os, "readlink", replace_link), self.assertRaises(files.InstanceError):
+            files.validate_tree(self.root)
+        link.unlink()
+        link.symlink_to(cli)
+        for mode in (0o600, 0o720, 0o702):
+            cli.chmod(mode)
+            with self.subTest(mode=mode), self.assertRaises(files.InstanceError):
+                files.validate_tree(self.root)
+
     def agy_log_paths(self):
         link = self.root / "home/.gemini/antigravity-cli/cli.log"
         target = link.parent / "log/cli-20261215_114603.log"
