@@ -14,6 +14,63 @@ impl Message {
 }
 
 impl ChannelMailboxHandle {
+    pub async fn settle_agy_delivery(
+        &self,
+        channel: poise::serenity_prelude::ChannelId,
+        token: &str,
+        delivered: std::collections::BTreeSet<u64>,
+    ) -> Result<(), String> {
+        use crate::services::provider::ProviderKind;
+        use crate::services::turn_orchestrator::QueuePersistenceContext;
+        let persistence = QueuePersistenceContext::new(&ProviderKind::Antigravity, token, None);
+        let (path, namespace) = v2_queue(&persistence, channel)?;
+        self.v2_request(move |slot| {
+            if slot.is_some() {
+                return Err("agy delivery cannot replace a live queue owner".into());
+            }
+            let raw = match std::fs::read_to_string(&path) {
+                Ok(raw) => raw,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+                Err(e) => return Err(e.to_string()),
+            };
+            let Some(snapshot) = super::super::compat::ownerless_v2(&persistence.provider, &raw)
+            else {
+                return Ok(());
+            };
+            let matches = |entry: &RetainedInput| {
+                let input = &entry.input;
+                input.attempt.is_none()
+                    && input.legacy_attempt.is_none()
+                    && !entry.native_held()
+                    && input.members().all(|item| {
+                        item.channel_id.is_none_or(|id| id == channel.get())
+                            && delivered.contains(&item.message_id)
+                            && item
+                                .source_message_ids
+                                .iter()
+                                .all(|id| delivered.contains(id))
+                    })
+            };
+            if !snapshot.retained_inputs.iter().any(matches) {
+                return Ok(());
+            }
+            let mut owner = Owner::from_bytes(path, namespace, Some(raw))?;
+            let mut next = owner.snapshot.clone();
+            let now = origin::now_ms();
+            for entry in next.retained_inputs.extract_if(.., |entry| matches(entry)) {
+                for item in entry.input.members() {
+                    next.terminal_identities.push(TerminalIdentity {
+                        identity: sources::identity(item),
+                        settled_at_ms: now,
+                        native_attempt: None,
+                    });
+                }
+            }
+            owner.commit(next)
+        })
+        .await
+    }
+
     pub async fn v2_has_queued_input(&self, message: u64) -> Result<bool, String> {
         self.v2_request(move |slot| {
             Ok(slot.as_ref().is_some_and(|owner| {

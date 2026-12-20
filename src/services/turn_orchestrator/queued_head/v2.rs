@@ -236,7 +236,10 @@ impl Owner {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             Err(e) => return Err(e.to_string()),
         };
-        // Only state an earlier incarnation committed makes this adoption a restart.
+        Self::from_bytes(path, namespace, bytes)
+    }
+
+    fn from_bytes(path: PathBuf, namespace: String, bytes: Option<String>) -> Result<Self, String> {
         let warm = bytes.is_none();
         let snapshot = match bytes.as_deref() {
             Some(raw) => sources::restore(raw, &namespace)?,

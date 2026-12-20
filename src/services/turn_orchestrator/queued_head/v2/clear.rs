@@ -5,7 +5,7 @@ use crate::db::turns::TerminalOutcome;
 use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::{
     ChannelMailboxState, ClearChannelResult, QueuePersistenceContext,
-    clear_channel::ActivePolicy,
+    clear_channel::{ActivePolicy, refused},
     clear_pending_user_dispatch, pending_queue_item_to_intervention,
     pending_queue_persistence::{
         capture_clear_marker, clear_exact_marker, load_channel_pending_dispatch_marker_checked,
@@ -21,6 +21,23 @@ type Cleared = (Vec<MessageId>, Vec<PendingQueueItem>);
 /// Legacy and unreadable files keep their existing replacement path. A parsed V2 file always
 /// clears through its owner, including the scratch state used when no mailbox is registered.
 pub(in crate::services::turn_orchestrator) fn clear_channel(
+    state: &mut ChannelMailboxState,
+    channel: ChannelId,
+    persistence: &QueuePersistenceContext,
+    active: ActivePolicy,
+) -> Option<ClearChannelResult> {
+    let temporary = super::super::compat::ownerless(&persistence.provider);
+    if temporary && state.queued_head.v2.is_some() {
+        return Some(refused("queue_read_only"));
+    }
+    let result = clear_with_owner(state, channel, persistence, active);
+    if temporary {
+        state.queued_head.v2 = None;
+    }
+    result
+}
+
+fn clear_with_owner(
     state: &mut ChannelMailboxState,
     channel: ChannelId,
     persistence: &QueuePersistenceContext,
@@ -48,9 +65,7 @@ pub(in crate::services::turn_orchestrator) fn clear_channel(
         .as_ref()
         .is_some_and(|owner| owner.needs_native_clear())
     {
-        result.persistence.failed.push("native_input");
-        result.persistence.count_unknown = true;
-        return Some(result);
+        return Some(refused("native_input"));
     }
     let protected: Vec<_> = state
         .active_user_message_id

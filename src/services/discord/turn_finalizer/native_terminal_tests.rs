@@ -1379,6 +1379,88 @@ async fn native_effects_db_wait_and_late_ack_isolated_pg() {
     db.drop().await;
 }
 
+#[tokio::test]
+async fn completed_native_receipt_retires_input_while_projection_is_blocked_pg() {
+    use super::native_redesign_red::r3_boot;
+    use crate::services::discord::{inflight, turn_finalizer::native_effects::NativeEffectPorts};
+
+    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let root = runtime.path().canonicalize().unwrap();
+    let authority = adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let shared = r3_boot(&root, &authority, &pool, 1);
+    let channel = 99010426;
+    let (f, id, owner) = effect_fixture(
+        &shared,
+        &root.join("runtime/delivery.json"),
+        channel,
+        true,
+        effect_target(&root),
+    )
+    .await;
+    let (key, actor) = b2b_active(&f, &shared).await;
+    let row = b2b_row(&f);
+    commit_fixture_effect(
+        &pool,
+        &owner,
+        &id,
+        &f,
+        &row,
+        Some("delivered"),
+        Disposition::Executed,
+    )
+    .await;
+    let lock = inflight::inflight_state_path(
+        &inflight::inflight_runtime_root().unwrap(),
+        &ProviderKind::Claude,
+        channel,
+    )
+    .with_extension("json.lock");
+    fs::remove_file(&lock).unwrap();
+    fs::create_dir(&lock).unwrap();
+    let ports = NativeEffectPorts::new(&shared);
+    assert!(ports.drive(&owner, &id).await.is_err());
+    assert_eq!(
+        owner
+            .lock()
+            .await
+            .claim_effect(&id)
+            .await
+            .unwrap()
+            .unwrap()
+            .step(),
+        settlement::EffectStep::Projection
+    );
+    let mailbox = shared.mailbox(key.channel_id);
+    let saved = mailbox
+        .v2_request(|slot| slot.as_ref().unwrap().json())
+        .await
+        .unwrap();
+    assert_eq!(saved["retained_inputs"].as_array().unwrap().len(), 0);
+    assert_eq!(
+        saved["terminal_identities"][0]["identity"]["primary"],
+        key.user_msg_id
+    );
+    let persistence = shared.queue_persistence_context(&ProviderKind::Claude, key.channel_id);
+    assert!(
+        mailbox
+            .finish_turn(persistence)
+            .await
+            .removed_token
+            .is_none()
+    );
+    assert!(Arc::ptr_eq(
+        &mailbox.snapshot().await.cancel_token.unwrap(),
+        &actor
+    ));
+    fs::remove_dir(&lock).unwrap();
+    assert!(ports.drive(&owner, &id).await.unwrap());
+    assert_retired(&owner, &id, settlement::Disposition::Executed).await;
+    pool.close().await;
+    db.drop().await;
+}
+
 async fn commit_fixture_effect(
     pool: &sqlx::PgPool,
     owner: &EffectOwner,
