@@ -94,7 +94,6 @@ pub(super) async fn restore_queued_work(
     for work in [
         RestartWork::Queue,
         RestartWork::Dispatch,
-        RestartWork::Inflight,
         RestartWork::Consent,
     ] {
         for channel in shared.remaining_restart_work(work) {
@@ -286,6 +285,8 @@ async fn restore_and_hold(
             "  [{ts}] 📋 FLUSH: restored {added} pending queue item(s) from disk (skipped {skipped}: unowned={skipped_unowned}, sender={skipped_sender}, duplicate_or_discarded={skipped_duplicate}, persist_error={skipped_persist_error})"
         );
     }
+    #[cfg(test)]
+    held::pause_after_queue_merges().await;
     if !restored_dispatch_markers.is_empty() {
         let mut added = 0usize;
         let mut skipped_unowned = 0usize;
@@ -400,7 +401,6 @@ mod draft_tests;
 #[path = "queued_recovery_consent_tests.rs"]
 mod consent_tests;
 
-/// Opens intake only after this active runtime restored its queues and inflight work.
 pub(in crate::services::discord) async fn complete_active_reconcile(shared: &Arc<SharedData>) {
     mark_reconcile_complete(shared);
     #[cfg(unix)]

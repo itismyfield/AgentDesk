@@ -633,7 +633,6 @@ impl ShutdownReader {
 pub enum RestartWork {
     History,
     Queue,
-    Inflight,
     Dispatch,
     Consent,
     Owner,
@@ -686,20 +685,6 @@ impl SharedData {
                 channel,
             );
         }
-    }
-
-    pub(in crate::services::discord) fn inflight_restart_in_scope(
-        &self,
-        channel: ChannelId,
-    ) -> bool {
-        self.restart_work_in_scope(channel, RestartWork::Inflight)
-    }
-
-    pub(in crate::services::discord) fn finishing_inflight(
-        self: &Arc<Self>,
-        channel: ChannelId,
-    ) -> impl Drop + '_ {
-        self.finishing_restart(channel, RestartWork::Inflight)
     }
 
     pub fn finishing_restart(
