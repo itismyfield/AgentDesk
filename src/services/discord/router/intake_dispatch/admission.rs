@@ -379,7 +379,6 @@ pub(super) async fn admit_after_remote_check(
         IntakeAdmission::Transient(_, uploads) => *uploads = prepared_uploads,
         _ => {}
     }
-    log_nonlocal_admission(&admission, &channel_id, &user_msg_id);
     admission
 }
 
