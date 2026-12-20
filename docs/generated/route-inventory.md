@@ -155,7 +155,7 @@
 | `GET` | `/api/quotas/local` | `local_quotas::get_local_quotas` | `src/server/routes/local_quotas.rs:89` | `src/server/routes/domains/analytics.rs:14` |
 | `GET` | `/api/quotas/overview` | `local_quotas::overview::get` | `src/server/routes/local_quotas/overview.rs:64` | `src/server/routes/domains/analytics.rs:20` |
 | `GET` | `/api/rate-limits` | `analytics::rate_limits` | `src/server/routes/analytics.rs:182` | `src/server/routes/domains/analytics.rs:24` |
-| `POST` | `/api/rate-limits/ingest` | `analytics::ingest::ingest` | `src/server/routes/analytics/ingest.rs:135` | `src/server/routes/domains/analytics.rs:25` |
+| `POST` | `/api/rate-limits/ingest` | `analytics::ingest::ingest` | `src/server/routes/analytics/ingest.rs:127` | `src/server/routes/domains/analytics.rs:25` |
 | `GET` | `/api/receipt` | `receipt::get_receipt` | `src/server/routes/receipt.rs:486` | `src/server/routes/domains/analytics.rs:21` |
 | `GET` | `/api/release-notes` | `release_notes::list` | `src/server/routes/release_notes.rs:167` | `src/server/routes/domains/admin.rs:37` |
 | `PUT` | `/api/release-notes` | `release_notes::put` | `src/server/routes/release_notes.rs:110` | `src/server/routes/domains/admin.rs:37` |
