@@ -1,5 +1,3 @@
-use crate::services::stream_json_cli::stream_error::has_no_output_marker;
-
 /// Stale-resume error detection helpers.
 ///
 /// These functions detect "resume target gone" errors that fire when a
@@ -107,7 +105,7 @@ pub fn stream_error_has_stale_resume_error(message: &str, stderr: &str) -> bool 
 }
 
 pub fn stream_error_requires_terminal_session_reset(message: &str, stderr: &str) -> bool {
-    has_no_output_marker(message) || has_no_output_marker(stderr)
+    crate::services::stream_json_cli::stream_error::has_no_output_marker(message, stderr)
 }
 
 #[cfg(test)]
