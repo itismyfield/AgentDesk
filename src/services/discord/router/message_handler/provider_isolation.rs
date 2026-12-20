@@ -417,8 +417,17 @@ pub(super) async fn restore_live_tui_provider_session_from_binding(
     adk_session_key: Option<&str>,
     generation: Option<u64>,
 ) -> Option<(String, bool)> {
-    let (path, id) =
-        super::live_tui_binding::verified_session(provider, channel_id.get(), tmux_session_name)?;
+    let (path, id) = super::live_tui_binding::verified_session(
+        provider,
+        channel_id.get(),
+        tmux_session_name,
+        shared
+            .pg_pool
+            .as_ref()
+            .zip(adk_session_key)
+            .map(|(pool, key)| (pool, key, shared.token_hash.as_str())),
+    )
+    .await?;
     let memento_context_loaded = {
         let mut data = shared.core.lock().await;
         if let Some(session) = data.sessions.get_mut(&channel_id) {

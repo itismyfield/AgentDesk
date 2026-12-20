@@ -452,7 +452,8 @@ impl OwnerTurn {
                     .map(|path| (path, native))
             }
             Some(CodexTui) if matches!(host, TurnHost::Tmux) => {
-                verified_session(provider, id, Some(&session))
+                verified_session(provider, id, Some(&session), None)
+                    .await
                     .filter(|(_, sid)| native.as_ref().is_none_or(|expected| expected == sid))
                     .map(|(path, sid)| (path, Some(sid)))
             }

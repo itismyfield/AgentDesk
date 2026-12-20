@@ -304,13 +304,13 @@ pub(super) async fn handle_stream_tool_message(
                 is_error,
                 &projected,
             );
-            let content = projected.content.into_owned();
+            let projected_content = projected.content.into_owned();
             if is_error {
                 record_placeholder_live_event(
                     &shared_owned,
                     channel_id,
                     super::super::super::placeholder_live_events::RecentPlaceholderEvent::tool_error(
-                        &content,
+                        &projected_content,
                     ),
                 );
             }
@@ -458,7 +458,7 @@ pub(super) async fn handle_stream_tool_message(
                 SessionTranscriptEvent {
                     tool_name: last_tool_name.clone(),
                     summary: last_tool_summary.clone(),
-                    content,
+                    content: projected_content,
                     status: Some(
                         if is_error { "error" } else { "success" }.to_string(),
                     ),
