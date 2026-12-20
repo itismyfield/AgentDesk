@@ -62,6 +62,8 @@ pub struct NativeQueueClear {
     reservation: Option<v2_types::AttemptRef>,
     retained: Vec<(v2_types::AttemptRef, Vec<QueueIdentity>)>,
     marker: Option<ClearMarker>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    unattempted: Vec<(QueueIdentity, Vec<QueueIdentity>)>,
 }
 
 impl NativeQueueClear {
@@ -69,6 +71,7 @@ impl NativeQueueClear {
         self.originals
             .iter()
             .chain(self.retained.iter().flat_map(|(_, items)| items))
+            .chain(self.unattempted.iter().flat_map(|(_, items)| items))
             .chain(self.marker.iter().map(|marker| &marker.identity))
             .flat_map(|item| item.sources.iter().map(|source| source.message_id))
             .collect()
