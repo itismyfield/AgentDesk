@@ -99,12 +99,13 @@ impl InflightTurnState {
     pub(in crate::services::discord) fn native_projection(mut self) -> Self {
         if self.host_locator.is_none()
             && self.hosted_execution_nonce.is_none()
+            && self.tmux_execution_nonce.is_none()
             && let Some(pin) = &self.native_stop_user_pin
             && pin.matches_runtime(&self)
             && let Some(nonce) = &pin.input.spawn_nonce
         {
             self.output_path = Some(pin.input.output_path.clone());
-            self.hosted_execution_nonce = Some(nonce.clone());
+            self.tmux_execution_nonce = Some(nonce.clone());
         }
         self
     }
