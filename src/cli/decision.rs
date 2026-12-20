@@ -17,7 +17,8 @@ pub(crate) struct DecisionArgs {
 
 #[derive(Subcommand)]
 pub(crate) enum DecisionCommand {
-    /// Post a Decision request from a JSON body in its category's Decision forum
+    /// Post a Decision request from a JSON body in its category's Decision forum; with
+    /// `record_only: true` the answer is only recorded for `get` and never sent to a session
     Ask {
         /// Path of the request JSON, or `-` for stdin
         #[arg(long)]

@@ -69,10 +69,7 @@ impl Owner {
         if self.pending.is_some() {
             return Err("start failure commit requires recovery".into());
         }
-        if self.snapshot.head_injection.is_some()
-            || number != self.claim_number
-            || !self.claimed(front.1.message_id, front)
-        {
+        if !self.owns_claim(front, number) {
             return Ok(None);
         }
         if members.is_empty()

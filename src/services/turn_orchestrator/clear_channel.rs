@@ -3,6 +3,7 @@
 
 use std::path::Path;
 
+use adk_runtime::services::provider_hosting::provider_tui_hosting_driver_available;
 use poise::serenity_prelude::{ChannelId, MessageId};
 
 use super::closed_verdict::MailboxRefusal;
@@ -137,6 +138,7 @@ pub(super) fn clear_channel_state(
         && !matches!(
             queued_head::compat::inspect(&raw),
             Ok(queued_head::compat::SnapshotRead::ReadOnlyV2(_))
+                if provider_tui_hosting_driver_available(&persistence.provider)
         )
     {
         return ClearChannelResult {

@@ -334,7 +334,7 @@ impl Owner {
         let protected = head
             .filter(|_| reservation.is_none())
             .map_or(0, |head| head.members().count());
-        let mut retained = Vec::new();
+        let (mut retained, mut unattempted) = (Vec::new(), Vec::new());
         for entry in &self.snapshot.retained_inputs {
             if entry.native_held() || entry.notice.is_cleared() {
                 continue;
@@ -342,18 +342,17 @@ impl Owner {
             if !matches!(entry.disposition, Some(RetainedDisposition::KnownNotSent)) {
                 return Err("native clear cannot discard an unconfirmed retained input".into());
             }
-            let attempt = entry
-                .input
-                .attempt
-                .clone()
-                .ok_or("native clear retained attempt missing")?;
-            retained.push((
-                AttemptRef {
-                    identity: entry.input.identity.clone(),
-                    attempt,
-                },
-                entry.input.members().map(sources::identity).collect(),
-            ));
+            let members = entry.input.members().map(sources::identity).collect();
+            match entry.input.attempt.clone() {
+                Some(attempt) => retained.push((
+                    AttemptRef {
+                        identity: entry.input.identity.clone(),
+                        attempt,
+                    },
+                    members,
+                )),
+                None => unattempted.push((entry.input.identity.clone(), members)),
+            }
         }
         Ok(NativeQueueClear {
             originals: self
@@ -366,6 +365,7 @@ impl Owner {
             reservation,
             retained,
             marker: clear_marker(&persistence.provider, &persistence.token_hash, channel)?,
+            unattempted,
         })
     }
 
@@ -465,6 +465,28 @@ impl Owner {
             if let Some(debt) = debt {
                 next.owe_attempt(&debt, TerminalOutcome::Cancelled, at);
             }
+        }
+        for (identity, members) in &expected.unattempted {
+            let at = next
+                .retained_inputs
+                .iter()
+                .position(|entry| {
+                    matches!(entry.disposition, Some(RetainedDisposition::KnownNotSent))
+                        && entry.input.attempt.is_none()
+                        && entry.input.identity == *identity
+                        && entry
+                            .input
+                            .members()
+                            .map(sources::identity)
+                            .eq(members.iter().cloned())
+                })
+                .ok_or("native clear unattempted original changed")?;
+            let gone = next.retained_inputs.remove(at).input.original;
+            let body = source_admission::digest(&source_admission::canonical(&gone));
+            next.admission_binds.retain(|bind| {
+                !matches!(bind.at, BindAt::Opaque) || !bind.receipt.ends_with(&format!(":{body}"))
+            });
+            next.handoff_input_left(&sources::identity(&gone));
         }
         next.handoff_fronts_left();
         next.prune_readiness_holds();

@@ -316,13 +316,7 @@ impl ChannelMailboxHandle {
             let owner = slot.as_mut().ok_or("owner not adopted")?;
             let receipt = ticket.receipt(&front.1);
             if owner.pending.is_some()
-                || owner.snapshot.head_injection.is_some()
-                || owner.claim_number() != number
-                || !owner.claimed(front.1.message_id, &front)
-                || owner
-                    .front()
-                    .as_ref()
-                    .is_none_or(|current| !is_front(current, &front))
+                || !owner.owns_claim(&front, number)
                 || Owner::context_in(&owner.snapshot, &receipt)
                     .and_then(|saved| saved.execution.as_ref())
                     != Some(&context)

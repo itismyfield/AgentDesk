@@ -8,6 +8,9 @@ use crate::db::discord_audit::{self, Event};
 use crate::services::discord::SharedData;
 use crate::services::provider::ProviderKind;
 
+pub(in crate::services::discord) const SESSION_CLEAR_FAILED_RESPONSE: &str =
+    "세션을 초기화하지 못했어요. 잠시 후 /clear를 다시 실행해 주세요.";
+
 pub(in crate::services::discord) enum ClearCommand {
     Slash,
     Text,
