@@ -176,6 +176,91 @@ fn rehydrate(rig: &Rig, session: &str) {
 }
 
 #[tokio::test(start_paused = true)]
+async fn first_http_row_mismatch_releases_only_its_claim_for_periodic_recheck() {
+    use crate::services::discord::queue_io::input_owner::drive;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let channel = 9_884_021;
+    let message = 9_884_022;
+    let registry = ChannelMailboxRegistry::default();
+    let queue = registry.handle(ChannelId::new(channel));
+    let path = crate::services::discord::runtime_store::discord_pending_queue_root()
+        .unwrap()
+        .join("claude/idle-first-http")
+        .join(format!("{channel}.json"));
+    queue
+        .v2_adopt(path, "idle-first-http".into())
+        .await
+        .unwrap();
+    let original: PendingQueueItem = serde_json::from_value(json!({
+        "channel_id":channel,"message_id":message,"author_id":7,"author_is_bot":true,
+        "queued_generation":1,"source_message_ids":[message],"text":"first HTTP input"
+    }))
+    .unwrap();
+    queue
+        .v2_admit_ticket_with_context(
+            original.clone(),
+            "first-http".into(),
+            json!({"origin":"headless","source":"ha"}),
+        )
+        .await
+        .unwrap();
+    let reads = Arc::new(AtomicUsize::new(0));
+    let (sent, mut delivered) = tokio::sync::mpsc::unbounded_channel();
+    let drive = Arc::new(Drive {
+        mailbox: queue.clone(),
+        channel,
+        settled: None,
+        notice: None,
+        handoff: Arc::new({
+            let (queue, reads) = (queue.clone(), reads.clone());
+            move |front| {
+                let (queue, reads, sent) = (queue.clone(), reads.clone(), sent.clone());
+                Box::pin(async move {
+                    let claim = claim_turn(&queue, message, &front).await?.unwrap();
+                    let (settled, answer) = tokio::sync::oneshot::channel();
+                    let owner = OwnerTurn {
+                        mailbox: queue,
+                        claim,
+                        settled,
+                        runtime: None,
+                        origin: InputOrigin::HttpStart,
+                        late: Default::default(),
+                        recovery: Default::default(),
+                        refusal: Default::default(),
+                    };
+                    let expiry = ["expired_herdr_row_changed", "expired_herdr_start_pending"];
+                    if let Some(reason) = expiry.get(reads.fetch_add(1, Ordering::SeqCst)) {
+                        owner.defer_expiry(reason).await;
+                    } else {
+                        owner.complete_locally().await;
+                        sent.send(front.1).unwrap();
+                    }
+                    answer.await.unwrap()
+                })
+            }
+        }),
+    });
+    drive::wake(drive.clone());
+    let arrived = tokio::time::timeout(Duration::from_secs(10), delivered.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(arrived.message_id, message);
+    assert_eq!(arrived.text, original.text);
+    assert_eq!(reads.load(Ordering::SeqCst), 3);
+    assert!(delivered.try_recv().is_err());
+    queue
+        .v2_request(|slot| {
+            let owner = slot.as_ref().unwrap();
+            assert!(owner.front().is_none() && !owner.front_outstanding());
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
+#[tokio::test(start_paused = true)]
 async fn busy_front_reobserves_only_proven_transients_within_one_call() {
     use crate::services::discord::queue_io::input_owner::admission::Admission;
     use crate::services::discord::queue_io::input_owner::drive::claim_turn;

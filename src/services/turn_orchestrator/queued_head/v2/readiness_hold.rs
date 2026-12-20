@@ -26,23 +26,27 @@ pub(super) fn uncapped(original: &PendingQueueItem) -> bool {
     original.channel_id.is_some_and(pre_key_hold_enabled)
 }
 
-fn queued_binds<'a>(
+fn queued_executions<'a>(
     snapshot: &'a SnapshotV2,
     index: usize,
     member: &'a RefusedMember,
-) -> impl Iterator<Item = &'a AdmissionBind> {
-    snapshot.admission_binds.iter().filter(move |bind| {
+) -> impl Iterator<Item = (&'a AdmissionBind, Option<&'a Value>)> {
+    let binds = snapshot.admission_binds.iter().filter(move |bind| {
         matches!(&bind.at, BindAt::Queued { index: at, item }
             if *at == index && *item == member.fingerprint)
+    });
+    binds.map(|bind| {
+        (
+            bind,
+            bind.context.as_ref().and_then(|c| c.execution.as_ref()),
+        )
     })
 }
 
-fn execution(bind: &AdmissionBind) -> Option<&Value> {
-    bind.context.as_ref()?.execution.as_ref()
-}
-
-fn automatic_headless_start(context: &Value) -> bool {
-    context["origin"] == "headless" && !ChannelMailboxHandle::person_input(Some(context))
+fn automatic_headless_receipt(context: &Value) -> bool {
+    context["origin"] == "headless"
+        && !ChannelMailboxHandle::person_input(Some(context))
+        && metadata_origin_id(context.get("metadata")).is_some()
 }
 
 impl SnapshotV2 {
@@ -57,13 +61,10 @@ impl SnapshotV2 {
     ) -> bool {
         let member = refused::refused_member(original);
         let start = {
-            let mut binds = queued_binds(self, index, &member);
-            binds
-                .next()
-                .filter(|_| binds.next().is_none())
-                .and_then(|bind| execution(bind).map(|context| (bind, context)))
+            let mut binds = queued_executions(self, index, &member);
+            binds.next().filter(|_| binds.next().is_none())
         };
-        let Some((bind, context)) = start else {
+        let Some((bind, Some(context))) = start else {
             return false;
         };
         if context["origin"] == "routine"
@@ -72,17 +73,16 @@ impl SnapshotV2 {
                 .filter(|id| !id.trim().is_empty())
         {
             let origins = vec![run_id.to_owned()];
-            let receipt = bind.receipt.clone();
             let rejection = (
                 source_admission::digest(context),
                 false,
                 Some(reason.to_owned()),
             );
-            self.remember_routine_withdrawal(receipt, rejection);
+            self.remember_routine_withdrawal(bind.receipt.clone(), rejection);
             self.owe(original.message_id, origins, TerminalOutcome::Failed, now);
             return true;
         }
-        automatic_headless_start(context) && metadata_origin_id(context.get("metadata")).is_some()
+        automatic_headless_receipt(context)
     }
 }
 
@@ -449,9 +449,8 @@ impl Owner {
         next.owe_queued(0..unit.len(), TerminalOutcome::Failed, now);
         for (index, original) in unit.iter().enumerate() {
             let member = refused::refused_member(original);
-            let automatic_start = queued_binds(&next, index, &member)
-                .filter_map(execution)
-                .any(automatic_headless_start);
+            let receipt_owed = queued_executions(&next, index, &member)
+                .any(|(_, context)| context.is_some_and(automatic_headless_receipt));
             next.retained_inputs.push(RetainedInput {
                 input: InputAttempt {
                     identity: member.identity,
@@ -474,8 +473,7 @@ impl Owner {
                 disposition: Some(RetainedDisposition::KnownNotSent),
                 notice: NoticeIntent {
                     kind: "retained_retry_required".into(),
-                    // The automatic start's failure receipt satisfies its reporting obligation.
-                    enqueued: automatic_start,
+                    enqueued: receipt_owed,
                 },
             });
         }
