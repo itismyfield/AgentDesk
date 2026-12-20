@@ -953,15 +953,15 @@ mod fake_discord {
                     })
                 };
                 let (wake, retry) =
-                    tokio::join!(t.wake_watch("wake8705"), t.wake_watch("wake8705"));
-                assert_eq!(wake, retry);
-                t.until("first wake on original turn", || joined("wake8705"))
-                    .await;
+                    tokio::join!(t.wake_watch(1, "wake8705"), t.wake_watch(1, "wake8705"));
                 let user = t.send("user8705");
                 t.until("user input on original turn", || joined("user8705"))
                     .await;
                 t.assert_injection_delay(&user, "user8705");
-                assert_ne!(wake, t.wake_watch("again8705").await);
+                let wake = wake.unwrap();
+                assert_eq!(wake, retry.unwrap());
+                assert!(joined("wake8705"));
+                assert_ne!(wake, t.wake_watch(2, "again8705").await.unwrap());
                 t.until("second wake on original turn", || joined("again8705"))
                     .await;
                 t.release();
