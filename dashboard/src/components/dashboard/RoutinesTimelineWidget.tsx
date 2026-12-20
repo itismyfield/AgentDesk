@@ -24,7 +24,7 @@ import { useIsMobile } from "../common/overlay/useBreakpoint";
 import type { TFunction } from "./model";
 import { RoutineArchiveCalendar } from "./RoutineArchiveCalendar";
 import { RoutineDetailBody, RoutineDetailPane, routineDetailTitle } from "./RoutineDetail";
-import { describeRoutinePurpose, describeRoutineSchedule, filterLabel, formatRelative, formatScheduleAbsolute, isRoutineRunning, parseTime, ROUTINE_FILTERS, runInputQueued, runSummaryLabel, runStatusTone, sortRoutinesChronologically, statusLabel, statusTone, type RoutineFilter, type RoutineTone } from "./routineModel";
+import { describeRoutinePurpose, describeRoutineSchedule, filterLabel, formatRelative, formatScheduleAbsolute, isRoutineClosed, isRoutineRunning, parseTime, ROUTINE_FILTERS, runInputQueued, runSummaryLabel, runStatusTone, sortRoutinesChronologically, statusLabel, statusTone, type RoutineFilter, type RoutineTone } from "./routineModel";
 
 export { describeRoutinePurpose, describeRoutineSchedule, sortRoutinesChronologically, summarizeRoutineRunResult } from "./routineModel";
 export type { RoutineRunResultSummary } from "./routineModel";
@@ -541,7 +541,7 @@ export function RoutinesTimelineWidget({ t, localeTag, language, archive = false
 
   const toggleRoutine = async (routineId: string) => {
     const routine = routines.find((item) => item.id === routineId);
-    if (!routine || pendingIds.has(routineId) || (routine.status !== "enabled" && routine.status !== "paused")) return;
+    if (!routine || isRoutineClosed(routine) || pendingIds.has(routineId) || (routine.status !== "enabled" && routine.status !== "paused")) return;
     const previous = routine.status, pausing = previous === "enabled", next = pausing ? "paused" : "enabled";
     optimistic.current.set(routineId, next);
     setRoutines((list) => list.map((item) => (item.id === routineId ? { ...item, status: next } : item)));
@@ -559,7 +559,7 @@ export function RoutinesTimelineWidget({ t, localeTag, language, archive = false
   };
 
   const runNow = async (routine: RoutineRecord) => {
-    if (runningIds.has(routine.id) || routine.status !== "enabled" || Boolean(routine.in_flight_run_id)) return;
+    if (routine.wake_on_check || runningIds.has(routine.id) || routine.status !== "enabled" || Boolean(routine.in_flight_run_id)) return;
     setRunningIds((cur) => new Set(cur).add(routine.id));
     try {
       const res = await request(`/api/routines/${encodeURIComponent(routine.id)}/run-now`, { method: "POST", body: "{}", timeoutMs: 60_000, maxRetries: 0, suppressErrorToast: true }, runNowResponse);
@@ -604,7 +604,7 @@ export function RoutinesTimelineWidget({ t, localeTag, language, archive = false
     <div className="flex min-w-0 flex-col gap-4">
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--r-sm)] border border-[var(--line-soft)] bg-[var(--bg-1)] px-3 py-2.5">
         <Cap className="[word-break:keep-all]">{selectedRoutine.status === "enabled" ? m("예약 시각 전이라도 지금 바로 1회 실행할 수 있어요.", "Run this routine immediately outside its schedule.") : m("활성 상태인 루틴만 즉시 실행할 수 있어요.", "Enable this routine before running it now.")}</Cap>
-        <Button size="sm" variant="primary" icon={<Play size={14} />} loading={runningIds.has(selectedRoutine.id)} disabled={selectedRoutine.status !== "enabled" || Boolean(selectedRoutine.in_flight_run_id) || runningIds.has(selectedRoutine.id)} data-testid="routine-detail-run-now" onClick={() => void runNow(selectedRoutine)}>
+        <Button size="sm" variant="primary" icon={<Play size={14} />} loading={runningIds.has(selectedRoutine.id)} disabled={selectedRoutine.status !== "enabled" || Boolean(selectedRoutine.in_flight_run_id) || runningIds.has(selectedRoutine.id) || selectedRoutine.wake_on_check} data-testid="routine-detail-run-now" onClick={() => void runNow(selectedRoutine)}>
           {m("지금 실행", "Run now", "今すぐ実行", "立即运行")}
         </Button>
       </div>
@@ -726,7 +726,7 @@ export function RoutinesTimelineWidget({ t, localeTag, language, archive = false
                   const relative = enabled && due != null ? formatRelative(due, localeTag, now) : null, latest = runSummaryLabel(routine.last_run, t), threadUrl = threadUrlFor(routine);
                   const nextPhrase = enabled && due != null ? `${m("다음", "next", "次回", "下次")} ${nextText}` : nextText;
                   const rowLabel = `${title} (${routine.name}), ${schedule}, ${nextPhrase}${latest ? `, ${latest}` : ""}`;
-                  const runningNow = runningIds.has(routine.id) || Boolean(routine.in_flight_run_id), switchLocked = routine.status !== "enabled" && routine.status !== "paused", switchPending = pendingIds.has(routine.id);
+                  const runningNow = runningIds.has(routine.id) || Boolean(routine.in_flight_run_id), switchLocked = isRoutineClosed(routine) || (routine.status !== "enabled" && routine.status !== "paused"), switchPending = pendingIds.has(routine.id);
                   const switchLabel = routine.status === "detached" ? m(`${routine.name} 자동 실행 · 분리된 루틴이라 켜고 끌 수 없어요`, `${routine.name} automatic runs · detached routines cannot be switched`) : m(`${routine.name} 자동 실행`, `${routine.name} automatic runs`);
                   return (
                     <li key={routine.id} data-selected={selected || undefined} className={`flex min-w-0 flex-wrap items-center gap-2 px-3 py-2.5 sm:px-4 ${ROW_HOVER_CLASS}`} style={selected ? SELECTED_ROW_STYLE : undefined}>
@@ -744,7 +744,7 @@ export function RoutinesTimelineWidget({ t, localeTag, language, archive = false
                         {latest ? <Chip tone={CHIP_TONE[runStatusTone(routine.last_run?.status)]} className="inline-flex @max-[36rem]/routine-list:hidden">{latest}</Chip> : null}
                       </button>
                       <div className="ml-auto flex shrink-0 items-center gap-1.5">
-                        <Button size="sm" variant="secondary" icon={<Play size={13} />} loading={runningIds.has(routine.id)} disabled={!enabled || runningNow} data-testid={`routine-run-now-${routine.id}`} aria-label={m(`${routine.name} 지금 실행`, `Run ${routine.name} now`)} onClick={() => void runNow(routine)}>
+                        <Button size="sm" variant="secondary" icon={<Play size={13} />} loading={runningIds.has(routine.id)} disabled={!enabled || runningNow || routine.wake_on_check} data-testid={`routine-run-now-${routine.id}`} aria-label={m(`${routine.name} 지금 실행`, `Run ${routine.name} now`)} onClick={() => void runNow(routine)}>
                           {m("지금 실행", "Run now")}
                         </Button>
                         {threadUrl ? <a href={threadUrl} target="_blank" rel="noreferrer" data-testid={`routine-thread-${routine.id}`} aria-label={m(`${routine.name} 디스코드 스레드 열기`, `Open ${routine.name} Discord thread`)} className="inline-flex size-11 shrink-0 items-center justify-center rounded-[var(--r-sm)] text-[var(--fg-muted)] hover:text-[var(--fg)]"><MessageSquare size={16} aria-hidden /></a> : null}
