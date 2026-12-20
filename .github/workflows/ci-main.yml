@@ -28,7 +28,7 @@ on:
         default: false
 
 concurrency:
-  group: ci-main-${{ github.sha }}
+  group: ci-main-${{ github.ref }}-${{ github.sha }}
   # Let the running main build finish so each merge can yield a green SHA for pinned deploys.
   cancel-in-progress: false
 
@@ -45,6 +45,9 @@ permissions:
   contents: read
 
 jobs:
+  fake_e2e:
+    uses: ./.github/workflows/fake-e2e.yml
+
   reuse_pr_sweep:
     name: Find a full PR sweep for the main tree
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == 1
@@ -60,7 +63,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         id: checkout
-        timeout-minutes: 1
+        timeout-minutes: 2
         continue-on-error: true
         with:
           fetch-depth: 2
@@ -116,6 +119,16 @@ jobs:
       workers: ${{ steps.plan.outputs.workers }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: checkout
+        timeout-minutes: 2
+        continue-on-error: true
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Retry checkout
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 3
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
           fetch-depth: 2
@@ -144,12 +157,12 @@ jobs:
           tool: cargo-nextest@0.9.149
       - name: Setup sccache
         if: runner.environment == 'github-hosted'
-        id: cache_setup
-        timeout-minutes: 2
+        id: sccache
+        timeout-minutes: 3
         continue-on-error: true
         uses: ./.github/actions/sccache-or-nothing
       - name: Build uncached after setup timeout
-        if: steps.cache_setup.outcome == 'failure'
+        if: steps.sccache.outcome == 'failure'
         uses: ./.github/actions/sccache-or-nothing
         with:
           enabled: "false"
@@ -290,6 +303,15 @@ jobs:
       CI: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: checkout
+        timeout-minutes: 2
+        continue-on-error: true
+        with:
+          persist-credentials: false
+      - name: Retry checkout
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 3
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
       - name: Download nextest plan
@@ -400,6 +422,15 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: checkout
+        timeout-minutes: 2
+        continue-on-error: true
+        with:
+          persist-credentials: false
+      - name: Retry checkout
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 3
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
       - name: Download nextest plan
@@ -468,6 +499,16 @@ jobs:
       CARGO_BUILD_JOBS: "2"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: checkout
+        timeout-minutes: 2
+        continue-on-error: true
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Retry checkout
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 3
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
           fetch-depth: 2
@@ -490,12 +531,12 @@ jobs:
           tool: just@1.51.0
 
       - name: Setup sccache
-        id: cache_setup
-        timeout-minutes: 2
+        id: sccache
+        timeout-minutes: 3
         continue-on-error: true
         uses: ./.github/actions/sccache-or-nothing
       - name: Build uncached after setup timeout
-        if: steps.cache_setup.outcome == 'failure'
+        if: steps.sccache.outcome == 'failure'
         uses: ./.github/actions/sccache-or-nothing
         with:
           enabled: "false"
@@ -599,6 +640,16 @@ jobs:
       CARGO_BUILD_JOBS: "2"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: checkout
+        timeout-minutes: 2
+        continue-on-error: true
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Retry checkout
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 3
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
           fetch-depth: 2
@@ -613,12 +664,12 @@ jobs:
         with:
           toolchain: "1.94.1"
       - name: Setup sccache
-        id: cache_setup
-        timeout-minutes: 2
+        id: sccache
+        timeout-minutes: 3
         continue-on-error: true
         uses: ./.github/actions/sccache-or-nothing
       - name: Build uncached after setup timeout
-        if: steps.cache_setup.outcome == 'failure'
+        if: steps.sccache.outcome == 'failure'
         uses: ./.github/actions/sccache-or-nothing
         with:
           enabled: "false"
@@ -690,6 +741,16 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: checkout
+        timeout-minutes: 3
+        continue-on-error: true
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Retry checkout
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 3
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -708,12 +769,12 @@ jobs:
           toolchain: "1.94.1"
 
       - name: Setup sccache for lib inventory
-        id: cache_setup
-        timeout-minutes: 2
+        id: sccache
+        timeout-minutes: 3
         continue-on-error: true
         uses: ./.github/actions/sccache-or-nothing
       - name: Build uncached after setup timeout
-        if: steps.cache_setup.outcome == 'failure'
+        if: steps.sccache.outcome == 'failure'
         uses: ./.github/actions/sccache-or-nothing
         with:
           enabled: "false"
@@ -799,6 +860,16 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: checkout
+        timeout-minutes: 3
+        continue-on-error: true
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Retry checkout
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 3
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -834,6 +905,16 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: checkout
+        timeout-minutes: 3
+        continue-on-error: true
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Retry checkout
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 3
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -868,6 +949,16 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: checkout
+        timeout-minutes: 3
+        continue-on-error: true
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Retry checkout
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 3
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -898,6 +989,16 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: checkout
+        timeout-minutes: 3
+        continue-on-error: true
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Retry checkout
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 3
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -951,6 +1052,16 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: checkout
+        timeout-minutes: 3
+        continue-on-error: true
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Retry checkout
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 3
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -993,6 +1104,16 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: checkout
+        timeout-minutes: 3
+        continue-on-error: true
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Retry checkout
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 3
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
           fetch-depth: 0

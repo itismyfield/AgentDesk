@@ -170,10 +170,11 @@ class ScriptCheckShardOwnership(unittest.TestCase):
                     if shard != "guards":
                         self.assertNotIn(lock, str(steps))
                         continue
-                    self.assertEqual(steps[1]["with"], {
+                    setup = 2 if path == MAIN_WORKFLOW else 1
+                    self.assertEqual(steps[setup]["with"], {
                         "python-version": "3.11", "cache": "pip", "cache-dependency-path": lock,
                     })
-                    self.assertEqual(steps[2], {"name": "Install script-test Python deps",
+                    self.assertEqual(steps[setup + 1], {"name": "Install script-test Python deps",
                         "run": f"python3 -m pip install --disable-pip-version-check pyyaml -r {lock}"})
         pins = (REPO_ROOT / lock).read_text().splitlines()
         self.assertTrue(all(re.fullmatch(r"[a-z-]+==[0-9.]+", line) for line in pins))

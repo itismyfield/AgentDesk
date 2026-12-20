@@ -32,7 +32,7 @@ module PrNextestWiring
   FULL_SCRIPT_SELECTOR = "${{ needs.changes.outputs.sweep_proof == 'true' && 'full-sweep' || needs.changes.result }}"
   PR_NEXTEST_SETUP_SHA = "7f1d9df62b3a116b827731aea18a8a807315e28972c99e70c1cc23c318a9bcab"
   CACHE_LOOKUP_SHA = "5cd76e03285ff8992afc4f6977748b55cd8ba875e01e741af5c543ed780fb3d5"
-  MAIN_REUSE_JOB_SHA = "ab94d594342a61b1b11c0db740910eb0061cfbcccb33d1fa6e9dff01a85ea4f0"
+  MAIN_REUSE_JOB_SHA = "53b11d17605ab40be4521eeef7aef1237269a3b191f73b5789904aeb8a8005f1"
 
   EXTERNAL_ACTION = /\A([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(?:\/[^@\s]+)*)@[0-9a-fA-F]{40}\z/
   LOCAL_ACTION = /\A(?:\.\/|docker:\/\/).+\z/
@@ -100,6 +100,14 @@ module PrNextestWiring
     Digest::SHA256.hexdigest(source_without_action_pins(source, runs))
   end
 
+  def self.checkout_pair(action, depth)
+    checkout = {"uses" => action, "with" => {"persist-credentials" => false, "fetch-depth" => depth}.compact}
+    [
+      checkout.merge("id" => "checkout", "timeout-minutes" => depth == 0 ? 3 : 2, "continue-on-error" => true),
+      checkout.merge("name" => "Retry checkout", "if" => "steps.checkout.outcome != 'success'", "timeout-minutes" => 3),
+    ]
+  end
+
   def self.script_python_steps(shard, python_action)
     options = {"python-version" => "3.11"}
     install = "python3 -m pip install --disable-pip-version-check pyyaml"
@@ -126,24 +134,19 @@ module PrNextestWiring
     Digest::SHA256.hexdigest(JSON.generate(shape))
   end
 
-  def self.fake_uploads(action)
-    {
-      "pr_fake_build" => [{"name" => "Upload fake E2E binaries", "uses" => action, "with" => {
-        "name" => "fake-e2e-bin", "path" => "${{ runner.temp }}/fake-e2e-bin",
-        "if-no-files-found" => "error", "retention-days" => 1, "compression-level" => 0, "overwrite" => true}}],
-      "pr_fake_e2e" => [{"name" => "Upload fake E2E evidence", "if" => "failure() || cancelled()", "uses" => action,
-        "with" => {"name" => "fake-e2e-evidence-${{ github.run_attempt }}", "path" => "${{ runner.temp }}/fake-e2e-evidence",
-          "if-no-files-found" => "error", "retention-days" => 7}}],
-    }
-  end
+  FAKE_WORKFLOW = ".github/workflows/fake-e2e.yml"
+  MAIN_FAKE = {"uses" => "./#{FAKE_WORKFLOW}"}.freeze
+  PR_FAKE = MAIN_FAKE.merge("needs" => "changes", "if" => "${{ !github.event.pull_request.draft }}").freeze
 
-  def self.check_fake_e2e(jobs, errors)
-    {
-      "pr_fake_build" => "bf5e04ca009f85b5e6561f2b0cbdb287cadc807a975ae70f31df7798c02b4e7e",
-      "pr_fake_e2e" => "4032e3c28add775edba929a0f4c6d4708894851d59764d90b8eb0c70c4d62d4f",
-    }.each do |id, digest|
-      errors << "#{id} must retain its advisory job contract" unless jobs[id] && job_fingerprint(jobs[id]) == digest
-    end
+  def self.check_fake_e2e(main_jobs, pr_jobs, workflow, errors)
+    errors << "CI Main must require fake E2E" unless main_jobs["fake_e2e"] == MAIN_FAKE
+    errors << "CI PR must run fake E2E on non-drafts" unless pr_jobs["fake_e2e"] == PR_FAKE
+    jobs = workflow.fetch("jobs")
+    expected = {
+      "build" => "03b2f4409ed32ebb96e3c5d0b01a1424fe14a3c1897d05d5787f9fa009e0c568",
+      "test" => "596ecabf052cc651002e2da97daffbe2cae42b991649e4c0ef920a37b7501a30",
+    }
+    errors << "fake E2E must retain its build and test contract" unless jobs.transform_values { |job| job_fingerprint(job) } == expected
   end
 
   def self.proof_upload(upload_action)
@@ -160,9 +163,9 @@ module PrNextestWiring
   end
 
   MAIN_JOB_SHA = {
-    "rust_build" => "4174907a03979060ca6458f2dbed01b8a8ec36c7effade281d55408edc545513",
-    "rust_tests" => "a57572202880c5060d8d56f43415994849d84221c1fe8f9ee72cd4eb55d455c0",
-    "test_evidence" => "009428203ce04bb7158ec4497024ebeb5c27f3fb01006ad0538dc147d4dcd71f",
+    "rust_build" => "861b57cdebd231a5e410185a1dd3dd6eeca8dd4f4e36140a85c0886437f079c6",
+    "rust_tests" => "b21c42052e4f7347f773e72bcdf7c7fca91fac84573acb590196375b3fd46437",
+    "test_evidence" => "f4ee85019b46c8c3b37b925f59a0e146245d6f32697ad121d307f02a25ba1355",
   }.freeze
   NIGHTLY_JOB_SHA = {
     "rust_build" => "ff63ee1436047d478e968c2341c027c317bfe2ef2d6c7a1319eb530809d73e1c",

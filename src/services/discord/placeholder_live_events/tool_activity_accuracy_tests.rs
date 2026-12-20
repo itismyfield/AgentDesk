@@ -124,6 +124,11 @@ fn subagent_launches_pair_starts_with_ack_or_failure_by_tool_use_id() {
 
 #[test]
 fn accuracy_codex_spawn_wait_rollout_keeps_launch_ack_out_of_running_count() {
+    let live = super::super::PlaceholderLiveEvents::with_tool_activity_display(
+        ToolActivityDisplay::Summary,
+    );
+    let provider = crate::services::provider::ProviderKind::Codex;
+    let channel = ChannelId::new(9636);
     let mut ring = ToolActivityRing::default();
     let mut calls = std::collections::BTreeMap::new();
     for value in [
@@ -149,8 +154,28 @@ fn accuracy_codex_spawn_wait_rollout_keeps_launch_ack_out_of_running_count() {
                 Some(id),
             )
         };
-        for event in events {
-            ring.apply(&event, None);
+        for event in &events {
+            ring.apply(event, None);
+        }
+        live.push_status_events(channel, events);
+        if id == "spawn-1" && payload["type"] == "function_call_output" {
+            let panel = live.render_status_panel(channel, &provider, 1_700_000_000);
+            let footer = live
+                .render_completion_footer(channel, &provider, "⠸")
+                .block
+                .unwrap_or_default();
+            assert!(
+                panel.contains("↗ Task") && panel.contains("시작됨"),
+                "{panel}"
+            );
+            for surface in [&panel, &footer] {
+                assert!(
+                    !surface.contains("Subagents")
+                        && !surface.contains("✓ Task")
+                        && !surface.contains("PRIVATE_"),
+                    "{surface}"
+                );
+            }
         }
     }
     let out = ring.render(6);

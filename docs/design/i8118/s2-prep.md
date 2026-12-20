@@ -154,7 +154,7 @@ S1a·S1b는 소비자만 바꿨다. **Herdr 부모 아래 스레드의 새 실�
 | E57 | terminate | `discord/herdr_terminate.rs:193,535,595,679`; `herdr_terminate/restart_recovery.rs:71,121` | probe/terminate | 행 위치 | 행 기준 | B | — |
 | E58 | /effort | `discord/commands/config/effort.rs:135-142` | `herdr_now` | `host_decision_of.is_herdr` | E11 | B | — |
 | E59 | /effort | `discord/commands/config/effort.rs:147–187,211–221` | `herdr_now` / `read_entry_capability` | `host_decision_of`의 현재 호스트 사용 | Codex Herdr 자식은 명시 거절 | C 판정 사용: 자기 매핑 부재는 현재 Herdr인 Codex의 자식 거절에만 사용 | 모델 밖 |
-| E60 | /effort | `discord/commands/config/effort.rs:278–285`, `discord/commands/tui_passthrough.rs:91–106` | `update_channel_effort` / `effort_save_notice` | 저장·재시작 전에 E59 재판정 | 도중에 Herdr가 된 Codex 자식도 거절 | C 판정 사용: 재개할 수 없는 자식 pane을 종료하지 않는다 | 모델 밖 |
+| E60 | /effort | `discord/commands/config/effort.rs`, `discord/commands/tui_passthrough.rs:91–106` | `update_channel_effort` / `effort_save_notice` | 저장·재시작 전에 E59 재판정 | 도중에 Herdr가 된 Codex 자식도 거절 | C 판정 사용: 재개할 수 없는 자식 pane을 종료하지 않는다 | 모델 밖 |
 | E61 | /effort·/fast pane | `discord/commands/tui_passthrough/herdr_settings.rs:20-80` | `target` | 행 Bound + 행 위치 | 행 기준 | B | — |
 | E62 | /model | `provider_settings.rs:194,237-238,263` | `update_channel_model_override` | `host_decision_of` → Tmux일 때 relaunch | E11 | B | S1 `CmdRelaunch` |
 | E63 | 설정 owner | `provider_settings.rs:119-131` | `check_settings_owner` | `host_decision_of`(Herdr → 실행 노드, Hold 거절) | E11 | B | — |
@@ -264,7 +264,7 @@ E34 외의 현재 실행 직접 소비자는 `discord/tui_prompt_relay/synthetic
 | I15 | 대상이 스레드인 예약 메시지 | 스케줄러 | `scheduled_messages.rs:361,443` → `consumer_ports.rs:130` | I14와 같음(`check_live` 없음) | `admission.rs:46-52`, `headless_turn.rs:993` | 예 | Q13 |
 | I16 | 스레드에서 친 `/restart`·`!restart` 시드 | 사람 명령 → 시스템 시드 | `discord/commands/restart.rs:370,395` → `:143` → entrypoints `:200` | `host_decision` `restart.rs:291` → headless/owner 시작 | `restart.rs:291`, `headless_turn.rs:993` | 예 | 실행 없는 스레드: E51 |
 | I17 | Claude tmux→Herdr handoff journal 시작 | 내부(owner) | `claude_handoff.rs:44,331` | owner front | `claude_handoff.rs:261,280` | 아니오 | B(D) |
-| I18 | effort 재시작 이어 가기 | 내부(`/effort`) | `discord/commands/effort_restart/tmux.rs:369` → `owner_input.rs:713`; `queue_io/input_owner/effort_continue.rs:9` | owner start | `headless_turn.rs:993` | 아니오 | Codex: 첫 커밋 계약 |
+| I18 | effort 재시작 이어 가기 | 내부(`/effort`) | `discord/commands/effort_restart/tmux.rs`의 `admit` → `owner_input.rs:713`; `queue_io/input_owner/effort_continue.rs:9` | owner start | `headless_turn.rs:993` | 아니오 | Codex: 첫 커밋 계약 |
 | I19 | TUI에 직접 친 입력·ScheduleWakeup | 터미널의 사람 / provider 내부 | `discord/tui_direct_pending_start.rs:192` | 다시 제출하지 않음. inflight만 만듦 | 없음 | 아니오 | B |
 | I20 | Decision 승인 전달 | 승인한 사람 | `health/turn_deliver/decision_target.rs:229` | turn_deliver | `preflight.rs:20` | 불명(스레드 해석 미확인) | [U] |
 | I21 | 에이전트 handoff·복구 | 다른 에이전트 / 복구 | `agent_handoff.rs:566`; `health/recovery/live_agent_recovery.rs:255` → `health/headless_turn.rs:16` | headless 시작 | `admission.rs:46-52` → `headless_turn.rs:993` | handoff는 바인딩 채널만. 복구는 [U] | [U] |

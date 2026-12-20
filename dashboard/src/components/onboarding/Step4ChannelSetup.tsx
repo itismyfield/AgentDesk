@@ -1,3 +1,4 @@
+import type { SelectableOnboardingGuild as Guild } from "../onboardingDraft";
 import type { Dispatch, RefObject, SetStateAction } from "react";
 
 import { Select } from "../../kit/free/select-clean";
@@ -9,11 +10,6 @@ import {
 
 type Tr = (ko: string, en: string) => string;
 
-interface Guild {
-  id: string;
-  name: string;
-  channels: Array<{ id: string; name: string; category_id?: string }>;
-}
 
 interface Step4ChannelSetupProps {
   actionRow: string;

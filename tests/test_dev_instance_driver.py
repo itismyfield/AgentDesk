@@ -99,8 +99,6 @@ class DriverTests(unittest.TestCase):
                 root, ids, marker = self.root, self.ids, []
                 thread, message = "900008", "900009"
                 parent = manifest["profile"]["channels"][1]
-                if (root/"runtime/discord_inflight/codex"/(thread+".json")).exists():
-                    (root/"runtime/discord_inflight/codex"/(thread+".json")).unlink()
                 def discord(role, method, path, body=None):
                     if path.endswith("/threads"):
                         return {"type":11, "id":thread, "parent_id":parent, "owner_id":ids["notify_bot_token"]}
@@ -109,13 +107,11 @@ class DriverTests(unittest.TestCase):
                         if missing != "admission":
                             rollout = provider_home(root, 'codex') / 'sessions/2026/12/19/rollout-test-owned.jsonl'
                             rollout.parent.mkdir(parents=True, exist_ok=True)
-                            fixture_json(root, rollout, {'type':'session_meta','payload':{'id':'owned'}})
-                            (root/"runtime/discord_inflight/codex").mkdir(parents=True, exist_ok=True)
-                            fixture_json(root, "runtime/discord_inflight/codex/"+thread+".json", {
-                                "provider":"codex", "channel_id":int(thread), "logical_channel_id":int(parent),
-                                "thread_id":int(thread), "request_owner_user_id":int(ids["notify_bot_token"]),
-                                "user_msg_id":int(message), "source_message_ids":[], "turn_nonce":"owned",
-                                "session_id":"owned", "output_path":None})
+                            rollout.write_text(json.dumps(dict(type="session_meta", payload=dict(id="owned"))) + "\n" +
+                                json.dumps(dict(type="response_item", payload=dict(type="message", role="user",
+                                    content=[dict(type="input_text", text=body["content"])]))))
+                        (root/"logs/dcserver.stdout.log").write_text("" if missing == "admission" else
+                            "owner front handoff channel_id=900008 message_id=900009 delivered=true held=false at_ms=1\n")
                         return {"id":message, "channel_id":thread, "author":{"id":ids["notify_bot_token"]}}
                     self.assertEqual(role, "announce")
                     if path.endswith("/messages/"+message):
@@ -231,7 +227,6 @@ class DriverTests(unittest.TestCase):
                 admission.admit(self.fixture.base, self.root.name, time.monotonic() + 10, request=self.request)
 
     def client(self,admitted,deadline):
-        parent=admitted.manifest['profile']['channels'][0]
         root=self.root;ids=self.ids
         class Fake:
             sent=0
@@ -242,17 +237,50 @@ class DriverTests(unittest.TestCase):
                 transcript = provider_home(root, 'claude') / 'projects/fixture/native-session.jsonl'
                 transcript.parent.mkdir(parents=True, exist_ok=True)
                 fixture_json(root, transcript, dict(type='user', sessionId='native-session', text=text))
-                path=root/'runtime/discord_inflight/claude';path.mkdir(parents=True,mode=0o700,exist_ok=True)
-                fixture_json(root,'runtime/discord_inflight/claude/'+channel+'.json',{
-                    'provider':'claude','channel_id':int(channel),'logical_channel_id':int(parent),
-                    'thread_id':int(channel),'request_owner_user_id':int(ids['notify_bot_token']),
-                    'user_msg_id':900009,'source_message_ids':[900009],'turn_nonce':'native-turn',
-                    'session_id':'native-session','output_path':None})
+                if 'progress update' not in text:
+                    with transcript.open('a') as output:
+                        output.write('\n' + json.dumps(dict(type='assistant', sessionId='native-session',
+                            message=dict(stop_reason='end_turn', content=self.marker))))
+                (root/'logs/dcserver.stdout.log').write_text(
+                    'owner front handoff channel_id=900008 message_id=900009 delivered=true held=false at_ms=1\n'
+                    'producer exit kind=tui_turn_delivered\n')
                 return '900009'
             def messages(self,channel,after):
                 return [{'id':'900010','channel_id':channel,'type':0,
                          'author':{'id':ids['claude_bot_token'],'bot':True},'content':self.marker}]
         return Fake()
+
+    def test_partial_transcript_completes_on_next_poll(self):
+        driver, _, _ = self.modules()
+        path = provider_home(self.root, 'claude') / 'projects/fixture/native-session.jsonl'
+        def factory(admitted, deadline):
+            child = self.client(admitted, deadline)
+            messages = child.messages
+            def observe(channel, after):
+                with path.open('a') as output:
+                    output.write('\n{"type":"assistant"' if now[0] == 0 else '}\n\n')
+                rows = messages(channel, after)
+                if now[0] == 0:
+                    rows[0]['id'] = '900011'
+                return rows
+            child.messages = observe
+            return child
+        now = [0]
+        with mock.patch.object(driver.time, 'monotonic', side_effect=lambda: now[0]), \
+             mock.patch.object(driver.time, 'sleep', side_effect=lambda delay: now.__setitem__(0, now[0]+delay)):
+            result = self.execute(rest_factory=factory)
+        self.assertEqual(result['status'], 'OBSERVED', result)
+        self.assertEqual(result['transmissions'], 2)
+        self.assertIn('900010', result['response_ids'])
+
+    def test_normal_turn_accepts_delivery_after_hold(self):
+        driver, _, _ = self.modules()
+        log = (b'owner front handoff channel_id=900008 message_id=900009 delivered=false held=true at_ms=1\n'
+               b'owner front handoff channel_id=900008 message_id=900009 delivered=true held=false at_ms=2\n')
+        with mock.patch.object(driver, 'instance_log', return_value=log):
+            result = self.execute(rest_factory=self.client)
+        self.assertEqual(result['status'], 'OBSERVED', result)
+        self.assertEqual(result['response_ids'], ['900010'])
 
     def test_busy_wake_requires_direct_handoffs_before_terminal(self):
         driver, _, _ = self.modules()
@@ -289,7 +317,7 @@ class DriverTests(unittest.TestCase):
         result=self.execute(rest_factory=self.client)
         self.assertEqual(result['status'],'OBSERVED')
         self.assertEqual(result['input_source'],'allowed_bot')
-        self.assertEqual(result['admission']['source_message_ids'],[900009])
+        self.assertEqual(result['admission']['user_msg_id'],900009)
         self.assertEqual(result['transmissions'],2)
         encoded=json.dumps(result)
         for token in self.tokens.values():self.assertNotIn(token.decode(),encoded)
@@ -318,7 +346,7 @@ class DriverTests(unittest.TestCase):
                                         rest_factory=factory)
                 self.assertEqual(deadlines, [1000+expected])
                 self.assertEqual(now[0], 1000+expected)
-                self.assertEqual(result['status'], 'UNEVALUABLE(admission)')
+                self.assertEqual(result['status'], 'UNEVALUABLE(observation)')
                 self.assertEqual(result['transmissions'], 2)
 
     def test_default_cli_accepts_opt_in_response_after_180_seconds(self):
@@ -346,7 +374,7 @@ class DriverTests(unittest.TestCase):
         self.assertEqual(now[0], 1210)
         self.assertEqual(json.loads(output.getvalue())['response_ids'], ['900010'])
 
-    def test_non_opt_in_observed_output_golden_is_unchanged(self):
+    def test_non_opt_in_observed_output(self):
         result = self.execute(rest_factory=self.client)
         self.assertEqual(result, {
             'status':'OBSERVED', 'input_source':'allowed_bot', 'human_input_coverage':False,
@@ -356,8 +384,7 @@ class DriverTests(unittest.TestCase):
             'admission':{
                 'provider':'claude', 'channel_id':900008, 'thread_id':900008,
                 'logical_channel_id':int(self.manifest['profile']['channels'][0]),
-                'request_owner_user_id':900003, 'user_msg_id':900009, 'source_message_ids':[900009],
-                'lineage':'source_lineage', 'turn_nonce':'native-turn', 'session_id':'native-session',
+                'request_owner_user_id':900003, 'user_msg_id':900009, 'session_id':'native-session',
                 'output_path':str(provider_home(self.root, 'claude') / 'projects/fixture/native-session.jsonl'),
             },
         })
@@ -375,12 +402,12 @@ class DriverTests(unittest.TestCase):
         manifest['claude_login'] = {'mode': 'default_active', 'account_slot': 3,
             'login_home': str(self.fixture.home), 'config_dir': str(self.root/'home/.adk/profiles/claude/test-claude'),
             'cli': str(self.fixture.home/'.local/share/claude/fixture')}
-        (self.root/'logs/dcserver.stdout.log').write_text('EARLY_ADMISSION_EVIDENCE\n')
+        log = (self.root/'logs/dcserver.stdout.log').read_text()
         with mock.patch.object(driver, 'admit', return_value=replace(admitted, manifest=manifest)):
             result = self.execute(rest_factory=self.client)
         self.assertEqual(result['status'], 'OBSERVED')
         self.assertEqual(result['log_capture']['status'], 'SAVED')
-        self.assertEqual((self.root/result['log_capture']['path']).read_text(), 'EARLY_ADMISSION_EVIDENCE\n')
+        self.assertEqual((self.root/result['log_capture']['path']).read_text(), log)
 
         manifest["codex_login"] = {}
         with mock.patch.object(driver, "child_environment"):
@@ -390,71 +417,79 @@ class DriverTests(unittest.TestCase):
         self.assertEqual(len(paths), 3)
         self.assertTrue(first["path"].startswith("outputs/codex-"))
         for path in paths:
-            self.assertEqual((self.root/path).read_text(), "EARLY_ADMISSION_EVIDENCE\n")
+            self.assertEqual((self.root/path).read_text(), log)
 
-    def test_actual_direct_message_receipt_preserves_empty_source_lineage(self):
-        driver,_,_=self.modules()
-        def factory(admitted,deadline):
-            child=self.client(admitted,deadline);original=child.send_prompt
-            def send(channel,text):
-                result=original(channel,text)
-                path=self.root/'runtime/discord_inflight/claude'/(channel+'.json')
-                row=json.loads(path.read_text());row['source_message_ids']=[]
-                fixture_json(self.root,path.relative_to(self.root),row)
-                return result
-            child.send_prompt=send;return child
-        with mock.patch.object(driver,'MAX_OBSERVE_SECONDS',.05):
-            result=self.execute(rest_factory=factory)
-        self.assertEqual(result['status'],'OBSERVED','a real direct-message receipt is admitted without invented queue lineage')
-        self.assertEqual(result['admission']['lineage'],'direct_message')
-        self.assertEqual(result['admission']['source_message_ids'],[])
+    def test_completed_turn_before_first_poll(self):
+        driver, _, _ = self.modules()
+        with mock.patch.object(driver, 'MAX_OBSERVE_SECONDS', .05):
+            result = self.execute(rest_factory=self.client)
+        self.assertEqual(result['status'], 'OBSERVED')
+        self.assertEqual(result['response_ids'], ['900010'])
+        self.assertEqual(result['admission']['session_id'], 'native-session')
 
     def test_response_without_matching_admission_is_unevaluable(self):
         def factory(admitted,deadline):
             child=self.client(admitted,deadline);original=child.send_prompt
             def send(channel,text):
                 result=original(channel,text)
-                fixture_json(self.root,'runtime/discord_inflight/claude/'+channel+'.json',{
-                    'user_msg_id':7,'source_message_ids':[7]})
+                (self.root/'logs/dcserver.stdout.log').write_text(
+                    'owner front handoff channel_id=900008 message_id=7 delivered=true held=false at_ms=1\n')
                 return result
             child.send_prompt=send;return child
         driver,_,_=self.modules()
         with mock.patch.object(driver,'MAX_OBSERVE_SECONDS',.03):
             result=self.execute(rest_factory=factory)
-        self.assertEqual(result['status'],'UNEVALUABLE(admission)')
+        self.assertEqual(result['status'],'UNEVALUABLE(observation)')
 
     def test_uncertain_thread_mutation_is_not_reported_as_zero_transmissions(self):
         _,_,rest=self.modules()
         child=mock.Mock();child.create_thread.side_effect=TimeoutError('synthetic response loss')
         result=self.execute(rest_factory=lambda *args:child)
         self.assertEqual(result['status'],'UNEVALUABLE(observation)')
-        self.assertEqual(result['observation_error'], repr(TimeoutError))
+        self.assertIn('synthetic response loss', result['observation_error'])
         self.assertIsNone(result['transmissions'])
         self.assertEqual(result['transmission_attempts'],1)
+        child.create_thread.side_effect = TimeoutError()
+        result = self.execute(rest_factory=lambda *args: child)
+        self.assertIn('TimeoutError', result['observation_error'])
 
     def test_ambiguous_session_cannot_prove_admission(self):
         driver, _, _ = self.modules()
         other = provider_home(self.root, 'claude') / 'projects/other/native-session.jsonl'
         other.parent.mkdir(parents=True)
-        fixture_json(self.root, other, dict(type='user', sessionId='native-session', text='foreign'))
+        def factory(admitted, deadline):
+            child = self.client(admitted, deadline)
+            send = child.send_prompt
+            def duplicate(channel, text):
+                fixture_json(self.root, other, dict(type='user', sessionId='native-session', text=text))
+                return send(channel, text)
+            child.send_prompt = duplicate
+            return child
         with mock.patch.object(driver, 'MAX_OBSERVE_SECONDS', .05):
-            self.assertEqual(self.execute(rest_factory=self.client)['status'], 'UNEVALUABLE(admission)')
+            self.assertEqual(self.execute(rest_factory=factory)['status'], 'UNEVALUABLE(observation)')
 
-    def test_foreign_inflight_axes_cannot_stand_in_for_admission(self):
-        driver,_,_=self.modules()
-        for key,value in [('provider','codex'),('channel_id',77),('logical_channel_id',77),
-                          ('thread_id',77),('request_owner_user_id',77),('session_id','foreign'),('session_id','*')]:
-            with self.subTest(axis=key):
-                def factory(admitted,deadline):
-                    child=self.client(admitted,deadline);original=child.send_prompt
-                    def send(channel,text):
-                        result=original(channel,text)
-                        path=self.root/'runtime/discord_inflight/claude'/(channel+'.json')
-                        row=json.loads(path.read_text());row[key]=value;fixture_json(self.root,path.relative_to(self.root),row)
+    def test_foreign_delivery_or_transcript_cannot_stand_in_for_admission(self):
+        driver, _, _ = self.modules()
+        for fault in ('thread', 'session', 'assistant', 'marker'):
+            with self.subTest(axis=fault):
+                def factory(admitted, deadline):
+                    child = self.client(admitted, deadline)
+                    send = child.send_prompt
+                    def foreign(channel, text):
+                        result = send(channel, text)
+                        if fault == 'thread':
+                            log = self.root/'logs/dcserver.stdout.log'
+                            log.write_text(log.read_text().replace(channel, '77'))
+                        else:
+                            path = provider_home(self.root, 'claude')/'projects/fixture/native-session.jsonl'
+                            fixture_json(self.root, path, dict(type='assistant' if fault == 'assistant' else 'user',
+                                sessionId='foreign' if fault == 'session' else 'native-session',
+                                text='foreign' if fault == 'marker' else text))
                         return result
-                    child.send_prompt=send;return child
-                with mock.patch.object(driver,'MAX_OBSERVE_SECONDS',.02):
-                    self.assertEqual(self.execute(rest_factory=factory)['status'],'UNEVALUABLE(admission)')
+                    child.send_prompt = foreign
+                    return child
+                with mock.patch.object(driver, 'MAX_OBSERVE_SECONDS', .02):
+                    self.assertEqual(self.execute(rest_factory=factory)['status'], 'UNEVALUABLE(observation)')
 
     def test_coherent_operating_id_and_notify_role_mismatch_are_refused(self):
         driver,admission,_=self.modules()
@@ -493,9 +528,10 @@ class DriverTests(unittest.TestCase):
             calls.append((role,method,path,body))
             if path.endswith('/threads'):
                 return {'id':'900008','parent_id':'900004','owner_id':'900003','type':11}
-            if method=='POST':return {'id':'900009','channel_id':'900008','author':{'id':'900003'}}
+            if method=='POST':return {'id':'900009','channel_id':'900008','author':{'id':author}}
             return []
         client=rest.Client(admitted,time.monotonic()+10,request=request)
+        author = '900003'
         thread=client.create_thread('900004','owned');client.send_prompt(thread,'DISPATCH:synthetic')
         self.assertEqual(client.messages(thread,'900009'),[])
         self.assertEqual([row[:2] for row in calls],[('notify','POST'),('notify','POST'),('announce','GET')])
@@ -504,6 +540,9 @@ class DriverTests(unittest.TestCase):
         self.assertFalse(hasattr(client,'delete_message'));self.assertFalse(hasattr(client,'archive'))
         with self.assertRaises(Exception):client.send_prompt('123456','foreign')
         self.assertEqual(len(calls),3)
+        author = '900002'
+        with self.assertRaisesRegex(rest.InstanceError, 'input message identity mismatch'):
+            client.send_prompt(thread, 'DISPATCH:foreign')
 
     def test_current_metadata_is_required_even_for_the_same_credential_value(self):
         _,admission,_=self.modules()
@@ -739,7 +778,10 @@ class AgyRecordedObservationTests(unittest.TestCase):
             with self.subTest(value=value):
                 self.prefix(**value)
                 result, restart = self.observe()
-                self.assertEqual((result, restart), ({"status": "UNEVALUABLE(steering)", "transmissions": 0}, []))
+                expected = {"status": "UNEVALUABLE(steering)", "transmissions": 0}
+                if value.get("second_write"):
+                    self.assertIn("recorded ACP steering was sent more than once", result.pop("observation_error"))
+                self.assertEqual((result, restart), (expected, []))
 
     def test_bot_cannot_stand_in_for_declared_human_steering(self):
         self.prefix()

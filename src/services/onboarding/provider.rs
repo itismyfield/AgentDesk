@@ -6,8 +6,7 @@
 //! depend on any private helpers from the parent `onboarding` module.
 
 use axum::{Json, http::StatusCode};
-use serde::Deserialize;
-use serde_json::json;
+use serde::{Deserialize, Serialize};
 
 use crate::services::provider::ProviderKind;
 use crate::services::provider_exec;
@@ -21,16 +20,39 @@ pub struct CheckProviderBody {
     pub provider: String,
 }
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[derive(Serialize)]
+#[serde(untagged)]
+pub enum OnboardingProviderCheckResponse {
+    Checked {
+        installed: bool,
+        logged_in: bool,
+        version: Option<String>,
+        path: Option<String>,
+        canonical_path: Option<String>,
+        source: Option<String>,
+        failure_kind: Option<String>,
+        attempts: Vec<String>,
+    },
+    Error {
+        error: &'static str,
+    },
+}
+
 /// POST /api/onboarding/check-provider
 /// Checks if a CLI provider (claude/codex) is installed and authenticated.
-pub async fn check_provider(body: CheckProviderBody) -> (StatusCode, Json<serde_json::Value>) {
+pub async fn check_provider(
+    body: CheckProviderBody,
+) -> (StatusCode, Json<OnboardingProviderCheckResponse>) {
     let cmd = match body.provider.as_str() {
         "claude" => "claude",
         "codex" => "codex",
         _ => {
             return (
                 StatusCode::BAD_REQUEST,
-                Json(json!({"error": "provider must be 'claude' or 'codex'"})),
+                Json(OnboardingProviderCheckResponse::Error {
+                    error: "provider must be 'claude' or 'codex'",
+                }),
             );
         }
     };
@@ -53,16 +75,16 @@ pub async fn check_provider(body: CheckProviderBody) -> (StatusCode, Json<serde_
     if resolution.resolved_path.is_none() {
         return (
             StatusCode::OK,
-            Json(json!({
-                "installed": false,
-                "logged_in": false,
-                "version": null,
-                "path": null,
-                "canonical_path": null,
-                "source": null,
-                "failure_kind": resolution.failure_kind,
-                "attempts": resolution.attempts,
-            })),
+            Json(OnboardingProviderCheckResponse::Checked {
+                installed: false,
+                logged_in: false,
+                version: None,
+                path: None,
+                canonical_path: None,
+                source: None,
+                failure_kind: resolution.failure_kind,
+                attempts: resolution.attempts,
+            }),
         );
     }
 
@@ -86,16 +108,16 @@ pub async fn check_provider(body: CheckProviderBody) -> (StatusCode, Json<serde_
 
     (
         StatusCode::OK,
-        Json(json!({
-            "installed": true,
-            "logged_in": logged_in,
-            "version": version,
-            "path": resolution.resolved_path,
-            "canonical_path": resolution.canonical_path,
-            "source": resolution.source,
-            "failure_kind": failure_kind,
-            "attempts": resolution.attempts,
-        })),
+        Json(OnboardingProviderCheckResponse::Checked {
+            installed: true,
+            logged_in,
+            version,
+            path: resolution.resolved_path,
+            canonical_path: resolution.canonical_path,
+            source: resolution.source,
+            failure_kind,
+            attempts: resolution.attempts,
+        }),
     )
 }
 
@@ -115,9 +137,18 @@ fn prompt_generation_provider(requested: Option<&str>) -> ProviderKind {
         .unwrap_or(ProviderKind::Claude)
 }
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[derive(Serialize)]
+pub struct OnboardingPromptResponse {
+    prompt: String,
+    source: &'static str,
+}
+
 /// POST /api/onboarding/generate-prompt
 /// Generates a system prompt for a custom agent using the local CLI.
-pub async fn generate_prompt(body: GeneratePromptBody) -> (StatusCode, Json<serde_json::Value>) {
+pub async fn generate_prompt(
+    body: GeneratePromptBody,
+) -> (StatusCode, Json<OnboardingPromptResponse>) {
     let provider = prompt_generation_provider(body.provider.as_deref());
 
     let instruction = format!(
@@ -141,7 +172,10 @@ pub async fn generate_prompt(body: GeneratePromptBody) -> (StatusCode, Json<serd
         if !text.trim().is_empty() {
             return (
                 StatusCode::OK,
-                Json(json!({ "prompt": text.trim(), "source": "ai" })),
+                Json(OnboardingPromptResponse {
+                    prompt: text.trim().to_owned(),
+                    source: "ai",
+                }),
             );
         }
     }
@@ -162,7 +196,10 @@ pub async fn generate_prompt(body: GeneratePromptBody) -> (StatusCode, Json<serd
 
     (
         StatusCode::OK,
-        Json(json!({ "prompt": fallback, "source": "template" })),
+        Json(OnboardingPromptResponse {
+            prompt: fallback,
+            source: "template",
+        }),
     )
 }
 

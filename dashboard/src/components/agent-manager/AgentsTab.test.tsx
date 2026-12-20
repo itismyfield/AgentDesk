@@ -296,7 +296,7 @@ describe("AgentsTab detail and filters", () => {
     act(() => document.querySelector<HTMLButtonElement>('[data-testid="agents-row-agent-ada"]')!.click());
     render([...AGENTS, { ...AGENTS[1], id: "agent-new", name: "New" }]);
     await flush();
-    await act(async () => resolvers[1]([{ agentId: "agent-ada", channelId: "100000000000000005", source: "primary" }]));
+    await act(async () => resolvers[1]([{ provider: null, counterModelChannelId: null, discord_channel_id: null, discord_channel_alt: null, discord_channel_cc: null, discord_channel_cdx: null, agentId: "agent-ada", channelId: "100000000000000005", source: "primary" }]));
     await act(async () => resolvers[0]([]));
     const connections = () => document.querySelector('[data-testid="agent-detail-connections"]')!.textContent;
     expect(connections()).toContain("1 Discord routes");
@@ -381,7 +381,7 @@ describe("provider summary, attention header, and active provider resolution", (
     setViewport(false);
     const ko = (k: string) => k;
     vi.mocked(api.getDiscordBindings).mockResolvedValueOnce([
-      { agentId: "agent-ada", channelId: "1495000000000000101", counterModelChannelId: "1493750000000000202", source: "primary" },
+      { provider: null, discord_channel_id: null, discord_channel_alt: null, discord_channel_cc: null, discord_channel_cdx: null, agentId: "agent-ada", channelId: "1495000000000000101", counterModelChannelId: "1493750000000000202", source: "primary" },
     ]);
     vi.mocked(api.getDiscordChannelInfo).mockResolvedValue(null as never);
     const entries = classifyRoster(AGENTS, SESSIONS, false);
