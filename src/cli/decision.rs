@@ -21,7 +21,10 @@ pub(crate) enum DecisionCommand {
     /// `record_only: true` the answer is only recorded for `get` and never sent to a session
     Ask {
         /// Path of the request JSON, or `-` for stdin
-        #[arg(long)]
+        #[arg(
+            long,
+            help = "Request JSON path or - for stdin. images: up to 4 {file, caption?, place?}. file is a local static PNG/JPEG path relative to the working directory, max 2 MiB and 16 megapixels each. caption is alt text (1–1024 UTF-16 units). place: context, option:<key>, or omit for end."
+        )]
         json_file: String,
     },
     /// Read one Decision request
@@ -146,8 +149,10 @@ fn read_body(path: &str) -> Result<Value, String> {
         path => std::fs::read_to_string(path),
     };
     let text = text.map_err(|error| format!("decision ask: cannot read {path}: {error}"))?;
-    serde_json::from_str(&text)
-        .map_err(|error| format!("decision ask: {path} is not JSON: {error}"))
+    let mut body: Value = serde_json::from_str(&text)
+        .map_err(|error| format!("decision ask: {path} is not JSON: {error}"))?;
+    crate::services::discord::decisions::images::upload(&mut body, std::path::Path::new("."))?;
+    Ok(body)
 }
 
 fn print(reply: &Value) {

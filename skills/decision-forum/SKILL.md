@@ -1,6 +1,6 @@
 ---
 name: decision-forum
-description: 제품 방향·완료 기준·범위 변경처럼 사용자 결정이 필요한 사안을 Discord Decision 포럼에 올릴 수 있도록 정리하고 결과를 기록한다.
+description: 제품 방향·완료 기준·범위 변경처럼 사용자 결정이 필요한 사안을 이미지를 첨부해 Discord Decision 포럼에 올릴 수 있도록 정리하고 결과를 기록한다.
 ---
 
 # Decision 포럼
@@ -30,18 +30,27 @@ agentdesk decision reply <ref|id> "추가 정보"
 agentdesk decision close <ref|id> "결론"
 ```
 
+화면이나 도표를 보고 골라야 할 때만 `images`를 붙인다. 아래 예시의 에이전트와 채널 ID, 파일 경로는 실제 값으로 바꾼다.
+
+- `file`은 CLI 실행 노드의 절대 경로 또는 현재 작업 폴더 기준 경로다. 정적 PNG·JPEG를 최대 4장, 장당 2 MiB와 1,600만 화소 이내로 첨부한다. CLI가 파일을 읽어 전송한다.
+- `caption`은 대체 텍스트(선택, UTF-16 1~1,024단위)다. `place`는 배경 뒤면 `context`, 선택지 설명 뒤면 `option:<key>`로 쓴다. 생략하면 본문 끝에 붙는다. 잘못된 첨부는 422로 거절된다.
+
 요청은 `decision_ask.py`로 보낸다. `target.channel_id`에는 실제 요청 채널이나 스레드의 ID 문자열을 넣는다. `ref`는 기본 멱등 키이므로 같은 요청을 재시도할 때 본문과 함께 유지한다.
 
 ```json
 {
-  "agent_id": "release-helper",
-  "target": {"channel_id": "<요청 채널 ID>"},
+  "agent_id": "asker",
+  "target": {"channel_id": "8211400002"},
   "ref": "report-release",
   "title": "새 보고서를 오늘 공개할까요?",
   "what": "사용자가 주문을 날짜별로 확인할 수 있는 보고서를 만들었습니다.",
   "state": "시험 주문에서는 합계가 기존 화면과 일치했습니다.",
   "why_now": "오늘 공개해야 내일 회의에서 쓸 수 있습니다. 답을 기다리는 동안 기존 화면은 그대로입니다.",
   "recommend": "오늘 일부 공개를 권합니다. 자료를 제때 볼 수 있고 기존 화면으로 돌아갈 수 있습니다.",
+  "images": [
+    {"file": "current.png", "caption": "기존 주문 화면", "place": "context"},
+    {"file": "preview.png", "caption": "팀용 보고서 시안", "place": "option:pilot"}
+  ],
   "options": [
     {"label": "오늘 일부 공개", "key": "pilot", "effect": "한 팀이 새 보고서를 봅니다.", "cost": "담당자가 한 시간 동안 수치를 대조합니다.", "undo": "기존 화면으로 전환할 수 있습니다.", "next": "한 팀에만 보고서를 엽니다."},
     {"label": "공개 보류", "key": "wait", "effect": "모두 기존 화면을 씁니다.", "cost": "내일 자료를 손으로 만듭니다.", "undo": "검토가 끝나면 공개할 수 있습니다.", "next": "회의용 자료를 준비합니다."}
