@@ -4,7 +4,7 @@ use crate::services::discord::shared_state::gateway_lease_diagnostics::{
 };
 
 const DISCORD_GATEWAY_LEASE_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(15);
-const DISCORD_GATEWAY_LOCK_PREFIX: u64 = 0x0443_0000_0000_0000;
+pub(super) use crate::services::discord::gateway_holder::discord_gateway_lock_id;
 /// How often a yielding node re-checks whether the preferred gateway node has
 /// taken the lease, and how often the preferred node retries acquiring it.
 const GATEWAY_PREFERENCE_POLL_INTERVAL: Duration = Duration::from_secs(5);
@@ -368,21 +368,6 @@ async fn restart_requested_within(period: Duration) -> bool {
         }
         tokio::time::sleep((deadline - now).min(Duration::from_secs(1))).await;
     }
-}
-
-pub(super) fn discord_gateway_lock_id(token_hash: &str) -> i64 {
-    // `discord_token_hash()` returns "discord_<16hex>". Strip the literal prefix
-    // so the first 16 chars we sample are actual hex; otherwise the `is_ascii_hexdigit`
-    // check fails on non-hex letters in the prefix and every bot collapses onto the
-    // same fallback lock id, causing only one bot to acquire the singleton lease.
-    let raw = token_hash.strip_prefix("discord_").unwrap_or(token_hash);
-    let hex = raw
-        .get(..16)
-        .filter(|prefix| prefix.chars().all(|ch| ch.is_ascii_hexdigit()))
-        .unwrap_or("0");
-    let parsed = u64::from_str_radix(hex, 16).unwrap_or(0);
-    let suffix = parsed & 0x0000_FFFF_FFFF_FFFF;
-    (DISCORD_GATEWAY_LOCK_PREFIX | suffix) as i64
 }
 
 #[cfg(test)]
