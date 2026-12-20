@@ -240,7 +240,6 @@ pub use store::{
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use store::{record_commit_tombstone_at, root};
-pub(in crate::services::discord) use sweep::sweep_expired;
 #[cfg(any(test, feature = "test-support"))]
 pub use sweep::sweep_expired_for_test;
 #[cfg(any(test, feature = "test-support"))]

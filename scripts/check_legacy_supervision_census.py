@@ -34,14 +34,11 @@ PROTECTED = {
     'src/cli/dcserver.rs': {'handle_dcserver': 'c74d94562cc3a944103023b8ab12449d5f4b76bf3fa9c97f60c724735bd7b0ee'},
     'src/services/discord/runtime_bootstrap.rs': {'run_bot': '79614d5d549ecc45d8dd2d6edbdbb142f9dcf56727079d9bbb664b006cea0631',
         'start_standby_runtime': 'fe2e996b7e5fa48866d44cf039ba3d975dd5fbd15fceac68309f5db2b1cd3b6d'},
-    'src/services/discord/inflight/removal/boot_reaper.rs': {
-        'run_once': '6364c6e13da83bbf08092a6460de03dda10281c0af81b5f1293ab51b3ace9858',
-        'prepare_before_reap': 'ee9f360da4cd9fcdab89bbcbaba5a96d115a467d2f5867923b4569f3fc17401f',
-        'reap_inflight_rows_at_boot_blocking': '4eca9f73c9548a47fbf12af822d5d184ae37c46ec7ad44ff5bc7d0971d22bbc2',
-        'reap_boot_pass': 'e5469bbcd8bcd4743b7c20d088eb32920ee60c5d8d6a3dc0173452fdd3d40543'},
+    'src/services/discord/runtime_bootstrap/native_input.rs': {
+        'prepare_native_boot': 'bd3b516b98501a9940ecacdaf7f6190ca42b5ff4509f857a76b51a9ba5efca2a'},
     'src/services/discord/tui_direct_pending_start/turn_retirement.rs': {'confirm_at_boot': '0fcb65b86d20e635dc528875e291f03a060e673ec12bc86484716ce831e4633a'},
     'src/services/discord/runtime_bootstrap/o_writer_host.rs': {'adopted': '0c53d048fbe7eb3bcb28f029373daf4c94f3fd3b5189748af6d3d77f186b214b'},
-    'src/services/discord/health/snapshot.rs': {'build_health_snapshot_inner': '90ae1f966845b003c080888d31c19c9d80fc2ff02712dd18e8e0693389a6b185'}}
+    'src/services/discord/health/snapshot.rs': {'build_health_snapshot_inner': 'b9d61f8bbaf9b4e70a714880fe61c47567442abc797edd08098fb907a1ffdc55'}}
 SYMBOL = re.compile(r"\b(?:Boot(?:Cohort|Slot|Publication|WorkOnce|Roster|Bot|Selection|Result|RetirementHealth)|boot_retirement|boot_status|install_process|wait_released|publish_with)\b")
 # The deleted RETIRED gate (#6325 23C): any production return of its owner or readers fails.
 RETIRED_GATE = re.compile(r"\b(?:legacy_supervision|legacy_retired|retired_in|RetiredForTest)\b")
@@ -93,7 +90,8 @@ def retired_installer_errors(name, parsed):
     return errors
 
 def retired_boot_path(path):
-    return path == R + ".rs" or path.startswith(R + "/")
+    return any(path == name + ".rs" or path.startswith(name + "/")
+               for name in (R, D + "inflight/removal/boot_reaper"))
 
 def audit(sources, protected=PROTECTED, skips=frozenset()):
     errors = []

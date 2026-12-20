@@ -1,6 +1,5 @@
 use super::*;
 use crate::services::discord::DiscordSession;
-use crate::services::discord::inflight::{InflightTurnState, save_inflight_state_create_new};
 use crate::services::provider::ProviderKind;
 #[cfg(unix)]
 use crate::services::session_host::herdr_socket_rig_tests::{HerdrRig, PANE};
@@ -38,6 +37,7 @@ async fn status_shows_complete_session_cwd_and_missing_transcript() {
     );
     let text = build_status_report(&shared, &ProviderKind::Claude, channel).await;
     assert!(text.contains(&format!("session_id: `{sid}`")), "{text}");
+    assert!(!text.contains("inflight"));
     assert!(text.contains(&format!("cwd: `{cwd}`")), "{text}");
     assert!(text.contains("transcript: `없음`"), "{text}");
     assert!(text.contains("- tmux: `unknown`"), "{text}");
@@ -86,66 +86,6 @@ async fn status_uses_the_bound_runtime_session_and_transcript() {
     );
     assert!(text.contains("transcript: `있음`"), "{text}");
     assert!(text.contains(&transcript.display().to_string()));
-}
-
-#[tokio::test]
-async fn inflight_report_truncates_session_id_at_utf8_boundary() {
-    use crate::services::agent_protocol::RuntimeHandoffKind;
-
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let shared = crate::services::discord::make_shared_data_for_tests();
-    let provider = ProviderKind::Claude;
-
-    for (channel_id, session_id, expected_id) in [
-        (
-            648_505,
-            "12345678901234567890한글",
-            "12345678901234567890한...",
-        ),
-        (
-            648_506,
-            "123456789012345678901234",
-            "123456789012345678901234",
-        ),
-        (
-            648_507,
-            "1234567890123456789012345",
-            "123456789012345678901234...",
-        ),
-    ] {
-        let mut state = InflightTurnState::new(
-            provider.clone(),
-            channel_id,
-            Some("session-id-test".into()),
-            1,
-            2,
-            3,
-            "saved prompt".into(),
-            Some(session_id.into()),
-            None,
-            None,
-            None,
-            42,
-        );
-        state.runtime_kind = Some(RuntimeHandoffKind::ClaudeTui);
-        save_inflight_state_create_new(&state).expect("save inflight turn");
-
-        let text = build_inflight_report(&shared, &provider, ChannelId::new(channel_id)).await;
-        for line in [
-            "- this channel: `saved`",
-            "- offset: `42`",
-            "- runtime: `Claude TUI`",
-            &format!("- session_id: `{expected_id}`"),
-            "- placeholder_msg: `3`",
-            "- user_text: `saved prompt`",
-        ] {
-            assert!(text.lines().any(|actual| actual == line), "{text}");
-        }
-        assert!(
-            text.contains(&format!("- `session-id-test` (`{channel_id}`)")),
-            "{text}"
-        );
-    }
 }
 
 /// A Herdr server whose session snapshot lists `pane-1`, or that cannot be reached.

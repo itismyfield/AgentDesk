@@ -2,40 +2,6 @@
 use super::*;
 use crate::services::tui_input::human_frame::history::v2::native::RestoredRecord;
 
-#[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) fn persist_native_boot_record(
-    root: &Path,
-    record: &RestoredRecord,
-) -> Result<(), String> {
-    let provider = ProviderKind::Claude;
-    let ticket = &record.settlement.ticket;
-    let message = ticket
-        .owning_episode
-        .as_ref()
-        .map(|e| e.user_message_id)
-        .or_else(|| ticket.key["identity"]["primary"].as_u64())
-        .ok_or("native custody identity missing")?;
-    let custody = root.join("discord_custody/claude");
-    let _lock = super::super::custody_notice::retention::lock(&custody, true)
-        .map_err(|error| error.to_string())?;
-    let key = episode_key(&provider, [ticket.channel_id, message], None);
-    let dir = custody.join(sha(key.to_string().as_bytes()));
-    preserve_episode(
-        root,
-        &dir,
-        key,
-        vec![Item(
-            "native_input",
-            root.join("injected_frames.json"),
-            serde_json::to_vec(record).map_err(|e| e.to_string()),
-            None,
-            None,
-        )],
-        runtime_store::process_generation_binding().generation,
-        Preservation::InProcess,
-    )
-}
-
 pub(in crate::services::discord) fn native_activation_custody<E: From<String>>(
     base: &Path,
     provider: &ProviderKind,

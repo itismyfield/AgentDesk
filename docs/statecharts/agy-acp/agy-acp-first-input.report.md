@@ -1,4 +1,5 @@
 # First input after ACP completion (#8339)
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/herdr_row_end/owner.rs -->
 
 A second request is queued while the first turn is active. Both `Complete` and `Failed` end the first turn. Prior custody can outlive either disposition. The model covers the reconnect path for an existing bound pane.
 

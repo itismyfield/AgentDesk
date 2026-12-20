@@ -27,14 +27,8 @@ impl QueuedReach {
 
 /// The holds every automatic lane keeps: recovery, a terminal cleanup retry and a pending
 /// synthetic start.
-fn held(
-    shared: &SharedData,
-    provider: &ProviderKind,
-    channel_id: ChannelId,
-    snapshot: &ChannelMailboxSnapshot,
-) -> bool {
+fn held(provider: &ProviderKind, channel_id: ChannelId, snapshot: &ChannelMailboxSnapshot) -> bool {
     snapshot.recovery_started_at.is_some()
-        || cleanup_retry_inflight_blocks_idle_kickoff(shared, provider, channel_id)
         || tui_direct_pending_start::pending_synthetic_start_blocks_idle_kickoff(
             provider.as_str(),
             channel_id.get(),
@@ -53,7 +47,7 @@ pub async fn queued_reach(
     if !(shared.router_ports.queued_head_ready)(provider, channel_id) {
         return QueuedReach::Closed;
     }
-    if snapshot.intervention_queue.is_empty() || held(shared, provider, channel_id, snapshot) {
+    if snapshot.intervention_queue.is_empty() || held(provider, channel_id, snapshot) {
         return QueuedReach::NoCandidate;
     }
     let runtime_http;

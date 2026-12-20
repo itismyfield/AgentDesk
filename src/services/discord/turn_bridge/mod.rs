@@ -45,8 +45,6 @@ pub mod stream_tick;
 pub(super) mod streaming_edit_text;
 mod task_notification_lifecycle;
 mod terminal_controller_cutover;
-#[cfg(unix)]
-pub(in crate::services::discord) use stream_loop::types::publish_retained_terminal_recovery;
 pub mod terminal_delivery;
 pub mod terminal_outcome_delivery;
 mod thinking;
@@ -128,7 +126,6 @@ use super::watcher_lifecycle_decision::should_resume_watcher_after_turn;
 use crate::db::session_status::{AWAITING_BG, AWAITING_USER, IDLE, TURN_ACTIVE};
 use bridge_entry_persist::bridge_stream_relay_suppressed;
 pub use bridge_entry_persist::spawn_turn_bridge;
-use bridge_entry_persist::unwind_and_notify;
 #[cfg(unix)]
 pub(in crate::services::discord) use completion_postlude::native_completion_scope;
 use context_window::{apply_context_token_update, persisted_context_tokens, resolve_done_response};
@@ -184,6 +181,9 @@ use turn_analytics::{
     turn_duration_ms,
 };
 use watcher_handoff::{live_watcher_registered_for_relay, should_delegate_bridge_relay_to_watcher};
+#[cfg(any(test, feature = "test-support"))]
+pub static BRIDGE_STARTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 pub fn spawn_turn_bridge_with_pin(
     shared_owned: Arc<SharedData>,
     cancel_token: Arc<CancelToken>,
@@ -192,6 +192,8 @@ pub fn spawn_turn_bridge_with_pin(
     initial_watcher_delivery_pin: Option<WatcherClaimIncarnation>,
 ) {
     use tracing::Instrument;
+    #[cfg(any(test, feature = "test-support"))]
+    BRIDGE_STARTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let bridge_lifetime = cancel_token.native_stop.register_bridge();
     let original_registration = super::live_bridge::retain_original(
         &bridge.provider,
@@ -397,7 +399,7 @@ pub fn spawn_turn_bridge_with_pin(
         inflight_state.long_running_placeholder_active = false;
         let (mut resumed_placeholder_clear_applied, mut entry_was_rowless) = (false, false);
         let anchor_text = super::formatting::build_processing_status_block(SPINNER[0]).to_string();
-        if let Err(notice) = bridge_entry_persist::establish_bridge_entry_authority(
+        if !bridge_entry_persist::establish_bridge_entry_authority(
             bridge_entry_persist::BridgeEntryAuthorityContext {
                 entry_was_rowless: &mut entry_was_rowless,
                 bridge: &mut bridge,
@@ -434,7 +436,7 @@ pub fn spawn_turn_bridge_with_pin(
         )
         .await
         {
-            return unwind_and_notify(&shared_owned, channel_id, &cancel_token, notice).await;
+            return bridge_entry_persist::unwind_refused_entry(&shared_owned, channel_id, &cancel_token).await;
         }
         let mut bridge_entry_watcher_owner_epoch_current = inflight_state
             .effective_relay_owner_kind()

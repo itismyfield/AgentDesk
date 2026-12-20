@@ -1,4 +1,5 @@
 //! Explicit producer intent survives cold launch; the scope observes keys before it unwinds.
+use super::super::super::writer_turn;
 use super::*;
 use crate::services::discord::queue_io::input_owner::refusal::NoKey;
 use crate::services::discord::turn_finalizer::{TurnKey, native_prepare};
@@ -154,14 +155,13 @@ pub(super) fn for_front(
     claim: &FrontClaim,
     primary: bool,
 ) -> Option<Producer> {
-    if !matches!(turn.provider, ProviderKind::Claude | ProviderKind::Codex)
-        || !crate::services::tui_o::writer::host::channel_accepts(turn.channel_id)
-    {
+    let channel = ChannelId::new(turn.channel_id);
+    if !writer_turn::owns(turn.provider, channel) {
         return None;
     }
     let shared = turn.shared?.clone();
     let key = TurnKey::new(
-        ChannelId::new(turn.channel_id),
+        channel,
         claim.front().1.message_id,
         shared.restart.current_generation,
     );
@@ -201,55 +201,35 @@ pub(super) async fn recover(shared: &Shared, channel: ChannelId) {
     let queue = crate::services::turn_orchestrator::v2_queue;
     let queue = queue(&persistence(shared, &shared.provider, channel), channel);
     let now = chrono::Utc::now().timestamp_millis().max(0) as u64;
-    let native = matches!(shared.provider, ProviderKind::Claude | ProviderKind::Codex)
-        && (crate::services::tui_o::writer::host::channel_accepts(channel.get())
-            || shared
-                .restart
-                .native_channel_owners
-                .get()
-                .is_some_and(|owners| owners.knows(channel.get())));
-    let history = if native {
-        shared
-            .restart
-            .native_channel_owners
-            .get()
-            .ok_or_else(|| "native channel owner not active".to_owned())
-            .map(|_| None)
-    } else {
-        Registry::runtime().map(Some)
-    };
-    let recovered = match (queue, history) {
-        (Ok(queue), Ok(history)) => {
-            let at = (shared.provider.as_str(), channel.get(), now);
-            let pool = shared.pg_pool.as_ref();
-            recovery::recover_owner(&shared.mailbox(channel), queue, history, pool, at).await
+    let owners = shared.restart.native_channel_owners.get();
+    let native = writer_turn::owns(&shared.provider, channel)
+        || (matches!(shared.provider, ProviderKind::Claude | ProviderKind::Codex)
+            && owners.is_some_and(|owners| owners.knows(channel.get())));
+    let recovered = async {
+        let queue = queue?;
+        let (history, owners) = if native {
+            (None, Some(owners.ok_or("native channel owner not active")?))
+        } else {
+            (Some(Registry::runtime()?), None)
+        };
+        let mailbox = shared.mailbox(channel);
+        let at = (shared.provider.as_str(), channel.get(), now);
+        recovery::recover_owner(&mailbox, queue, history, shared.pg_pool.as_ref(), at).await?;
+        if let Some(owners) = owners {
+            let owner = owners.channel(channel.get()).await?;
+            owners.recover_source_grants(channel.get(), &owner).await?;
+            owner
+                .lock()
+                .await
+                .recover_no_first_keys(&mailbox)
+                .await
+                .map_err(|error| format!("{error:?}"))?;
         }
-        (Err(error), _) | (_, Err(error)) => Err(error),
-    };
-    let recovered = match (recovered, native) {
-        (Ok(count), true) => {
-            async {
-                let owners = shared
-                    .restart
-                    .native_channel_owners
-                    .get()
-                    .ok_or("native owner not active")?;
-                let owner = owners.channel(channel.get()).await?;
-                owners.recover_source_grants(channel.get(), &owner).await?;
-                owner
-                    .lock()
-                    .await
-                    .recover_no_first_keys(&shared.mailbox(channel))
-                    .await
-                    .map_err(|error| format!("{error:?}"))?;
-                Ok(count)
-            }
-            .await
-        }
-        (result, _) => result,
-    };
+        Ok::<(), String>(())
+    }
+    .await;
     match recovered {
-        Ok(_) => {
+        Ok(()) => {
             crate::services::discord::queue_io::input_owner::early_pending::sweep_boot(
                 shared, channel,
             )

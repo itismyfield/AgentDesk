@@ -36,8 +36,7 @@ class CellHelpers(unittest.TestCase):
         for fault in ("", "wrong-bot", "missing-post", "reordered-long", "foreign-session", "replaced-turn", "not-settled"):
             with self.subTest(fault=fault), tempfile.TemporaryDirectory() as temp:
                 root = Path(temp).resolve()
-                row_dir = root / "runtime/discord_inflight/claude"
-                row_dir.mkdir(parents=True)
+                (root / "runtime/sessions").mkdir(parents=True)
                 argv = [
                     "relay", "--cli-cell-smoke", "--cell", "claude-herdr", "--channel-id", parent,
                     "--handoff-from-agent", "codex", "--handoff-to-agent", "claude",
@@ -63,16 +62,16 @@ class CellHelpers(unittest.TestCase):
                 public, private, mailboxes, session_rows, mutations = [], [], {}, [], []
                 key = f"claude/testing/cell:AdkTest-{instance}-claude-cell-t{thread}"
 
-                def inflight(channel, mid, early, skey):
-                    row = {
-                        "provider":"claude", "channel_id":int(channel), "logical_channel_id":int(parent),
-                        "thread_id":None if channel == parent else int(thread), "user_msg_id":int(mid),
-                        "request_owner_user_id":int(notify), "source_message_ids":[int(mid)],
-                        "turn_nonce":"turn-" + mid, "session_id":"native-" + channel, "session_key":skey,
-                        "output_path":None, "full_response":early, "any_tool_used":True,
-                        "has_post_tool_text":False, "terminal_delivery_committed":False,
-                    }
-                    (row_dir / (channel + ".json")).write_text(json.dumps(row))
+                def provider_turn(channel, mid, early, text):
+                    session = "native-" + channel
+                    path = provider_home(root, "claude") / "projects/fixture" / f"{session}.jsonl"
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    rows = [
+                        dict(type="user", sessionId=session, message={"content": text}),
+                        dict(type="assistant", sessionId=session, message={"content": [
+                            {"type": "text", "text": early}, {"type": "tool_use", "id": "tool-" + mid}]}),
+                    ]
+                    path.write_text("\n".join(map(json.dumps, rows)))
                     mailboxes[channel] = dict(channel_id=int(channel), provider="claude", active_user_message_id=int(mid),
                                               has_cancel_token=True, queue_depth=0, queue_holds_input=False)
 
@@ -87,10 +86,7 @@ class CellHelpers(unittest.TestCase):
                     if method == "POST" and route == f"/channels/{thread}/messages":
                         early = re.search(r"ADK-CLI-[\w-]+_KILL_STARTED", body["content"]).group()
                         row_key = "claude/testing/other:AgentDesk-live" if fault == "foreign-session" else key
-                        transcript = provider_home(root, "claude") / "projects/fixture" / f"native-{thread}.jsonl"
-                        transcript.parent.mkdir(parents=True)
-                        transcript.write_text(json.dumps(dict(type="user", sessionId=f"native-{thread}", text=body["content"])))
-                        inflight(thread, original, early, row_key)
+                        provider_turn(thread, original, early, body["content"])
                         session_rows.append(dict(
                             id="42", session_key=row_key, thread_channel_id=thread, resolved_thread_channel_id=thread,
                             provider="claude", agent_id="claude", instance_id=instance,
@@ -98,12 +94,12 @@ class CellHelpers(unittest.TestCase):
                         ))
                         private.append(post(original, thread, notify, body["content"]))
                         return private[-1]
+                    if method == "GET" and route == f"/channels/{thread}/messages/{original}":
+                        return private[0]
                     if method == "GET" and route.startswith(f"/channels/{thread}/messages?after="):
                         if private and fault == "replaced-turn":
-                            path = row_dir / (thread + ".json")
-                            swapped = json.loads(path.read_text())
-                            swapped["turn_nonce"] = "new-generation"
-                            path.write_text(json.dumps(swapped))
+                            path = provider_home(root, "claude") / "projects/fixture" / f"native-{thread}.jsonl"
+                            path.write_text(path.read_text().replace("tool-" + original, "replaced"))
                         after = int(route.split("after=", 1)[1].split("&")[0])
                         return [row for row in private if int(row["id"]) > after]
                     self.fail("unexpected thread operation")
@@ -116,7 +112,7 @@ class CellHelpers(unittest.TestCase):
                         return {"sessions":session_rows}
                     if path == f"/api/agents/{parent}/session-evidence":
                         return dict(agent_id="claude", channel_id=parent, provider="claude", session_key="parent",
-                                    raw_provider_session_id=None)
+                                    raw_provider_session_id="native-" + parent)
                     self.fail("unexpected observation route")
                 ctx.get = get
                 def fetch(channel, limit=50, after_id=None):
@@ -139,7 +135,7 @@ class CellHelpers(unittest.TestCase):
                         if "--start-turn" in tail:
                             self.assertNotIn("--delivery-id", tail)
                             early = re.search(r"ADK-CLI-[\w-]+_STARTED", val("--message")).group()
-                            inflight(parent, "13002", early, "parent")
+                            provider_turn(parent, "13002", early, val("--message"))
                             reply = dict(ok=True, to_agent_id="claude", channel_id=parent, channel_kind="cc",
                                          turn_id=f"discord:{parent}:13002", status="started")
                         else:
@@ -173,9 +169,8 @@ class CellHelpers(unittest.TestCase):
                         self.assertEqual([name, *tail], ["force-kill", "--session-key", key])
                         if fault != "not-settled":
                             session_rows[0]["status"] = "disconnected"
-                            (row_dir / (thread + ".json")).unlink()
                             del mailboxes[thread]
-                        reply = dict(ok=True, inflight_cleared=True, queue_preserved=True, termination={"result":"retired"})
+                        reply = dict(ok=True, queue_preserved=True, termination={"result":"retired"})
                     return subprocess.CompletedProcess(cmd, 0, json.dumps(reply).encode(), b"")
 
                 admit = Mock(return_value=ctx)

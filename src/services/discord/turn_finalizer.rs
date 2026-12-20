@@ -111,8 +111,7 @@ const GATE_BACKSTOP: Duration = Duration::from_secs(8);
 /// horizon is GENEROUS on purpose — never prematurely finalize a legitimately
 /// long paused-live turn; at the deadline the reconciler re-checks liveness
 /// (`watcher_backstop_turn_is_terminal`) so a still-live turn is deferred.
-const WATCHER_REGISTER_BACKSTOP: Duration =
-    Duration::from_secs(super::placeholder_sweeper::ABANDON_THRESHOLD_SECS);
+const WATCHER_REGISTER_BACKSTOP: Duration = Duration::from_secs(1800);
 
 /// Keep finalized admission authority beyond the longest bounded retry lineage.
 /// Busy follow-up admission may settle up to five minutes after mailbox release;

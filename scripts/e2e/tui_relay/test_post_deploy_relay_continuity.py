@@ -140,7 +140,7 @@ class FixtureValidation(unittest.TestCase):
         violations = smoke.validate_fixture_evidence(evidence)
 
         self.assertTrue(
-            any("ownerless_inflight" in violation for violation in violations),
+            any("relay_health.delivery_active=true" in violation for violation in violations),
             violations,
         )
         self.assertTrue(

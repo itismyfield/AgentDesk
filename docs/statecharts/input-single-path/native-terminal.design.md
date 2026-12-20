@@ -1,4 +1,5 @@
 # Native terminal boundary — #8148 delta
+<!-- doc-path-refs: removed src/services/discord/inflight/removal/boot_reaper.rs src/services/discord/recovery_engine/herdr_row_end.rs src/services/discord/recovery_engine/herdr_row_end_live.rs -->
 
 Code baseline: `200ef5a37f2926f01f7dbcda70ccdb192285b8b8` (B source binding). 설계 레그이며 Rust·운영 설정을 변경하지 않는다. [모델 결과](native-terminal.report.md), [상태도](native-terminal.chart.mmd), [기존 귀속 계약](native-attribution.design.md).
 
@@ -98,7 +99,7 @@ Cancel/Terminate/clear/stop의 기존 control witness는 native strict-closer pr
 | durable receipt | [native_receipt (묶음 A 기록 L4)](https://github.com/itismyfield/AgentDesk/blob/b6f5f0a28ba37156e77c5035eb7f0cba80b88ceb/src/services/tui_input/human_frame/history/v2/native_receipt.rs#L4); [native_supply (묶음 A 기록 L169)](https://github.com/itismyfield/AgentDesk/blob/b6f5f0a28ba37156e77c5035eb7f0cba80b88ceb/src/services/discord/turn_finalizer/native_supply.rs#L169) | raw EOF로 receipt 생성 안 함, C 안 exact receipt CAS 유지 |
 | 저장 barrier 후보·결과 guard | `tui_input/human_frame/history/v2/native.rs:282,611`; `tui_input/human_frame/history/v2/native_barrier.rs:41,58`; [native_supply (묶음 A 기록 L350)](https://github.com/itismyfield/AgentDesk/blob/b6f5f0a28ba37156e77c5035eb7f0cba80b88ceb/src/services/discord/turn_finalizer/native_supply.rs#L350) | exact interrupt supersession을 같은 결과 CAS에서 검증. barrier 삭제/migration 없음 |
 | native outcome/finalizer | `[terminal_handler (묶음 A 기록 L494)](https://github.com/itismyfield/AgentDesk/blob/b6f5f0a28ba37156e77c5035eb7f0cba80b88ceb/src/services/discord/turn_finalizer/terminal_handler.rs#L494),564,610`; `tui_input/human_frame/history/v2/native.rs:592` | source/run/raw range·등록 stamp, single result, 기존 row/actor CAS |
-| boot prepare/custody | `discord/inflight/removal/boot_reaper.rs:75`; `discord/inflight/removal/boot_custody.rs:434` | 기존 기록 보존 순서. 후보 메모리 소실과 durable 결과를 구분 |
+| boot prepare/custody | `discord/inflight/removal/boot_reaper.rs:75`; `discord/inflight/removal/boot_custody.rs` | 기존 기록 보존 순서. 후보 메모리 소실과 durable 결과를 구분 |
 | boot adoption/proof/cleanup | `[native_restore (묶음 A 기록 L72)](https://github.com/itismyfield/AgentDesk/blob/b6f5f0a28ba37156e77c5035eb7f0cba80b88ceb/src/services/discord/turn_finalizer/native_restore.rs#L72),95,314,388,489` | 결과 전 재검증 / 결과 후 saved proof cleanup; 기존 형식 None 호환 |
 | Cancel/HTTP cancel | `discord/commands/stop.rs:98`; `[native_policy (묶음 A 기록 L41)](https://github.com/itismyfield/AgentDesk/blob/b6f5f0a28ba37156e77c5035eb7f0cba80b88ceb/src/services/discord/turn_finalizer/native_policy.rs#L41),132`; `turn_orchestrator/policy_close.rs:72` | exact control CAS 우선, native outcome 덮어쓰기 금지 |
 | Terminate/force | `discord/herdr_terminate.rs:353`; `discord/herdr_terminate/http_force.rs:17` | 기존 explicit authority만, raw proof로 종료/정리 권한 증가 없음 |

@@ -1,4 +1,5 @@
 # Discord / TUI-direct relay unification — design + open-incident root causes
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/restore_inflight.rs -->
 
 Tracking issue: **#2855**. Related incidents: **#2853**, **#2854**.
 Status: design / investigation plus first implementation step. Branch

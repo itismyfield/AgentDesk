@@ -16,7 +16,6 @@ fn o_view(
         relay_attached: true,
         tmux_alive: true,
         bound_transcript_idle_secs: Some(idle),
-        inflight_present: true,
         turn_age_secs: Some(turn_age),
         o: Some(OTurn { witness, turn_open }),
         ..Default::default()
@@ -79,7 +78,6 @@ fn a_continuing_stall_warns_once_across_consumers_and_ticks() {
                 relay_attached: true,
                 turn_open: true,
                 turn_age_secs: Some(turn_age_secs),
-                inflight_present: true,
             },
         )
     };
@@ -132,7 +130,6 @@ async fn an_o_delivery_stall_reaches_health_and_leaves_when_o_moves() {
                 relay_attached: false,
                 turn_open: true,
                 turn_age_secs: Some(900),
-                inflight_present: false,
             },
         )
     };

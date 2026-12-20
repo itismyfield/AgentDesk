@@ -1,4 +1,6 @@
 # 릴레이 도달(reachability) 기반 판정 모델 재설계
+<!-- doc-path-refs: removed src/services/discord/health/liveness_authority.rs src/services/discord/health/recovery/stall_watchdog_task.rs -->
+<!-- doc-path-refs: removed src/services/discord/health/recovery/watchdog_decisions.rs src/services/discord/health/relay_auto_heal.rs src/services/discord/health/stall_liveness.rs -->
 <!-- doc-path-refs: removed src/services/discord/relay_recovery/decision.rs src/services/discord/relay_recovery_auto_heal_apply.rs src/services/discord/relay_recovery_circuit_breaker.rs -->
 
 <!-- doc-path-refs: removed scripts/relay_watchdog.py scripts/check_test_lane_coverage.py scripts/test_lane_coverage_baseline.txt src/services/discord/health/stall_verdict.rs -->
@@ -354,9 +356,9 @@ tmux_watcher.rs  3569줄 (캡 3571, 여유 2줄)
 |---|---|---|---|
 | `RelayHealthSnapshot` (23필드) | `health::unpaired_active_token::build_relay_health_snapshot` | `/api/health/detail`, 분류기, 복구 플래너 | 구조 스냅샷 |
 | `relay_stall_state` | `relay_health::RelayStallClassifier::classify`, 호출부 `health::snapshot::{watcher_state_snapshot_for_shared, build_health_snapshot_with_options}` | `relay_recovery::decision::plan_relay_recovery`, `health::stall_liveness` 판단 로그, `health::relay_auto_heal::apply_orphan_pending_token_cleanup` | 구조 이상 8분류 |
-| `desynced` | `health/session_enrichment.rs:186-190` (`SessionEnrichment::desynced`), 호출 `snapshot.rs:584`, `:758` | 분류기 `relay_health.rs:160-166`, 워치독 coverage | **capture offset과 confirmed-end offset의 격차** |
+| `desynced` | `health/session_enrichment.rs` (`SessionEnrichment::desynced`), 호출 `snapshot.rs:584`, `:758` | 분류기 `relay_health.rs:160-166`, 워치독 coverage | **capture offset과 confirmed-end offset의 격차** |
 | `capture_lagged` | `session_enrichment.rs:129-136` | `desynced` | 위와 동일. **`inflight_state_present` 필수 조건** |
-| `last_capture_offset` | `session_enrichment.rs:103-113` → `capture_coordinate_for_path()` `session_enrichment.rs:234-260` | `desynced`, `unread_bytes` | **인플라이트 행의 `output_path`를 `fs::metadata`한 파일 크기** |
+| `last_capture_offset` | `session_enrichment.rs:103-113` → `capture_coordinate_for_path()` `session_enrichment.rs` | `desynced`, `unread_bytes` | **인플라이트 행의 `output_path`를 `fs::metadata`한 파일 크기** |
 | `last_relay_offset` | `session_enrichment.rs:86-102` — `tmux_relay_coords[ch].confirmed_end_offset` | `desynced`, 스냅샷 | I4 confirmed-end 워터마크 (인메모리 atomic) |
 | `watcher_attached_stale` | `session_enrichment.rs:58-60` | 분류기 `relay_health.rs:157-159`, 워치독 | 워처 핸들 하트비트 |
 | `stall_shadow_verdict` | `health/stall_verdict.rs:250` (`classify_health_snapshot_lossy`), 호출 `snapshot.rs:807` | `/api/health/detail` 관측 전용 (shadow) | 구조 스냅샷 재분류 |
@@ -399,7 +401,7 @@ let capture_coordinate = match output_path_for_metadata {
 ```
 
 ```rust
-// health/session_enrichment.rs:239-245
+// health/session_enrichment.rs
 let Ok(metadata) = std::fs::metadata(path) else {
     return CaptureCoordinateObservation { offset: None, ..., status: CoordinateStatus::Missing };
 };
@@ -451,7 +453,7 @@ pub fn desynced(&self, live_tmux_present: bool, attached: bool) -> bool {
 #### #4986 형상1 (`output_path` ENOENT)
 1. 행의 `output_path` → wrapper 경로, 실제 파일 없음 [이슈 실측].
 2. `capture_coordinate_for_path` → `fs::metadata` 실패 → `offset: None`, `status: Missing`
-   [확인 `session_enrichment.rs:239-245`].
+   [확인 `session_enrichment.rs`].
 3. `last_capture_offset = None` → `capture_lagged = unwrap_or(false)` [확인 `:129-136`].
 4. `unread_bytes = None` [확인 `:114-116`].
 5. `desynced = false` → 분류기 첫 분기 통과 [확인 `relay_health.rs:160-166`].
@@ -592,8 +594,8 @@ E0 의무는 `ExactJsonlSourceIdentity`를 **그대로 재사용**한다 [확인
 | 주기 | 무엇 | 근거 |
 |---|---|---|
 | **30s** | in-process stall watchdog 틱 (provider별) | `STALL_WATCHDOG_INTERVAL_SECS = 30`, `health/recovery/watchdog_decisions.rs`의 주기와 `health/recovery/stall_watchdog_task.rs`의 `spawn_stall_watchdog` 루프 |
-| 매 health 호출 | `tmux has-session` **서브프로세스** (채널당 1회, `spawn_blocking`) | `session_enrichment.rs:159-172` |
-| 매 health 호출 | `fs::metadata(output_path)` 1회 | `session_enrichment.rs:239` |
+| 매 health 호출 | `tmux has-session` **서브프로세스** (채널당 1회, `spawn_blocking`) | `session_enrichment.rs` |
+| 매 health 호출 | `fs::metadata(output_path)` 1회 | `session_enrichment.rs` |
 | **120s** | out-of-band 워치독 폴 (`agentdesk discord read` 1회/채널) | `relay_watchdog.py:255 poll_secs=120`, `:4756` |
 
 **이 기준선이 중요한 이유**: 새 프로브의 비용은 절대값이 아니라 *이미 도는 것 대비*로

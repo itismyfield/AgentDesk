@@ -114,19 +114,15 @@ impl Drop for CompletionGuard {
 // preserves the durable row for its current owner or existing recovery.
 pub(super) struct InflightCleanupGuard {
     pub(super) provider: Option<ProviderKind>,
-    channel_id: u64,
     episode: super::super::inflight::InflightEpisodePin,
-    token_hash: String,
 }
 
 impl InflightCleanupGuard {
     #[cfg(any(test, feature = "test-support"))]
-    pub(super) fn for_completion_test(state: &InflightTurnState, token_hash: String) -> Self {
+    pub(super) fn for_completion_test(state: &InflightTurnState) -> Self {
         Self {
             provider: state.provider_kind(),
-            channel_id: state.channel_id,
             episode: super::super::inflight::InflightEpisodePin::from_state(state),
-            token_hash,
         }
     }
 
@@ -185,9 +181,7 @@ pub(super) fn make_bridge_guards(
     };
     let inflight_guard = InflightCleanupGuard {
         provider: Some(provider.clone()),
-        channel_id: authority.channel_id.get(),
         episode: super::super::inflight::InflightEpisodePin::from_state(authoritative_state),
-        token_hash: shared_owned.token_hash.clone(),
     };
     (completion_guard, inflight_guard)
 }
@@ -295,19 +289,7 @@ pub(super) fn resolve_guard_owner_channel(
 impl Drop for InflightCleanupGuard {
     fn drop(&mut self) {
         if let Some(ref provider) = self.provider {
-            // #3859: this Drop runs on ANY abnormal exit (panic /
-            // early-return) while the turn may still own a live
-            // "🔄 처리 중" placeholder. Route through the abandon-request
-            // helper — identical ownership guards to the plain guarded
-            // clear, but it durably records the placeholder for the
-            // placeholder sweeper to finalize to "중단됨" BEFORE deleting
-            // the row (which still frees the channel immediately).
-            super::super::inflight::request_inflight_abandon_for_captured_episode(
-                provider,
-                self.channel_id,
-                &self.episode,
-                &self.token_hash,
-            );
+            self.episode.clear(provider);
         }
     }
 }

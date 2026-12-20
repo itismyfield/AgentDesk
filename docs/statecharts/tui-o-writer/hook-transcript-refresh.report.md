@@ -24,12 +24,11 @@ stateDiagram-v2
     Applied --> Proved: Capture and census use the applied binding
     Proved --> NoticeSettled: Owned notice is excluded
     Proved --> Recorded: Exact file and binding sequence still match
-    Recorded --> Cleared: Delete the matching inflight row
 ```
 
 | Case | Before | Proposed transition |
 | --- | --- | --- |
-| Own hook with the writer device shifted | Cursor and observations keep the old device. Native outcome and notice stay pending. | Apply the new identity at the retained offset and prefix. Where native history still validates its original device, the outcome and owned notice settle, then inflight clears. Existing output posts zero times. |
+| Own hook with the writer device shifted | Cursor and observations keep the old device. Native outcome and notice stay pending. | Apply the new identity at the retained offset and prefix. Where native history still validates its original device, the outcome and owned notice settle. Existing output posts zero times. |
 | Compaction changes session and path | A source switch starts a separate frontier. | Capture begins at the new file's head. The model allows one new output post. |
 | Hook from another execution | Pane name mismatch must leave the binding alone. | The binding and cursor stay on the original file. This hook enables no settlement. |
 | Restart before durable intent | No cursor transfer. | Recovery keeps only the original key and cursor frontier. The next application can retry. |
@@ -37,12 +36,12 @@ stateDiagram-v2
 
 TLC 1.7.4 checks the refresh and first-pin configs. `Before` disables the original refresh and
 breaks `OwnedHookSettles`. `ReviewBefore` keeps refresh enabled and breaks
-`OldTicketSettles` and `BootStopApplied`. `After` passes all seven safety
+`OldTicketSettles` and `BootStopApplied`. `After` checks six safety
 invariants and all five liveness properties.
 
 | Review case | ReviewBefore | After |
 | --- | --- | --- |
-| Keyed ticket survives an application restart with the same nonce | Settlement stays pending after the current cursor is installed. | The writer’s device lineage admits the original ticket in the fixture; native history still validates its actual stat. It records one outcome and the matching inflight row clears. Existing output is posted zero times. |
+| Keyed ticket survives an application restart with the same nonce | Settlement stays pending after the current cursor is installed. | The writer’s device lineage admits the original ticket in the fixture; native history still validates its actual stat. It records one outcome. Existing output is posted zero times. |
 | Same UUID Stop arrives before pane recovery | The receiver consumes the Stop and never applies its refresh. | The receiver keeps the request retryable. After restoration the same request applies the refresh. |
 
 A same-session refresh requires an existing verified pin for the bound
@@ -53,13 +52,11 @@ breaks `FirstPinIsVerified`. The verified-pin gate preserves
 `RegisteredPinAppears` and rejects a foreign first record.
 
 Weak fairness assumes hook intake, pane restoration, staging, intent commit,
-application, capture, observation, notice settlement, outcome recording and
-inflight cleanup can each finish when enabled. One restart can discard an
+application, capture, observation, notice settlement and outcome recording can each finish when enabled. One restart can discard an
 observed proof at any point.
 
 Both key files can exist while an intent is committed. The model withholds
 observation during that phase and requires one matching key whenever
 publication is complete. A restart before intent commit discards staged
 files. A restart after commit rolls forward the source and frontier, then
-the writer can advance the checkpoint. The model abstracts inherited-row
-deduplication, storage layout and durable notice projection.
+the writer can advance the checkpoint. The model abstracts deduplication, storage layout and durable notice projection.

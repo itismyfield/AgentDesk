@@ -31,7 +31,6 @@ import concurrent.futures
 import copy
 import datetime as dt
 import errno
-import hashlib
 import http.client
 import json
 import uuid
@@ -54,7 +53,7 @@ import yaml  # type: ignore[import-untyped]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from tui_relay import assertions, discord, durable_delivery, feature_accounting, fixtures, herdr, known_gap, lease, normal_intake_evidence, run_marker_evidence, source_compare, tmux  # noqa: E402
-from tui_relay import channel_reset, health_readiness, herdr_restart, http_auth, midturn_kill, restart_guard, surface_assertions, wait_timeout  # noqa: E402
+from tui_relay import channel_reset, health_readiness, herdr_restart, http_auth, midturn_kill, provider_hold, restart_guard, surface_assertions, wait_timeout  # noqa: E402
 from tui_relay import clear_fresh_session, cli_cell_smoke  # noqa: E402
 from tui_relay.scenario_schema import validate_scenario_schema  # noqa: E402
 from tui_relay.mailbox_evidence import (  # noqa: E402
@@ -1220,16 +1219,7 @@ def hard_reset_provider_session(
         if removed:
             summary["actions"].append({"runtime_session_files_removed": removed})
 
-    inflight_dir = runtime_root / "discord_inflight"
     provider = cell_provider(cell)
-    inflight_path = inflight_dir / provider / f"{channel_id}.json"
-    try:
-        if inflight_path.exists():
-            inflight_path.unlink()
-            summary["actions"].append("inflight_cleared")
-    except OSError:
-        pass
-
     if provider == "claude":
         archived: list[str] = []
         for workspace in Path.home().joinpath(".claude/projects").glob(
@@ -1643,19 +1633,13 @@ def build_provider_hold_prompt(params: Any, *, scenario_id: str) -> str:
     )
 
 
-def provider_inflight_state_path(
-    *, runtime_root: str | Path, provider: str, channel_id: str
-) -> Path:
-    return Path(runtime_root) / "discord_inflight" / provider / f"{channel_id}.json"
-
-
 def validate_provider_hold_runtime_root(runtime_root: str | Path) -> Path:
     root = Path(runtime_root)
     if not root.is_dir():
         raise assertions.AssertionError(
             f"queue_runtime_root does not exist or is not a directory: {root}"
         )
-    known_runtime_children = ("discord_inflight", "sessions", "dcserver.lock")
+    known_runtime_children = ("instance-run.json", "sessions", "dcserver.lock")
     if not any((root / child).exists() for child in known_runtime_children):
         raise assertions.AssertionError(
             "queue_runtime_root does not look like an AgentDesk runtime root: "
@@ -1712,245 +1696,34 @@ def turn_identity_from_send_response(
     )
 
 
-def _state_identity_summary(state: dict[str, Any]) -> str:
-    return (
-        f"channel_id={state.get('channel_id')!r} "
-        f"user_msg_id={state.get('user_msg_id')!r} "
-        f"dispatch_id={state.get('dispatch_id')!r} "
-        f"started_at={state.get('started_at')!r} "
-        f"born_generation={state.get('born_generation')!r}"
-    )
-
-
-def _provider_hold_identity_mismatch(
-    state: dict[str, Any], expected_identity: dict[str, str]
-) -> str | None:
-    expected_channel = str(expected_identity.get("channel_id") or "")
-    expected_user_msg = str(expected_identity.get("user_msg_id") or "")
-    if not expected_channel or not expected_user_msg:
-        return "expected turn identity is missing channel_id or user_msg_id"
-
-    actual_channel = str(state.get("channel_id") or "")
-    actual_user_msg = str(state.get("user_msg_id") or "")
-    if actual_channel != expected_channel:
-        return f"channel_id {actual_channel!r} != expected {expected_channel!r}"
-    if actual_user_msg != expected_user_msg:
-        return f"user_msg_id {actual_user_msg!r} != expected {expected_user_msg!r}"
-
-    expected_dispatch = str(expected_identity.get("dispatch_id") or "").strip()
-    if expected_dispatch:
-        actual_dispatch = str(state.get("dispatch_id") or "").strip()
-        if actual_dispatch != expected_dispatch:
-            return (
-                f"dispatch_id {actual_dispatch!r} != expected {expected_dispatch!r}"
-            )
-    expected_started_at = str(expected_identity.get("started_at") or "").strip()
-    if expected_started_at:
-        actual_started_at = str(state.get("started_at") or "").strip()
-        if actual_started_at != expected_started_at:
-            return (
-                f"started_at {actual_started_at!r} != expected {expected_started_at!r}"
-            )
-    expected_generation = str(expected_identity.get("born_generation") or "").strip()
-    if expected_generation:
-        actual_generation = str(state.get("born_generation") or "").strip()
-        if actual_generation != expected_generation:
-            return (
-                f"born_generation {actual_generation!r} "
-                f"!= expected {expected_generation!r}"
-            )
+def hold_source(base_url, provider, identity):
+    channel = identity["channel_id"]
+    status, state = _read_api_json(base_url, f"/api/channels/{channel}/watcher-state")
+    if status != 200 or not isinstance(state, dict) or state.get("provider") != provider:
+        return None
+    if str(state.get("mailbox_active_user_msg_id")) != identity["user_msg_id"]:
+        return None
+    if state.get("bound_output_path") and state.get("bound_session_id"):
+        return state["bound_output_path"], state["bound_session_id"]
     return None
 
 
-def _provider_hold_state_summary(
-    state: dict[str, Any], *, ok_marker: str, late_marker: str
-) -> str:
-    full_response = str(state.get("full_response") or "")
-    return (
-        f"{_state_identity_summary(state)} "
-        f"full_response_len={len(full_response)} "
-        f"ok_seen={ok_marker in full_response} "
-        f"late_seen={late_marker in full_response} "
-        f"any_tool_used={state.get('any_tool_used') is True} "
-        f"has_post_tool_text={state.get('has_post_tool_text') is True} "
-        f"terminal_delivery_committed={state.get('terminal_delivery_committed') is True}"
-    )
-
-
-def _provider_hold_observation(
-    *,
-    path: Path,
-    expected_identity: dict[str, str],
-    full_response: str,
-    ok_marker: str,
-    late_marker: str,
-    any_tool_used: bool,
-    has_post_tool_text: bool,
-    terminal_delivery_committed: bool,
-    classification: str,
-) -> dict[str, Any]:
-    return {
-        "path": str(path),
-        "turn_identity": dict(expected_identity),
-        "classification": classification,
-        "provider_hold_observed": classification == "provider_hold_observed",
-        "full_response_len": len(full_response),
-        "ok_marker": ok_marker,
-        "ok_marker_seen": ok_marker in full_response,
-        "late_marker": late_marker,
-        "late_marker_seen": late_marker in full_response,
-        "any_tool_used": any_tool_used,
-        "has_post_tool_text": has_post_tool_text,
-        "terminal_delivery_committed": terminal_delivery_committed,
-    }
-
-
 def wait_for_provider_hold_state(
-    *,
-    runtime_root: str | Path,
-    provider: str,
-    channel_id: str,
-    expected_identity: dict[str, str],
-    ok_marker: str,
-    late_marker: str,
-    timeout_s: float,
-    poll_interval_s: float,
-) -> dict[str, Any]:
-    """Wait until the provider has emitted pre-tool OK text and entered a tool hold.
-
-    E-18 must cancel while the provider is still active. Waiting for the OK
-    marker on Discord is too late for TUI relay paths because pre-tool and
-    post-tool assistant text may be delivered in one terminal replacement.
-    The durable inflight row is the stable witness that OK was captured before
-    the tool call and no post-tool text has been produced yet. The row must
-    match the current prompt's turn identity so stale E-18 rows cannot satisfy
-    or fail the current run. Codex TUI can also complete the turn before a
-    durable tool hold exists; that is classified separately when it emitted OK
-    and did not emit the late marker.
-    """
-
-    if timeout_s <= 0:
-        raise assertions.AssertionError(
-            f"wait_for_provider_hold_state timeout_s must be positive: {timeout_s}"
-        )
-    if poll_interval_s <= 0:
-        raise assertions.AssertionError(
-            "wait_for_provider_hold_state poll_interval_s must be positive: "
-            f"{poll_interval_s}"
-        )
-    root = validate_provider_hold_runtime_root(runtime_root)
-    path = provider_inflight_state_path(
-        runtime_root=root,
-        provider=provider,
-        channel_id=channel_id,
-    )
+    *, runtime_root, provider, channel_id, expected_identity, ok_marker, late_marker, timeout_s,
+    poll_interval_s, source, input_marker,
+):
+    validate_provider_hold_runtime_root(runtime_root)
+    if (timeout_s <= 0 or poll_interval_s <= 0 or not input_marker or not ok_marker or not late_marker
+            or expected_identity.get("channel_id") != str(channel_id)
+            or not str(expected_identity.get("user_msg_id") or "").isdigit()):
+        raise assertions.AssertionError("missing provider hold deadline, marker or original identity")
     deadline = time.monotonic() + timeout_s
-    last_state = f"inflight state missing at {path}"
-    last_current_turn_state: str | None = None
     while time.monotonic() < deadline:
-        try:
-            raw = path.read_text(encoding="utf-8")
-        except FileNotFoundError:
-            if last_current_turn_state is not None:
-                raise assertions.AssertionError(
-                    "provider hold state disappeared before cancel after "
-                    "the current turn was observed: "
-                    f"path={path} last_current_state={last_current_turn_state}"
-                )
-            last_state = f"inflight state missing at {path}"
-        except OSError as error:
-            last_state = f"inflight state unreadable at {path}: {error}"
-        else:
-            try:
-                state = json.loads(raw)
-            except json.JSONDecodeError as error:
-                last_state = f"inflight state invalid JSON at {path}: {error}"
-            else:
-                if not isinstance(state, dict):
-                    last_state = f"inflight state is not an object at {path}"
-                else:
-                    summary = _provider_hold_state_summary(
-                        state,
-                        ok_marker=ok_marker,
-                        late_marker=late_marker,
-                    )
-                    identity_mismatch = _provider_hold_identity_mismatch(
-                        state,
-                        expected_identity,
-                    )
-                    if identity_mismatch:
-                        last_state = f"identity_mismatch={identity_mismatch}; {summary}"
-                        time.sleep(poll_interval_s)
-                        continue
-                    last_current_turn_state = summary
-                    full_response = str(state.get("full_response") or "")
-                    ok_seen = ok_marker in full_response
-                    late_seen = late_marker in full_response
-                    any_tool_used = state.get("any_tool_used") is True
-                    has_post_tool_text = state.get("has_post_tool_text") is True
-                    terminal_delivery_committed = (
-                        state.get("terminal_delivery_committed") is True
-                    )
-                    if late_seen:
-                        raise assertions.AssertionError(
-                            "late marker appeared in provider response before "
-                            f"the cancel step could observe a hold: {summary}"
-                        )
-                    if terminal_delivery_committed:
-                        if ok_seen and not any_tool_used and not has_post_tool_text:
-                            return _provider_hold_observation(
-                                path=path,
-                                expected_identity=expected_identity,
-                                full_response=full_response,
-                                ok_marker=ok_marker,
-                                late_marker=late_marker,
-                                any_tool_used=any_tool_used,
-                                has_post_tool_text=has_post_tool_text,
-                                terminal_delivery_committed=True,
-                                classification="fast_terminal_completion_before_hold",
-                            )
-                        raise assertions.AssertionError(
-                            "turn delivered before provider hold was observed: "
-                            f"{summary}"
-                        )
-                    if (
-                        ok_seen
-                        and any_tool_used
-                        and not has_post_tool_text
-                    ):
-                        # Both Claude and Codex relay parsers persist
-                        # `any_tool_used` from provider tool_use frames. If a
-                        # provider stops doing that, this current-turn witness
-                        # times out instead of matching stale content.
-                        return _provider_hold_observation(
-                            path=path,
-                            expected_identity=expected_identity,
-                            full_response=full_response,
-                            ok_marker=ok_marker,
-                            late_marker=late_marker,
-                            any_tool_used=True,
-                            has_post_tool_text=has_post_tool_text,
-                            terminal_delivery_committed=False,
-                            classification="provider_hold_observed",
-                        )
-                    last_state = summary
+        observed = provider_hold.observe(source(), provider, expected_identity, input_marker, ok_marker, late_marker)
+        if observed and time.monotonic() < deadline:
+            return observed
         time.sleep(poll_interval_s)
-
-    raise assertions.AssertionError(
-        "timeout waiting for provider hold state before cancel: "
-        f"path={path} last_state={last_state}"
-    )
-
-
-def _read_provider_inflight(path: Path) -> dict[str, Any] | None:
-    """One inflight-row read; a torn write reads as absent and the next loop reads again."""
-    try:
-        row = json.loads(path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return None
-    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
-        return None
-    return row if isinstance(row, dict) else None
+    raise assertions.AssertionError("timeout waiting for provider hold on the exact input and session")
 
 
 def _target_mailbox(base_url: str, *, channel_id: str, provider: str) -> dict[str, Any]:
@@ -1973,23 +1746,13 @@ def local_control_then_prompt(
     client: Any,
     channel_id: str,
     cell: str,
-    runtime_root: str | Path,
     mark_sent: Callable[[], None],
     evidence: dict[str, Any],
 ) -> dict[str, Any]:
-    """Send a local control, then a prompt, reading the inflight row once per loop between blocking requests.
-    These are samples, not proof: a turn that opens and closes within one blocking request is not seen."""
     provider = cell_provider(cell)
-    path = provider_inflight_state_path(runtime_root=runtime_root, provider=provider, channel_id=channel_id)
     loop_s = float(params.get("poll_interval_s", 0.1))
     control, notice = str(params["control"]), str(params["notice"])
     last_read = [time.monotonic()]
-
-    def inflight() -> dict[str, Any] | None:
-        row, now = _read_provider_inflight(path), time.monotonic()
-        evidence["max_read_gap_s"] = round(max(evidence.get("max_read_gap_s", 0.0), now - last_read[0]), 3)
-        last_read[0] = now
-        return row
 
     def send(text: str) -> str:
         mark_sent()
@@ -1997,7 +1760,11 @@ def local_control_then_prompt(
         return turn_identity_from_send_response(response, channel_id=channel_id)["user_msg_id"]
 
     def mailbox() -> dict[str, Any]:
-        return _target_mailbox(client.base_url, channel_id=channel_id, provider=provider)
+        box = _target_mailbox(client.base_url, channel_id=channel_id, provider=provider)
+        now = time.monotonic()
+        evidence["max_read_gap_s"] = round(max(evidence.get("max_read_gap_s", 0.0), now - last_read[0]), 3)
+        last_read[0] = now
+        return box
 
     def turn_witnesses(box: dict[str, Any]) -> list[str]:
         # queue_depth is left out: an idle intake may pass through the mailbox queue briefly.
@@ -2013,12 +1780,8 @@ def local_control_then_prompt(
     quiet_until: float | None = None
     next_fetch = 0.0
     while quiet_until is None or time.monotonic() < quiet_until:
-        if (row := inflight()) is not None:
-            raise assertions.AssertionError(
-                f"local control {control!r} ran with a provider turn active: {_state_identity_summary(row)}"
-            )
         if reasons := turn_witnesses(mailbox()):
-            raise assertions.AssertionError(f"local control {control!r} left the mailbox busy: {reasons}")
+            raise assertions.AssertionError(f"local control {control!r} ran with a provider turn active: {reasons}")
         if quiet_until is None and time.monotonic() >= next_fetch:
             next_fetch = time.monotonic() + 1.0
             if any(notice in (message.get("content") or "") and not assertions.is_our_send(message)
@@ -2037,25 +1800,20 @@ def local_control_then_prompt(
     started = time.monotonic()
     deadline = started + float(params.get("admission_timeout_s", 30))
     while True:
-        row, observed_at, box = inflight(), time.monotonic(), mailbox()
-        if row is not None:
+        box, observed_at = mailbox(), time.monotonic()
+        active = box.get("active_user_message_id")
+        relay_owner = _relay_health(box).get("mailbox_active_user_msg_id")
+        if _truthy_identity(relay_owner) and str(relay_owner) != prompt_id:
+            raise assertions.AssertionError(f"prompt {prompt_id} not admitted first, other owner {relay_owner}")
+        if _truthy_identity(active) and str(active) != prompt_id:
+            raise assertions.AssertionError(f"prompt {prompt_id} queued behind message {active}")
+        if str(active) == prompt_id and str(relay_owner) == prompt_id and box.get("has_cancel_token") is True:
             if observed_at > deadline:
                 raise assertions.AssertionError(f"prompt {prompt_id} not admitted within the admission bound")
-            owner = str(row.get("user_msg_id") or "")
-            if owner != prompt_id:
-                raise assertions.AssertionError(
-                    f"prompt {prompt_id} was not admitted first; inflight owner={owner} control={control_id}"
-                )
-            # Normal intake writes []; only an affirmative foreign id is merge evidence.
-            if any(str(source) != prompt_id for source in row.get("source_message_ids") or []):
-                raise assertions.AssertionError(f"prompt admitted with merged sources {row['source_message_ids']}")
             if any(depth := queue_depth(box)):
                 raise assertions.AssertionError(f"queue not empty when admission was observed: {depth}")
             evidence.update(admission_latency_s=round(observed_at - started, 3), queue_depth_at_admission=0)
             return evidence
-        active = box.get("active_user_message_id")
-        if _truthy_identity(active) and str(active) != prompt_id:
-            raise assertions.AssertionError(f"prompt {prompt_id} queued behind message {active}")
         if time.monotonic() >= deadline:
             raise assertions.AssertionError(f"prompt {prompt_id} not admitted within the admission bound")
         time.sleep(loop_s)
@@ -2412,10 +2170,10 @@ def _assert_health_target_idle(
     ):
         raise assertions.AssertionError("assert_health target relay identity missing/invalid/mismatched")
     for payload, bool_fields, identity_fields, text_fields in (
-        (mailbox, ("has_cancel_token", "inflight_state_present", "recovery_started",
-                   "active_dispatch_present", "queue_holds_input"),
+        (mailbox, ("has_cancel_token", "recovery_started",
+                   "queue_holds_input"),
          ("active_user_message_id",), ("agent_turn_status", "relay_stall_state")),
-        (relay, ("bridge_inflight_present", "mailbox_has_cancel_token", "pending_thread_proof",
+        (relay, ("delivery_active", "mailbox_has_cancel_token", "pending_thread_proof",
                  "stale_thread_proof", "desynced"),
          ("mailbox_active_user_msg_id", "pending_discord_callback_msg_id"), ("active_turn",)),
     ):
@@ -2783,14 +2541,12 @@ def _mailbox_debug_summary(mailbox: dict[str, Any]) -> dict[str, Any]:
         "channel_id": _mailbox_channel_id(mailbox),
         "busy_reasons": _mailbox_busy_reasons(mailbox),
         "agent_turn_status": mailbox.get("agent_turn_status"),
-        "inflight_state_present": mailbox.get("inflight_state_present"),
         "active_user_message_id": mailbox.get("active_user_message_id"),
-        "active_dispatch_present": mailbox.get("active_dispatch_present"),
         "queue_depth": mailbox.get("queue_depth"),
         "relay_stall_state": mailbox.get("relay_stall_state"),
         "relay_health": {
             "active_turn": relay.get("active_turn"),
-            "bridge_inflight_present": relay.get("bridge_inflight_present"),
+            "delivery_active": relay.get("delivery_active"),
             "mailbox_active_user_msg_id": relay.get("mailbox_active_user_msg_id"),
             "pending_discord_callback_msg_id": relay.get(
                 "pending_discord_callback_msg_id"
@@ -3820,6 +3576,7 @@ def run_one_cell(
                 else build_provider_hold_prompt(params, scenario_id=str(scenario_id))
             )
             window.mark_prompt_sent()
+            prompt = f"{prompt}\nRun ID {run_id}"
             last_sent_prompt = prompt
             sent = _record_send(record, "send_timed_response_prompt" if timed_response else "send_provider_hold_prompt")
             response = client.send_prompt(
@@ -3887,7 +3644,7 @@ def run_one_cell(
             params = step["local_control_then_prompt"]
             local_control_then_prompt(
                 params, client=client, channel_id=channel_id, cell=cell,
-                runtime_root=args.queue_runtime_root, mark_sent=window.mark_prompt_sent,
+                mark_sent=window.mark_prompt_sent,
                 evidence=record.setdefault("local_control", {}),
             )
             last_sent_prompt = str(params["prompt"])
@@ -4043,7 +3800,8 @@ def run_one_cell(
                         runtime_root=Path(args.queue_runtime_root),
                         provider=cell_provider(cell),
                         channel_id=channel_id,
-                        expected_identity=last_turn_identity,
+                        expected_identity=last_turn_identity, input_marker=f"Run ID {run_id}",
+                        source=lambda: hold_source(client.base_url, cell_provider(cell), last_turn_identity),
                         ok_marker=ok_marker,
                         late_marker=late_marker,
                         timeout_s=float(params.get("timeout_s", 180)),

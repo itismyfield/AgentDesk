@@ -109,7 +109,7 @@ impl TmuxMirrorEpoch {
             {
                 let path = delivery_record_path(provider, channel.get())?;
                 settled = matches!(
-                    inflight::load_inflight_state_read_only_result(provider, channel.get()),
+                    inflight::legacy_channel_state_result(provider, channel.get()),
                     Ok(None)
                 ) && terminal_delivery_custody::retains_channel(channel.get())
                     == Ok(false)

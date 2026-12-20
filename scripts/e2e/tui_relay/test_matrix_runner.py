@@ -251,12 +251,10 @@ def _idle_mailbox(channel_id: str = "42", provider: str = "codex") -> dict:
         "queue_depth": 0,
         "recovery_started": False,
         "active_user_message_id": None,
-        "inflight_state_present": False,
-        "active_dispatch_present": False,
         "relay_stall_state": "healthy",
         "relay_health": {
             "active_turn": "none",
-            "bridge_inflight_present": False,
+            "delivery_active": False,
             "mailbox_has_cancel_token": False,
             "mailbox_active_user_msg_id": None,
             "queue_depth": 0,
@@ -276,14 +274,13 @@ def _busy_mailbox(channel_id: str = "99", provider: str = "claude") -> dict:
             "has_cancel_token": True,
             "queue_depth": 1,
             "active_user_message_id": 1513677517250000000,
-            "inflight_state_present": True,
             "relay_stall_state": "tmux_alive_relay_dead",
         }
     )
     mailbox["relay_health"].update(
         {
             "active_turn": "foreground",
-            "bridge_inflight_present": True,
+            "delivery_active": True,
             "mailbox_has_cancel_token": True,
             "mailbox_active_user_msg_id": 1513677517250000000,
             "queue_depth": 1,
@@ -868,7 +865,7 @@ class RestartGuardOrchestration(unittest.TestCase):
         raise assertions.AssertionError(
             "refusing to restart dcserver: live mailbox state outside cell codex-tui "
             "(channel=222). Active: ['claude:111 [agent_turn_status=active, "
-            "has_cancel_token=true, inflight_state_present=true]']."
+            "has_cancel_token=true]']."
         )
 
     def test_loads_e17_as_restart_guard_scenario(self):
