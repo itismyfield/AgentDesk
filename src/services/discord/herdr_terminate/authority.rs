@@ -15,13 +15,17 @@ thread_local! {
     pub static CURRENT_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+pub fn supports_recovery(provider: &ProviderKind) -> bool {
+    matches!(provider, ProviderKind::Claude | ProviderKind::Codex)
+}
+
 pub fn local(
     token_hash: &str,
     record: &HostedExecution,
 ) -> Result<(ProviderKind, ChannelId), String> {
     let owner = &record.owner;
     let provider = ProviderKind::from_str(&owner.provider).ok_or("provider unavailable")?;
-    if provider != ProviderKind::Claude && provider != ProviderKind::Codex {
+    if !supports_recovery(&provider) {
         return Err("provider has no supported Herdr recovery".into());
     }
     let channel = owner
