@@ -605,8 +605,8 @@ async fn smoke_settings_and_errors_pg() {
 #[cfg(target_os = "linux")]
 mod fake_discord {
     use super::*;
-    use crate::scenario::{Scenario, executable};
-    use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
+    use crate::scenario::{FAKE_E2E_OUTER_CAP as WAIT_CAP, Scenario, executable};
+    use adk_test_support::test_support::wait::await_within;
 
     async fn relay_thread_body(body: &str, lose_tail: bool) -> Vec<(Vec<String>, bool)> {
         use crate::discord_mock::{self, BOT_ID, CHANNEL_ID, DiscordMockState};
