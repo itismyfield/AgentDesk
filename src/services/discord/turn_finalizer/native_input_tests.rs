@@ -818,6 +818,7 @@ mod native_redesign_red {
         turn_finalizer::native_effects::port_for_tests,
     };
     use crate::services::tui_input::human_frame::history::v2::Registry;
+    use crate::services::tui_o::writer::binding::BindingEvent;
     use crate::services::turn_orchestrator::pending_queue_file_path;
     use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
     use serde_json::{Value, json};
@@ -908,6 +909,15 @@ mod native_redesign_red {
         dir: &Path,
         channel: u64,
     ) -> (Fixture, R3Attempt, R3Key, TurnKey) {
+        bound_fixture_at(shared, dir, channel, 1).await
+    }
+
+    async fn bound_fixture_at(
+        shared: &Arc<SharedData>,
+        dir: &Path,
+        channel: u64,
+        binding_seq: u64,
+    ) -> (Fixture, R3Attempt, R3Key, TurnKey) {
         let transcript = dir.join(format!("correlated-{channel}.jsonl"));
         let rows = [
             json!({"type":"user", "uuid":"own", "sessionId":"native", "message":{"content":FRAME}}),
@@ -935,7 +945,7 @@ mod native_redesign_red {
         let (id, key) =
             r3_reserve(shared, channel, "independent-native", &source, true, true).await;
         r3_owners(shared)
-            .bind_source_for_tests(channel, &id, source, 1)
+            .bind_source_for_tests(channel, &id, source, binding_seq)
             .await
             .unwrap();
         let ticket = r3_channel(shared, channel)
@@ -1035,11 +1045,123 @@ mod native_redesign_red {
         );
     }
 
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum ReceiptHistory {
+        Startup,
+        OtherIncarnation,
+        Clear,
+        StopWhilePending,
+        ConfirmBeforeResolution,
+        PromptReclaim,
+    }
+
+    fn receipt_history(case: ReceiptHistory, event: BindingEvent) -> Vec<BindingEvent> {
+        use crate::services::tui_o::writer::binding::{
+            BindingCause, BindingEvidence, BindingRecord, BindingTarget, bound_source,
+        };
+        use BindingCause::{Clear, SameSessionVerified, Startup, Unknown};
+        use BindingTarget::Source;
+        let source = bound_source(&event).unwrap();
+        let row = |seq, record| BindingEvent {
+            seq,
+            record,
+            ..event.clone()
+        };
+        let bound = |seq, old, new, cause, hook: &str| {
+            row(
+                seq,
+                BindingRecord::Bound {
+                    old,
+                    new,
+                    cause,
+                    parent_hint: None,
+                    evidence: BindingEvidence {
+                        hook_event: hook.into(),
+                        received_at: event.committed_at,
+                        reclaims: hook == "user_prompt_submit",
+                    },
+                },
+            )
+        };
+        let pending = |session: &str, path: &Path| BindingTarget::Pending {
+            payload_session_id: session.into(),
+            payload_transcript_path: path.into(),
+        };
+        let waiting = || pending(&source.session_id, &source.path);
+        let start = |seq, old, new, cause| bound(seq, old, new, cause, "session_start");
+        let resolved = |seq, resolves_seq| {
+            row(
+                seq,
+                BindingRecord::Resolved {
+                    resolves_seq,
+                    source: source.clone(),
+                },
+            )
+        };
+        let repin = |seq, target: &SourceId, cause, hook| {
+            bound(
+                seq,
+                Some(target.clone()),
+                Source(target.clone()),
+                cause,
+                hook,
+            )
+        };
+        let stop = |seq, target: &SourceId| repin(seq, target, SameSessionVerified, "stop");
+        let other_path = source.path.with_extension("other.jsonl");
+        match case {
+            ReceiptHistory::Startup | ReceiptHistory::OtherIncarnation | ReceiptHistory::Clear => {
+                let cause = if case == ReceiptHistory::Clear {
+                    Clear
+                } else {
+                    Startup
+                };
+                let mut repinned = repin(3, source, cause, "session_start");
+                if case == ReceiptHistory::OtherIncarnation {
+                    repinned.execution_nonce = "other-incarnation".into();
+                }
+                vec![
+                    start(1, None, waiting(), cause),
+                    resolved(2, 1),
+                    repinned,
+                    stop(4, source),
+                ]
+            }
+            ReceiptHistory::StopWhilePending | ReceiptHistory::PromptReclaim => {
+                let last = if case == ReceiptHistory::PromptReclaim {
+                    repin(3, source, Unknown, "user_prompt_submit")
+                } else {
+                    stop(3, source)
+                };
+                let next = pending("other", &other_path);
+                vec![
+                    start(1, None, Source(source.clone()), Startup),
+                    start(2, Some(source.clone()), next, Clear),
+                    last,
+                ]
+            }
+            ReceiptHistory::ConfirmBeforeResolution => {
+                std::fs::write(&other_path, []).unwrap();
+                let [dev, ino] = file_id(&other_path);
+                let other = SourceId {
+                    session_id: "other".into(),
+                    path: other_path,
+                    dev,
+                    ino,
+                };
+                vec![
+                    start(1, None, Source(other.clone()), Startup),
+                    start(2, Some(other.clone()), waiting(), Clear),
+                    stop(3, &other),
+                    resolved(4, 2),
+                    stop(5, source),
+                ]
+            }
+        }
+    }
+
     #[tokio::test]
     async fn pending_native_turn_settles_after_same_file_session_start_and_stop_pg() {
-        use crate::services::tui_o::writer::binding::{
-            BindingCause, BindingEvent, BindingEvidence, BindingRecord, BindingTarget, bound_source,
-        };
         use sha2::Digest;
 
         let runtime = crate::config::TestRuntimeRootGuard::new();
@@ -1051,8 +1173,22 @@ mod native_redesign_red {
         let singleton =
             adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
         let shared = r3_boot(&root, &singleton, &pool, 1);
-        for (channel, between_executions) in [(9_054_301, false), (9_054_302, true)] {
-            let (fixture, id, key, turn) = bound_fixture(&shared, &dir, channel).await;
+        let mut failures = Vec::new();
+        for (channel, case) in [
+            (9_054_301, ReceiptHistory::Startup),
+            (9_054_302, ReceiptHistory::OtherIncarnation),
+            (9_054_303, ReceiptHistory::StopWhilePending),
+            (9_054_304, ReceiptHistory::ConfirmBeforeResolution),
+            (9_054_305, ReceiptHistory::Clear),
+            (9_054_306, ReceiptHistory::PromptReclaim),
+        ] {
+            let binding_seq = if case == ReceiptHistory::ConfirmBeforeResolution {
+                2
+            } else {
+                1
+            };
+            let (fixture, id, key, turn) =
+                bound_fixture_at(&shared, &dir, channel, binding_seq).await;
             r3_keyed(&shared, channel, &id, &key).await;
             assert!(!completed(&pool, &turn).await);
             let capture = SupplyCapture::resume_at_scope(
@@ -1062,66 +1198,33 @@ mod native_redesign_red {
                 (0, hex::encode(sha2::Sha256::digest(b""))),
                 fixture.ticket.source.as_ref().unwrap().file[0],
                 ("fixture-pane", "incarnation-1"),
-                |event| {
-                    let source = bound_source(&event).unwrap();
-                    let row = |seq, record| BindingEvent {
-                        seq,
-                        record,
-                        ..event.clone()
-                    };
-                    let pending = BindingTarget::Pending {
-                        payload_session_id: source.session_id.clone(),
-                        payload_transcript_path: source.path.clone(),
-                    };
-                    let bound = |new, cause, old, hook_event: &str| BindingRecord::Bound {
-                        old,
-                        new,
-                        cause,
-                        parent_hint: None,
-                        evidence: BindingEvidence {
-                            hook_event: hook_event.into(),
-                            received_at: event.committed_at,
-                            reclaims: false,
-                        },
-                    };
-                    let source_target = || BindingTarget::Source(source.clone());
-                    let repin = |seq, cause, hook| {
-                        row(
-                            seq,
-                            bound(source_target(), cause, Some(source.clone()), hook),
-                        )
-                    };
-                    let mut startup = repin(3, BindingCause::Startup, "session_start");
-                    if between_executions {
-                        startup.execution_nonce = "other-incarnation".into();
-                    }
-                    vec![
-                        row(1, bound(pending, BindingCause::Startup, None, "")),
-                        row(
-                            2,
-                            BindingRecord::Resolved {
-                                resolves_seq: 1,
-                                source: source.clone(),
-                            },
-                        ),
-                        startup,
-                        repin(4, BindingCause::SameSessionVerified, "stop"),
-                    ]
-                },
+                |event| receipt_history(case, event),
             );
             let result = deliver_fixture(&shared, capture, &id).await;
-            if between_executions {
-                assert_eq!(
-                    result,
-                    Err(format!("native effect receipt not retired for {channel}"))
-                );
+            let done = completed(&pool, &turn).await;
+            let transcript: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM session_transcripts WHERE turn_id=$1)",
+            )
+            .bind(crate::db::turns::discord_turn_id(channel, turn.user_msg_id))
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            let accepted = case != ReceiptHistory::OtherIncarnation;
+            let expected = if accepted {
+                Ok(true)
             } else {
-                assert_eq!(result, Ok(true));
+                Err(format!("native effect receipt not retired for {channel}"))
+            };
+            if result != expected || done != accepted || transcript != accepted {
+                failures.push((case, result, done, transcript));
             }
-            assert_eq!(completed(&pool, &turn).await, !between_executions);
         }
         pool.close().await;
         db.drop().await;
+        assert!(
+            failures.is_empty(),
+            "(case, delivery, completed, transcript): {failures:?}"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
