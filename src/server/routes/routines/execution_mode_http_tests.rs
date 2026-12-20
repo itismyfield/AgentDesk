@@ -1040,7 +1040,17 @@ mod placement {
         let cfg = Arc::make_mut(&mut worker.config);
         cfg.cluster.instance_id = worker.cluster_instance_id.clone();
         cfg.routines.dir = remote.path().into();
-        let app = conditional_router(state);
+        let app = conditional_router(state).layer(axum::middleware::map_request(
+            |mut request: Request<Body>| async move {
+                if !request.uri().path().contains("/hook/") {
+                    request.headers_mut().insert(
+                        header::AUTHORIZATION,
+                        "Bearer routine-fixture".parse().unwrap(),
+                    );
+                }
+                request
+            },
+        ));
         let peer = "100.64.0.1:1";
         let (status,_,created) = conditional_request(&app,"POST","/api/routines",peer,
             &json!({"agent_id":"custody-agent","execution_mode":mode,"script_ref":"run.js","hook":hook,"next_due_at":"2000-01-01T00:00:00Z"}).to_string()).await;
