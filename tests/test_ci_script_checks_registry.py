@@ -127,6 +127,7 @@ SPLIT_INVENTORY = (
     ('contracts3', 'Prompt correction evaluation runner tests'),
     ('contracts3', 'Decision ask recommendation helper tests (#8211)'),
     ('contracts3', 'Remote agent mailbox sidecar contracts'),
+    ('contracts3', 'Tracker usage ingest adapter'),
     ('guards', 'Python syntax and unused import ratchet (#9107)'),
 )
 

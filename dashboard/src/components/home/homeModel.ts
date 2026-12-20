@@ -884,9 +884,20 @@ export interface UsageRow {
 const unmeasuredBucket = (provider: string | undefined, bucket: string) => provider === "gemini" && (bucket === "rpm" || bucket === "rpd");
 
 export function buildUsageRows(raw: RawUsageProvider[], isKo: boolean): UsageRow[] {
-  return raw.flatMap((source) => transformRLProviders([source]).flatMap((provider): UsageRow[] => {
+  const providers = raw.flatMap((source) => transformRLProviders([source]).map((provider) => ({ source, provider })));
+  const firstProfile = new Map<string, string>();
+  const multipleProfiles = new Set<string>();
+  for (const { provider } of providers) {
+    if (provider.provider !== "Claude" && provider.provider !== "Codex") continue;
+    const first = firstProfile.get(provider.provider);
+    if (first === undefined) firstProfile.set(provider.provider, provider.profileId);
+    else if (first !== provider.profileId) multipleProfiles.add(provider.provider);
+  }
+  return providers.flatMap(({ source, provider }): UsageRow[] => {
     const fetchedAt = coerceTimestampMs(source.fetched_at ?? null);
-    const name = provider.profileId === "default" ? provider.provider : `${provider.provider} ${provider.profileId}`;
+    const name = multipleProfiles.has(provider.provider)
+      ? `${provider.provider} · ${provider.profileId}`
+      : provider.profileId === "default" ? provider.provider : `${provider.provider} ${provider.profileId}`;
     const displayOnly = source.provider.toLowerCase() === "antigravity";
     if (provider.unsupported || provider.buckets.length === 0) {
       return [{ group: null, label: name, pct: null, displayOnly, unmeasured: false, stale: provider.stale, measuredAt: null, note: provider.reason, resetAtMs: null }];
@@ -907,7 +918,7 @@ export function buildUsageRows(raw: RawUsageProvider[], isKo: boolean): UsageRow
         resetAtMs: unmeasured ? null : bucket.resetAtMs,
       };
     });
-  }));
+  });
 }
 
 export function autoPauseRule(config: RuntimeConfigResponse | null): { enabled: boolean; pct: number | null } | null {
