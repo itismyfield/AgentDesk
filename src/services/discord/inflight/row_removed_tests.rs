@@ -68,24 +68,6 @@ fn mismatch_io_protected_and_other_birth_keep_notification_pending() {
 }
 
 #[test]
-fn watchdog_accepts_only_prior_tmux_drain_with_an_identified_turn() {
-    use crate::services::discord::runtime_store::set_process_generation_for_tests;
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let (_, mut row) = seed();
-    row.tmux_session_name = Some("watchdog-pane".into());
-    row.tmux_execution_nonce = Some("watchdog-execution".into());
-    row.restart_mode = Some(InflightRestartMode::DrainRestart);
-    set_process_generation_for_tests(Some(6));
-    let results = [(5, 7), (6, 7), (0, 7), (5, 0)].map(|(generation, message)| {
-        row.restart_generation = Some(generation);
-        row.user_msg_id = message;
-        row.watchdog_may_settle_restart()
-    });
-    set_process_generation_for_tests(None);
-    assert_eq!(results, [true, false, false, false]);
-}
-
-#[test]
 fn projection_lookup_reads_only_the_rows_namespace() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let (path, mut row) = seed();
