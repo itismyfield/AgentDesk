@@ -185,7 +185,7 @@ pub(crate) fn installed(request: &ProviderTurnRequest, destination: u64) -> Resu
         .ok_or_else(|| "Antigravity CLI (agy) not found".to_string())?;
     let mut env = crate::services::provider_auth_profile::overlay_env_pairs(&request.auth_overlay);
     env.push(("AGY_CLI_DISABLE_AUTO_UPDATE".into(), "1".into()));
-    if crate::config::allows_host_env_defaults()
+    if crate::config::allows_host_defaults()
         && let Some(tmp) = state_dir(destination).map(|dir| dir.join("tmp"))
     {
         std::fs::create_dir_all(&tmp).map_err(|error| format!("agy acp TMPDIR: {error}"))?;

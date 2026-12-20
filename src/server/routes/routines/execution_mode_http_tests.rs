@@ -761,12 +761,12 @@ async fn quickjs_routine_view_hides_retired_engine_options_pg() {
     let expected = json!({
         "agent_id": null, "checkpoint": null, "created_at": "2026-01-01T00:00:00Z",
         "discord_thread_id": null, "effective_execution_mode": "thread",
-        "execution_compatibility": "legacy_fresh", "execution_mode": null, "id": "golden",
-        "in_flight_run_id": null, "last_result": null, "last_run_at": null,
-        "name": "daily", "next_due_at": null, "pause_reason": null,
+        "execution_compatibility": "legacy_fresh", "execution_mode": null, "expires_at": null,
+        "id": "golden", "in_flight_run_id": null, "last_result": null, "last_run_at": null,
+        "name": "daily", "next_due_at": null, "one_shot": false, "pause_reason": null,
         "runner": {"kind": "quickjs", "script_ref": "daily.js"}, "schedule": null,
         "script_ref": "daily.js", "status": "enabled",
-        "updated_at": "2026-01-01T00:00:00Z",
+        "updated_at": "2026-01-01T00:00:00Z", "wake_on_check": false,
     });
     assert_eq!(
         serde_json::to_string(&get_view(&state, "golden").await).unwrap(),
@@ -809,13 +809,13 @@ async fn command_registration_is_refused_without_storing_the_runner_pg() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn routine_schedule_notifies_and_deadline_ignores_claimed_rows_pg() {
-    use crate::server::routine_runtime::scheduler_deadlines;
+    use crate::server::routine_runtime::execution_deadline;
     use crate::services::discord::pg_wakeup::{Topic, subscribe};
     use chrono::Utc;
     use std::time::Duration as Wait;
 
     let db = TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
+    let pool = db.connect_and_migrate_with_max_connections(1).await;
     sqlx::query(
         "INSERT INTO agents (id, name, provider, discord_channel_cc)
          VALUES ('boot-agent', 'boot agent', 'claude', '6551001')",
@@ -832,13 +832,7 @@ async fn routine_schedule_notifies_and_deadline_ignores_claimed_rows_pg() {
     tokio::time::timeout(Wait::from_secs(5), wakeup.changed())
         .await
         .unwrap();
-    assert!(
-        scheduler_deadlines(store.pool(), None, None)
-            .await
-            .unwrap()
-            .due
-            .is_none()
-    );
+    assert!(execution_deadline(store.pool()).await.unwrap().1.is_none());
 
     let due = Utc::now() + chrono::Duration::minutes(10);
     let scheduled = NewRoutine {
@@ -859,31 +853,105 @@ async fn routine_schedule_notifies_and_deadline_ignores_claimed_rows_pg() {
     tokio::time::timeout(Wait::from_secs(1), wakeup.changed())
         .await
         .unwrap();
-    let observed = scheduler_deadlines(store.pool(), None, None)
-        .await
-        .unwrap()
-        .due
-        .unwrap();
+    let observed = execution_deadline(store.pool()).await.unwrap().1.unwrap();
     assert_eq!(observed.timestamp_millis(), due.timestamp_millis());
     assert!(store.claim_due_runs(1).await.unwrap().is_empty());
 
     sqlx::query("UPDATE routines SET next_due_at = NOW() WHERE id = $1")
-        .bind(row.id)
+        .bind(&row.id)
         .execute(&pool)
         .await
         .unwrap();
     tokio::time::timeout(Wait::from_secs(1), wakeup.changed())
         .await
         .unwrap();
-    assert_eq!(store.claim_due_runs(1).await.unwrap().len(), 1);
-    assert!(
-        scheduler_deadlines(store.pool(), None, None)
-            .await
-            .unwrap()
-            .due
-            .is_none()
-    );
+    sqlx::query(
+        "INSERT INTO routines (id, status, name, script_ref, next_due_at)
+         SELECT 'foreign-' || n, 'enabled', 'foreign', 'foreign.js', NOW() - interval '10 minutes'
+         FROM generate_series(1, 65) AS n",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let placement_store = &store;
+    let claimed = store
+        .claim_placed_due_runs(1, |(id, agent, _)| async move {
+            Ok(agent.is_some()
+                && placement_store
+                    .get_routine(&id)
+                    .await?
+                    .is_some_and(|r| r.agent_id.as_deref() == Some("boot-agent")))
+        })
+        .await
+        .unwrap();
+    assert_eq!(claimed.len(), 1);
+    assert_eq!(claimed[0].routine_id, row.id);
+    sqlx::query("UPDATE routines SET status = 'paused' WHERE id LIKE 'foreign-%'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(execution_deadline(store.pool()).await.unwrap().1.is_none());
     drop(wakeup);
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn wake_check_rejects_shell_text_and_manual_or_hook_activation_pg() {
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    sqlx::query(
+        "INSERT INTO agents (id, name, provider, discord_channel_cc)
+         VALUES ('watch-agent', 'Watch Agent', 'claude', '8484002')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let scripts = tempfile::tempdir().unwrap();
+    let state = conditional_state(pool.clone(), scripts.path());
+    let app = conditional_router(state);
+    let peer = "100.64.0.1:1";
+    let (status, _, _) = conditional_request(
+        &app,
+        "POST",
+        "/api/routines",
+        peer,
+        r#"{"agent_id":"watch-agent","wake_on_check":true,"command":"printf invalid"}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let (status, _, _) = conditional_request(
+        &app,
+        "POST",
+        "/api/routines",
+        peer,
+        r#"{"agent_id":"watch-agent","script_ref":"watch.js","wake_on_check":true,"hook":true}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let (status, _, created) = conditional_request(
+        &app, "POST", "/api/routines", peer,
+        r#"{"agent_id":"watch-agent","script_ref":"watch.js","wake_on_check":true,"one_shot":true,"expires_at":"2100-01-01T00:00:00Z"}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(created["routine"]["wake_on_check"], true);
+    assert_eq!(created["routine"]["one_shot"], true);
+    let id = created["routine"]["id"].as_str().unwrap();
+    let (status, _, _) = conditional_request(
+        &app,
+        "POST",
+        &format!("/api/routines/{id}/run-now"),
+        peer,
+        "{}",
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let runs: i64 = sqlx::query_scalar("SELECT count(*) FROM routine_runs")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(runs, 0);
     pool.close().await;
     db.drop().await;
 }
