@@ -526,7 +526,7 @@ async fn start_reserved_headless_turn_admitted(
                 unwind_unstarted_turn(shared, channel_id, &cancel_token).await;
                 #[cfg(unix)]
                 if let Some(owner) = owner {
-                    owner.defer_before_submit(reason);
+                    owner.defer_expiry(reason).await;
                 }
                 return Err(HeadlessTurnStartError::original_start_deferred());
             }

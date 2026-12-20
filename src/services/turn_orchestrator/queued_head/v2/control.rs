@@ -387,10 +387,7 @@ impl Owner {
         followers: usize,
         outcome: TerminalOutcome,
     ) -> Result<(), BeforeEffect> {
-        let claimed = number == self.claim_number
-            && (self.front_claim.as_ref()).is_some_and(|c| is_front(c, front))
-            && self.front().is_some_and(|now| is_front(&now, front));
-        if !claimed {
+        if !self.owns_claim(front, number) {
             return Err(BeforeEffect::FrontChanged);
         }
         let mut next = self.snapshot.clone();
