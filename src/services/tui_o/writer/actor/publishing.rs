@@ -93,6 +93,12 @@ where
             }
         }
     }
+    let mut boot_backlog = Some(writer::restart_end::BootBacklog::new(
+        actor.writer.store(),
+        provider,
+        actor.bindings.as_ref(),
+        &selection,
+    ));
     let progress = writer::progress::Publisher::new(actor.writer.channel());
     let mut sources_resumed = false;
     let mut observed_first_drain = false;
@@ -172,7 +178,7 @@ where
             tick.needs_work(actor.writer.store(), provider, can_skip, native_work);
         if !needs_work {
             let serial = actor.writer.store().ledger().next_serial();
-            actor.repost_if_ready().await;
+            actor.repost_if_ready(sources_resumed).await;
             if actor.writer.store().ledger().next_serial() != serial {
                 quiescent = false;
                 progress.publish(actor.progress());
@@ -212,10 +218,12 @@ where
         {
             let phase = actor.writer.boot.phase("resume");
             let (writer, deriver) = (&mut actor.writer, &mut actor.deriver);
+            deriver.boot_backlog = boot_backlog.take();
             let restored = match &mut actor.verified {
                 Some(log) => actor.sources.resume(writer, deriver, log),
                 None => actor.sources.resume(writer, deriver, &mut actor.owed),
             };
+            boot_backlog = deriver.boot_backlog.take();
             if let Err(alarm @ WriterAlarm::BindingLogUnavailable { .. }) = restored {
                 actor.writer.alarm(alarm);
                 phase.finish_resume("waiting", actor.writer.store().ledger(), &actor.deriver);
@@ -238,6 +246,10 @@ where
             );
             sources_resumed = true;
             if !actor.writer.is_stopped() {
+                if let Some(boot) = boot_backlog.take() {
+                    actor.writer.stale_backlog =
+                        Some(boot.finish(actor.writer.store(), selection.clone()));
+                }
                 actor.boot_previous_nonce = None;
                 actor.project_operator_resumes();
                 fresh = actor.persist_notice_evidence();
@@ -254,13 +266,13 @@ where
             .as_ref()
             .map(|_| actor.writer.store().ledger().next_serial());
         let now = actor.utc_now();
-        if actor.delivery_allowed() {
+        if boot_backlog.is_none() && actor.delivery_allowed() {
             actor.writer.retry_local(now).await;
             actor.refilter_after_open();
         }
         let observe_drain = sources_resumed && !actor.owed.is_empty() && !observed_first_drain;
         observed_first_drain |= observe_drain;
-        if !actor.writer.has_local_retry() {
+        if boot_backlog.is_none() && !actor.writer.has_local_retry() {
             actor.deliver_owed(&progress, observe_drain).await;
         } else if observe_drain {
             for piece in actor.owed.iter().filter_map(writer::diagnostics::piece) {
@@ -274,6 +286,17 @@ where
             .writer
             .deliver_restart_notices(&mut restart_notices, notice_ready)
             .await;
+        let notice_pending = notice_ready
+            && actor.writer.boot_capture_ready()
+            && !actor.owes_boot_progress()
+            && actor
+                .deriver
+                .cards
+                .as_ref()
+                .is_none_or(|cards| cards.post_deadline().is_none());
+        if notice_pending && actor.writer.deliver_stale_notice(provider).await {
+            actor.writer.stale_backlog = None;
+        }
         if let Some(drain) = drain {
             let prepared = actor
                 .writer
@@ -294,7 +317,7 @@ where
                 },
             );
         }
-        actor.repost_if_ready().await;
+        actor.repost_if_ready(sources_resumed).await;
         actor.collect_settled();
         let fresh = if restart_ready {
             actor.read_sources()
@@ -373,6 +396,7 @@ where
             && restart_ready
             && actor.debt_waits()
             && !position.unsealed
+            && !(notice_pending && actor.writer.stale_backlog.is_some())
             && !actor.replay_deferred
             && actor.scope_hold.is_none()
             && actor.sources.quiescent_for_stamp()
@@ -382,6 +406,18 @@ where
 }
 
 impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, L, A, B> {
+    fn owes_boot_progress(&self) -> bool {
+        let Some(boot) = &self.writer.stale_backlog else {
+            return false;
+        };
+        self.owed.iter().any(|item| matches!(item, Derived::Piece(p)
+            if boot.is_stale(p, self.deriver.owed_coord(item).as_ref())))
+            || self.verified.as_ref().is_some_and(|log| log.work.iter().any(|w| {
+                matches!(&w.derived, Derived::Piece(p) if boot.is_stale(p,
+                    Some(&crate::services::tui_o::store::ledger::SettledCoord::new(w.source.clone(), w.range.clone()))))
+            }))
+    }
+
     fn publish_unsettled(&mut self, unsettled: &Unsettled, cache: &mut UnsettledCache) -> bool {
         // Herdr clear uses this projection even when no transcript bytes changed.
         let herdr = crate::services::session_host::thread_host::runs_herdr(self.writer.channel());
@@ -408,9 +444,11 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         waiting
     }
 
-    async fn repost_if_ready(&mut self) {
+    async fn repost_if_ready(&mut self, resumed: bool) {
         // Re-post holds no exact permit, so a verified channel never runs it.
-        if self.verified.is_none()
+        if resumed
+            && (self.writer.stale_backlog.is_none() || self.writer.boot_capture_ready())
+            && self.verified.is_none()
             && self.notice_only_owed()
             && !self.writer.has_local_retry()
             && self.delivery_allowed()

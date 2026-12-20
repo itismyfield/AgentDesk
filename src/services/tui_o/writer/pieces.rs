@@ -112,6 +112,7 @@ pub struct UnitDeriver {
         Option<crate::services::cluster::intake_router_hook::owner_record::output::Origin>,
     notices: super::input_notices::Projection,
     restart: super::restart_end::Projection,
+    pub(super) boot_backlog: Option<super::restart_end::BootBacklog>,
     source: Option<SourceId>,
     classifier_prompts: HashMap<Option<SourceId>, String>,
     user_uploads: UserUploads,
@@ -142,6 +143,7 @@ impl UnitDeriver {
             output_origin: None,
             notices: super::input_notices::Projection::default(),
             restart: super::restart_end::Projection::default(),
+            boot_backlog: None,
             source: None,
             classifier_prompts: HashMap::new(),
             user_uploads: UserUploads::default(),
@@ -336,6 +338,9 @@ impl UnitDeriver {
             record,
             parsed.as_ref().ok(),
         );
+        if let Some(boot) = &mut self.boot_backlog {
+            boot.observe(source, record, parsed.as_ref().ok(), version);
+        }
         if version != IDENTITY_VERSION
             && let Ok((value, facts)) = &mut parsed
         {
@@ -373,6 +378,9 @@ impl UnitDeriver {
     }
 
     pub(super) fn end_projection(&mut self, ended: &super::restart_end::Ended) -> Vec<Derived> {
+        if let Some(boot) = &mut self.boot_backlog {
+            boot.physical_end(&ended.source, ended.record.end);
+        }
         if self.source.as_ref() == Some(&ended.source) {
             self.user_uploads = UserUploads::default();
         }
