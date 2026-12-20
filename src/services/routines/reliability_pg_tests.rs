@@ -55,6 +55,67 @@ async fn run_row(pool: &PgPool, run_id: &str) -> (String, i32, Option<Value>) {
         .expect("routine run row")
 }
 
+#[tokio::test]
+async fn scheduled_claim_during_leader_handoff_creates_one_run_pg() {
+    use crate::test_support::wait::{WAIT_CAP, await_within, poll_within};
+    use std::time::Duration;
+
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let other = PgPool::connect(&db.database_url).await.unwrap();
+    let old = store(&pool);
+    let new = store(&other);
+    let routine = old
+        .attach_routine(new_routine("scheduled", None, None))
+        .await
+        .unwrap();
+    let mut gate = pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE routine_runs IN SHARE MODE")
+        .execute(&mut *gate)
+        .await
+        .unwrap();
+    let overlap = async {
+        poll_within(
+            async || {
+                let blocked: bool = sqlx::query_scalar(
+                    "SELECT EXISTS (SELECT FROM pg_locks
+                     WHERE database = (SELECT oid FROM pg_database WHERE datname = current_database())
+                       AND relation = 'routine_runs'::regclass AND NOT granted
+                       AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))",
+                )
+                .fetch_one(&mut *gate)
+                .await
+                .unwrap();
+                blocked.then_some(()).ok_or_else(|| "old leader has not reached insert".to_string())
+            },
+            WAIT_CAP,
+            "old leader holds the due routine",
+        )
+        .await
+        .unwrap();
+        let skipped = tokio::time::timeout(Duration::from_secs(3), new.claim_due_runs(1)).await;
+        gate.rollback().await.unwrap();
+        skipped
+            .expect("new leader must skip the locked routine")
+            .unwrap()
+    };
+    let (claimed, skipped) = await_within(
+        async { tokio::join!(old.claim_due_runs(1), overlap) },
+        WAIT_CAP,
+    )
+    .await;
+    let claimed = claimed.unwrap();
+    assert_eq!(claimed.len(), 1);
+    assert!(skipped.is_empty());
+    assert!(new.claim_due_runs(1).await.unwrap().is_empty());
+    let runs = new.list_runs(&routine.id, 2).await.unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].id, claimed[0].run_id);
+    other.close().await;
+    pool.close().await;
+    db.drop().await;
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn slot_missed_during_startup_grace_runs_exactly_once_after_it_pg() {
     let db = TestPostgresDb::create().await;
