@@ -713,11 +713,7 @@ mod scenario {
         }
 
         pub(crate) async fn cold_thread_http_start() {
-            let t = Self::start(
-                "new-thread",
-                json!({"cold9747":{"answer":"thread-ok9747"}}),
-            )
-            .await;
+            let t = Self::start("new-thread", json!({"cold9747":{"answer":"thread-ok9747"}})).await;
             let thread = THREAD_ID.to_string();
             let pool = sqlx::PgPool::connect(&t.database.url).await.unwrap();
             assert!(
@@ -733,7 +729,8 @@ mod scenario {
             assert!(t.receipts("inputs").is_empty());
 
             let origin = t.health_url.strip_suffix("/api/health").unwrap();
-            let request = json!({"channel_id":thread,"prompt":"cold9747","origin_id":"fixture-9747"});
+            let request =
+                json!({"channel_id":thread,"prompt":"cold9747","origin_id":"fixture-9747"});
             let client = reqwest::Client::builder().no_proxy().build().unwrap();
             let (status, body) = poll_within(
                 async || {

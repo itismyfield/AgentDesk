@@ -128,10 +128,18 @@ impl Request<'_> {
                     && name == session_runtime::synthetic_thread_channel_name(parent, self.channel)
                 {
                     let logical = self.provider.build_tmux_session_name(name);
-                    let preferred = build_namespaced_session_key(&self.shared.token_hash, self.provider, &logical);
+                    let preferred = build_namespaced_session_key(
+                        &self.shared.token_hash,
+                        self.provider,
+                        &logical,
+                    );
                     return crate::services::discord::session_locator::verified_thread_key(
-                        self.shared, self.provider, self.channel.get(), preferred,
-                    ).await;
+                        self.shared,
+                        self.provider,
+                        self.channel.get(),
+                        preferred,
+                    )
+                    .await;
                 }
                 headless_session_key(self.shared, self.channel, self.provider).await
             },
