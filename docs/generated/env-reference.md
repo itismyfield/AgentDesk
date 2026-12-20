@@ -12,7 +12,7 @@ file. `Description` comes from the variable-name table in
 
 Regenerate with `python3 scripts/generate_env_reference.py`; CI fails when this file drifts.
 
-- AgentDesk variables (`AGENTDESK_*`, `ADK_*`): 69
+- AgentDesk variables (`AGENTDESK_*`, `ADK_*`): 68
 - Platform and third-party variables: 31
 
 ## AgentDesk variables
@@ -69,7 +69,6 @@ Regenerate with `python3 scripts/generate_env_reference.py`; CI fails when this 
 | `AGENTDESK_PRUNE_GLOBAL_SLASH_COMMANDS` | `src/services/discord/runtime_bootstrap/framework_setup.rs` |  |
 | `AGENTDESK_QUEUE_EXIT_CLEAR_RETRY_SECS` | `src/services/discord/runtime_bootstrap/spawns.rs` |  |
 | `AGENTDESK_REBIND_ORIGIN_DEADLINE_SECS` | `src/services/discord/inflight/rebind_reap.rs` | #3581: resolve the rebind-origin reap deadline from `AGENTDESK_REBIND_ORIGIN_DEADLINE_SECS` (clamped to [`REBIND_ORIGIN_DEADLINE_SECS_MIN`]), falling back to [… |
-| `AGENTDESK_RECOVERY_ANCHOR_REPOST` | `src/services/discord/recovery_paths/shared.rs` | #3610 PR-2: gate for the recovery anchor-repost fallback (`AGENTDESK_RECOVERY_ANCHOR_REPOST`). |
 | `AGENTDESK_RELEASE_TMUX_SESSION` | `src/cli/dcserver.rs`, `src/services/maintenance/jobs/worktree_orphan_sweep/live_owners.rs` |  |
 | `AGENTDESK_REPORT_CHANNEL_ID` | `src/services/provider/restart_report_env.rs`, `src/services/discord/restart_report.rs` |  |
 | `AGENTDESK_REPORT_PROVIDER` | `src/services/provider/restart_report_env.rs`, `src/services/discord/restart_report.rs` |  |
@@ -98,7 +97,7 @@ Regenerate with `python3 scripts/generate_env_reference.py`; CI fails when this 
 | `ASDF_DATA_DIR` | `src/services/platform/binary_resolver.rs` |  |
 | `BUN_INSTALL` | `src/services/platform/binary_resolver.rs` |  |
 | `CARGO_MANIFEST_DIR` | `src/services/maintenance/jobs/target_sweep.rs` | Order matters: `CARGO_MANIFEST_DIR` is set by cargo during dev/test runs (resolving the actual checkout) but is UNSET in the deployed release binary, so it cle… |
-| `CLAUDE_CONFIG_DIR` | `src/services/claude_tui/hook_output_guard.rs`, `src/services/claude_tui/transcript_tail.rs`, `src/services/discord/recovery_engine/manual_rebind_override.rs` | The Claude home this host reads rollout transcripts under, honouring the `CLAUDE_CONFIG_DIR` override. |
+| `CLAUDE_CONFIG_DIR` | `src/services/claude_tui/hook_output_guard.rs`, `src/services/claude_tui/transcript_tail.rs` | The Claude home this host reads rollout transcripts under, honouring the `CLAUDE_CONFIG_DIR` override. |
 | `CODEX_HOME` | `src/services/codex_tui/rollout_tail/discovery.rs` | The Codex home this host reads rollouts under, honouring the `CODEX_HOME` override. |
 | `COKACDIR_DEBUG` | `src/services/claude.rs` | Global runtime debug flag — set by COKACDIR_DEBUG=1 at startup. |
 | `COMPUTERNAME` | `src/services/session_host/source_fence.rs` |  |

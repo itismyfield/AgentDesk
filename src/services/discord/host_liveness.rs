@@ -93,12 +93,12 @@ pub fn historical_execution_ended(name: &str) -> bool {
 pub const fn terminal_evidence_allows_mailbox_release(
     mailbox_holds_active_turn: bool,
     release_authorized: bool,
-    inflight_state_present: bool,
+    bridge_live: bool,
     tui_structurally_idle: Option<bool>,
 ) -> bool {
     mailbox_holds_active_turn
         && release_authorized
-        && !inflight_state_present
+        && !bridge_live
         && matches!(tui_structurally_idle, Some(true))
 }
 

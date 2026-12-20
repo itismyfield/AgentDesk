@@ -44,12 +44,7 @@ FILTER_BLOCK_HEADER = re.compile(r"^            \w+:$", re.M)
 CROSS_OS_CONSUMER_SCRIPT = REPO_ROOT / "scripts/cross_os_consumer_paths.py"
 CFG_SHIM_CONSUMERS = (
     "src/services/discord/turn_bridge/mod.rs",
-    "src/services/discord/health/watcher_respawn.rs",
     "src/services/discord/outbound/delivery_record.rs",
-    "src/services/discord/recovery_engine/restore_inflight.rs",
-    "src/services/discord/recovery_engine/completion_delivery.rs",
-    "src/services/discord/recovery_engine/manual_rebind/mod.rs",
-    "src/services/discord/recovery_paths/restart.rs",
     "src/services/discord/router/message_handler.rs",
     "src/services/discord/router/message_handler/watchdog.rs",
     "src/services/discord/router/intake_dispatch/tests.rs",

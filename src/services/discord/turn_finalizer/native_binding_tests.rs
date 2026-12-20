@@ -903,10 +903,7 @@ async fn finish_with_o(f: &Fixture) {
 
 mod activation {
     use super::*;
-    use crate::services::discord::{
-        inflight::{self, removal::persist_native_boot_record},
-        turn_finalizer::native_prepare::adopt_legacy,
-    };
+    use crate::services::discord::{inflight, turn_finalizer::native_prepare::adopt_legacy};
     use crate::services::tui_input::human_frame::history::v2::{Registry, native::RestoredRecord};
     use crate::services::turn_orchestrator::{
         DecisionHeld, native_settlement::StoreError, queued_head::v2::Owner, v2_queue,
@@ -1058,8 +1055,25 @@ mod activation {
         let (queue, early, late) = legacy_turn(&base, &shared, 91).await;
         let (_, _, control) = legacy_turn(&base, &shared, 92).await;
         drop(shared);
-        for record in [&early, &late, &control] {
-            persist_native_boot_record(&base.join("runtime"), record).unwrap();
+        for (revision, record) in [(1, &early), (2, &late), (1, &control)] {
+            let ticket = &record.settlement.ticket;
+            let key = json!({
+                "provider":"claude", "channel_id":ticket.channel_id,
+                "anchor_id":ticket.owning_episode.as_ref().unwrap().user_message_id,
+                "anchorless":null
+            });
+            let dir = base
+                .join("runtime/discord_custody/claude")
+                .join(format!("{:x}", Sha256::digest(key.to_string().as_bytes())))
+                .join(format!("rev-{revision}"));
+            fs::create_dir_all(&dir).unwrap();
+            let bytes = serde_json::to_vec(record).unwrap();
+            let copy = "0-native_input.json";
+            let manifest = json!({"complete":true, "entries":[{
+                "kind":"native_input","copy":copy,"sha256":format!("{:x}", Sha256::digest(&bytes))
+            }]});
+            fs::write(dir.join(copy), bytes).unwrap();
+            fs::write(dir.join("manifest.json"), manifest.to_string()).unwrap();
         }
         let active =
             ActivationRoot::activate_with(&root, &base, &late.namespace, adopt_legacy).unwrap();

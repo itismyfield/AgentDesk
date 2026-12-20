@@ -145,7 +145,7 @@ pub(crate) async fn handle_tmux_watcher_observed_death(
     let death_output_offset = watcher_output_file_offset(output_path);
     // The receipt's cause: a stop recorded within the range of the execution the row now names,
     // or a runtime stop published on its live mailbox turn, which covers a stop before any output.
-    let execution = crate::services::discord::inflight::load_inflight_state_read_only(
+    let execution = crate::services::discord::inflight::legacy_channel_state(
         watcher_provider,
         channel_id.get(),
     )

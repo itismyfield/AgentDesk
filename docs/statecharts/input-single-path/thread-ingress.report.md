@@ -1,4 +1,5 @@
 # API thread ingress 상태 차트 — #8125 설계 D2
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/restore_inflight.rs -->
 
 코드 기준: **main `ad04f6f3ecc33e86e7dc0968822ce2ce3f087e90`**. 설계1 `2b142514b6`의 ThreadIngress/ThreadIngressRace를 갱신했다. 생산 코드·운영 상태 변경, cargo·Rust/PG 수용 시험은 0이다. 모델 GREEN은 구현·운영 수용 완료가 아니다. #8118 O-b는 merge하지 않았다.
 

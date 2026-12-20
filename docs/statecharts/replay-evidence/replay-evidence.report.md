@@ -1,4 +1,5 @@
 # Replay evidence authority
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/restore_inflight/replay_decision.rs -->
 
 모델의 기준 코드는 `68cd533396df10378f8402320ed94eea6ddca7a2`다. S15a는 live proof를,
 S15b는 `0e0d2586b06f9548d79fe796a29236099e24aca7` 위에서 recovery/root 값을 이동한다.

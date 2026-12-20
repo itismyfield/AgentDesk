@@ -1,4 +1,5 @@
 # Claude Idle 입력 준비 확정 — #8080 설계 d2
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/herdr_row_end.rs -->
 
 구현 A+B 및 compact 완료 수리 source SHA: e46154b856cdc6ce4f00b3a628c045e26e16fd0e. 최신 compact 완료 계약과 검증은 [보고서](transcript-readiness.report.md)의 B 완료 수리 절을 따른다.
 

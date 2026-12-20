@@ -135,16 +135,9 @@ pub fn external_turn_holds_channel(provider: &ProviderKind, channel_id: u64) -> 
     if crate::services::tui_o::cutover::owns_output(channel_id) {
         return false;
     }
-    #[cfg(unix)]
-    if crate::services::discord::recovery_engine::herdr_row_end::owner::holds_rest(
-        provider, channel_id,
-    ) {
-        return true;
-    }
-    crate::services::discord::inflight::load_inflight_state_read_only(provider, channel_id)
-        .is_some_and(|row| {
-            row.turn_source != crate::services::discord::inflight::TurnSource::Managed
-        })
+    crate::services::discord::inflight::legacy_channel_state(provider, channel_id).is_some_and(
+        |row| row.turn_source != crate::services::discord::inflight::TurnSource::Managed,
+    )
 }
 
 /// A turn-mode direct turn leaves no row, so a confirmed channel also reads its transcript fresh.

@@ -309,8 +309,18 @@ fn idle_endpoint(endpoint: &str) {
         });
         completed(&intake, 1).await;
         assert!(
-            !intake.mock.written_texts().is_empty(),
-            "the delivery presentation actually reaches Discord's message boundary"
+            inflight::load_inflight_state_read_only_result(&ProviderKind::Claude, CHANNEL)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            intake
+                .posts
+                .to(CHANNEL)
+                .iter()
+                .filter(|text| text.contains("HTTP session answered 1"))
+                .count(),
+            1
         );
         {
             let heads = heads.lock().unwrap();
@@ -833,4 +843,97 @@ pub(super) fn start_writer(
             .collect(),
         || parts,
     )
+}
+
+#[test]
+fn rowless_writer_refusal_retains_original_and_delivers_next_pg() {
+    use crate::services::discord::queue_io::input_owner::drive::claim_turn;
+    use crate::services::discord::router::message_handler::{
+        provider_dispatch::start_failure, writer_turn::WriterTurn,
+    };
+
+    let fx = Fixture::new("writer-refusal", None);
+    let (_, started) = reconnect::launch(&fx, &Arc::new(Launcher::default()));
+    let _registry = fx.rig.registry_on_this_thread();
+    let _admission = open_admission();
+    let intake = Intake::new(&fx, &started);
+    answer_input(&fx, &intake, &started);
+    intake.runtime.block_on(async {
+        let channel = ChannelId::new(CHANNEL);
+        let shared = &intake.shared;
+        let mailbox = &intake.mailbox;
+        let front = intake.front().await;
+        let claim = claim_turn(mailbox, MESSAGE, &front).await.unwrap().unwrap();
+        let token = Arc::new(CancelToken::new());
+        assert!(
+            discord::queue_io::mailbox_try_start_turn_behind_queue(
+                shared,
+                channel,
+                token.clone(),
+                UserId::new(7),
+                MessageId::new(MESSAGE),
+                Some(front)
+            )
+            .await
+        );
+        discord::increment_global_active(shared, "intake_after_mailbox_slot");
+        let next: PendingQueueItem = serde_json::from_value(json!({
+            "author_id":8, "message_id":MESSAGE+1, "channel_id":CHANNEL,
+            "source_message_ids":[MESSAGE+1], "queued_generation":1, "text":"second input"
+        }))
+        .unwrap();
+        assert!(matches!(
+            admit(mailbox, &next, AdmissionTicket::new()).await,
+            OwnerAdmission::Accepted(_)
+        ));
+        let watch = inflight::row_removed::watch(&shared.provider, CHANNEL);
+        start_failure::Failure::claimed(mailbox, &claim)
+            .commit(
+                start_failure::Kind::ExecutorNotWired,
+                "executor not wired".into(),
+                watch,
+                Some(shared.clone()),
+                channel,
+                Some(token.clone()),
+            )
+            .await
+            .unwrap();
+        let state = inflight::InflightTurnState::new(
+            ProviderKind::Claude,
+            CHANNEL,
+            None,
+            7,
+            MESSAGE,
+            0,
+            INPUT.into(),
+            None,
+            None,
+            None,
+            None,
+            0,
+        );
+        let failed = WriterTurn::new(true, None).finish(
+            shared.clone(),
+            token,
+            state,
+            std::sync::mpsc::channel().1,
+            tokio::spawn(async { false }),
+            false,
+        );
+        assert!(failed.await.unwrap().is_err());
+        completed(&intake, 1).await;
+        let snapshot = mailbox
+            .v2_request(|slot| slot.as_ref().unwrap().json())
+            .await
+            .unwrap();
+        let retained = snapshot["retained_inputs"].as_array().unwrap();
+        assert_eq!(retained.len(), 1);
+        assert_eq!(retained[0]["input"]["original"]["text"], INPUT);
+        assert_eq!(snapshot["items"], json!([]));
+        assert!(fx.rig.sends().iter().any(|s| {
+            s["text"]
+                .as_str()
+                .is_some_and(|t| t.contains("second input"))
+        }));
+    });
 }

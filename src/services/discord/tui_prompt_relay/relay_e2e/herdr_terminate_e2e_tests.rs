@@ -165,15 +165,10 @@ async fn registered_retired(rig: herdr::P11TerminationRig) {
     );
     release_projection.send(()).unwrap();
     let settled = wait_until(WAIT_CAP, || {
-        let anchored = harness
-            .messages()
-            .iter()
-            .any(|(reply_to, _)| *reply_to == Some(id));
         let durable_empty = harness.durable_queue().is_empty();
         let (shared, pool, session_key) = (shared.clone(), pool.clone(), session_key.clone());
         Box::pin(async move {
-            anchored
-                && durable_empty
+            durable_empty
                 && super::mailbox_snapshot(&shared, channel)
                     .await
                     .intervention_queue
@@ -197,12 +192,12 @@ async fn registered_retired(rig: herdr::P11TerminationRig) {
     );
     assert_launch_typed_its_script(&rig, &tmux);
     assert!(
-        harness
-            .messages()
-            .iter()
-            .any(|(reply_to, _)| *reply_to == Some(id)),
-        "the started turn answers the input: {:?}",
-        harness.messages()
+        crate::services::discord::inflight::load_inflight_state_read_only_result(
+            &provider,
+            channel.get(),
+        )
+        .unwrap()
+        .is_none()
     );
     assert!(
         harness.mailbox().await.intervention_queue.is_empty(),

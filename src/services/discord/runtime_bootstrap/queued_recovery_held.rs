@@ -138,7 +138,6 @@ pub(super) fn spawn_retries(
                     for work in [
                         RestartWork::Queue,
                         RestartWork::Dispatch,
-                        RestartWork::Inflight,
                         RestartWork::Consent,
                     ] {
                         shared.finish_restart_work(restore.channel, work);

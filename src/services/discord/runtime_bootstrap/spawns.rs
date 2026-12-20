@@ -299,38 +299,6 @@ pub(super) fn run_bot_spawn_reachability_observation(
     });
 }
 
-/// Marks inflight rows for re-attach before the exit. A row whose marker failed retains the
-/// runtime; a scan that could not see every row still exits, as a short scan always has.
-async fn deferred_restart_marked(provider: &ProviderKind) -> bool {
-    let report = inflight::mark_restart_mode_blocking(
-        provider.clone(),
-        crate::domain::lifecycle::InflightRestartMode::DrainRestart,
-    )
-    .await;
-    if report.marked > 0 {
-        let ts = chrono::Local::now().format("%H:%M:%S");
-        tracing::info!(
-            "  [{ts}] 🔖 marked {} inflight turn(s) as drain_restart",
-            report.marked
-        );
-    }
-    if !report.failed.is_empty() {
-        tracing::error!(
-            provider = provider.as_str(),
-            failed = ?report.failed,
-            "restart_pending inflight persistence failed; retaining marker and runtime"
-        );
-        return false;
-    }
-    if report.incomplete {
-        tracing::error!(
-            provider = provider.as_str(),
-            "restart_pending inflight scan incomplete; unseen rows stay unmarked"
-        );
-    }
-    true
-}
-
 /// Background work each turn-executing runtime (gateway, confirmed standby, REST runner) starts
 /// once its role is settled; each posts placeholders, so each consumes its own orphan deletes.
 pub(in crate::services::discord) fn run_bot_spawn_execution_runtime_tasks(
@@ -346,17 +314,11 @@ pub(in crate::services::discord) fn run_bot_spawn_execution_runtime_tasks(
 
 fn orphan_retry_cadence() -> (std::time::Duration, std::time::Duration) {
     (
-        std::time::Duration::from_secs(
-            crate::services::discord::placeholder_sweeper::INITIAL_DELAY_SECS,
-        ),
-        std::time::Duration::from_secs(
-            crate::services::discord::placeholder_sweeper::SWEEP_INTERVAL_SECS,
-        ),
+        std::time::Duration::from_secs(180),
+        std::time::Duration::from_secs(30),
     )
 }
 
-/// The runtime's only consumer of its node-local orphan-delete store; the stall sweeper runs on a
-/// gateway alone, so a runner or standby would otherwise never retry a failed delete.
 fn run_bot_spawn_orphan_delete_retry(shared: &Arc<SharedData>, provider: &ProviderKind) {
     let Some(http) = shared.serenity_http_or_token_fallback() else {
         tracing::warn!(
@@ -468,9 +430,6 @@ pub(super) fn run_bot_spawn_deferred_restart_poller(
                             provider_for_deferred.as_str(),
                             &ids,
                         );
-                    }
-                    if !deferred_restart_marked(&provider_for_deferred).await {
-                        continue;
                     }
                     if cancellation_guard.cancelled() {
                         continue;
@@ -660,7 +619,7 @@ pub(super) fn run_bot_spawn_periodic_catch_up(
                 async || {
                     #[cfg(unix)]
                     {
-                        super::super::inflight::removal::recover_pending(&http, &shared).await;
+                        crate::services::discord::outbound::o_writer_io::agy::recovery::recover_pending(&http, &shared).await;
                         super::super::session_idle_cleanup::cleanup_idle_agy(&shared).await;
                         super::super::turn_finalizer::native_effects::retry_reactions(&shared)
                             .await;
@@ -741,8 +700,6 @@ pub(super) fn run_bot_spawn_queue_exit_clear_retry(shared: &Arc<SharedData>) {
 #[cfg(test)]
 #[path = "spawns_tests.rs"]
 mod tests;
-#[cfg(all(test, unix))]
-pub(in crate::services::discord) use tests::commit_restart_for_tests;
 
 #[cfg(all(test, unix))]
 mod reachability_tests {

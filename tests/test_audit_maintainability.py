@@ -1120,7 +1120,7 @@ class LimitClampDuplicationCheck(unittest.TestCase):
 
 
 class DiscordChannelStorePathCheck(unittest.TestCase):
-    """#8705: the three per-channel Discord stores share one path layout."""
+    """#8705: the per-channel Discord stores share one path layout."""
 
     def test_channel_store_path_defined_once(self) -> None:
         discord = REPO_ROOT / "src" / "services" / "discord"
@@ -1133,7 +1133,6 @@ class DiscordChannelStorePathCheck(unittest.TestCase):
             definers, ["src/services/discord/runtime_store/channel_store_path.rs"]
         )
         for store in (
-            "abandon_request_store",
             "status_panel_orphan_store",
             "status_panel_singleton_store",
         ):

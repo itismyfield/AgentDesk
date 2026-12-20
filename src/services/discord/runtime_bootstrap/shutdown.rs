@@ -1,7 +1,6 @@
 use super::*;
 use crate::services::tui_o::ownership::GatewayTransition;
 
-/// On SIGTERM, persist queue/inflight/last_message state before consuming the shutdown slot.
 /// Spawned once per slot-holding runtime; tmux/TUI sessions survive.
 pub(super) fn run_bot_spawn_sigterm_handler(
     shared: &Arc<SharedData>,
@@ -139,7 +138,6 @@ thread_local! {
     pub(super) static SIGTERM_FOR_TEST: std::cell::RefCell<Option<SigtermForTest>> = const { std::cell::RefCell::new(None) };
 }
 
-/// Persist both restart snapshots around inflight marking without exiting the process.
 async fn persist_sigterm_state_with_boundaries(
     shared: &SharedData,
     provider: &ProviderKind,
@@ -174,29 +172,6 @@ async fn persist_sigterm_state_with_boundaries(
     }
 
     after_initial();
-
-    // Preserve inflight state for silent re-attach. A failed or partial pass is reported and the
-    // final drain still runs: an unmarked row is lost to the next boot either way.
-    let ts2 = chrono::Local::now().format("%H:%M:%S");
-    let report = inflight::mark_restart_mode_blocking(
-        provider.clone(),
-        crate::domain::lifecycle::InflightRestartMode::DrainRestart,
-    )
-    .await;
-    if report.marked > 0 {
-        tracing::info!(
-            "  [{ts2}] 🔖 marked {} inflight turn(s) as drain_restart",
-            report.marked
-        );
-    }
-    if !report.failed.is_empty() || report.incomplete {
-        tracing::error!(
-            provider = provider.as_str(),
-            failed = ?report.failed,
-            incomplete = report.incomplete,
-            "SIGTERM inflight restart marking left rows unmarked"
-        );
-    }
 
     before_final();
 

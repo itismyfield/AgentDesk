@@ -712,27 +712,26 @@ async fn run_fifo(
                         observed.matches_token_for_test(token)
                             && observed.recheck_for_test(CANARY_CHANNEL, CANARY_TMUX)
                     });
-                    let row =
-                        crate::services::discord::inflight::load_inflight_state_read_only_result(
-                            &ProviderKind::Codex,
-                            CANARY_CHANNEL,
-                        )
-                        .unwrap()
-                        .unwrap();
-                    assert_eq!(row.provider, "codex");
-                    assert_eq!(row.channel_id, CANARY_CHANNEL);
-                    assert_eq!(row.tmux_session_name.as_deref(), Some(CANARY_TMUX));
-                    assert_eq!(row.user_msg_id, CANARY_CHANNEL + 101);
-                    assert_eq!(row.request_owner_user_id, 1);
-                    assert_eq!(row.turn_nonce.as_deref(), token.turn_nonce());
                     observed_tx
-                        .send((Arc::clone(token), row.turn_nonce.unwrap(), exact_self))
+                        .send((
+                            Arc::clone(token),
+                            token.turn_nonce().unwrap().to_owned(),
+                            exact_self,
+                        ))
                         .unwrap();
                 },
             ));
             Box::new(())
         }),
     );
+    let hub_counts = || {
+        use crate::services::discord::{inflight, turn_bridge};
+        (
+            inflight::ROW_PUBLICATIONS.load(Ordering::Relaxed),
+            turn_bridge::BRIDGE_STARTS.load(Ordering::Relaxed),
+        )
+    };
+    let before_intake = hub_counts();
     fixture.fake.take_calls();
     assert!(b1::kickoff(fixture, api).await);
     let first = fixture.turn_failure_guard().await;
@@ -744,7 +743,7 @@ async fn run_fifo(
         .cancel_token
         .unwrap();
     let (actual_token, nonce, exact_self) =
-        receive(&observed_rx, "actual provider ExactSelf row").await;
+        receive(&observed_rx, "actual provider admission").await;
     assert!(
         exact_self,
         "the actual provider must receive ExactSelf, not NoPriorRow or None"
@@ -963,5 +962,10 @@ async fn run_fifo(
         )
         .unwrap();
     assert!(disk.is_empty());
+    assert_eq!(
+        hub_counts(),
+        before_intake,
+        "fresh and warm tui_o delivery must publish no inflight rows and start no bridges"
+    );
     fresh
 }

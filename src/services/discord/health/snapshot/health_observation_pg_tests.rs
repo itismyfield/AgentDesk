@@ -119,8 +119,6 @@ pub(in crate::services::discord::health) async fn gateway(
     shared
 }
 
-/// An 800ms actor, a silent reconfirm and a 300ms database: the actor reads spend the deadline,
-/// the late database read finds none left, and the response still ends under 2s.
 #[test]
 fn health_handler_actor_and_db_share_one_deadline() {
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -128,7 +126,7 @@ fn health_handler_actor_and_db_share_one_deadline() {
     let registry = Arc::new(HealthRegistry::new());
     let claude = main.block_on(gateway(&registry));
     let base = 6_871_350_000;
-    let (slow, reconfirm, normal) = (
+    let (slow, thread, normal) = (
         poise::serenity_prelude::ChannelId::new(base + 1),
         poise::serenity_prelude::ChannelId::new(base + 2),
         poise::serenity_prelude::ChannelId::new(base + 3),
@@ -137,9 +135,9 @@ fn health_handler_actor_and_db_share_one_deadline() {
     parked_turn(&slow_runtime, &claude, slow);
     let (db, addr, _barrier) = main.block_on(async {
         nameless_turn(&claude, normal).await;
-        nameless_turn(&claude, reconfirm).await;
-        // The reconfirm actor answers its first read and then reads nothing more.
-        let barrier = claude.mailboxes.install_health_barrier_for_test(reconfirm);
+        nameless_turn(&claude, thread).await;
+        claude.dispatch.thread_parents.insert(normal, thread);
+        let barrier = claude.mailboxes.install_health_barrier_for_test(thread);
         let db = Db::start(RTT, 8).await;
         let addr = serve(&db.pool, registry.clone()).await;
         (db, addr, barrier)
@@ -155,14 +153,14 @@ fn health_handler_actor_and_db_share_one_deadline() {
         assert!(
             failures.contains(&(
                 "claude".to_string(),
-                reconfirm.get(),
-                "reconfirm".to_string()
+                normal.get(),
+                "thread_proof".to_string()
             )),
             "{failures:?}"
         );
         assert_eq!(failures.len(), 1, "{failures:?}");
         // The actor reads ran to the deadline, so the bulk session read had nothing left.
-        for channel in [slow, reconfirm, normal] {
+        for channel in [slow, thread, normal] {
             let row = mailbox(&body, "claude", channel).unwrap();
             let message = row["session_lookup_error"]["message"]
                 .as_str()

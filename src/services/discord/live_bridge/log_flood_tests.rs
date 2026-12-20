@@ -63,18 +63,14 @@ async fn deferred_log_flood_is_bounded_and_changed_keys_emit_immediately() {
         .await
         .unwrap();
     assert!(try_recovery(&ProviderKind::Codex, channel + 1).is_err());
-    let claude = register_original(&ProviderKind::Claude, channel, &token)
-        .await
-        .unwrap();
-    assert!(try_respawn_recovery(&ProviderKind::Claude, channel).is_err());
-    assert_eq!(logs.count(DEFERRED), 3, "{}", logs.text());
-    drop((original, other, claude));
+    assert_eq!(logs.count(DEFERRED), 2, "{}", logs.text());
+    drop((original, other));
     assert!(try_recovery(&ProviderKind::Codex, channel).is_ok());
     let again = register_original(&ProviderKind::Codex, channel, &token)
         .await
         .unwrap();
     assert!(try_recovery(&ProviderKind::Codex, channel).is_err());
-    assert_eq!(logs.count(DEFERRED), 4, "{}", logs.text());
+    assert_eq!(logs.count(DEFERRED), 3, "{}", logs.text());
     drop(again);
 }
 

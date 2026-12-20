@@ -3,69 +3,11 @@
 
 use super::*;
 use crate::services::discord::outbound::delivery_record;
-use crate::services::discord::recovery_paths::restart::{
-    RecoveryForceClearReport, persist_force_clear_report_in_root,
-};
-
-fn report(channel_id: u64) -> RecoveryForceClearReport {
-    RecoveryForceClearReport {
-        version: 1,
-        provider: "codex".into(),
-        channel_id,
-        user_msg_id: 1,
-        current_msg_id: 2,
-        session_key: None,
-        dispatch_id: None,
-        tmux_session_name: None,
-        branch: "missing_tmux".into(),
-        reason_code: "durable_test".into(),
-        attempts: 1,
-        budget: 3,
-        started_at: "2026-10-22 00:00:00".into(),
-        cleared_at: "2026-10-22 00:00:01".into(),
-        full_response: "the only copy of the response".into(),
-    }
-}
-
 fn fail(steps: Vec<Step>) -> Plan {
     Plan {
         fail: steps,
         ..Plan::default()
     }
-}
-
-/// A force-clear report is the sole copy of a cleared response: a failed write publishes and
-/// flushes nothing, a written one is flushed with its chain, and a later flush failure is `Ok`.
-#[test]
-fn force_clear_report_is_published_durably() {
-    if !PARENT_DIR_FSYNC_FLUSHES {
-        return; // no directory flush to observe; `windows_contract` covers this platform
-    }
-    let temp = tempfile::tempdir().unwrap();
-    let root = temp
-        .path()
-        .join("runtime")
-        .join("discord_recovery_force_clear");
-    {
-        let watch = Watch::new(temp.path(), fail(vec![Step::FileSync]));
-        persist_force_clear_report_in_root(&root, &report(7_234_800)).unwrap_err();
-        let flushed = watch.count(Step::ParentSync) + watch.count(Step::Ancestors);
-        assert_eq!(flushed, 0, "nothing flushed for an unpublished report");
-    }
-    let watch = Watch::new(temp.path(), Plan::default());
-    let path = persist_force_clear_report_in_root(&root, &report(7_234_801)).unwrap();
-    let bytes = fs::read_to_string(&path).unwrap();
-    assert_eq!(
-        flushes_of(&watch, &path, Step::ParentSync),
-        vec![(true, Some(bytes))]
-    );
-    let ancestors = watch.flushed(Step::Ancestors);
-    assert!(ancestors.contains(&root) && ancestors.contains(&temp.path().join("runtime")));
-    drop(watch);
-
-    let _failing = Watch::new(temp.path(), fail(vec![Step::ParentSync]));
-    let path = persist_force_clear_report_in_root(&root, &report(7_234_802)).unwrap();
-    assert!(fs::read_to_string(path).unwrap().contains("the only copy"));
 }
 
 /// A confirmed send's delivery record is not published past a failed rename, is flushed once

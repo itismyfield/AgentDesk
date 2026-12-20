@@ -82,6 +82,10 @@ class CellThreads(discord_rest.Client):
         self._refresh(True)
         return super().send_prompt(thread, text)
 
+    def message(self, thread, message_id):
+        self._refresh(False)
+        return super().message(thread, message_id)
+
     def messages(self, thread, after):
         self._refresh(False)
         return super().messages(thread, after)

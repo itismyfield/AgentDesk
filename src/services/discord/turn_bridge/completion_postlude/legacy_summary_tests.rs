@@ -70,7 +70,7 @@ async fn bridge(
         channel,
         inflight.effective_finalizer_turn_id(),
     );
-    let mut inflight_guard = InflightCleanupGuard::for_completion_test(&inflight, "test".into());
+    let mut inflight_guard = InflightCleanupGuard::for_completion_test(&inflight);
     inflight_guard.defuse();
     let ctx = CompletionPostludeContext {
         shared_owned: shared.clone(),

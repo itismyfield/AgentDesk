@@ -356,7 +356,7 @@ def omissions(scenario):
             items.append({"check": key, "status": "not_applicable", "reason": "tmux-only step; Herdr has no tmux session"})
         if "wait_for_provider_hold_state" in step:
             items.append({"check": "durable_provider_hold", "status": "not_applicable",
-                          "reason": "durable inflight file is not a Herdr health/status observation"})
+                          "reason": "Herdr observes provider output and host status"})
     if scenario.get("durable_delivery_probe"):
         items.append({"check": "durable_receipt_frontier", "status": "not_applicable",
                       "reason": "legacy disk receipt/frontier probe has no Herdr health/status equivalent"})

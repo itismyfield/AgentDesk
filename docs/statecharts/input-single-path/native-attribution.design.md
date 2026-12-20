@@ -1,4 +1,5 @@
 # Claude TUI 입력 귀속과 native 종결 확정 — #8148 d1
+<!-- doc-path-refs: removed src/services/discord/health/recovery/carried_turn_close.rs src/services/discord/recovery_engine/restore_inflight.rs -->
 
 기준 코드 `33d1f4b5a9dce7023e2d0014e45a05ed6c530bba` (origin/main·브리프의 운영 배포본).
 설계만 작성했다. 생산 코드·운영 상태 변경 0. 이 문서의 proposed 계약은 구현 완료를 뜻하지 않는다.

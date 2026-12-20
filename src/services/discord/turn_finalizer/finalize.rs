@@ -163,13 +163,6 @@ pub(super) async fn do_finalize_with_probe(
     // (`submit_terminal_with_claim_snapshot`); rationale/gates: cleanup.rs.
     if metadata_known {
         super::cleanup::ensure_synthetic_claim_marker_before_clear(key, &provider, submit_snapshot);
-        super::cleanup::enqueue_terminal_status_panel_reconcile(
-            key,
-            &provider,
-            event,
-            submit_snapshot,
-            shared.as_ref(),
-        );
     }
 
     // (A) inflight clear: the episode claim retires rows; a finalize without

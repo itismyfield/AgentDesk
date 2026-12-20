@@ -10,21 +10,18 @@ TURN_START = "src/services/discord/router/turn_start.rs"
 CUTOVER = "src/services/tui_o/cutover.rs"
 CODEX_IDLE_ROLLOUT = "src/services/discord/tui_prompt_relay/codex_idle_rollout.rs"
 CLAUDE_IDLE_RUNTIME = "src/services/discord/tui_prompt_relay/claude_idle_runtime.rs"
-IDLE_RECOVERY = {
-    CODEX_IDLE_ROLLOUT: ("replay_and_recover_codex_sources", r"\bcodex_replay_restored_handoff_inputs\s*\("),
-    CLAUDE_IDLE_RUNTIME: (
-        "relay_claude_inputs_and_recovery", r"\blet\s+Some\s*\(\s*transcript_path\s*\)\s*=\s*transcript_path\b",
-    ),
+IDLE_INPUTS = {
+    CODEX_IDLE_ROLLOUT: ("replay_codex_inputs", "codex_replay_restored_handoff_inputs"),
+    CLAUDE_IDLE_RUNTIME: ("relay_claude_inputs", "scan_claude_idle_transcript_for_prompt"),
 }
-IDLE_RELAY_SOURCES = IDLE_RECOVERY.keys() | {
+IDLE_RELAY_SOURCES = IDLE_INPUTS.keys() | {
     "src/services/discord/tui_prompt_relay.rs",
     "src/services/discord/tui_prompt_relay/synthetic_start/pending_claim.rs",
 }
 RETIRED_IDLE_PRODUCER = re.compile(
     r"\b(?:run_codex_idle_response_tail|spawn_claude_idle_response_tail_once"
-    r"|maybe_spawn_claude_idle_response_tail|resume_unpublished|idle_tail_tool_opens)\b"
+    r"|maybe_spawn_claude_idle_response_tail|resume_unpublished|idle_tail_tool_opens|recover_idle_partial_response)\b"
 )
-RETAINED_RECOVERY_CALL = re.compile(r"\brecover_idle_partial_response\s*\(")
 CLAIMS = "src/services/tui_o/cutover/channel_gate.rs"
 ADOPTION = "src/services/tui_o/channel_policy/adoption.rs"
 MARK_OWNERS = {
@@ -45,7 +42,6 @@ RAW_CLAIM_OWNERS = {
     "src/services/tui_o/channel_policy/adoption.rs": {"claim_body"},
     CUTOVER: {"<module>", "claim_for_placement"},
     "src/services/tui_o/writer/host/managed_start.rs": {"start_managed"},
-    "src/services/discord/health/recovery.rs": {"maybe_recover_completed_stale_leak"},
 }
 METHOD = r"claim(?:_body(?:_from)?)?"
 RAW_CLAIM = rf"\bo_owns_tui_output(?:_for_channel_tmux|_for_channel|_for_tmux_session|_with)?(?:_reserving)?\b|\bcandidate\s*\.\s*{METHOD}\s*\("
@@ -92,13 +88,11 @@ def named_body(text, spans, fn):
 def custody_problems(path, text, spans):
     if path in IDLE_RELAY_SOURCES and (retired := RETIRED_IDLE_PRODUCER.search(text)):
         yield f"{path}: retired idle producer {retired[0]} restored"
-    if path in IDLE_RECOVERY:
-        owner, fresh_start = IDLE_RECOVERY[path]
-        calls = list(sites(text, spans, RETAINED_RECOVERY_CALL))
-        body = named_body(text, spans, owner)
-        fresh = re.search(fresh_start, body)
-        if len(calls) != 1 or calls[0][1] != owner or not fresh or not RETAINED_RECOVERY_CALL.search(body, 0, fresh.start()):
-            yield f"{path}: retained idle recovery must appear once in {owner}, before fresh input"
+    if path in IDLE_INPUTS:
+        owner, reader = IDLE_INPUTS[path]
+        calls = sites(text, spans, re.compile(rf"\b{reader}\s*\("))
+        if [name for _, name in calls] != [owner]:
+            yield f"{path}: expected one {reader} in {owner}"
 
 
 def claim_problems(path, text, spans):

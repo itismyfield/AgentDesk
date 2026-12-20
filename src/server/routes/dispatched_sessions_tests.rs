@@ -1032,7 +1032,6 @@ fn check_herdr_idle_scan(name: &str, case: IdleScanCase) {
                     crate::server::maintenance_tick::run_idle_cleanup(&ctx, &mut scan).await;
                     assert!(host::turn_kept(&active, channel, &token).await);
                     assert_eq!(closes(), 0);
-                    std::fs::remove_file(host::inflight_needing_backfill(channel)).unwrap();
                     scan.set_hosted_port(Some(registry));
                     rig.provider_seen(&context, true);
                     rig.foreground(&[PROVIDER, 30]);
@@ -1071,16 +1070,8 @@ fn check_herdr_idle_scan(name: &str, case: IdleScanCase) {
 
                     let disk = host_runtime::shared_on(&pool).await;
                     host::busy_turn(&disk, channel, logical).await;
-                    let path = host::inflight_needing_backfill(channel);
+                    assert!(host::inflight_needing_backfill(channel).exists());
                     scan.set_hosted_port(Some(registry));
-                    for bytes in [std::fs::read(&path).unwrap(), b"unreadable inflight".to_vec()] {
-                        std::fs::write(&path, &bytes).unwrap();
-                        crate::server::maintenance_tick::run_idle_cleanup(&ctx, &mut scan).await;
-                        assert_eq!(read_row().await.unwrap(), preserved());
-                        assert_eq!(std::fs::read(&path).unwrap(), bytes);
-                        assert_eq!(closes(), 0);
-                    }
-                    std::fs::remove_file(path).unwrap();
                 }
                 IdleScanCase::Ended => {
                     rig.show_panes(&[]);

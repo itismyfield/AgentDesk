@@ -1,4 +1,8 @@
 # Stale Herdr turn release and admission receipts
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/herdr_row_end.rs src/services/discord/recovery_engine/herdr_row_end/owner.rs -->
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/herdr_row_end_live.rs src/services/discord/recovery_engine/herdr_stale_turn.rs -->
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/o_delivery_progress.rs src/services/discord/recovery_engine/restore_inflight.rs -->
+<!-- doc-path-refs: removed src/services/discord/router/intake_gate/stale_turn.rs -->
 
 Baseline code SHA `d2123a75c29ca4239695869ba513685098b22a80`. The baseline uses `admin_host_guard::turn_release_refusal` for both intake gates and drains the oldest V2 receipts without checking custody.
 

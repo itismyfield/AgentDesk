@@ -24,10 +24,12 @@ fn measured_snapshot(snapshot: &Value) -> Measurement<Option<MailboxFinding>> {
         }
         return Err(issue);
     }
+    let channel_id = read(snapshot, "channel_id", "positive u64", |value| {
+        value.as_u64().filter(|id| *id > 0)
+    })?;
     let cancel = boolean(snapshot, "has_cancel_token")?;
     let queue = count(snapshot, "queue_depth")?;
     let watcher = boolean(snapshot, "watcher_attached")?;
-    let inflight = boolean(snapshot, "inflight_state_present")?;
     // Older servers can still provide the legacy observations. Current detail
     // responses have no per-mailbox Herdr liveness to authorize a repair.
     let legacy_host =
@@ -39,7 +41,6 @@ fn measured_snapshot(snapshot: &Value) -> Measurement<Option<MailboxFinding>> {
         } else {
             None
         };
-    let dispatch = boolean(snapshot, "active_dispatch_present")?;
     let session_dispatch = match snapshot.get("session_active_dispatch_id") {
         None | Some(Value::Null) => false,
         Some(Value::String(id)) => !id.trim().is_empty(),
@@ -51,7 +52,7 @@ fn measured_snapshot(snapshot: &Value) -> Measurement<Option<MailboxFinding>> {
             ));
         }
     };
-    let active = dispatch || session_dispatch;
+    let active = session_dispatch;
     // Queued input can outlive its worker, so queue depth is not evidence of live work.
     let live = if active {
         Ok(true)
@@ -69,11 +70,6 @@ fn measured_snapshot(snapshot: &Value) -> Measurement<Option<MailboxFinding>> {
             "mailbox_busy_without_active_turn",
             "mailbox cancel token without live tmux/process/dispatch evidence",
         )
-    } else if queue == 0 && !watcher && inflight {
-        (
-            "stale_watcher_inflight_without_active_turn",
-            "inflight watcher state with no watcher attached and an empty queue",
-        )
     } else if queue == 0
         && legacy_host.is_some_and(|(tmux, _)| !tmux)
         && !active
@@ -87,32 +83,20 @@ fn measured_snapshot(snapshot: &Value) -> Measurement<Option<MailboxFinding>> {
             "tmux_missing_with_session_record",
             "a working session record but no live tmux/process evidence",
         )
-    } else if legacy_host.is_some_and(|(tmux, _)| tmux) && !watcher && inflight {
-        (
-            "completed_output_not_relayed",
-            "a tmux session and stale inflight state but no active watcher",
-        )
     } else {
         return Ok(None);
     };
-    let channel_id = read(snapshot, "channel_id", "positive u64", |value| {
-        value.as_u64().filter(|id| *id > 0)
-    })?;
     let (tmux, process) = legacy_host.unzip();
     let mut evidence = json!({
         "mailbox": snapshot, "frontier_provenance": frontier_provenance_evidence(snapshot),
         "turn_state_sources": {
             "agent_turn_status": snapshot["agent_turn_status"], "queue_depth": queue,
             "tmux_present": tmux, "process_present": process, "watcher_attached": watcher,
-            "inflight_state_present": inflight, "active_dispatch_present": active,
+            "active_dispatch_present": active,
             "session_status": snapshot["session_status"], "session_record_present": snapshot["session_record_present"]
         },
         "session": {"record_present": snapshot["session_record_present"], "status": snapshot["session_status"], "active_dispatch_present": session_dispatch}
     });
-    if id == "completed_output_not_relayed" {
-        evidence["delivery_completed"] = json!(false);
-        evidence["rebind_spawned"] = snapshot["rebind_spawned"].clone();
-    }
     if let Err(issue) = &live {
         evidence["measurement_issue"] = json!(issue);
     }

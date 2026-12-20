@@ -172,11 +172,11 @@ class HerdrInterrupt(HerdrCase):
         prefix = f"[E2E:E8322:{driver.wait_timeout.marker_identity('case')}:"
         args.herdr_isolated_server = True
         mailbox = dict(channel_id=41, provider="claude", agent_turn_status="idle", relay_stall_state="healthy",
-                       queue_depth=0, has_cancel_token=False, inflight_state_present=False,
-                       recovery_started=False, active_dispatch_present=False, queue_holds_input=False,
+                       queue_depth=0, has_cancel_token=False,
+                       recovery_started=False, queue_holds_input=False,
                        active_user_message_id=None, relay_health=dict(
                            provider="claude", channel_id=41, active_turn="none", queue_depth=0,
-                           bridge_inflight_present=False, mailbox_has_cancel_token=False,
+                           delivery_active=False, mailbox_has_cancel_token=False,
                            pending_thread_proof=False, stale_thread_proof=False, desynced=False,
                            mailbox_active_user_msg_id=None, pending_discord_callback_msg_id=None))
         cold_idle = dict(mailboxes=[], providers=[dict(name="claude", connected=True, restart_pending=False,

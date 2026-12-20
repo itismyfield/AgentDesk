@@ -372,14 +372,12 @@ def _idle_mailbox(channel_id: str = "42", provider: str = "codex") -> dict:
         "queue_holds_input": False,
         "recovery_started": False,
         "active_user_message_id": None,
-        "inflight_state_present": False,
-        "active_dispatch_present": False,
         "relay_stall_state": "healthy",
         "relay_health": {
             "provider": provider,
             "channel_id": int(channel_id),
             "active_turn": "none",
-            "bridge_inflight_present": False,
+            "delivery_active": False,
             "mailbox_has_cancel_token": False,
             "mailbox_active_user_msg_id": None,
             "queue_depth": 0,
@@ -399,14 +397,13 @@ def _busy_mailbox(channel_id: str = "99", provider: str = "claude") -> dict:
             "has_cancel_token": True,
             "queue_depth": 1,
             "active_user_message_id": 1513677517250000000,
-            "inflight_state_present": True,
             "relay_stall_state": "tmux_alive_relay_dead",
         }
     )
     mailbox["relay_health"].update(
         {
             "active_turn": "foreground",
-            "bridge_inflight_present": True,
+            "delivery_active": True,
             "mailbox_has_cancel_token": True,
             "mailbox_active_user_msg_id": 1513677517250000000,
             "queue_depth": 1,
@@ -904,7 +901,7 @@ class RestartGuard(unittest.TestCase):
                 )
         message = str(ctx.exception)
         self.assertIn("claude:99", message)
-        self.assertIn("inflight_state_present=true", message)
+        self.assertIn("relay_health.delivery_active=true", message)
         self.assertIn("relay_stall_state=tmux_alive_relay_dead", message)
 
     def test_foreign_guard_fails_closed_with_context_on_health_read_error(self):
@@ -1068,7 +1065,7 @@ class PostScenarioIdle(unittest.TestCase):
         self.assertEqual(evidence["queue_depth"], 0)
         self.assertIs(evidence["queue_holds_input"], False)
         self.assertFalse(evidence["has_cancel_token"])
-        self.assertFalse(evidence["inflight_state_present"])
+        self.assertFalse(evidence["relay_health"]["delivery_active"])
         self.assertIsNone(evidence["active_user_message_id"])
         self.assertIsNone(evidence["relay_health"]["pending_discord_callback_msg_id"])
 
@@ -1834,7 +1831,7 @@ class ControlFlowPrimitives(unittest.TestCase):
             bad_root = Path(tmp) / "missing-runtime"
             with self.assertRaises(assertions.AssertionError) as ctx:
                 self.wait_for_provider_hold(
-                    runtime_root=bad_root,
+                    runtime_root=bad_root, source=lambda: None, input_marker="run",
                     provider="claude",
                     channel_id="42",
                     expected_identity={"channel_id": "42", "user_msg_id": "99"},
@@ -1846,323 +1843,56 @@ class ControlFlowPrimitives(unittest.TestCase):
 
         self.assertIn("queue_runtime_root", str(ctx.exception))
 
-    def test_wait_for_provider_hold_state_observes_pre_tool_text(self):
+    def test_provider_hold_requires_current_mailbox_owner_and_bound_native_input(self):
         with tempfile.TemporaryDirectory() as tmp:
-            path = (
-                Path(tmp)
-                / "discord_inflight"
-                / "claude"
-                / "74021.json"
-            )
-            path.parent.mkdir(parents=True)
-            path.write_text(
-                json.dumps(
-                    {
-                        "channel_id": 74021,
-                        "user_msg_id": 9100000000000000123,
-                        "full_response": "[E2E:E18:OK]\n\n",
-                        "any_tool_used": True,
-                        "has_post_tool_text": False,
-                        "terminal_delivery_committed": False,
-                    }
-                ),
-                encoding="utf-8",
-            )
+            path = Path(tmp) / "sessions" / "s1.jsonl"
+            path.parent.mkdir()
+            rows = [
+                dict(type="user", sessionId="s1", message={"content": "prompt-2 early"}),
+                dict(type="assistant", sessionId="s1", message={"content": [
+                    {"type": "text", "text": "early"}, {"type": "tool_use", "id": "call-2"}]}),
+            ]
+            path.write_text("\n".join(map(json.dumps, rows)))
+            expected = dict(channel_id="42", user_msg_id="99")
+            watcher = dict(provider="claude", bound_output_path=str(path), bound_session_id="s1",
+                           mailbox_active_user_msg_id=98)
+            def observe():
+                return self.wait_for_provider_hold(
+                    runtime_root=tmp, provider="claude", channel_id="42", expected_identity=expected,
+                    input_marker="prompt-2", ok_marker="early", late_marker="late",
+                    source=lambda: driver.hold_source("http://offline.invalid", "claude", expected),
+                    timeout_s=0.1, poll_interval_s=0.01)
+            with patch.object(driver, "_read_api_json", return_value=(200, watcher)):
+                with self.assertRaisesRegex(assertions.AssertionError, "timeout"):
+                    observe()
+                watcher.update(mailbox_active_user_msg_id=99, bound_session_id="s2")
+                with self.assertRaisesRegex(assertions.AssertionError, "timeout"):
+                    observe()
+                watcher["bound_session_id"] = "s1"
+                self.assertEqual(observe()["tool_id"], "call-2")
+                rows.append(dict(type="user", sessionId="s1", message={"content": [{"type": "tool_result"}]}))
+                path.write_text("\n".join(map(json.dumps, rows)))
+                with self.assertRaisesRegex(assertions.AssertionError, "returned"):
+                    observe()
 
+    def test_rollout_completion_before_hold_is_distinct_from_a_cancellable_tool(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "sessions" / "rollout-s1.jsonl"
+            path.parent.mkdir()
+            events = [
+                dict(type="session_meta", payload={"id": "s1"}),
+                dict(type="event_msg", payload={"type": "user_message", "message": "prompt-3 early"}),
+                dict(type="response_item", payload={"type": "message", "role": "assistant",
+                                                   "content": [{"type": "output_text", "text": "early"}]}),
+                dict(type="event_msg", payload={"type": "task_complete"}),
+            ]
+            path.write_text("\n".join(map(json.dumps, events)))
             result = self.wait_for_provider_hold(
-                runtime_root=tmp,
-                provider="claude",
-                channel_id="74021",
-                expected_identity={
-                    "channel_id": "74021",
-                    "user_msg_id": "9100000000000000123",
-                },
-                ok_marker="[E2E:E18:OK]",
-                late_marker="[E2E:E18:LATE]",
-                timeout_s=0.1,
-                poll_interval_s=0.01,
-            )
-
-        self.assertEqual(result["path"], str(path))
-        self.assertEqual(result["classification"], "provider_hold_observed")
-        self.assertTrue(result["provider_hold_observed"])
-        self.assertTrue(result["ok_marker_seen"])
-        self.assertTrue(result["any_tool_used"])
-        self.assertFalse(result["has_post_tool_text"])
-        self.assertFalse(result["terminal_delivery_committed"])
-
-    def test_wait_for_provider_hold_state_classifies_fast_terminal_completion(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "discord_inflight" / "codex" / "42.json"
-            path.parent.mkdir(parents=True)
-            path.write_text(
-                json.dumps(
-                    {
-                        "channel_id": 42,
-                        "user_msg_id": 222,
-                        "full_response": "[E2E:E18:OK]\n\nfast terminal completion",
-                        "any_tool_used": False,
-                        "has_post_tool_text": False,
-                        "terminal_delivery_committed": True,
-                    }
-                ),
-                encoding="utf-8",
-            )
-
-            result = self.wait_for_provider_hold(
-                runtime_root=tmp,
-                provider="codex",
-                channel_id="42",
-                expected_identity={"channel_id": "42", "user_msg_id": "222"},
-                ok_marker="[E2E:E18:OK]",
-                late_marker="[E2E:E18:LATE]",
-                timeout_s=0.1,
-                poll_interval_s=0.01,
-            )
-
-        self.assertEqual(result["path"], str(path))
-        self.assertEqual(
-            result["classification"],
-            "fast_terminal_completion_before_hold",
-        )
-        self.assertFalse(result["provider_hold_observed"])
-        self.assertTrue(result["ok_marker_seen"])
-        self.assertFalse(result["late_marker_seen"])
-        self.assertFalse(result["any_tool_used"])
-        self.assertFalse(result["has_post_tool_text"])
-        self.assertTrue(result["terminal_delivery_committed"])
-
-    def test_wait_for_provider_hold_state_ignores_stale_late_identity(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "discord_inflight" / "claude" / "42.json"
-            path.parent.mkdir(parents=True)
-
-            def write_state(user_msg_id: int, body: str, post_tool: bool) -> None:
-                path.write_text(
-                    json.dumps(
-                        {
-                            "channel_id": 42,
-                            "user_msg_id": user_msg_id,
-                            "full_response": body,
-                            "any_tool_used": True,
-                            "has_post_tool_text": post_tool,
-                            "terminal_delivery_committed": False,
-                        }
-                    ),
-                    encoding="utf-8",
-                )
-
-            write_state(
-                111,
-                "[E2E:E18:OK]\n\n[E2E:E18:LATE]",
-                True,
-            )
-
-            result = self.wait_for_provider_hold(
-                lambda: write_state(222, "[E2E:E18:OK]\n\n", False),
-                runtime_root=tmp, provider="claude", channel_id="42",
-                expected_identity={"channel_id": "42", "user_msg_id": "222"},
-                ok_marker="[E2E:E18:OK]", late_marker="[E2E:E18:LATE]", timeout_s=0.5, poll_interval_s=0.01,
-            )
-
-        self.assertEqual(result["turn_identity"]["user_msg_id"], "222")
-
-    def test_wait_for_provider_hold_state_times_out_on_identity_mismatch(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "discord_inflight" / "claude" / "42.json"
-            path.parent.mkdir(parents=True)
-            path.write_text(
-                json.dumps(
-                    {
-                        "channel_id": 42,
-                        "user_msg_id": 111,
-                        "full_response": "[E2E:E18:OK]\n\n",
-                        "any_tool_used": True,
-                        "has_post_tool_text": False,
-                        "terminal_delivery_committed": False,
-                    }
-                ),
-                encoding="utf-8",
-            )
-
-            with self.assertRaises(assertions.AssertionError) as ctx:
-                self.wait_for_provider_hold(
-                    runtime_root=tmp,
-                    provider="claude",
-                    channel_id="42",
-                    expected_identity={"channel_id": "42", "user_msg_id": "222"},
-                    ok_marker="[E2E:E18:OK]",
-                    late_marker="[E2E:E18:LATE]",
-                    timeout_s=0.03,
-                    poll_interval_s=0.01,
-                )
-
-        self.assertIn("identity_mismatch", str(ctx.exception))
-
-    def test_wait_for_provider_hold_state_times_out_on_dispatch_mismatch(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "discord_inflight" / "claude" / "42.json"
-            path.parent.mkdir(parents=True)
-            path.write_text(
-                json.dumps(
-                    {
-                        "channel_id": 42,
-                        "user_msg_id": 222,
-                        "dispatch_id": "old-dispatch",
-                        "full_response": "[E2E:E18:OK]\n\n",
-                        "any_tool_used": True,
-                        "has_post_tool_text": False,
-                        "terminal_delivery_committed": False,
-                    }
-                ),
-                encoding="utf-8",
-            )
-
-            with self.assertRaises(assertions.AssertionError) as ctx:
-                self.wait_for_provider_hold(
-                    runtime_root=tmp,
-                    provider="claude",
-                    channel_id="42",
-                    expected_identity={
-                        "channel_id": "42",
-                        "user_msg_id": "222",
-                        "dispatch_id": "current-dispatch",
-                    },
-                    ok_marker="[E2E:E18:OK]",
-                    late_marker="[E2E:E18:LATE]",
-                    timeout_s=0.03,
-                    poll_interval_s=0.01,
-                )
-
-        self.assertIn("dispatch_id", str(ctx.exception))
-
-    def test_wait_for_provider_hold_state_fails_if_current_turn_disappears(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "discord_inflight" / "claude" / "42.json"
-            path.parent.mkdir(parents=True)
-            path.write_text(
-                json.dumps(
-                    {
-                        "channel_id": 42,
-                        "user_msg_id": 222,
-                        "full_response": "[E2E:E18:OK]\n\n",
-                        "any_tool_used": False,
-                        "has_post_tool_text": False,
-                        "terminal_delivery_committed": False,
-                    }
-                ),
-                encoding="utf-8",
-            )
-
-            with self.assertRaises(assertions.AssertionError) as ctx:
-                self.wait_for_provider_hold(
-                    lambda: path.unlink(missing_ok=True),
-                    runtime_root=tmp, provider="claude", channel_id="42",
-                    expected_identity={"channel_id": "42", "user_msg_id": "222"},
-                    ok_marker="[E2E:E18:OK]", late_marker="[E2E:E18:LATE]", timeout_s=0.5, poll_interval_s=0.01,
-                )
-
-        self.assertIn("disappeared before cancel", str(ctx.exception))
-        self.assertIn("last_current_state=", str(ctx.exception))
-
-    def test_wait_for_provider_hold_state_rejects_delivered_current_turn(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "discord_inflight" / "claude" / "42.json"
-            path.parent.mkdir(parents=True)
-            path.write_text(
-                json.dumps(
-                    {
-                        "channel_id": 42,
-                        "user_msg_id": 222,
-                        "full_response": "[E2E:E18:OK]\n\n",
-                        "any_tool_used": True,
-                        "has_post_tool_text": False,
-                        "terminal_delivery_committed": True,
-                    }
-                ),
-                encoding="utf-8",
-            )
-
-            with self.assertRaises(assertions.AssertionError) as ctx:
-                self.wait_for_provider_hold(
-                    runtime_root=tmp,
-                    provider="claude",
-                    channel_id="42",
-                    expected_identity={"channel_id": "42", "user_msg_id": "222"},
-                    ok_marker="[E2E:E18:OK]",
-                    late_marker="[E2E:E18:LATE]",
-                    timeout_s=0.1,
-                    poll_interval_s=0.01,
-                )
-
-        self.assertIn("turn delivered before provider hold", str(ctx.exception))
-
-    def test_wait_for_provider_hold_state_rejects_late_fast_completion(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "discord_inflight" / "codex" / "42.json"
-            path.parent.mkdir(parents=True)
-            path.write_text(
-                json.dumps(
-                    {
-                        "channel_id": 42,
-                        "user_msg_id": 222,
-                        "full_response": (
-                            "[E2E:E18:OK]\n\n"
-                            "[E2E:E18:LATE]"
-                        ),
-                        "any_tool_used": False,
-                        "has_post_tool_text": False,
-                        "terminal_delivery_committed": True,
-                    }
-                ),
-                encoding="utf-8",
-            )
-
-            with self.assertRaises(assertions.AssertionError) as ctx:
-                self.wait_for_provider_hold(
-                    runtime_root=tmp,
-                    provider="codex",
-                    channel_id="42",
-                    expected_identity={"channel_id": "42", "user_msg_id": "222"},
-                    ok_marker="[E2E:E18:OK]",
-                    late_marker="[E2E:E18:LATE]",
-                    timeout_s=0.1,
-                    poll_interval_s=0.01,
-                )
-
-        self.assertIn("late marker appeared", str(ctx.exception))
-
-    def test_wait_for_provider_hold_state_rejects_late_before_cancel(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "discord_inflight" / "claude" / "42.json"
-            path.parent.mkdir(parents=True)
-            path.write_text(
-                json.dumps(
-                    {
-                        "channel_id": 42,
-                        "user_msg_id": 222,
-                        "full_response": "[E2E:E18:OK]\n\n[E2E:E18:LATE]",
-                        "any_tool_used": True,
-                        "has_post_tool_text": True,
-                        "terminal_delivery_committed": False,
-                    }
-                ),
-                encoding="utf-8",
-            )
-
-            with self.assertRaises(assertions.AssertionError) as ctx:
-                self.wait_for_provider_hold(
-                    runtime_root=tmp,
-                    provider="claude",
-                    channel_id="42",
-                    expected_identity={"channel_id": "42", "user_msg_id": "222"},
-                    ok_marker="[E2E:E18:OK]",
-                    late_marker="[E2E:E18:LATE]",
-                    timeout_s=0.1,
-                    poll_interval_s=0.01,
-                )
-
-        self.assertIn("late marker appeared", str(ctx.exception))
+                runtime_root=tmp, provider="codex", channel_id="42", expected_identity=dict(channel_id="42", user_msg_id="93"),
+                input_marker="prompt-3", ok_marker="early", late_marker="late", source=lambda: (path, "s1"),
+                timeout_s=0.1, poll_interval_s=0.01)
+            self.assertFalse(result["provider_hold_observed"])
+            self.assertEqual(result["classification"], "fast_terminal_completion_before_hold")
 
     def test_run_one_cell_dispatches_provider_hold_prompt(self):
         class FakeClient:
@@ -3478,7 +3208,6 @@ class Issue3797E16QuiescenceRelease(unittest.TestCase):
                     "agent_turn_status": "idle",
                     "queue_depth": 0,
                     "has_cancel_token": False,
-                    "inflight_state_present": False,
                     "active_user_message_id": None,
                     "relay_health": {"pending_discord_callback_msg_id": None},
                 },
@@ -4331,7 +4060,11 @@ class E37CodexModelLocalControl(unittest.TestCase):
             mailbox = _idle_mailbox("42", "codex")
             if fault == "prompt_behind_active_owner" and "prompt" in sent:
                 mailbox["active_user_message_id"] = int(sent["/model"])
-            # Only the pre-prompt read starts after the 5s quiet period; no inflight read sees this turn.
+            for start, stop, event in rows:
+                if start <= now < stop:
+                    owner = int(event["user_msg_id"])
+                    mailbox.update(agent_turn_status="active", has_cancel_token=True, active_user_message_id=owner)
+                    mailbox["relay_health"]["mailbox_active_user_msg_id"] = (event["source_message_ids"] or [owner])[0]
             quiet_end = sent.get("notice_seen", float("inf")) + 5.0
             if fault == "model_owner_at_boundary_only" and "prompt" not in sent and now >= quiet_end:
                 mailbox.update(agent_turn_status="active", active_user_message_id=int(sent["/model"]))
@@ -4344,16 +4077,12 @@ class E37CodexModelLocalControl(unittest.TestCase):
         def sleep(seconds):
             clock[0] += seconds
 
-        def inflight(path):  # noqa: ARG001
-            return next((row for start, stop, row in rows if start <= clock[0] < stop), None)
-
         args = Namespace(cell="codex-pipe", channel_id="42", thread_channel_id=None,
                          queue_runtime_root="/tmp/agentdesk-e2e-test-runtime")
         with (
             patch("run_tui_relay.time.sleep", side_effect=sleep),
             patch("run_tui_relay.time.monotonic", side_effect=lambda: clock[0]),
             patch("run_tui_relay._read_api_json", side_effect=fake_api),
-            patch("run_tui_relay._read_provider_inflight", side_effect=inflight),
             patch("run_tui_relay.wait_for_discord_text_with_tui_idle_draft_guard", side_effect=fake_wait),
             patch("run_tui_relay.assert_cell_idle", return_value={"status": "idle", "mailboxes_seen": 1}),
         ):
@@ -4385,7 +4114,7 @@ class E37CodexModelLocalControl(unittest.TestCase):
             ("prompt_behind_model_turn", "not admitted first"),
             ("prompt_behind_active_owner", "queued behind message"),
             ("queue_at_admission", "queue not empty when admission was observed"),
-            ("merged_sources", "merged sources"),
+            ("merged_sources", "not admitted first"),
             ("slow_admission", "not admitted within"),
             ("extra_reply", "unexpected relay body"),
             ("reply_merged", "unexpected relay body"),

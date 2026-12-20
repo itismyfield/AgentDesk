@@ -180,13 +180,6 @@ async fn run_tail(
         provider,
         Some(snapshot),
     );
-    super::super::cleanup::enqueue_terminal_status_panel_reconcile(
-        key,
-        provider,
-        &event,
-        Some(snapshot),
-        shared.as_ref(),
-    );
     let ctx = FinalizeContext {
         clear_inflight: false,
         ..FinalizeContext::bridge()

@@ -453,7 +453,7 @@ pub(super) async fn handle_stream_content_message(
                         }
         StreamContentArmMessage::Error { message, stderr } => {
                             let budget = provider == ProviderKind::Antigravity
-                                && stale_resume::inline_media_budget_exceeded(&message, &stderr);
+                                && crate::services::agy_acp::turn_outcome::inline_media_budget_exceeded(&message, &stderr);
                             let recover_budget = budget && ctx.resumed && !done && !any_tool_used && !inflight_state.any_tool_used
                                 && active_background_child_session_ids.is_empty() && full_response.is_empty()
                                 && !crate::services::provider::cancel_requested(Some(ctx.cancel_token));

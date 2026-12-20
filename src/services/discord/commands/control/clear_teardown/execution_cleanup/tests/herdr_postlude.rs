@@ -89,7 +89,7 @@ fn case(name: &str, channel: u64, interrupted: bool, selector: Selector) {
             let shared = shared.clone();
             discord::herdr_terminate::probe_after_settlement(Box::new(move || Box::pin(async move {
                 let id = if selector == Selector::Same { "provider-original" } else { "provider-successor" };
-                discord::rebind_channel_session(&shared,&shared.provider,ChannelId::new(channel),"/tmp",id).await;
+                discord::rebind_channel_session(&shared,ChannelId::new(channel),"/tmp",id).await;
                 let mut core=shared.core.lock().await;
                 let session=core.sessions.get_mut(&ChannelId::new(channel)).unwrap();
                 session.memento_context_loaded=true;session.memento_reflected=true;

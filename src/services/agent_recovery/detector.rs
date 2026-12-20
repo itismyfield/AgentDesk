@@ -8,7 +8,6 @@ pub enum MailboxStallKind {
     ExplicitBackgroundWork,
     TmuxAliveRelayDead,
     OrphanPendingToken,
-    UnpairedActiveToken,
     Other,
 }
 
@@ -39,9 +38,7 @@ pub fn classify_trigger(
         } => {
             if !matches!(
                 kind,
-                MailboxStallKind::TmuxAliveRelayDead
-                    | MailboxStallKind::OrphanPendingToken
-                    | MailboxStallKind::UnpairedActiveToken
+                MailboxStallKind::TmuxAliveRelayDead | MailboxStallKind::OrphanPendingToken
             ) {
                 return None;
             }
@@ -94,7 +91,6 @@ pub fn mailbox_kind_from_name(name: &str) -> MailboxStallKind {
         "explicit_background_work" => MailboxStallKind::ExplicitBackgroundWork,
         "tmux_alive_relay_dead" => MailboxStallKind::TmuxAliveRelayDead,
         "orphan_pending_token" => MailboxStallKind::OrphanPendingToken,
-        "unpaired_active_token" => MailboxStallKind::UnpairedActiveToken,
         _ => MailboxStallKind::Other,
     }
 }

@@ -1,4 +1,6 @@
 # Known Legacy
+<!-- doc-path-refs: removed src/services/discord/health/rebind_request.rs src/services/discord/recovery_engine/manual_rebind/adoption.rs -->
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/manual_rebind/live_bridge_guard.rs -->
 
 > Code paths that are intentionally legacy on `main`. Each entry has a cleanup
 > owner issue. Touch these paths only inside the scope of the listed issue or
