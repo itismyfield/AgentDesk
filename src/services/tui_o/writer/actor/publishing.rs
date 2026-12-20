@@ -93,7 +93,7 @@ where
             }
         }
     }
-    let mut boot_backlog = Some(writer::stale_backlog::BootBacklog::new(
+    let mut boot_backlog = Some(writer::restart_end::BootBacklog::new(
         actor.writer.store(),
         provider,
         actor.bindings.as_ref(),
@@ -246,9 +246,9 @@ where
             );
             sources_resumed = true;
             if !actor.writer.is_stopped() {
-                if let Some(mut boot) = boot_backlog.take() {
-                    boot.finish(actor.writer.store());
-                    actor.writer.stale_backlog = Some(boot);
+                if let Some(boot) = boot_backlog.take() {
+                    actor.writer.stale_backlog =
+                        Some(boot.finish(actor.writer.store(), selection.clone()));
                 }
                 actor.boot_previous_nonce = None;
                 actor.project_operator_resumes();

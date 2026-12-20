@@ -112,7 +112,7 @@ pub struct UnitDeriver {
         Option<crate::services::cluster::intake_router_hook::owner_record::output::Origin>,
     notices: super::input_notices::Projection,
     restart: super::restart_end::Projection,
-    pub(super) boot_backlog: Option<super::stale_backlog::BootBacklog>,
+    pub(super) boot_backlog: Option<super::restart_end::BootBacklog>,
     source: Option<SourceId>,
     classifier_prompts: HashMap<Option<SourceId>, String>,
     user_uploads: UserUploads,

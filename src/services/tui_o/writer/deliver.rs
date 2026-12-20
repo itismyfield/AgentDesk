@@ -176,6 +176,12 @@ impl<H> Drop for LeaseReturn<H> {
     }
 }
 
+pub(super) struct StaleProgress {
+    pub(super) suspension: super::suspension::Suspension,
+    pub(super) closed_through: HashMap<SourceId, u64>,
+    pub(super) progress: [HashMap<String, Option<SettledCoord>>; 4],
+}
+
 pub struct ChannelWriter<P, L, A> {
     pub(super) native_notices: Option<super::input_notices::NativeNoticeLookup>,
     pub(super) notice_owners: crate::services::tui_input::human_frame::history::notice_owner::Batch,
@@ -184,7 +190,7 @@ pub struct ChannelWriter<P, L, A> {
     pub(super) notice_pending: super::input_notices::NoticePending,
     pub(super) notice_missing: std::collections::HashSet<UnitKey>,
     pub(super) boot: super::boot::Trace,
-    pub(super) stale_backlog: Option<super::stale_backlog::BootBacklog>,
+    pub(super) stale_backlog: Option<StaleProgress>,
     pub(super) suspension: super::suspension::Suspension,
     channel: u64,
     store: ChannelStore,

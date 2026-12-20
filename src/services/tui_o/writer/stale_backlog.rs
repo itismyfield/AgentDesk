@@ -2,8 +2,10 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use super::binding::{BindingEvents, bound_source};
+use super::deliver::StaleProgress;
 use super::pieces::PieceWork;
 use super::reply_anchor::ReplyRef;
+use super::restart_end::{BacklogScan, BootBacklog, ProgressKind};
 use super::suspension::Suspension;
 use super::turn_summary::TURN_SUMMARY_SUFFIX;
 use crate::services::tui_o::shadow::capture::{Fingerprint, observation::ObservationCapture};
@@ -13,37 +15,9 @@ use crate::services::tui_o::shadow::{
 };
 use crate::services::tui_o::store::ChannelStore;
 use crate::services::tui_o::store::ledger::SettledCoord;
+use crate::services::tui_turn_state::{TuiTurnState, claude_sidechain_record};
 
-pub(super) struct BootBacklog {
-    provider: ShadowProvider,
-    suspension: Suspension,
-    scan: HashMap<SourceId, Scan>,
-    closed_through: HashMap<SourceId, u64>,
-    progress: [HashMap<String, Option<SettledCoord>>; 4],
-}
-
-#[derive(Default)]
-struct Scan {
-    native: Option<Fingerprint>,
-    spool_through: u64,
-    physical_ends: HashSet<u64>,
-    through: Option<u64>,
-    open: Option<(u64, Option<String>)>,
-    closed: Vec<Range<u64>>,
-    progress: Vec<(ProgressKind, String, Range<u64>)>,
-    first: Option<String>,
-    answers: HashSet<String>,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum ProgressKind {
-    Tool,
-    Thinking,
-    LegacyThinking,
-    Footer,
-}
-
-impl Scan {
+impl BacklogScan {
     fn read(
         &mut self,
         provider: ShadowProvider,
@@ -63,23 +37,16 @@ impl Scan {
             return;
         };
         if provider == ShadowProvider::Claude {
-            if crate::services::tui_turn_state::claude_sidechain_record(value)
+            if claude_sidechain_record(value)
                 || value["sessionId"]
                     .as_str()
                     .is_some_and(|session| session != source.session_id)
             {
                 return;
             }
-            if self
-                .open
-                .as_ref()
-                .and_then(|(_, id)| id.as_deref())
-                .is_some_and(|id| {
-                    crate::services::tui_turn_state::TuiTurnState::claude_classifier_target(
-                        value,
-                        Some(&source.session_id),
-                    ) == Some(id)
-                })
+            if let Some((_, Some(id))) = &self.open
+                && TuiTurnState::claude_classifier_target(value, Some(&source.session_id))
+                    == Some(id.as_str())
             {
                 return self.close(record.end, None);
             }
@@ -107,13 +74,10 @@ impl Scan {
                     }
                     let kind = match (kind, content) {
                         (UnitKind::Tool, _) => ProgressKind::Tool,
-                        (_, UnitContent::Thinking(_)) => {
-                            if legacy_thinking {
-                                ProgressKind::LegacyThinking
-                            } else {
-                                ProgressKind::Thinking
-                            }
+                        (_, UnitContent::Thinking(_)) if legacy_thinking => {
+                            ProgressKind::LegacyThinking
                         }
+                        (_, UnitContent::Thinking(_)) => ProgressKind::Thinking,
                         _ => {
                             self.answers.insert(key.clone());
                             continue;
@@ -229,10 +193,10 @@ impl BootBacklog {
                 .flatten();
                 scan.insert(
                     source,
-                    Scan {
+                    BacklogScan {
                         native,
                         spool_through: cursor.map_or(0, |cursor| cursor.captured_through),
-                        ..Scan::default()
+                        ..BacklogScan::default()
                     },
                 );
             }
@@ -245,13 +209,7 @@ impl BootBacklog {
                 }
             }
         }
-        Self {
-            provider,
-            suspension: suspension.clone(),
-            scan,
-            closed_through: HashMap::new(),
-            progress: Default::default(),
-        }
+        Self { provider, scan }
     }
 
     pub(super) fn observe(
@@ -286,14 +244,19 @@ impl BootBacklog {
         }
     }
 
-    pub(super) fn finish(&mut self, store: &ChannelStore) {
+    pub(super) fn finish(self, store: &ChannelStore, suspension: Suspension) -> StaleProgress {
+        let mut result = StaleProgress {
+            suspension,
+            closed_through: HashMap::new(),
+            progress: Default::default(),
+        };
         let channel = store.init().channel;
         let mut answers = HashSet::new();
-        for (source, mut scan) in self.scan.drain() {
+        for (source, mut scan) in self.scan {
             let Some(cursor) = store.cursor(&source) else {
                 continue;
             };
-            if !allowed(self.provider, channel, &source, &self.suspension) {
+            if !allowed(self.provider, channel, &source, &result.suspension) {
                 continue;
             }
             let at = cursor.captured_through;
@@ -324,7 +287,7 @@ impl BootBacklog {
             for (kind, key, range) in scan.progress {
                 let candidate = contains(&scan.closed, &range)
                     .then(|| SettledCoord::new(source.clone(), range));
-                self.progress[kind as usize]
+                result.progress[kind as usize]
                     .entry(key)
                     .and_modify(|recorded| {
                         if *recorded != candidate {
@@ -334,15 +297,18 @@ impl BootBacklog {
                     .or_insert(candidate);
             }
             if let Some(span) = scan.closed.last() {
-                self.closed_through.insert(source, span.end);
+                result.closed_through.insert(source, span.end);
             }
         }
         for key in answers {
-            self.progress[ProgressKind::Thinking as usize].remove(&key);
-            self.progress[ProgressKind::LegacyThinking as usize].remove(&key);
+            result.progress[ProgressKind::Thinking as usize].remove(&key);
+            result.progress[ProgressKind::LegacyThinking as usize].remove(&key);
         }
+        result
     }
+}
 
+impl StaleProgress {
     fn evidence(&self, kind: ProgressKind, key: &str) -> Option<&SettledCoord> {
         self.progress[kind as usize]
             .get(key)?
@@ -351,11 +317,8 @@ impl BootBacklog {
     }
 
     pub(super) fn is_stale(&self, piece: &PieceWork, coord: Option<&SettledCoord>) -> bool {
-        self.proves_stale(
-            piece,
-            coord,
-            matches!(&piece.reply, Some(ReplyRef::Thinking(..))),
-        )
+        let thinking = matches!(&piece.reply, Some(ReplyRef::Thinking(..)));
+        self.proves_stale(piece, coord, thinking)
     }
 
     pub(super) fn is_stale_retry(&self, piece: &PieceWork) -> bool {
