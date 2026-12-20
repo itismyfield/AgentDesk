@@ -1185,6 +1185,11 @@
       "path": "migrations/postgres/0246_outbox_decision_followup_transport.sql",
       "sha256": "c94eddffc111e33d02afce30fd39edf319562d8cd7495a7c049cca79f23fa811",
       "version": 246
+    },
+    {
+      "path": "migrations/postgres/0247_rate_limit_cache_sources.sql",
+      "sha256": "71ae7bee816b4f2fb256c0c4979481f261ee0db8ca4ff9a4f56799af8ffc6f4e",
+      "version": 247
     }
   ],
   "version": 1

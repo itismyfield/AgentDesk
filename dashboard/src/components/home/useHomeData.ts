@@ -128,7 +128,7 @@ export async function loadHomeUsage(): Promise<RawUsageProvider[]> {
       unsupported: z.boolean().optional(), reason: z.string().nullish(),
       buckets: z.array(z.object({
         name: z.string(), limit: z.number(), used: z.number().nullable(), remaining: z.number().nullable(),
-        reset: z.number().nullable(), utilization: z.number().optional(),
+        reset: z.number().nullable(), utilization: z.number().nullish(),
       })),
     })).optional(),
   }));
