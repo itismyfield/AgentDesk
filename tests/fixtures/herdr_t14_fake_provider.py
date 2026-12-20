@@ -240,6 +240,45 @@ def ready(answer=""):
         text = answer + "\r\n" + line + "\r\n❯ \r\n" + line + "\r\n  🤖 Opus(H) │ 7% │ MCP: 2"
     os.write(1, ("\x1b[2J\x1b[H\x1b[?2004h" + text).encode())
 
+def background_turn(modal):
+    wait_file(CASE / "background")
+    turn = str(uuid.uuid4())
+    def message(role, text, stop=None):
+        body = {"role": role, "content": text}
+        if role == "assistant":
+            body.update(id=str(uuid.uuid4()), stop_reason=stop, content=[{"type": "text", "text": text}])
+        append(source, {"timestamp": stamp(), "sessionId": session, "type": role,
+            "uuid": str(uuid.uuid4()), "apiBlockIndex": 0, "message": body})
+    message("user", "<task-notification>background complete</task-notification>")
+    message("assistant", "working9884")
+    ready("✻ Working… (esc to interrupt)")
+    atomic(CASE / "streaming.json", {"turn": turn})
+    if modal:
+        os.write(1, ("\x1b[2J\x1b[H" + DIALOG).encode())
+        atomic(CASE / "blocked.json", {"turn": turn})
+        wait_dialog_release(CASE / "release")
+        ready("✻ Working… (esc to interrupt)")
+    frame = bytearray()
+    while not (CASE / "finish-background").exists():
+        if not select.select([0], [], [], 0.025)[0]:
+            continue
+        chunk = os.read(0, 1)
+        if not chunk:
+            raise EOFError("background stdin")
+        frame.extend(chunk)
+        if frame.endswith(b"\x1b[201~\r"):
+            prompt = bytes(frame[:-1]).replace(b"\x1b[200~", b"").replace(b"\x1b[201~", b"").decode()
+            frame.clear()
+            append(CASE / "provider-inputs.jsonl", {"turn": turn, "pid": os.getpid(), "at": stamp(), "prompt": prompt})
+            message("user", prompt)
+            hook("UserPromptSubmit", {"prompt": prompt, "prompt_id": str(uuid.uuid4())})
+    message("assistant", "done9884", "end_turn")
+    for subtype in ("stop_hook_summary", "turn_duration"):
+        append(source, {"timestamp": stamp(), "sessionId": session, "type": "system", "subtype": subtype})
+    hook("Stop", {"stop_hook_active": False, "last_assistant_message": "done9884"})
+    ready("done9884")
+    atomic(CASE / "idle.json", {"turn": turn})
+
 original = termios.tcgetattr(0)
 tty.setraw(0, termios.TCSANOW)
 try:
@@ -416,6 +455,8 @@ try:
             atomic(CASE / "restored.json", {"turn": turn})
             continue
         ready(answer)
+        if scripted and step.get("background"):
+            background_turn(step.get("background_dialog"))
     # Keep the actual provider and pane identity alive through all post-roundtrip assertions.
     while True:
         extra = os.read(0, 1)
