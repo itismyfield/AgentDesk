@@ -93,6 +93,7 @@ pub(crate) struct DiscordMockState {
     /// Every message the mock minted, in id order, as `(reply_to, latest content)`.
     pub(super) messages: Arc<Mutex<MintedMessages>>,
     pub(super) channel_posts: Arc<Mutex<Vec<(u64, String)>>>,
+    pub(super) message_channels: Arc<Mutex<std::collections::HashMap<u64, u64>>>,
     /// Every message id a `DELETE` named, in order.
     pub(super) deleted: Arc<Mutex<Vec<u64>>>,
     pub(super) delete_refusals: Arc<AtomicUsize>,
@@ -146,6 +147,7 @@ impl DiscordMockState {
             release_held_history: Arc::new(Notify::new()),
             messages: Arc::new(Mutex::new(std::collections::BTreeMap::new())),
             channel_posts: Arc::new(Mutex::new(Vec::new())),
+            message_channels: Arc::default(),
             deleted: Arc::new(Mutex::new(Vec::new())),
             delete_refusals: Arc::default(),
             forbid_deletes: Arc::default(),
@@ -413,6 +415,11 @@ fn mint_message(
         .lock()
         .expect("mock messages")
         .insert(id, (reply_to, content.to_string()));
+    state
+        .message_channels
+        .lock()
+        .expect("message channels")
+        .insert(id, channel_id);
     let mut message = discord_message_json(id, content);
     message["channel_id"] = json!(channel_id.to_string());
     message["author"] = discord_user_json(bot, "queue-bot", true);

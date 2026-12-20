@@ -97,6 +97,23 @@ pub(in crate::services::discord) mod mock_support {
                 .count()
         }
 
+        pub(crate) fn visible_in(&self, channel: u64, text: &str) -> usize {
+            let channels = self
+                .message_channels
+                .lock()
+                .expect("message channels")
+                .clone();
+            let deleted = self.deleted();
+            self.messages
+                .lock()
+                .expect("messages")
+                .iter()
+                .filter(|(id, (_, content))| {
+                    content == text && !deleted.contains(id) && channels.get(id) == Some(&channel)
+                })
+                .count()
+        }
+
         pub(crate) fn unname_channel(&self, channel: u64) {
             self.named.lock().expect("named channels").remove(&channel);
         }
