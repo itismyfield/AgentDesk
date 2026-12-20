@@ -1,4 +1,5 @@
 # #8201 herdr 입력 보류 표지: 불확실 Enter 뒤 실행이 살아 있는 동안 안전하게 푸는 판정
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/herdr_row_end.rs src/services/discord/recovery_engine/herdr_row_end_live.rs -->
 
 ## #9791 적용 기준
 

@@ -193,8 +193,6 @@ pub struct Reading {
     #[cfg(unix)]
     pub unbound: Option<unbound::live::Stamp>,
     #[cfg(unix)]
-    pub admission: Option<unbound::live::inflight_bound::Admission>,
-    #[cfg(unix)]
     local_codex: Option<LocalCodexSource>,
 }
 
@@ -220,8 +218,6 @@ impl Reading {
             watch,
             #[cfg(unix)]
             unbound: None,
-            #[cfg(unix)]
-            admission: None,
             #[cfg(unix)]
             local_codex: None,
         }
@@ -255,18 +251,6 @@ impl Reading {
             return stamp.publish(watch, publish).await;
         }
         #[cfg(unix)]
-        let approval = if let Some(admission) = &self.admission {
-            match admission.current().await {
-                Ok(proof) => Some(proof),
-                Err(error) => {
-                    admission.report(Err(error));
-                    return None;
-                }
-            }
-        } else {
-            None
-        };
-        #[cfg(unix)]
         if self
             .local_codex
             .as_ref()
@@ -278,10 +262,6 @@ impl Reading {
             return Some(publish());
         };
         if !stamp.notice.current() {
-            #[cfg(unix)]
-            if let Some(admission) = &self.admission {
-                admission.superseded("notice_changed");
-            }
             return None;
         }
         let guard = lock(watch);
@@ -293,22 +273,7 @@ impl Reading {
                 .as_ref()
                 .is_none_or(operator_boundary::Boundary::current);
         if !current {
-            #[cfg(unix)]
-            if let Some(admission) = &self.admission {
-                let field = if guard.key.as_ref() != Some(&stamp.key) {
-                    "watch_key"
-                } else if guard.generation != stamp.generation {
-                    "watch_generation"
-                } else {
-                    "watch_revision"
-                };
-                admission.superseded(field);
-            }
             return None;
-        }
-        #[cfg(unix)]
-        if let (Some(admission), Some(proof)) = (&self.admission, approval) {
-            admission.report(Ok(proof));
         }
         Some(publish())
     }
@@ -522,19 +487,9 @@ async fn read_now(
     let bound = (shared.tmux_watchers.channel_binding(&channel))
         .filter(|watcher| watcher.owner_channel_id == channel)
         .map(|watcher| watcher.tmux_session_name);
-    // Decided before the Unbound read, which resets the watch a Bound judgment builds on.
-    #[cfg(unix)]
-    let mut admission = None;
     #[cfg(unix)]
     let bound = match bound {
-        None => match unbound::herdr_bound::admitted(shared, provider, channel).await {
-            None => {
-                admission =
-                    unbound::live::inflight_bound::admitted(shared, provider, channel).await;
-                admission.as_ref().map(|admitted| admitted.name.clone())
-            }
-            herdr => herdr,
-        },
+        None => unbound::herdr_bound::admitted(shared, provider, channel).await,
         bound => bound,
     };
     #[cfg(unix)]
@@ -563,7 +518,6 @@ async fn read_now(
                     stamp: None,
                     watch: Some(watch),
                     unbound: Some(stamp),
-                    admission: None,
                     local_codex: None,
                 };
             }
@@ -624,8 +578,6 @@ async fn read_now(
     }
     match judged {
         Ok((observed, stamp)) => Reading {
-            #[cfg(unix)]
-            admission,
             #[cfg(unix)]
             local_codex,
             ..Reading::bound(observed, stamp, Some(watch), Some(&label))
@@ -1084,23 +1036,11 @@ impl Ports for LivePorts {
     ) -> Result<Vec<crate::services::tui_o::store::restart_end::RestartEnd>, String> {
         self.scoped(|| effort_restart::read(self, channel))
     }
-    fn liveness(&self, provider: ShadowProvider, channel: u64, session: &str) -> SessionLiveness {
-        let provider = match provider {
-            ShadowProvider::Claude => ProviderKind::Claude,
-            ShadowProvider::Codex => ProviderKind::Codex,
-            ShadowProvider::Antigravity => return SessionLiveness::Unknown,
-        };
-        self.scoped(|| {
-            let row = crate::services::discord::inflight::load_inflight_state_read_only_result(
-                &provider, channel,
-            );
-            match row {
-                Ok(row) => {
-                    crate::services::discord::host_liveness::observe_liveness(session, row.as_ref())
-                }
-                Err(_) => SessionLiveness::ProbeFailed,
-            }
-        })
+    fn liveness(&self, provider: ShadowProvider, _channel: u64, session: &str) -> SessionLiveness {
+        if matches!(provider, ShadowProvider::Antigravity) {
+            return SessionLiveness::Unknown;
+        }
+        self.scoped(|| crate::services::discord::host_liveness::observe_liveness(session, None))
     }
     fn binding_seq(&self, channel: u64) -> Result<u64, String> {
         use crate::services::tui_prompt_dedupe::binding_events::subscribe_binding_events;

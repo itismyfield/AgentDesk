@@ -54,7 +54,7 @@ pub(super) fn run_bot_spawn_recovery_and_flush_restart_reports(
             )
             .await;
 
-            let stale_cards_to_delete = super::queued_recovery::restore_queued_and_inflight_work(
+            let stale_cards_to_delete = super::queued_recovery::restore_queued_work(
                 &http_for_tmux,
                 &shared_for_tmux2,
                 &provider_for_restore,
@@ -124,7 +124,11 @@ pub(super) fn run_bot_spawn_recovery_and_flush_restart_reports(
             .await;
         }
         #[cfg(unix)]
-        super::super::inflight::removal::recover_pending(&http_for_tmux, &shared_for_tmux2).await;
+        crate::services::discord::outbound::o_writer_io::agy::recovery::recover_pending(
+            &http_for_tmux,
+            &shared_for_tmux2,
+        )
+        .await;
         let ts = chrono::Local::now().format("%H:%M:%S");
         if is_utility_bot {
             tracing::info!("  [{ts}] ✓ Utility bot reconcile — skipped catch-up");

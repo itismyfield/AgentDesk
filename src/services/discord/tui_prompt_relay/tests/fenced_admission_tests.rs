@@ -3,7 +3,6 @@
 use super::*;
 use crate::services::discord::gateway::DiscordGateway;
 use crate::services::discord::inflight::{self, InflightTurnState};
-use crate::services::discord::recovery_engine;
 use crate::services::discord::{mailbox_snapshot, make_shared_data_for_tests};
 use crate::services::session_host;
 use crate::services::tui_prompt_dedupe::{ExternalInputRelayLease, TuiRuntimeBinding};
@@ -258,46 +257,6 @@ async fn answer(seen: Written, uri: Uri, body: Bytes) -> Json<Value> {
     }))
 }
 
-#[test]
-fn released_dormant_resumption_keeps_unpinned_tails_without_writing() {
-    let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[]);
-    run(|output| async move {
-        let (http, bodies) = discord().await;
-        let shared = make_shared_data_for_tests();
-        let gateway = DiscordGateway::new(http.clone(), shared.clone(), ProviderKind::Claude, None);
-        let recover = recovery_engine::recover_idle_partial_response_from_ready_source;
-        for (i, shape) in ["tail", "committed", "successor"].into_iter().enumerate() {
-            let (channel, text) = (5_951_870 + i as u64, format!("tail of {i}"));
-            let (case, msg) = (Case::new(&shared, channel, &output), channel + 10);
-            let line = |text: &str| ANSWER.replace("TEXT", text) + "\n";
-            std::fs::write(&output, line(&text)).unwrap();
-            let mut row = case.dormant_row(msg, "r8r");
-            let extract = recovery_engine::extract_response_from_output_pub;
-            row.full_response = extract(output.to_str().unwrap(), 0);
-            row.last_offset = std::fs::metadata(&output).unwrap().len();
-            row.terminal_delivery_committed = shape == "committed";
-            row.current_msg_id = msg + 100;
-            case.save(&row);
-            case.turn(msg, "r8r", true).await;
-            if shape == "successor" {
-                std::fs::write(&output, line(&text) + &line("successor answer")).unwrap();
-            }
-            let row = case.row().unwrap();
-            let sent = bodies.lock().unwrap().len();
-            let recovered = recover(&http, &shared, &row, &output, &gateway).await;
-            let written = bodies.lock().unwrap()[sent..].to_vec();
-            let slot = mailbox_snapshot(&shared, case.channel).await.cancel_token;
-            assert!(slot.is_none(), "{shape}: released or never re-opened");
-            assert!(!recovered && written.is_empty(), "{shape}: {written:?}");
-            assert_eq!(case.row().unwrap().save_generation, row.save_generation);
-        }
-    });
-}
-
-// ---- R9: TUI-direct admission over a matching row ----
-
-/// T-R9d (P10) + T-R9a: the same anchor's claim over E1's row is a re-adoption and must
-/// not re-open the exactly released episode, with a fresh or the retained token.
 #[test]
 fn claim_over_an_exactly_released_row_is_refused() {
     run(|output| async move {

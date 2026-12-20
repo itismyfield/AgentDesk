@@ -27,34 +27,10 @@ fn child_w13_foreign_custody_follows_destination_membership() {
 }
 
 #[test]
-fn child_w30_recovery_body_posts_only_the_marker() {
-    run(
-        "services::discord::recovery_engine::",
-        "o_recovery_cut_tests::o_delegated_recovery_body_posts_only_the_marker_without_evidence",
-    );
-}
-
-#[test]
-fn child_w31_captured_recovery_range_is_consumed_without_send() {
-    run(
-        "services::discord::recovery_engine::",
-        "o_recovery_cut_tests::o_delegated_captured_recovery_range_is_consumed_without_send",
-    );
-}
-
-#[test]
 fn child_w34_restart_handoff_keeps_only_the_marker() {
     run(
         "services::discord::tmux_restart_handoff::",
         "o_cut_tests::o_delegated_restart_handoff_keeps_only_the_marker",
-    );
-}
-
-#[test]
-fn child_w35_anchor_repost_is_skipped() {
-    run(
-        "services::discord::recovery_paths::",
-        "o_anchor_repost_tests::o_delegated_anchor_repost_is_skipped",
     );
 }
 

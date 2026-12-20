@@ -1,4 +1,5 @@
 # 재시작 뒤 쉬는 herdr Claude 세션의 첫 입력 (#8161 3차)
+<!-- doc-path-refs: removed herdr_row_end.rs src/services/discord/recovery_engine/herdr_row_end/owner.rs src/services/discord/recovery_engine/herdr_row_end_settle_tests.rs -->
 
 설계 기준: `land/batch-1115c` 9b42e53297(#8184 포함). 코드 좌표는 이 커밋 기준이고, 구현 레그에서 더한 새 함수·init 좌표(`observe_restored`, `idle_reading`, `launched_before_start`, `restored_screen_idle`, `dcserver.rs:969`, `evidence.rs:167-181`)만 구현 커밋 기준이다.
 범위: herdr 경로(`claude/herdr_turn`)만 고친다. tmux·legacy 경로와 공유 `observe()`의 의미는 바꾸지 않는다.

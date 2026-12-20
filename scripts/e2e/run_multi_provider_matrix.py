@@ -1155,13 +1155,6 @@ def _wait_for_foreign_mailbox_busy(
     timeout_s: float,
     poll_interval_s: float,
 ) -> dict[str, Any]:
-    """Poll /api/health/detail until the held foreign mailbox reports busy.
-
-    Bridges the durable provider-hold witness (an on-disk inflight row) to the
-    /api/health/detail mailbox evidence the restart guard actually inspects, so
-    the guard check that follows is deterministic rather than racing the snapshot.
-    """
-
     deadline = time.monotonic() + max(timeout_s, 0.0)
     last_error: str | None = None
     last_reasons: list[str] = []
@@ -1450,6 +1443,7 @@ def run_foreign_active_restart_guard_scenario(
             },
             scenario_id=scenario_id,
         )
+        hold_prompt += f"\nRun ID {run_id}"
         hold_attempted = True
         send_response = foreign_client.send_prompt(
             foreign["channel_id"],
@@ -1471,7 +1465,8 @@ def run_foreign_active_restart_guard_scenario(
             runtime_root=runtime_root,
             provider=foreign["provider"],
             channel_id=foreign["channel_id"],
-            expected_identity=turn_identity,
+            expected_identity=turn_identity, input_marker=f"Run ID {run_id}",
+            source=lambda: cell_driver.hold_source(args.base_url, foreign["provider"], turn_identity),
             ok_marker=ok_marker,
             late_marker=late_marker,
             timeout_s=float(hold_cfg.get("witness_timeout_s", 180)),

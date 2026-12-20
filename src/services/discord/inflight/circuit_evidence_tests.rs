@@ -1,7 +1,7 @@
 //! Cases marked `cfg(unix)` need a journaled or escrowed handoff, which Windows refuses
 //! because it has no durable directory sync.
 
-use super::clear_store::request_inflight_abandon_if_matches_in_root;
+use super::clear_store::clear_inflight_state_if_matches_in_root;
 use super::*;
 use serde_json::{Value, json};
 
@@ -146,12 +146,11 @@ fn alpha_abandon_handoffs_without_observer() {
     let root = temp.path().join("runtime/discord_inflight");
     let (row, evidence) = seed(&root, 57151);
     assert_eq!(
-        request_inflight_abandon_if_matches_in_root(
+        clear_inflight_state_if_matches_in_root(
             &root,
             &ProviderKind::Claude,
             row.channel_id,
             row.user_msg_id,
-            "fixture-token",
         ),
         GuardedClearOutcome::Cleared
     );
@@ -163,12 +162,11 @@ fn alpha_abandon_handoffs_without_observer() {
 }
 
 fn abandon(root: &Path, row: &InflightTurnState) -> GuardedClearOutcome {
-    request_inflight_abandon_if_matches_in_root(
+    clear_inflight_state_if_matches_in_root(
         root,
         &ProviderKind::Claude,
         row.channel_id,
         row.user_msg_id,
-        "fixture-token",
     )
 }
 

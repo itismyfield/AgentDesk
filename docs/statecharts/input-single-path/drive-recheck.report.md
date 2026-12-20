@@ -1,6 +1,7 @@
 <!-- doc-path-refs: removed src/services/discord/router/message_handler/intake_turn/stale_dispatch_guard.rs -->
 <!-- doc-path-refs: removed src/services/discord/relay_recovery/apply.rs -->
 # Input owner drive liveness
+<!-- doc-path-refs: removed src/services/discord/health/recovery/watchdog_pass.rs -->
 
 기준은 #8422 m2 `c7ad3ff2e1f550c4a050067d4c0131257bf668a6`이다. 입력 모델군의 [InputDriveRecheck](InputDriveRecheck.tla)는 `InputPath`의 queue/head와 `InputOwnership`의 wake/grant 경계를 한 원본에 투영한다. 기존 cfg의 과거 동작과 뮤턴트 계약은 각각의 원래 명세에 남겨 둔다. 아래 매트릭스는 이번 레그에서 등록한 cfg 전부다.
 
@@ -102,7 +103,7 @@ stateDiagram-v2
 | Discord 사람 | `src/services/discord/router/message_handler/intake_turn.rs:113` → `src/services/discord/queue_io/input_owner/ingress.rs:420`의 원본 수락 → 현재 실행에 맞는 leaf. 해당 warm leaf가 확인한 턴을 보존한다. |
 | Discord 봇 | 같은 Discord 수락 경계에서 라우팅이 허용한 원본은 같은 owner와 leaf를 쓴다. 사람과 같은 원본 정산을 적용한다. `src/services/discord/queue_io/input_owner/origin.rs:40`, `src/services/discord/queue_io/input_owner/ingress.rs:420` |
 | TUI 직접 턴 | 직접 입력의 기록 뒤 같은 전사의 터미널 증거가 감시를 깨운다. 직접 턴의 Discord 원본 ID를 요구하지 않는다. `src/services/discord/tui_direct_pending_start.rs:595`, `src/services/claude_tui/readiness/mod.rs:135` |
-| Monitor·백그라운드 턴 | 같은 전사의 사용자 제출·스트리밍에서 유휴로 바뀌면 감시가 동작한다. 기존 Monitor 쪽 종료 wake도 동일 drive에서 합쳐진다. `src/services/discord/tmux_watcher/terminal_commit_epilogue.rs:549`, `src/services/discord/tmux_watcher/terminal_commit_epilogue.rs:596` |
+| Monitor·백그라운드 턴 | 같은 전사의 사용자 제출·스트리밍에서 유휴로 바뀌면 감시가 동작한다. 기존 Monitor 쪽 종료 wake도 동일 drive에서 합쳐진다. `src/services/discord/tmux_watcher/terminal_commit_epilogue.rs:549`, `src/services/discord/tmux_watcher/terminal_commit_epilogue.rs` |
 | HTTP | 합성 입력을 수락하고 현재 실행이 Busy면 자체 턴을 기다린다. `src/services/discord/queue_io/input_owner/start.rs:56`, `src/services/discord/router/message_handler/provider_dispatch/owner_input.rs:264` |
 | 예약 (제거 전) | 예약 원본의 수락과 owner wake를 사용했다. 예약 입력 경로는 #8710에서 제거됐다. 당시 첫 키 시한의 판정 경계는 `src/services/turn_orchestrator/queued_head/v2/readiness_hold.rs:273` |
 | 루틴 | 루틴 원본의 수락·wake 및 종료 확인을 통과한다. 닫힌 루틴은 정산에서 종료 처리한다. `src/services/routines/agent_executor/owner_input.rs:183`, `src/services/turn_orchestrator/queued_head/v2/retained.rs:202` |

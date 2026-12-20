@@ -1,3 +1,4 @@
+use super::super::{turn_lifecycle::token_released, writer_turn};
 use super::owner_input::OwnerTurn;
 use super::*;
 use crate::db::turns::TerminalOutcome;
@@ -10,7 +11,6 @@ use crate::services::discord::queue_io::input_owner::refusal::{
     Attempt, Cause, Failure as EffectFailure, Refusal,
 };
 use crate::services::discord::queue_io::input_owner::{claude_handoff, held_watch};
-use crate::services::discord::turn_finalizer::native_prepare::unwind_untouched_start;
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, PendingQueueItem, RetryWaitCause};
 
 #[derive(Clone, Copy, serde::Serialize)]
@@ -279,9 +279,12 @@ impl Failure {
             Err(error) => (None, Some(error)),
         };
         let pin = watch.as_ref().map(row_removed::Watch::key);
-        let provider = shared
-            .as_ref()
-            .map(|shared| shared.provider.as_str().to_string());
+        let provider = shared.as_ref().map(|shared| shared.provider.clone());
+        let missing_row = token.is_some()
+            && pin.is_none()
+            && !provider
+                .as_ref()
+                .is_some_and(|provider| writer_turn::owns(provider, channel));
         let proof_token = token.clone();
         let mailbox = self.mailbox.clone();
         let members = self.members.clone();
@@ -300,7 +303,7 @@ impl Failure {
                 if let Some(error) = unreadable {
                     return Err(format!("failure row cannot be captured: {error}"));
                 }
-                if proof_token.is_some() && pin.is_none() {
+                if missing_row {
                     return Err("wrapper failure lacks its fresh row identity".into());
                 }
                 if let Some(pin) = &pin {
@@ -310,8 +313,8 @@ impl Failure {
                     if pin["anchor"] != self.front.1.message_id
                         || pin["channel"] != channel.get()
                         || provider
-                            .as_deref()
-                            .is_some_and(|provider| pin["provider"] != provider)
+                            .as_ref()
+                            .is_some_and(|provider| pin["provider"] != provider.as_str())
                         || pin["nonce"].as_str() != token.turn_nonce()
                     {
                         return Err("failure row does not name the producer episode".into());
@@ -357,42 +360,25 @@ impl Failure {
                 }
             }
         }
-        if decision.is_some() {
-            if let Some(shared) = shared {
-                tokio::spawn(async move {
-                    let wake = if let Some(watch) = watch {
+        if decision.is_some()
+            && let Some(shared) = shared
+        {
+            tokio::spawn(async move {
+                if let Some(token) = token {
+                    let row = async {
+                        let watch = watch?;
                         let pin = watch.key();
-                        #[cfg(any(test, feature = "test-support"))]
-                        let nonce = token
-                            .as_ref()
-                            .and_then(|token| token.turn_nonce())
-                            .unwrap_or_default()
-                            .to_string();
-                        let row = async {
-                            watch.removed().await;
-                            #[cfg(any(test, feature = "test-support"))]
-                            fact(channel, &nonce, "row_removed");
-                        };
-                        let released = async {
-                            let result = token_released(
-                                &shared,
-                                channel,
-                                &mailbox,
-                                token.as_ref().expect("captured wrapper token"),
-                            )
-                            .await;
-                            #[cfg(any(test, feature = "test-support"))]
-                            if result.is_ok() {
-                                fact(channel, &nonce, "token_released");
-                            }
-                            result
-                        };
-                        let ((), released) = tokio::join!(row, released);
-                        if let Err(error) = released {
-                            tracing::warn!(channel_id=channel.get(),%error,"failed episode remains closing");
-                            return;
-                        }
-                        mailbox
+                        watch.removed().await;
+                        Some(pin)
+                    };
+                    let released = token_released(&shared, channel, &mailbox, &token);
+                    let (pin, released) = tokio::join!(row, released);
+                    if let Err(error) = released {
+                        tracing::warn!(channel_id=channel.get(),%error,"failed episode remains closing");
+                        return;
+                    }
+                    if let Some(pin) = pin
+                        && !mailbox
                             .v2_request(move |slot| {
                                 Ok(slot
                                     .as_mut()
@@ -400,22 +386,18 @@ impl Failure {
                             })
                             .await
                             .unwrap_or(false)
-                    } else {
-                        true
-                    };
-                    if wake {
-                        match claude_handoff::retry_start(&shared, channel).await {
-                            Ok(true) => return,
-                            Ok(false) => (),
-                            Err(error) => {
-                                tracing::warn!(channel_id=channel.get(), %error, "handoff retry remains held");
-                                return;
-                            }
-                        }
-                        super::owner_input::wake(&shared, channel);
+                    {
+                        return;
                     }
-                });
-            }
+                }
+                match claude_handoff::retry_start(&shared, channel).await {
+                    Ok(true) => (),
+                    Ok(false) => super::owner_input::wake(&shared, channel),
+                    Err(error) => {
+                        tracing::warn!(channel_id=channel.get(), %error, "handoff retry remains held");
+                    }
+                }
+            });
         }
         #[cfg(any(test, feature = "test-support"))]
         if decision.is_some() {
@@ -476,18 +458,10 @@ impl Failure {
             self.wait_for_retry(turn.channel_id, cause, Some(read));
         }
         if stopped || unsent {
-            // A cleanup cancel (the producer's own pre-key unwind) publishes no cause; a stop does,
-            // and keeps the row for its own settlement.
             let cleanup =
                 turn.cancel.is_completion_cleanup() && turn.cancel.cancel_source_kind().is_none();
             if unsent && !before_key && (!cancelled || cleanup) {
-                unwind_untouched_start(
-                    turn.provider,
-                    turn.channel_id,
-                    self.front.1.message_id,
-                    &turn.cancel,
-                    turn.native_context.as_ref(),
-                );
+                crate::services::provider::herdr_before_start::seal_untouched_exit(&turn.cancel);
             }
             return Err(error);
         }
@@ -641,54 +615,6 @@ pub(in crate::services::discord) static COMMIT_GATE: std::sync::Mutex<Option<Com
 pub(in crate::services::discord) static BRIDGE_GATE: std::sync::Mutex<Option<CommitGate>> =
     std::sync::Mutex::new(None);
 
-async fn token_released(
-    shared: &Shared,
-    channel: poise::serenity_prelude::ChannelId,
-    mailbox: &ChannelMailboxHandle,
-    expected: &Arc<CancelToken>,
-) -> Result<(), String> {
-    let finished = shared.mailboxes.turn_finished(channel);
-    let wait = finished.wait();
-    tokio::pin!(wait);
-    let ready = futures::poll!(&mut wait).is_ready();
-    let active = mailbox.cancel_token().await.map_err(|e| format!("{e:?}"))?;
-    if active
-        .as_ref()
-        .is_some_and(|active| Arc::ptr_eq(active, expected))
-    {
-        if !ready {
-            wait.await;
-        }
-        let active = mailbox.cancel_token().await.map_err(|e| format!("{e:?}"))?;
-        if active
-            .as_ref()
-            .is_some_and(|active| Arc::ptr_eq(active, expected))
-        {
-            return Err("turn-finished signal did not release the failed token".into());
-        }
-    }
-    Ok(())
-}
-
-#[cfg(any(test, feature = "test-support"))]
-type FactSender = (
-    u64,
-    tokio::sync::mpsc::UnboundedSender<(String, &'static str)>,
-);
-#[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) static FACTS: std::sync::Mutex<Option<FactSender>> =
-    std::sync::Mutex::new(None);
-#[cfg(any(test, feature = "test-support"))]
-fn fact(channel: poise::serenity_prelude::ChannelId, nonce: &str, event: &'static str) {
-    if let Some((_, sender)) = FACTS
-        .lock()
-        .unwrap()
-        .as_ref()
-        .filter(|(id, _)| *id == channel.get())
-    {
-        let _ = sender.send((nonce.to_string(), event));
-    }
-}
 #[cfg(all(test, unix))]
 #[path = "start_failure_state_tests.rs"]
 mod tests;

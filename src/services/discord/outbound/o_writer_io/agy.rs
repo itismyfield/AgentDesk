@@ -1,3 +1,4 @@
+pub mod recovery;
 use std::num::NonZeroU64;
 
 use super::{DiscordPort, GatewayPort, PostOutcome, confirm, serenity};

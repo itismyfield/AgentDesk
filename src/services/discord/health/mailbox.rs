@@ -32,10 +32,8 @@ pub(super) struct MailboxHealthSnapshot {
     pub(super) active_user_message_id: Option<u64>,
     pub(super) agent_turn_status: &'static str,
     pub(super) watcher_attached: bool,
-    pub(super) inflight_state_present: bool,
     pub(super) tmux_present: bool,
     pub(super) process_present: bool,
-    pub(super) active_dispatch_present: bool,
     /// #5071 T4-B6 (4987 §4.4): the composed relay verdict for this channel.
     /// Published in both `RelayVerdictSource` modes; its
     /// `governs_health_polarity` field says whether it also decided anything.

@@ -5,9 +5,5 @@
 mod n3bc_restore_tests;
 
 #[cfg(unix)]
-#[path = "watchers/lifecycle/restore_legacy_tests.rs"]
-mod restore_legacy_tests;
-
-#[cfg(unix)]
 #[path = "watchers/lifecycle/resume_companion_restore_tests.rs"]
 mod resume_companion_restore_tests;

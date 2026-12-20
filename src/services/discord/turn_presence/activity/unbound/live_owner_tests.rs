@@ -670,7 +670,6 @@ async fn unresolved_hold_leaf_is_logged_once_per_transition_pg() {
         r#"unresolved_owners=["AgentDesk-claude-stray"]"#.into(),
         "unresolved_owner_count=1".into(),
         "exact_matches_canonical=true".into(),
-        "inflight=false".into(),
     ] {
         assert!(line.contains(&field), "{field} missing: {line}");
     }

@@ -188,18 +188,9 @@ def edited_completion_candidates(window, observed, after_id):
 
 
 def drained(state):
-    """Rowless idle reads null unread_bytes as no-unread, never as UNMEASURED.
-
-    The product can only count a tail against an inflight row's relay frontier, so with no
-    row it reports null by design. On 2026-09-08, an idle Claude TUI channel reported
-    `unread_bytes=null` and `inflight_state_present=false`. Folding null to
-    0 while a row exists would read an unknown tail as a drained one, so that stays an error.
-    """
     unread = state.get("unread_bytes")
-    if unread is None:
-        if state.get("inflight_state_present") is not False:
-            raise ValueError("E36 unread_bytes unmeasured while an inflight row is present")
-        unread = 0
+    if type(unread) is not int or unread < 0:
+        raise ValueError("E36 unread_bytes unmeasured")
     return unread == 0 and state.get("has_pending_queue") is False
 
 
@@ -245,26 +236,20 @@ class Evidence:
             raise self.d.HarnessEvidenceError(f"E36 phase budget unavailable before {key}")
 
     def admission(self, request):
-        path = self.d.provider_inflight_state_path(runtime_root=self.root, provider="claude", channel_id=self.channel)
         while self.d.time.monotonic() < request["deadline"]:
-            try:
-                row = json.loads(path.read_text())
-            except FileNotFoundError:
-                self.d.time.sleep(0.1)
-                continue
-            if not self.d._provider_hold_identity_mismatch(row, request["turn_identity"]):
-                sources = row.get("source_message_ids")
-                if not sources:
-                    raise ValueError("E36 admitted source lineage unavailable")
-                if sources != [int(request["inbound_message_id"])]:
-                    raise assertions.AssertionError("E36 merged or missing source lineage")
-                if row.get("session_id") != self.session:
-                    raise assertions.AssertionError("E36 admitted provider session mismatch")
-                request["admission"] = {k: row.get(k) for k in (
-                    "user_msg_id", "source_message_ids", "turn_nonce", "session_id", "output_path")}
+            matches = [
+                (loc, row) for loc, line in tail(self.path, request["native_before"]) if line.strip()
+                for row in [json.loads(line)] if row.get("type") == "user" and not tool_result(row)
+                and request["prompt"].strip() in content(row)
+            ]
+            if matches:
+                if len(matches) != 1 or matches[0][1].get("sessionId") != self.session:
+                    raise assertions.AssertionError("E36 repeated native prompt or different session")
+                request["admission"] = dict(user_msg_id=request["inbound_message_id"], session_id=self.session,
+                                            output_path=str(self.path), locator=matches[0][0])
                 return
             self.d.time.sleep(0.1)
-        raise self.d.HarnessEvidenceError("E36 exact admitted inflight identity unavailable")
+        raise self.d.HarnessEvidenceError("E36 acknowledged prompt absent from provider input")
 
     def join(self, request):
         state = self.watcher()
@@ -374,10 +359,11 @@ def run(evidence, scenario, client, window, record, run_id, after_id):
     qa = send(scenario["steps"][10])
     evidence.admission(qa)
     hold = d.wait_for_provider_hold_state(runtime_root=evidence.root, provider="claude", channel_id=channel,
+        source=lambda: d.hold_source(args.base_url, "claude", qa["turn_identity"]), input_marker=qa["prompt"].strip(),
         expected_identity=qa["turn_identity"], ok_marker=qa["hold_marker"], late_marker=qa["body_marker"],
         timeout_s=min(180, max(0, qa["deadline"] - d.time.monotonic())), poll_interval_s=0.1)
     qa["hold"] = hold
-    if not hold["provider_hold_observed"] or hold["terminal_delivery_committed"]:
+    if not hold["provider_hold_observed"]:
         raise assertions.AssertionError("E36 QA did not enter its exact hold")
     evidence.hold_input(qa)
     qb = send(scenario["steps"][11])

@@ -27,7 +27,6 @@ use crate::services::provider::restart_report_env::{
     RESTART_REPORT_CHANNEL_ENV, RESTART_REPORT_PROVIDER_ENV,
 };
 pub(super) use request::prepare_handoff;
-pub(crate) use request::requesting_turn_nonce;
 pub(crate) type RestartReportError = String;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SettleOutcome {
@@ -136,7 +135,6 @@ pub(super) fn prepare_restart_handoff_in_root(
         adopted,
         &attempt,
         adopted.map(|report| report.attempt.clone()),
-        None,
     )
 }
 #[cfg(test)]
@@ -157,7 +155,7 @@ pub(super) fn announce_restart_in_root(
             save_report(&archived, report)?;
         }
     }
-    write_restart_report(&path, context, prior.as_ref(), &attempt, None, None)
+    write_restart_report(&path, context, prior.as_ref(), &attempt, None)
 }
 fn write_restart_report(
     path: &Path,
@@ -165,7 +163,6 @@ fn write_restart_report(
     prior: Option<&RestartCompletionReport>,
     attempt: &RestartAttempt,
     predecessor: Option<RestartAttempt>,
-    turn: Option<&super::inflight::InflightTurnState>,
 ) -> Result<RestartAttempt, RestartReportError> {
     let report = RestartCompletionReport {
         version: RESTART_REPORT_VERSION,
@@ -177,15 +174,13 @@ fn write_restart_report(
         created_at: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
         current_msg_id: context
             .current_msg_id
-            .or_else(|| turn.map(|row| row.current_msg_id).filter(|id| *id != 0))
             .or_else(|| prior.and_then(|report| report.current_msg_id)),
         channel_name: context
             .channel_name
             .clone()
-            .or_else(|| turn.and_then(|row| row.channel_name.clone()))
             .or_else(|| prior.and_then(|report| report.channel_name.clone())),
         user_msg_id: prior.and_then(|report| report.user_msg_id),
-        turn_id: turn.map(super::inflight::InflightTurnState::effective_finalizer_turn_id),
+        turn_id: None,
         generation: super::runtime_store::process_generation(),
         doctor_summary: Some(crate::cli::doctor::startup::latest_startup_doctor_health_json(true)),
     };
@@ -251,34 +246,7 @@ fn bound_path(provider: &ProviderKind, channel: u64, attempt: &str) -> Option<Pa
         .map(|path| path.with_added_extension("json"))
 }
 
-pub(super) fn load_for_restore(
-    provider: &ProviderKind,
-    row: &super::inflight::InflightTurnState,
-) -> super::shared_state::RestartRestore {
-    super::shared_state::RestartRestore {
-        committed: request::committed(provider, row).is_some(),
-        report: report_for_row(provider, row),
-    }
-}
-
-fn report_for_row(
-    provider: &ProviderKind,
-    row: &super::inflight::InflightTurnState,
-) -> Option<RestartCompletionReport> {
-    let Some(attempt) = row.restart_attempt.as_deref() else {
-        return load_restart_report(provider, row.channel_id);
-    };
-    let path = bound_path(provider, row.channel_id, attempt)?;
-    let _lock = lock_restart_report_path(&path).ok()?;
-    load_report(&path).ok().flatten().filter(|report| {
-        report.attempt.as_str() == attempt
-            && report.channel_id == row.channel_id
-            && report.provider_kind().as_ref() == Some(provider)
-            && report.turn_id == Some(row.effective_finalizer_turn_id())
-            && Some(report.generation) == row.restart_generation
-    })
-}
-
+#[cfg(test)]
 pub(crate) fn load_restart_report(
     provider: &ProviderKind,
     channel_id: u64,
@@ -290,27 +258,6 @@ pub(crate) fn load_restart_report(
         .ok()
         .flatten()
         .filter(|report| report.provider_kind().as_ref() == Some(provider))
-}
-pub(crate) fn clear_loaded_restart_report(report: Option<&RestartCompletionReport>) {
-    let Some(report) = report else { return };
-    let Some(provider) = report.provider_kind() else {
-        return;
-    };
-    let path = if report.turn_id.is_some() {
-        bound_path(&provider, report.channel_id, report.attempt.as_str())
-    } else {
-        restart_reports_root().map(|root| restart_report_path(&root, &provider, report.channel_id))
-    };
-    if let Some(path) = path {
-        let _ = compare_delete(&path, &report.attempt);
-    }
-}
-pub(in crate::services::discord) fn clear_restart_report_for_orphan(
-    provider: &ProviderKind,
-    channel_id: u64,
-) {
-    let restart_report = load_restart_report(provider, channel_id);
-    clear_loaded_restart_report(restart_report.as_ref());
 }
 pub(super) fn compare_delete(
     path: &Path,

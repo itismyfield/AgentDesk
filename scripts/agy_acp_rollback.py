@@ -133,29 +133,6 @@ def relay_is_listening(path):
     return True
 
 
-def inflight_versions(root, live):
-    versions = set()
-    runtime = root / "runtime"
-    inflight = runtime / "discord_inflight"
-    if not directory(runtime) or not directory(inflight):
-        return versions
-    for path in children(inflight / "antigravity"):
-        if path.suffix != ".json":
-            continue
-        row = document(path)
-        recorded = row.get("agy_recorded_output", False)
-        if recorded is False:
-            continue
-        if (recorded is not True or row["provider"] != "antigravity"
-                or not file_id(path.stem) or str(row["channel_id"]) != path.stem
-                or not number(row["version"])):
-            raise ValueError("recorded ACP marker identity or version differs")
-        nonce(row["turn_nonce"])
-        live.add(nonce(row["hosted_execution_nonce"]))
-        versions.add(row["version"])
-    return versions
-
-
 def journal_versions(root, live):
     versions = set()
     for channel in children(root / "o_store"):
@@ -223,15 +200,14 @@ def incompatible(root, binary):
     if not root.is_absolute() or not stat.S_ISDIR(root.lstat().st_mode):
         raise ValueError("recorded ACP runtime root is not a directory")
     live = set()
-    markers = inflight_versions(root, live)
     journals = journal_versions(root, live)
     relays = relay_formats(root, live)
-    if not any((relays, journals, markers)):
+    if not any((relays, journals)):
         return None
     accepts = reader(binary)
     if (live or relays) and accepts.get("steering") is not True:
         return "rollback target cannot recover recorded ACP steering custody"
-    for key, need in (("relay_formats", relays), ("journal_versions", journals), ("marker_versions", markers)):
+    for key, need in (("relay_formats", relays), ("journal_versions", journals)):
         values = accepts.get(key, [])
         if not isinstance(values, list):
             raise ValueError("rollback target recorded ACP reader capability is invalid")

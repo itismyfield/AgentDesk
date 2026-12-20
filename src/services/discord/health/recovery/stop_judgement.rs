@@ -123,18 +123,11 @@ pub(crate) async fn stop_channel_runtime(
 ) -> RuntimeTurnStopResult {
     let stop = ChannelStop::judge(shared, provider, channel_id, approved, false).await;
     if let Some(execution) = execution {
-        let inflight = discord::inflight::load_inflight_state_read_only(provider, channel_id.get());
         let actor = stop.as_ref().ok().and_then(|stop| stop.as_ref());
-        let same = actor.zip(inflight).is_some_and(|(actor, row)| {
-            actor.token().turn_nonce() == execution.nonce.as_deref()
+        let same = actor.is_some_and(|actor| {
+            execution.active()
+                && actor.token().turn_nonce() == execution.nonce.as_deref()
                 && actor.legacy_name() == approved.flatten()
-                && row.turn_nonce == execution.nonce
-                && row.dispatch_id == execution.dispatch
-                && row.tmux_session_name.as_deref() == actor.legacy_name()
-                && row
-                    .session_key
-                    .as_deref()
-                    .is_none_or(|key| key == execution.primary)
         });
         if !same {
             return host_guard_preserved(shared, channel_id).await;

@@ -4,7 +4,6 @@
 
 [High-risk recovery: High-risk recovery lane]
 high_risk_recovery::
-services::discord::recovery_engine::state_extractors::tests
 services::discord::relay_health::tests
 services::discord::health::session_enrichment::tests
 services::discord::stall_recovery::ke_queue_tests::hang_forensics::
@@ -34,7 +33,6 @@ services::process::process_group_tests
 services::process::simple_cancel_watcher_tests
 services::provider::cancel_token_cleanup::executor::tests
 accepted_stream_runs_past_virtual_day_until_real_eof
-productive_turns_older_than_four_and_six_hours_defer_cleanup
 quiet_native_turn_resumes_after_virtual_day
 services::provider::cancel_watchdog::tests
 

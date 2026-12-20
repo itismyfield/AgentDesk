@@ -899,9 +899,6 @@ fn contending_turn_identities_keep_exactly_one_relay_owner() {
 }
 
 #[cfg(unix)]
-mod synthetic_terminal_ordering_tests;
-
-#[cfg(unix)]
 mod retired_pending_start_claim_tests;
 
 #[cfg(unix)]

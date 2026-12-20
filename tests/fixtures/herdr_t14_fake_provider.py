@@ -255,6 +255,31 @@ def startup():
 DIALOG = ("Approval required\r\n› 1. Yes\r\n  2. No\r\n\r\n  gpt-5.5 · Fast off · Context 100% left"
           if PROVIDER == "codex" else "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No\r\nEsc to cancel")
 
+def read_frame(raw):
+    bracket = False
+    while True:
+        chunk = os.read(0, 1)
+        if not chunk:
+            raise RuntimeError("T14 stdin ended before its three real inputs")
+        raw.extend(chunk)
+        if raw.endswith(b"\x1b[200~"):
+            bracket = True
+        elif raw.endswith(b"\x1b[201~"):
+            bracket = False
+        if chunk != b"\r" or bracket:
+            continue
+        return bytes(raw[:-1]).replace(b"\x1b[200~", b"").replace(b"\x1b[201~", b"").decode("utf-8")
+
+def joined_input(turn):
+    ready("✻ Working… (esc to interrupt)")
+    prompt = read_frame(bytearray())
+    received = stamp()
+    prompt_id = str(uuid.uuid4())
+    append(source, {"timestamp": stamp(), "sessionId": session, "type": "user", "uuid": prompt_id,
+        "message": {"role": "user", "content": prompt}})
+    hook("UserPromptSubmit", {"prompt": prompt, "prompt_id": prompt_id})
+    append(CASE / "provider-inputs.jsonl", {"at": received, "pid": os.getpid(), "turn": turn, "prompt": prompt})
+
 def ready(answer=""):
     if PROVIDER == "codex":
         text = answer + "\r\n\r\n›\r\n\r\n  gpt-5.5 xhigh · " + os.getcwd()
@@ -321,17 +346,7 @@ try:
         if scripted and PROVIDER == "codex" and script["pane_env"] == "TMUX_PANE" and seq == 0:
             prompt = args[-1]
         else:
-            chunk = os.read(0, 1)
-            if not chunk:
-                raise RuntimeError("T14 stdin ended before its three real inputs")
-            raw.extend(chunk)
-            if raw.endswith(b"\x1b[200~"):
-                bracket = True
-            elif raw.endswith(b"\x1b[201~"):
-                bracket = False
-            if chunk != b"\r" or bracket:
-                continue
-            prompt = bytes(raw[:-1]).replace(b"\x1b[200~", b"").replace(b"\x1b[201~", b"").decode("utf-8")
+            prompt = read_frame(raw)
         seq += 1
         if scripted:
             current = record_input(prompt, seq=seq, session_id=session, source=str(source.resolve()))
@@ -419,6 +434,8 @@ try:
                 if step.get("wait_dialog"):
                     atomic(CASE / "blocked.json", {"turn": turn})
                 atomic(CASE / "streaming.json", {"turn": turn})
+                if step.get("join"):
+                    joined_input(turn)
                 if step.get("absorb_next"):
                     absorbing = True
                     continue

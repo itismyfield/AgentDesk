@@ -157,12 +157,7 @@ async fn reconcile_guarded_finish_residues(shared: &Arc<SharedData>) {
         let separately_cancelled = token.cancelled.load(std::sync::atomic::Ordering::Relaxed);
         // Single definition, shared with the health reporter (#5068 r2).
         let release_authorized = residue.release_authorized(&snapshot);
-        let inflight_state_present =
-            !crate::services::tui_o::cutover::owns_output(channel_id.get())
-                && crate::services::discord::inflight::inflight_state_file_exists(
-                    &residue.provider,
-                    channel_id.get(),
-                );
+        let bridge_live = token.native_stop.has_live_bridge();
         let tui_structurally_idle = crate::services::discord::host_liveness::tui_structurally_idle(
             &residue.provider,
             token,
@@ -171,7 +166,7 @@ async fn reconcile_guarded_finish_residues(shared: &Arc<SharedData>) {
             crate::services::discord::host_liveness::terminal_evidence_allows_mailbox_release(
                 true,
                 release_authorized,
-                inflight_state_present,
+                bridge_live,
                 tui_structurally_idle,
             );
         if !release {
@@ -184,7 +179,7 @@ async fn reconcile_guarded_finish_residues(shared: &Arc<SharedData>) {
                 reason = residue.reason(),
                 same_terminal_episode,
                 separately_cancelled,
-                inflight_state_present,
+                bridge_live,
                 ?tui_structurally_idle,
                 "TurnFinalizer residual mailbox ownership held pending terminal evidence"
             );

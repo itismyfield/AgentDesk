@@ -95,7 +95,6 @@ impl Drop for WakeScope {
     fn drop(&mut self) {
         counted::set_owner_wake_for_tests(self.0, None);
         *dispatch::CLAUDE_LEGACY_PROBE.lock().unwrap() = None;
-        *dispatch::start_failure::FACTS.lock().unwrap() = None;
     }
 }
 

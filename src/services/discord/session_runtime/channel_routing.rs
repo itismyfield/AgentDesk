@@ -541,26 +541,6 @@ pub async fn resolve_thread_parent_and_record(
     thread_parent_from_read(http, channel_id, read.ok()?).await
 }
 
-/// An expired channel read leaves its relationship unresolved. The optional parent name shares
-/// the deadline but has no bearing on a relationship Discord already confirmed.
-pub(in crate::services::discord) async fn resolve_rebind_thread_parent(
-    http: &Arc<serenity::Http>,
-    channel_id: serenity::ChannelId,
-    timeout: std::time::Duration,
-) -> Result<Option<(serenity::ChannelId, Option<String>)>, tokio::time::error::Elapsed> {
-    let deadline = tokio::time::Instant::now() + timeout;
-    let read = match tokio::time::timeout_at(deadline, channel_id.to_channel(http)).await {
-        Ok(read) => read,
-        Err(error) => {
-            record_thread_parent_read(channel_id, Err(error.to_string()));
-            return Err(error);
-        }
-    };
-    record_thread_parent_read(channel_id, read.as_ref().map_err(ToString::to_string));
-    let parent = async { thread_parent_from_read(http, channel_id, read.ok()?).await };
-    tokio::time::timeout_at(deadline, scope_intake_reads(false, parent)).await
-}
-
 fn record_thread_parent_read(
     channel_id: serenity::ChannelId,
     checked: Result<&serenity::Channel, String>,
