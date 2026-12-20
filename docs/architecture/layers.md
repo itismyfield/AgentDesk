@@ -7,23 +7,21 @@
 
 | 층 | 책임 | 대표 근거 |
 |---|---|---|
-| vocabulary (0) | 순수 값·정적 계약 | `domain::lifecycle`, `queue_contract`, `phase_gate`, Discord `bot_role`, `domain::session_identity` |
+| vocabulary (0) | 순수 값·정적 계약 | `domain::lifecycle`, `domain::outbound`, `domain::provider`, Discord `bot_role`, `domain::session_identity` |
 | foundation (1) | 순수 계산·경로·문자열 구현 | `runtime_layout::paths`, `cli::restart_terminal_proof`, 검토된 `utils` leaf |
 | adapter (2) | 저장·provider·process/platform 실행 | `db`, `services::provider`, `services::platform` |
-| application (3) | 업무 정책·상태 전이 orchestration | `engine`, `kanban`, `dispatch`, `services::auto_queue` |
+| application (3) | 업무 정책·상태 전이 orchestration | `services::cluster`, `services::routines` |
 | discord (4) | Discord 입력·출력·세션 제어면 | `services::discord`, TUI O writer/repost |
-| assembly (5) | HTTP handler·최종 조립 | `app_state`, `server`, `cli`, HTTP 성격의 `auto_queue::route` |
+| assembly (5) | HTTP handler·최종 조립 | `app_state`, `server`, `cli` |
 
 같거나 낮은 rank로의 의존은 이 층 검사에서 허용한다. 낮은 rank에서 높은
 rank로 가는 정본 edge는 역방향 의존으로 기록한다. 미분류 endpoint의 edge는
 판정 불가로 따로 센다. 미해석 참조·cfg·읽기/모듈 오류가 남아 있는 경계를
 역의존 0 또는 추출 가능으로 선언하지 않는다.
 
-`services` 전체를 한 층으로 묶지 않는다. `provider`는 실행 adapter이고
-HTTP extractor·AppState·응답 변환을 소유한 `auto_queue::route`는 assembly다.
-그 아래 `fsm`과 업무 command는 application으로 다시 구분한다.
-이름이 `pipeline_routes`여도 HTTP extractor 없이 저장·검증·locking 업무를
-수행하므로 application이다. TUI O repost 아래 `#[path]`로 연결된 DB repository는
+`services` 전체를 한 층으로 묶지 않는다. `services::provider`는 실행 adapter이고
+`services::routines`는 루틴 실행을 조율하는 application이다.
+`services::tui_o`는 discord 층이지만 TUI O repost 아래 `#[path]`로 연결된 DB repository는
 논리 위치와 무관하게 adapter다. 혼재 모듈도 본체의 책임을 검토하고,
 책임이 다른 하위 모듈은 긴 prefix로 구분한다. 아직 검토하지 않았거나
 책임을 정하지 못한 모듈은 사유와 함께 미분류로 남긴다.
