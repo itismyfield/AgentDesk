@@ -21,12 +21,9 @@ pub struct RoutinesConfig {
     /// Maximum routines to claim per tick. Defaults to 10.
     #[serde(default = "default_routines_max_due_per_tick")]
     pub max_due_per_tick: u32,
-    /// Maximum running agent-backed routine runs to poll per tick. Defaults to 10.
     /// IANA timezone name used when no per-routine timezone is set.
     #[serde(default = "default_routines_timezone")]
     pub default_timezone: String,
-    /// Default maximum wait for agent-backed routine completion, in seconds.
-    /// Opt in to headless fresh agent runs. Defaults to false; requires restart.
     /// Maximum serialized checkpoint payload accepted from a routine run.
     #[serde(default = "default_routines_max_checkpoint_bytes")]
     pub max_checkpoint_bytes: usize,
