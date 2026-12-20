@@ -80,9 +80,9 @@
 | `GET` | `/api/cron-jobs` | `cron_api::list_cron_jobs` | `src/server/routes/cron_api.rs:125` | `src/server/routes/domains/ops.rs:93` |
 | `POST` | `/api/decision` | `decision_api::decide` | `src/server/routes/decision_api.rs:17` | `src/server/routes/domains/runtime.rs:151` |
 | `POST` | `/api/decisions` | `decisions::ask` | `src/server/routes/decisions.rs:26` | `src/server/routes/domains/runtime.rs:152` |
-| `GET` | `/api/decisions/{id}` | `decisions::show` | `src/server/routes/decisions.rs:90` | `src/server/routes/domains/runtime.rs:153` |
-| `POST` | `/api/decisions/{id}/close` | `decisions::close` | `src/server/routes/decisions.rs:154` | `src/server/routes/domains/runtime.rs:155` |
-| `POST` | `/api/decisions/{id}/reply` | `decisions::reply` | `src/server/routes/decisions.rs:138` | `src/server/routes/domains/runtime.rs:154` |
+| `GET` | `/api/decisions/{id}` | `decisions::show` | `src/server/routes/decisions.rs:94` | `src/server/routes/domains/runtime.rs:153` |
+| `POST` | `/api/decisions/{id}/close` | `decisions::close` | `src/server/routes/decisions.rs:158` | `src/server/routes/domains/runtime.rs:155` |
+| `POST` | `/api/decisions/{id}/reply` | `decisions::reply` | `src/server/routes/decisions.rs:142` | `src/server/routes/domains/runtime.rs:154` |
 | `GET` | `/api/discord/bindings` | `discord::list_bindings` | `src/server/routes/discord.rs:97` | `src/server/routes/domains/integrations.rs:65` |
 | `POST` | `/api/discord/bot-tokens/reload` | `health_api::reload_discord_bot_tokens_handler` | `src/server/routes/health_api.rs:711` | `src/server/routes/domains/ops.rs:21` |
 | `GET` | `/api/discord/channels/{id}` | `discord::channel_info` | `src/server/routes/discord.rs:544` | `src/server/routes/domains/integrations.rs:70` |

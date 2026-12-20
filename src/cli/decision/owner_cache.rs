@@ -31,12 +31,16 @@ impl Scope {
         }
         let key = text(&body["idempotency_key"]).or_else(|| text(&body["ref"]));
         // The server reads the channel as a number, so one channel is one scope however spelled.
-        let channel = field("target.channel_id", text(&body["target"]["channel_id"]))?;
-        let channel: u64 = (channel.parse())
-            .map_err(|_| "decision ask: target.channel_id must be a numeric channel id")?;
+        let channel = match text(&body["target"]["channel_id"]) {
+            Some(channel) => (channel.parse::<u64>())
+                .map_err(|_| "decision ask: target.channel_id must be a numeric channel id")?
+                .to_string(),
+            None if body["target"].is_null() && body["record_only"] == true => String::new(),
+            None => return Err("decision ask: the body needs target.channel_id".into()),
+        };
         Ok(Self {
             agent: field("agent_id", text(&body["agent_id"]))?,
-            channel: channel.to_string(),
+            channel,
             key: field("ref", key)?,
         })
     }
