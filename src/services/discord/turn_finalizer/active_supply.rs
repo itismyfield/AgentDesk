@@ -132,13 +132,10 @@ pub(super) fn capture_row(
         .ok_or("native result source missing")?;
     let row = inflight::load_inflight_state_read_only_result(provider, channel)?
         .ok_or("native result row not exact")?;
-    let from_pin = row.hosted_execution_nonce.is_none();
+    let from_pin = row.native_execution().is_none();
     let row = row.native_projection();
     if !native_row_matches(&row, key, source)
-        || from_pin
-            && (source.target["host"] != "tmux"
-                || row.tmux_session_name.as_deref() != source.target["owner"].as_str()
-                || !inflight::historical_input_verified(&row))
+        || from_pin && !inflight::historical_input_verified(&row)
     {
         return Err("native result row not exact".into());
     }
