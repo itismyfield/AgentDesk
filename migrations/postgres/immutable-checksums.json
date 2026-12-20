@@ -1195,6 +1195,11 @@
       "path": "migrations/postgres/0248_agy_delivery_unconfirmed_post.sql",
       "sha256": "09bbb325d024985f1ba89d7bfff2926115c7eb682ea94b57bd52085964cb3303",
       "version": 248
+    },
+    {
+      "path": "migrations/postgres/0249_decision_record_only.sql",
+      "sha256": "fce542c2b3eef68b38260720eefbe887e00ddbe7d0737f06593864291d16e82d",
+      "version": 249
     }
   ],
   "version": 1
