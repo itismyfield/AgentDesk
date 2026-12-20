@@ -30,7 +30,28 @@ agentdesk decision reply <ref|id> "추가 정보"
 agentdesk decision close <ref|id> "결론"
 ```
 
-`decision.json`에 `agent_id`, `target.channel_id`(설정에서 가져온 요청 채널이나 스레드의 ID 문자열), `ref`, `title`, `context`, `options`를 넣는다. 선택지는 2~5개이고 각각 `label`과 선택적 `key`, `detail`을 가진다. 번호 자체는 `label`이나 `key`로 쓰지 않는다. `ref`는 요청을 구분할 짧은 값이며 기본 멱등 키이므로 같은 요청을 재시도할 때 본문과 함께 유지한다.
+요청은 `decision_ask.py`로 보낸다. `target.channel_id`에는 실제 요청 채널이나 스레드의 ID 문자열을 넣는다. `ref`는 기본 멱등 키이므로 같은 요청을 재시도할 때 본문과 함께 유지한다.
+
+```json
+{
+  "agent_id": "release-helper",
+  "target": {"channel_id": "<요청 채널 ID>"},
+  "ref": "report-release",
+  "title": "새 보고서를 오늘 공개할까요?",
+  "what": "사용자가 주문을 날짜별로 확인할 수 있는 보고서를 만들었습니다.",
+  "state": "시험 주문에서는 합계가 기존 화면과 일치했습니다.",
+  "why_now": "오늘 공개해야 내일 회의에서 쓸 수 있습니다. 답을 기다리는 동안 기존 화면은 그대로입니다.",
+  "recommend": "오늘 일부 공개를 권합니다. 자료를 제때 볼 수 있고 기존 화면으로 돌아갈 수 있습니다.",
+  "options": [
+    {"label": "오늘 일부 공개", "key": "pilot", "effect": "한 팀이 새 보고서를 봅니다.", "cost": "담당자가 한 시간 동안 수치를 대조합니다.", "undo": "기존 화면으로 전환할 수 있습니다.", "next": "한 팀에만 보고서를 엽니다."},
+    {"label": "공개 보류", "key": "wait", "effect": "모두 기존 화면을 씁니다.", "cost": "내일 자료를 손으로 만듭니다.", "undo": "검토가 끝나면 공개할 수 있습니다.", "next": "회의용 자료를 준비합니다."}
+  ]
+}
+```
+
+- `title`, `what`(무슨 일), `state`(현재 상태), `why_now`(왜 지금·답을 기다리는 동안), `recommend`(추천과 이유)는 필수다. 선택지마다 `label`, `effect`(영향), `cost`(비용·위험), `undo`(되돌리기), `next`(직후 행동)를 적는다. `key`는 선택 사항이다. 모든 `label`과 `key`는 서로 달라야 하며 `2`, `2번` 같은 번호는 쓸 수 없다(`DECISION_OPTION_NAME`).
+- 빠진 칸이 있으면 `DECISION_SPEC_MISSING` 뒤에 이름을 모두 표시한다. API가 받는 선택지는 2~5개다(`DECISION_OPTION_COUNT`). 조각 키나 설명 없는 이슈 번호는 `DECISION_INTERNAL_NAME`으로 거절한다. 조각 키는 일상어로 풀고, 이슈는 `#1234(무엇이 바뀌는지)`처럼 쓴다.
+- 스크립트가 맥락은 `context`로, 선택지별 설명은 `detail`로 조립한다. Discord 본문은 2,000자가 한도다. 멘션·추천 %·상태 등 서버가 붙이는 글을 위해 API는 제목·조립된 맥락·선택지 이름과 설명·에이전트·ref의 합을 UTF-16 1,400단위로 제한한다. 이를 넘으면 `DECISION_TOO_LONG`으로 거절한다. 거절된 요청은 추천을 조회하거나 게시하지 않는다.
 
 `decision_ask.py`는 `gemini-decision` 스킬의 `decide.py`로 선택지별 추천 %(합계 100)를 채운다. 판정을 받지 못하면 %를 모두 빼고 게시하며 글에는 "추천 확인 불가"로 나온다. %를 손으로 지어내지 않는다.
 
