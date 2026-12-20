@@ -337,7 +337,10 @@ fn ownerless_v2_queue_keeps_a_new_input_and_its_retained_record() {
         assert!(held.owed.contains(&100) && held.owed.contains(&301));
 
         let boot = persistence::load_pending_queues_checked(&agy.provider, &agy.token_hash);
-        let restored = boot.queues.get(&channel).map(|queue| queue[0].message_id.get());
+        let restored = boot
+            .queues
+            .get(&channel)
+            .map(|queue| queue[0].message_id.get());
         assert_eq!(restored, Some(301));
         let restarted = ChannelMailboxRegistry::default().handle(channel);
         let hydrated = restarted.hydrate_pending_queue_from_disk(agy.clone()).await;

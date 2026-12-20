@@ -17,7 +17,13 @@ pub(super) fn save_channel_queue_locked(
             channel_id.get()
         ));
     };
-    super::super::queued_head::compat::require_legacy_write(&path)?;
+    let compat = super::super::queued_head::compat::ownerless_v2;
+    let ownerless = fs::read_to_string(&path)
+        .ok()
+        .and_then(|raw| compat(provider, &raw));
+    if ownerless.is_none() {
+        super::super::queued_head::compat::require_legacy_write(&path)?;
+    }
     #[cfg(any(test, feature = "test-support"))]
     if save_fault::take(channel_id) {
         return Err(format!(
@@ -25,7 +31,7 @@ pub(super) fn save_channel_queue_locked(
             path.display()
         ));
     }
-    if queue.is_empty() && meta.is_none() {
+    if queue.is_empty() && meta.is_none() && ownerless.is_none() {
         return match fs::remove_file(&path).map(|()| runtime_store::sync_removed(&path)) {
             Ok(()) => Ok(()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -57,8 +63,17 @@ pub(super) fn save_channel_queue_locked(
             )
         })
         .collect();
-    let json = super::super::queued_head::snapshot_json(items, meta)
-        .map_err(|error| format!("serialize pending queue {}: {error}", path.display()))?;
+    let json = match ownerless {
+        Some(_) if meta.is_some() => {
+            return Err(format!("{} keeps no legacy metadata", path.display()));
+        }
+        Some(mut snapshot) => {
+            snapshot.items = items;
+            serde_json::to_string_pretty(&snapshot)
+        }
+        None => super::super::queued_head::snapshot_json(items, meta),
+    }
+    .map_err(|error| format!("serialize pending queue {}: {error}", path.display()))?;
     let context = runtime_store::AtomicWriteContext::new("discord_pending_queue")
         .provider(provider.as_str())
         .token_hash(token_hash)
@@ -98,7 +113,9 @@ pub(super) fn load_channel_pending_queue_checked(
             ));
         }
     };
-    let (items, _) = parse_snapshot(&content)
+    let ownerless = super::super::queued_head::compat::ownerless_v2(provider, &content);
+    let (items, _) = (ownerless.map(|snapshot| Ok((snapshot.items, None))))
+        .unwrap_or_else(|| parse_snapshot(&content))
         .map_err(|error| format!("parse pending queue file {}: {error}", path.display()))?;
     let restored_override = items
         .iter()
