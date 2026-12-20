@@ -39,26 +39,21 @@ pub(super) async fn autocomplete_session(
         let Ok(live) = load_live_bound_session_ids_pg(pool).await else {
             return Vec::new();
         };
-        let partial = partial.to_string();
         let Some(kind) = crate::services::tui_o::cutover::intake_route::provider_kind(
             ctx.data().provider.as_str(),
         ) else {
             return Vec::new();
         };
-        let channel = ctx.channel_id().get();
-        tokio::task::spawn_blocking(move || {
-            catalog::provider_choices(
-                kind,
-                channel,
-                &cwd,
-                context.claude_session_id.as_deref(),
-                &live,
-                &partial,
-                deadline - std::time::Duration::from_millis(200),
-            )
-        })
+        catalog::provider_choices(
+            kind,
+            ctx.channel_id().get(),
+            cwd,
+            context.claude_session_id,
+            live,
+            partial.to_owned(),
+            deadline - std::time::Duration::from_millis(200),
+        )
         .await
-        .unwrap_or_default()
         .into_iter()
         .map(|choice| (choice.label, choice.session_id))
         .collect()

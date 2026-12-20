@@ -551,13 +551,13 @@ pub struct ResumeChoice {
     pub session_id: String,
 }
 
-pub fn provider_choices(
+pub async fn provider_choices(
     kind: crate::services::agent_protocol::RuntimeHandoffKind,
     channel: u64,
-    cwd: &str,
-    current: Option<&str>,
-    live: &HashSet<String>,
-    partial: &str,
+    cwd: String,
+    current: Option<String>,
+    live: HashSet<String>,
+    partial: String,
     deadline: Instant,
 ) -> Vec<ResumeChoice> {
     use crate::services::{
@@ -568,26 +568,28 @@ pub fn provider_choices(
         RuntimeHandoffKind::ClaudeTui => {
             let home = claude_home();
             let others = transcript_homes();
-            let launch = predicted_launch(&others, Some(channel), "");
-            let others = offered_homes(
-                others,
-                home.as_deref(),
-                launch
-                    .as_ref()
-                    .map(Option::as_deref)
-                    .map_err(String::as_str),
-            );
-            choices(
-                cwd,
-                current,
-                live,
-                home.as_deref(),
-                &others,
-                partial,
-                deadline,
-            )
+            tokio::task::spawn_blocking(move || {
+                let launch = predicted_launch(&others, Some(channel), "");
+                let others = offered_homes(
+                    others,
+                    home.as_deref(),
+                    launch
+                        .as_ref()
+                        .map(Option::as_deref)
+                        .map_err(String::as_str),
+                );
+                choices(
+                    &cwd,
+                    current.as_deref(),
+                    &live,
+                    home.as_deref(),
+                    &others,
+                    &partial,
+                    deadline,
+                )
+            })
         }
-        RuntimeHandoffKind::CodexTui => {
+        RuntimeHandoffKind::CodexTui => tokio::task::spawn_blocking(move || {
             let homes = crate::services::discord::org_schema::launch_homes(
                 crate::services::provider::ProviderKind::Codex,
                 Some(channel),
@@ -607,16 +609,16 @@ pub fn provider_choices(
                 {
                     let Some(meta) = entry
                         .meta
-                        .filter(|m| m.is_tui_compatible() && same_dir(&m.cwd, Path::new(cwd)))
+                        .filter(|m| m.is_tui_compatible() && same_dir(&m.cwd, Path::new(&cwd)))
                     else {
                         continue;
                     };
                     let Some(id) = meta.id else { continue };
-                    if Some(id.as_str()) == current
+                    if Some(id.as_str()) == current.as_deref()
                         || live.contains(&id)
-                        || !id.contains(partial)
+                        || !id.contains(&partial)
                         || seen.contains(&id)
-                        || validate_codex_target(&id, cwd, Some(&root), now).is_err()
+                        || validate_codex_target(&id, &cwd, Some(&root), now).is_err()
                     {
                         continue;
                     }
@@ -633,9 +635,11 @@ pub fn provider_choices(
                     session_id: id,
                 })
                 .collect()
-        }
-        _ => Vec::new(),
+        }),
+        _ => return Vec::new(),
     }
+    .await
+    .unwrap_or_default()
 }
 
 pub fn choices(
