@@ -1,4 +1,8 @@
-use axum::{Router, routing::get};
+use axum::{
+    Router,
+    extract::DefaultBodyLimit,
+    routing::{get, post},
+};
 
 use super::super::{
     ApiRouter, AppState, analytics, local_quotas, protected_api_domain, receipt, telemetry_latency,
@@ -18,6 +22,10 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
             .route("/token-analytics", get(receipt::get_token_analytics))
             .route("/audit-logs", get(analytics::audit_logs))
             .route("/rate-limits", get(analytics::rate_limits))
+            .route(
+                "/rate-limits/ingest",
+                post(analytics::ingest::ingest).layer(DefaultBodyLimit::max(4096)),
+            )
             .route(
                 "/telemetry/latency-range",
                 get(telemetry_latency::latency_range),

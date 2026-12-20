@@ -77,6 +77,9 @@ pub struct ProviderPressureSnapshot {
     pub fetched_at: i64,
     pub unsupported: bool,
     pub malformed: bool,
+    pub(super) available: bool,
+    pub(super) external_deadline_millis: Option<i64>,
+    pub(super) direct_fallback: Option<Box<Self>>,
 }
 
 pub fn snapshot_from_provider_payload(
@@ -108,6 +111,9 @@ pub fn snapshot_from_provider_payload(
                 fetched_at,
                 unsupported: true,
                 malformed: false,
+                available: true,
+                external_deadline_millis: None,
+                direct_fallback: None,
             },
         ));
     }
@@ -123,10 +129,14 @@ pub fn snapshot_from_provider_payload(
                 fetched_at,
                 unsupported: false,
                 malformed: true,
+                available: true,
+                external_deadline_millis: None,
+                direct_fallback: None,
             },
         ));
     };
 
+    let external_codex = provider == "codex" && payload["source"] == "external";
     let mut max_util: Option<u64> = None;
     let mut busy_reset: Option<i64> = None;
     let mut pressure_buckets = Vec::new();
@@ -140,10 +150,12 @@ pub fn snapshot_from_provider_payload(
             .and_then(Value::as_i64)
             .filter(|reset| *reset > 0);
         let util = match (limit, used) {
-            _ if bucket.get("utilization").and_then(Value::as_f64).is_some() => bucket
-                .get("utilization")
-                .and_then(Value::as_f64)
-                .map(|value| value.floor().clamp(0.0, 100.0) as u64),
+            _ if !external_codex && bucket.get("utilization").and_then(Value::as_f64).is_some() => {
+                bucket
+                    .get("utilization")
+                    .and_then(Value::as_f64)
+                    .map(|value| value.floor().clamp(0.0, 100.0) as u64)
+            }
             (Some(100), Some(used)) => {
                 if used >= 100 && remaining.is_some_and(|value| value > 0) {
                     Some(99)
@@ -191,6 +203,15 @@ pub fn snapshot_from_provider_payload(
             fetched_at,
             unsupported: false,
             malformed: !had_util_bucket,
+            available: payload["available"].as_bool().unwrap_or(true),
+            external_deadline_millis: (payload["source"] == "external")
+                .then(|| {
+                    let captured = payload["captured_at_millis"].as_i64()?;
+                    let stale = payload["stale_sec"].as_i64()?;
+                    captured.checked_add(stale.checked_mul(1000)?)
+                })
+                .flatten(),
+            direct_fallback: None,
         },
     ))
 }
@@ -198,14 +219,24 @@ pub fn snapshot_from_provider_payload(
 pub fn pressure_snapshot_from_payloads(
     payloads: &[Value],
 ) -> HashMap<String, ProviderPressureSnapshot> {
-    let mut map = HashMap::new();
+    let mut map = HashMap::<String, ProviderPressureSnapshot>::new();
     for payload in payloads {
-        if let Some((provider, snapshot)) = snapshot_from_provider_payload(payload) {
+        if let Some((provider, mut snapshot)) = snapshot_from_provider_payload(payload) {
             let profile_id = payload
                 .get("profile_id")
                 .and_then(Value::as_str)
                 .unwrap_or("default");
-            map.insert(auth_profiles::account_key(&provider, profile_id), snapshot);
+            let key = auth_profiles::account_key(&provider, profile_id);
+            if snapshot.external_deadline_millis.is_some() {
+                snapshot.direct_fallback = map.remove(&key).map(Box::new);
+            } else if let Some(external) = map
+                .get_mut(&key)
+                .filter(|current| current.external_deadline_millis.is_some())
+            {
+                external.direct_fallback = Some(Box::new(snapshot));
+                continue;
+            }
+            map.insert(key, snapshot);
         }
     }
     map
@@ -227,6 +258,24 @@ pub fn evaluate_provider_pressure(
         );
     };
 
+    let (snapshot, expired_external) = match snapshot.external_deadline_millis {
+        Some(deadline)
+            if !snapshot.available
+                || now.saturating_mul(1000) >= deadline
+                || now < snapshot.fetched_at
+                || snapshot
+                    .pressure_buckets
+                    .iter()
+                    .all(|bucket| bucket.reset_at.is_some_and(|reset| reset <= now)) =>
+        {
+            (
+                snapshot.direct_fallback.as_deref().unwrap_or(snapshot),
+                snapshot.direct_fallback.is_none(),
+            )
+        }
+        _ => (snapshot, false),
+    };
+
     if snapshot.unsupported {
         return ProviderPressureDecision::allow(
             PressureReasonCode::UnsupportedProvider,
@@ -236,7 +285,7 @@ pub fn evaluate_provider_pressure(
     }
 
     let cache_age = now.saturating_sub(snapshot.fetched_at);
-    if cache_age > stale_sec {
+    if expired_external || (snapshot.external_deadline_millis.is_none() && cache_age > stale_sec) {
         let mut decision = ProviderPressureDecision::allow(
             PressureReasonCode::StaleTelemetry,
             provider_owned,
