@@ -5,8 +5,14 @@ use serde_json::{Value, json};
 
 use super::discord_port::RoutineBotHttpPort;
 use super::provider_choice::{AgentProviderChannels, ProviderChoice, channel_snowflake};
-use super::store::{ClaimedRoutineRun, RoutineStore};
+use super::store::{ClaimedRoutineRun, CloseOutcome, RoutineStore};
 use crate::services::message_outbox::OutboxMessage;
+
+pub(super) enum InputOutcome {
+    Enqueued(Value),
+    Expired,
+    Unchanged,
+}
 
 pub(super) async fn enqueue(
     store: &RoutineStore,
@@ -16,11 +22,15 @@ pub(super) async fn enqueue(
     checkpoint: Option<Value>,
     last_result: Option<String>,
     next_due_at: Option<DateTime<Utc>>,
-) -> Result<Option<Value>> {
+) -> Result<InputOutcome> {
     let Some((target, content, mut result)) =
         prepare(store, bot_http, claimed, &prompt, checkpoint.as_ref()).await?
     else {
-        return Ok(None);
+        return Ok(if store.expire_run_if_due(&claimed.run_id).await? {
+            InputOutcome::Expired
+        } else {
+            InputOutcome::Unchanged
+        });
     };
 
     if let Some(last_result) = last_result {
@@ -35,19 +45,22 @@ pub(super) async fn enqueue(
         reason_code: Some("routine_input"),
         session_key: Some(&session_key),
     };
-    if !store
-        .enqueue_agent_input(
-            &claimed.run_id,
-            input,
-            result.clone(),
-            checkpoint,
-            next_due_at,
-        )
-        .await?
-    {
-        return Ok(None);
-    }
-    Ok(Some(result))
+    Ok(
+        match store
+            .enqueue_agent_input(
+                &claimed.run_id,
+                input,
+                result.clone(),
+                checkpoint,
+                next_due_at,
+            )
+            .await?
+        {
+            CloseOutcome::Closed => InputOutcome::Enqueued(result),
+            CloseOutcome::Expired => InputOutcome::Expired,
+            CloseOutcome::Unchanged => InputOutcome::Unchanged,
+        },
+    )
 }
 
 async fn prepare(

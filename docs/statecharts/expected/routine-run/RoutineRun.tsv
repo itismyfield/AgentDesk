@@ -9,3 +9,4 @@ routine-run/RoutineRunScriptAgent.cfg	RoutineRun	ScriptHasNoAgentInput	-
 routine-run/RoutineRunSharedThread.cfg	RoutineRun	OutboxHasExpectedTarget	-
 routine-run/RoutineRunSplitEnqueue.cfg	RoutineRun	EnqueueAndCompletionAtomic,NoDuplicateInput	-
 routine-run/RoutineRunThread.cfg	RoutineRun	-	-
+routine-run/RoutineRunWakeWatch.cfg	RoutineRun	-	-

@@ -6,8 +6,9 @@ use super::super::{
     execution_mode::{RunnerSpec, map_definition_write_error},
 };
 use super::{
-    ExecutionDefinition, NewRoutine, ProviderChoice, Result, RoutinePatch, RoutineRecord,
-    RoutineStore, Uuid, anyhow, json, normalize_optional_text, validate_routine_schedule,
+    ExecutionDefinition, NewRoutine, ProviderChoice, Result, RoutineLifecycle, RoutinePatch,
+    RoutineRecord, RoutineStore, Uuid, anyhow, json, normalize_optional_text,
+    validate_routine_schedule,
 };
 
 impl RoutineStore {
@@ -32,6 +33,7 @@ impl RoutineStore {
             headless_failure_notice_limit,
             &choice,
             None,
+            RoutineLifecycle::default(),
         )
         .await
     }
@@ -43,6 +45,7 @@ impl RoutineStore {
         headless_failure_notice_limit: i32,
         choice: &ProviderChoice,
         hook_token_sha256: Option<&str>,
+        lifecycle: RoutineLifecycle,
     ) -> Result<RoutineRecord> {
         if execution.is_some() {
             new_routine.execution_strategy = "fresh".to_string();
@@ -78,13 +81,13 @@ impl RoutineStore {
                 id, agent_id, script_ref, name, status, execution_strategy,
                 schedule, next_due_at, checkpoint, discord_thread_id, timeout_secs,
                 fallback_agent_id, max_retries, execution_mode, runner,
-                headless_failure_notice_limit, provider, model
+                headless_failure_notice_limit, provider, model, wake_on_check, one_shot, expires_at
             )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)
             RETURNING id, agent_id, script_ref, name, status, execution_strategy,
                       schedule, next_due_at, last_run_at, last_result, checkpoint,
                       discord_thread_id, timeout_secs, fallback_agent_id, max_retries,
-                      in_flight_run_id, pause_reason,
+                      in_flight_run_id, pause_reason, wake_on_check, one_shot, expires_at,
                       created_at, updated_at
             "#,
         )
@@ -106,6 +109,9 @@ impl RoutineStore {
         .bind(headless_failure_notice_limit)
         .bind(&choice.provider)
         .bind(&choice.model)
+        .bind(lifecycle.wake_on_check)
+        .bind(lifecycle.one_shot)
+        .bind(lifecycle.expires_at)
         .fetch_one(&*self.pool)
         .await
         .map_err(|e| map_definition_write_error("attach routine", e))
@@ -193,10 +199,11 @@ impl RoutineStore {
                 updated_at = NOW()
             WHERE id = $1
               AND status <> 'detached'
+              AND COALESCE(pause_reason, '') NOT IN ('completed', 'expired')
             RETURNING id, agent_id, script_ref, name, status, execution_strategy,
                       schedule, next_due_at, last_run_at, last_result, checkpoint,
                       discord_thread_id, timeout_secs, fallback_agent_id, max_retries,
-                      in_flight_run_id, pause_reason,
+                      in_flight_run_id, pause_reason, wake_on_check, one_shot, expires_at,
                       created_at, updated_at
             "#,
         )

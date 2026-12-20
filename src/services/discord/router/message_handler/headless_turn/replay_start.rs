@@ -42,18 +42,36 @@ pub(super) struct Prepared<'a> {
 }
 
 impl Request<'_> {
+    fn queued_context(&self) -> Result<Option<String>, HeadlessTurnStartError> {
+        if metadata_silent_flag(self.metadata) || metadata_delivery_bot(self.metadata).is_some() {
+            return Err(HeadlessTurnStartError::Internal(
+                "queued input cannot preserve delivery options".into(),
+            ));
+        }
+        Ok(build_headless_trigger_context(self.source, self.metadata))
+    }
+
     pub(super) async fn offer_busy(
         &self,
     ) -> Result<Option<HeadlessTurnStartOutcome>, HeadlessTurnStartError> {
         #[cfg(unix)]
+        if self.provider == &ProviderKind::Antigravity
+            && crate::services::tui_o::writer::agy_delivery::custody_open(self.channel.get())
         {
             use crate::services::agy_acp::recorded_steering::SteeringOffer;
             use crate::services::discord::router::intake_gate::busy_inject::acp_steer;
+            let context = self.queued_context()?;
             let offered = acp_steer::offer_body(
                 self.shared,
                 self.channel.get(),
                 self.reservation.user_msg_id().get(),
-                async { Some(decision_drain::turn_input(self.text)) },
+                async {
+                    let text = decision_drain::turn_input(self.text);
+                    Some(match context {
+                        Some(context) => format!("{context}\n\n{text}"),
+                        None => text,
+                    })
+                },
             )
             .await;
             match offered {
@@ -92,7 +110,7 @@ impl Request<'_> {
             decision_drain::turn_input(self.text),
             self.metadata,
             Some("http_start"),
-            None,
+            self.queued_context()?,
         );
         let outcome =
             mailbox_enqueue_intervention(self.shared, self.provider, self.channel, entry).await;

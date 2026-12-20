@@ -382,7 +382,7 @@ impl SupervisedWorkerRegistry {
                     Ok(None)
                 }
             }
-            ServerWorkerId::RoutineRuntime => {
+            ServerWorkerId::RoutineRuntime | ServerWorkerId::RoutineExecution => {
                 if !self.config.routines.enabled {
                     self.log_skip(spec, "routines.enabled=false");
                     return Ok(None);
@@ -403,23 +403,28 @@ impl SupervisedWorkerRegistry {
                 };
                 let routines_config = self.config.routines.clone();
                 let routine_health_registry = self.health_registry.clone();
-                let instance_id = self.cluster_runtime.instance_id().to_owned();
-                self.register_leader_tokio(spec, move || {
-                    let routine_pg_pool = routine_pg_pool.clone();
-                    let routine_health_registry = routine_health_registry.clone();
-                    let routines_config = routines_config.clone();
-                    let instance_id = instance_id.clone();
-                    async move {
-                        super::super::routine_runtime::routine_runtime_loop(
-                            routine_pg_pool,
-                            routine_health_registry,
-                            routines_config,
+                let cluster = self.cluster_runtime.clone();
+                use super::super::routine_runtime::{routine_execution_loop, routine_upkeep_loop};
+                if spec.id == ServerWorkerId::RoutineRuntime {
+                    self.register_leader_tokio(spec, move || {
+                        routine_upkeep_loop(
+                            routine_pg_pool.clone(),
+                            routine_health_registry.clone(),
+                            routines_config.clone(),
                             tick_secs,
-                            &instance_id,
                         )
-                        .await;
-                    }
-                });
+                    });
+                } else {
+                    self.register_tokio(spec, move || {
+                        routine_execution_loop(
+                            routine_pg_pool.clone(),
+                            routine_health_registry.clone(),
+                            routines_config.clone(),
+                            tick_secs,
+                            cluster.clone(),
+                        )
+                    });
+                }
                 Ok(None)
             }
         }

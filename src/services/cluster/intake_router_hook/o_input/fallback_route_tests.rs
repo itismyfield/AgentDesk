@@ -453,3 +453,37 @@ async fn o_home_change_drains_when_worker_recovers_pg() {
     );
     f.finish().await;
 }
+
+#[tokio::test]
+async fn routine_channel_honors_node_override_without_dispatch_pg() {
+    let _config = install(|_| {});
+    let f = Fixture::new("8484001").await;
+    sqlx::query("UPDATE agents SET default_execution_node_id=NULL WHERE id='custody-agent'")
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    f.home(&OwnerIdentity::new("claude", &f.channel), Some("mac-b"))
+        .await;
+    let target = || routine_execution_target(&f.pool, "claude", &f.channel, "mac-a", false);
+    assert_eq!(target().await.unwrap().as_deref(), Some("mac-b"));
+    offline(&f, "mac-b").await;
+    assert_eq!(target().await.unwrap(), None);
+    let writes: i64 = sqlx::query_scalar(
+        "SELECT (SELECT count(*) FROM intake_outbox) + (SELECT count(*) FROM audit_logs WHERE entity_type='task_dispatch')",
+    ).fetch_one(&f.pool).await.unwrap();
+    assert_eq!(writes, 0);
+    f.finish().await;
+}
+
+#[tokio::test]
+async fn routine_channel_follows_unadopted_live_session_pg() {
+    let _config = install(active("8484002"));
+    let f = Fixture::new("8484002").await;
+    sqlx::query("INSERT INTO sessions(session_key,provider,status,channel_id,instance_id,last_heartbeat) VALUES('claude:mac-b:8484002','claude','idle',$1,'mac-b',NOW())")
+        .bind(&f.channel).execute(&f.pool).await.unwrap();
+    let target = routine_execution_target(&f.pool, "claude", &f.channel, "mac-a", false)
+        .await
+        .unwrap();
+    assert_eq!(target.as_deref(), Some("mac-b"));
+    f.finish().await;
+}

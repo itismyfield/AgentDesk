@@ -890,6 +890,15 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
             248,
             &["enum:public.agent_quality_event_type:agy_delivery_unconfirmed_post"],
         ),
+        (
+            249,
+            &[
+                "column:routines.wake_on_check",
+                "column:routines.one_shot",
+                "column:routines.expires_at",
+                "constraint:routines_wake_lifecycle_check",
+            ],
+        ),
     ];
     for &(version, objects) in expected {
         if version != kakao_index_checks.0 {
