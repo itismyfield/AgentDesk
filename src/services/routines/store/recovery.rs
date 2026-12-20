@@ -1,6 +1,7 @@
 use super::*;
 use crate::services::message_outbox::{OutboxMessage, enqueue_outbox_pg_on_tx};
 use crate::services::routines::action::checkpoint;
+use sqlx::Acquire;
 
 #[derive(sqlx::FromRow)]
 struct ClosingRun {
@@ -10,6 +11,8 @@ struct ClosingRun {
     started_at: DateTime<Utc>,
     checkpoint: Option<Value>,
     from_hook: bool,
+    one_shot: bool,
+    expires_at: Option<DateTime<Utc>>,
 }
 
 impl RoutineStore {
@@ -18,7 +21,8 @@ impl RoutineStore {
         run_id: &str,
         close: CloseRun<'_>,
         input: Option<OutboxMessage<'_>>,
-    ) -> Result<bool> {
+        only_if_expired: bool,
+    ) -> Result<CloseOutcome> {
         let agent_completion = close
             .result_json
             .as_ref()
@@ -53,19 +57,21 @@ impl RoutineStore {
         let target: Option<ClosingRun> = sqlx::query_as(
             r#"
             SELECT r.id AS routine_id, r.schedule, r.next_due_at, rr.started_at,
-                   r.checkpoint,
+                   r.checkpoint, r.one_shot, r.expires_at,
                    COALESCE(rr.run_spec->>'source' = 'hook', FALSE) AS from_hook
             FROM routine_runs rr
             JOIN routines r ON r.id = rr.routine_id
             WHERE rr.id = $1
               AND rr.status = 'running'
               AND r.in_flight_run_id = rr.id
-              AND (NOT $2 OR (rr.action = 'agent' AND rr.lease_expires_at > NOW()))
+              AND (NOT $2 OR (rr.action = 'agent' AND rr.lease_expires_at > clock_timestamp()))
+              AND (NOT $3 OR (r.expires_at <= clock_timestamp() AND rr.lease_expires_at > clock_timestamp()))
             FOR UPDATE OF rr, r
             "#,
         )
         .bind(run_id)
         .bind(input.is_some())
+        .bind(only_if_expired)
         .fetch_optional(&mut *tx)
         .await
         .map_err(|e| anyhow!("close run {run_id}: lock running run: {e}"))?;
@@ -77,12 +83,53 @@ impl RoutineStore {
             started_at,
             checkpoint: previous_checkpoint,
             from_hook,
+            one_shot,
+            expires_at,
         }) = target
         else {
             tx.commit().await?;
-            return Ok(false);
+            return Ok(CloseOutcome::Unchanged);
         };
-        let scheduled_next_due_at = if from_hook {
+        let mut expired = if let Some(deadline) = expires_at
+            && (input.is_some() || only_if_expired)
+        {
+            sqlx::query_scalar::<_, bool>("SELECT clock_timestamp() >= $1")
+                .bind(deadline)
+                .fetch_one(&mut *tx)
+                .await?
+        } else {
+            false
+        };
+        if only_if_expired && !expired {
+            return Ok(CloseOutcome::Unchanged);
+        }
+        let accepting_input = !expired && run_status == "succeeded" && input.is_some();
+        if accepting_input && let Some(input) = input {
+            if let Some(deadline) = expires_at {
+                let mut pending = tx.begin().await?;
+                enqueue_outbox_pg_on_tx(&mut pending, input).await?;
+                expired = sqlx::query_scalar::<_, bool>("SELECT clock_timestamp() >= $1")
+                    .bind(deadline)
+                    .fetch_one(&mut *pending)
+                    .await?;
+                if expired {
+                    pending.rollback().await?;
+                } else {
+                    pending.commit().await?;
+                }
+            } else {
+                enqueue_outbox_pg_on_tx(&mut tx, input).await?;
+            }
+        }
+        let terminal = if expired {
+            result_json = Some(json!({"reason": "expired"}));
+            Some("expired")
+        } else if one_shot && accepting_input {
+            Some("completed")
+        } else {
+            None
+        };
+        let scheduled_next_due_at = if from_hook || terminal.is_some() {
             None
         } else if close.next_due_at.should_update() {
             close.next_due_at.value()
@@ -106,10 +153,14 @@ impl RoutineStore {
         } else {
             None
         };
-        let should_update_next_due_at =
-            !from_hook && (close.next_due_at.should_update() || scheduled_next_due_at.is_some());
-        let checkpoint =
-            checkpoint::preserve_quiet_until(checkpoint, quiet_until, previous_checkpoint);
+        let should_update_next_due_at = terminal.is_some()
+            || (!from_hook
+                && (close.next_due_at.should_update() || scheduled_next_due_at.is_some()));
+        let checkpoint = if expired {
+            None
+        } else {
+            checkpoint::preserve_quiet_until(checkpoint, quiet_until, previous_checkpoint)
+        };
 
         let routine_updated = sqlx::query(
             r#"
@@ -128,18 +179,22 @@ impl RoutineStore {
         .bind(&routine_id)
         .bind(scheduled_next_due_at)
         .bind(&checkpoint)
-        .bind(last_result)
-        .bind(close.pause_routine)
+        .bind(if expired {
+            Some("expired")
+        } else {
+            last_result
+        })
+        .bind(terminal.is_some() || close.pause_routine)
         .bind(run_id)
         .bind(should_update_next_due_at)
-        .bind(close.pause_reason)
+        .bind(terminal.or(close.pause_reason))
         .execute(&mut *tx)
         .await
         .map_err(|e| anyhow!("close run {run_id}: update routine {routine_id}: {e}"))?;
 
         if routine_updated.rows_affected() != 1 {
-            tx.commit().await?;
-            return Ok(false);
+            tx.rollback().await?;
+            return Ok(CloseOutcome::Unchanged);
         }
 
         let run_updated = sqlx::query(
@@ -171,10 +226,10 @@ impl RoutineStore {
             "#,
         )
         .bind(run_id)
-        .bind(run_status)
-        .bind(close.action)
+        .bind(if expired { "skipped" } else { run_status })
+        .bind(if expired { Some("skip") } else { close.action })
         .bind(&result_json)
-        .bind(error)
+        .bind(if expired { None } else { error })
         .execute(&mut *tx)
         .await
         .map_err(|e| anyhow!("close run {run_id}: update run: {e}"))?;
@@ -182,12 +237,131 @@ impl RoutineStore {
         if run_updated.rows_affected() != 1 {
             return Err(anyhow!("close run {run_id}: running run guard lost row"));
         }
-        if run_status == "succeeded"
-            && let Some(input) = input
-        {
-            enqueue_outbox_pg_on_tx(&mut tx, input).await?;
-        }
         tx.commit().await?;
-        Ok(true)
+        Ok(if expired {
+            CloseOutcome::Expired
+        } else {
+            CloseOutcome::Closed
+        })
+    }
+
+    pub async fn expire_inactive_routines(&self) -> Result<u64> {
+        Ok(sqlx::query(
+            "UPDATE routines SET status = 'paused', pause_reason = 'expired',
+             last_result = 'expired', next_due_at = NULL, updated_at = NOW()
+             WHERE in_flight_run_id IS NULL AND status IN ('enabled', 'paused')
+               AND COALESCE(pause_reason, '') NOT IN ('expired', 'completed')
+               AND expires_at <= clock_timestamp()",
+        )
+        .execute(self.pool())
+        .await?
+        .rows_affected())
+    }
+
+    pub async fn next_routine_expiry(&self) -> Result<Option<DateTime<Utc>>> {
+        Ok(sqlx::query_scalar(
+            "SELECT MIN(expires_at) FROM routines
+             WHERE in_flight_run_id IS NULL AND status IN ('enabled', 'paused')
+               AND COALESCE(pause_reason, '') NOT IN ('expired', 'completed')",
+        )
+        .fetch_one(self.pool())
+        .await?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::test_postgres_db::TestPostgresDb;
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn expiring_routine_keeps_a_live_claim_but_cannot_accept_late_input_pg() {
+        let db = TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let store = RoutineStore::new_with_timezone_and_checkpoint_limit(
+            Arc::new(pool.clone()),
+            "UTC",
+            4096,
+        );
+        let routine = |name: &str| NewRoutine {
+            agent_id: None,
+            fallback_agent_id: None,
+            max_retries: None,
+            script_ref: Some(format!("{name}.js")),
+            name: name.into(),
+            status: None,
+            execution_strategy: "fresh".into(),
+            schedule: Some("@every 60s".into()),
+            next_due_at: Some(Utc::now() - chrono::Duration::minutes(1)),
+            checkpoint: None,
+            discord_thread_id: None,
+            timeout_secs: None,
+        };
+        let live = routine("late");
+        let live = store.attach_routine(live).await.unwrap();
+        let claim = store.claim_run_now(&live.id).await.unwrap().unwrap();
+        assert!(store.claim_agent_input(&claim.run_id).await.unwrap());
+        sqlx::query("UPDATE routines SET expires_at = clock_timestamp() WHERE id = $1")
+            .bind(&live.id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let never_started = store.attach_routine(routine("old")).await.unwrap();
+        sqlx::query("UPDATE routines SET expires_at = clock_timestamp() WHERE id = $1")
+            .bind(&never_started.id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(
+            store
+                .claim_run_now(&never_started.id)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(store.claim_due_runs(5).await.unwrap().is_empty());
+        assert_eq!(store.expire_inactive_routines().await.unwrap(), 1);
+        let waiting = store.get_routine(&live.id).await.unwrap().unwrap();
+        assert_eq!(
+            waiting.in_flight_run_id.as_deref(),
+            Some(claim.run_id.as_str())
+        );
+        let input = crate::services::message_outbox::OutboxMessage {
+            target: "channel:6551001",
+            content: "input must not be enqueued",
+            bot: "announce",
+            source: "routine-runtime",
+            reason_code: Some("routine_input"),
+            session_key: None,
+        };
+        assert!(matches!(
+            store
+                .enqueue_agent_input(
+                    &claim.run_id,
+                    input,
+                    json!({"reason":"input_enqueued"}),
+                    Some(json!({"discard":true})),
+                    None
+                )
+                .await
+                .unwrap(),
+            CloseOutcome::Expired
+        ));
+        let final_row = store.get_routine(&live.id).await.unwrap().unwrap();
+        assert_eq!(final_row.pause_reason.as_deref(), Some("expired"));
+        assert_eq!(final_row.next_due_at, None);
+        assert_eq!(final_row.checkpoint, None);
+        assert!(!store.resume_routine(&live.id, None).await.unwrap());
+        let runs = store.list_runs(&live.id, 5).await.unwrap();
+        assert_eq!(runs[0].status, "skipped");
+        assert_eq!(runs[0].result_json.as_ref().unwrap()["reason"], "expired");
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM message_outbox")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(count, 0);
+
+        pool.close().await;
+        db.drop().await;
     }
 }

@@ -557,12 +557,7 @@ pub async fn start_agent_turn(
         );
     };
 
-    let origin = crate::services::agents::input_result::metadata_origin_id(metadata.as_ref())
-        .filter(|_| {
-            !metadata
-                .as_ref()
-                .is_some_and(|value| value.get("routine_id").is_some())
-        });
+    let origin = crate::services::agents::input_result::metadata_origin_id(metadata.as_ref());
     let start = match target
         .prepare_http_start(registry, body.source, metadata)
         .await

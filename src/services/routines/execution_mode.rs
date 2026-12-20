@@ -14,13 +14,14 @@ pub use runner::RunnerSpec;
 use runner::validate_runner;
 
 /// DB constraints that back the API checks when a concurrent writer races past them.
-const DEFINITION_CONSTRAINTS: [&str; 6] = [
+const DEFINITION_CONSTRAINTS: [&str; 7] = [
     "routines_execution_mode_check",
     "routines_runner_shape_check",
     "routines_script_ref_runner_check",
     "routines_explicit_mode_fresh_check",
     "routines_headless_failure_notice_limit_check",
     "routines_model_requires_provider_check",
+    "routines_wake_lifecycle_check",
 ];
 
 enum_labels!(
@@ -281,6 +282,8 @@ pub struct ClaimDefinitionRow {
     pub definition: StoredExecutionDefinition,
     pub agent_id: Option<String>,
     pub discord_thread_id: Option<String>,
+    pub wake_on_check: bool,
+    pub expires_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 impl ClaimDefinitionRow {
@@ -293,6 +296,8 @@ impl ClaimDefinitionRow {
             "runner": projection.runner,
             "agent_id": self.agent_id,
             "discord_thread_id": self.discord_thread_id,
+            "wake_on_check": self.wake_on_check,
+            "expires_at": self.expires_at,
         })
     }
 }

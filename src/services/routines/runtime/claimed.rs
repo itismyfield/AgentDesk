@@ -10,7 +10,11 @@ pub async fn execute_claimed_script_run(
     pause_on_terminal_failure: bool,
     hook_trigger: Option<Value>,
 ) -> Result<Option<RoutineRunOutcome>> {
-    let script = if store.run_has_quickjs_runner(&claimed).await? {
+    let (has_runner, wake, has_deadline) = store.run_script_flags(&claimed).await?;
+    if has_deadline && store.expire_run_if_due(&claimed.run_id).await? {
+        return Ok(Some(expired_outcome(claimed)));
+    }
+    let mut script = if has_runner {
         loader.get_script(&claimed.script_ref).and_then(|script| {
             script.ok_or_else(|| {
                 anyhow::anyhow!("routine script {} is not loaded", claimed.script_ref)
@@ -21,6 +25,31 @@ pub async fn execute_claimed_script_run(
             "unsupported routine runner or delivery target"
         ))
     };
+    if script
+        .as_ref()
+        .is_ok_and(|script| trigger::declares_wake(&script.metadata) != wake)
+    {
+        script = Err(anyhow::anyhow!(
+            "wake check declaration and routine definition do not match"
+        ));
+    }
+    if wake && let Ok(loaded) = &script {
+        if !store.heartbeat_run(&claimed.run_id).await? {
+            return Ok(None);
+        }
+        let loaded = loaded.clone();
+        let action = tokio::task::spawn_blocking(move || trigger::wake_action(&loaded)).await?;
+        if has_deadline && store.expire_run_if_due(&claimed.run_id).await? {
+            return Ok(Some(expired_outcome(claimed)));
+        }
+        match action {
+            Ok(action) => {
+                return close_action(store, bot_http, claimed, action, pause_on_terminal_failure)
+                    .await;
+            }
+            Err(error) => script = Err(error),
+        }
+    }
     let from_hook = hook_trigger.is_some();
     let mut trigger = hook_trigger;
     let mut quiet_until = None;
@@ -198,6 +227,9 @@ pub async fn execute_claimed_script_run(
             }));
         }
     };
+    if has_deadline && store.expire_run_if_due(&claimed.run_id).await? {
+        return Ok(Some(expired_outcome(claimed)));
+    }
     run_diagnostics::action(
         store,
         &claimed,

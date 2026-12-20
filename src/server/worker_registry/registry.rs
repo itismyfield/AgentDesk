@@ -382,7 +382,7 @@ impl SupervisedWorkerRegistry {
                     Ok(None)
                 }
             }
-            ServerWorkerId::RoutineRuntime => {
+            ServerWorkerId::RoutineRuntime | ServerWorkerId::RoutineExecution => {
                 if !self.config.routines.enabled {
                     self.log_skip(spec, "routines.enabled=false");
                     return Ok(None);
@@ -403,23 +403,30 @@ impl SupervisedWorkerRegistry {
                 };
                 let routines_config = self.config.routines.clone();
                 let routine_health_registry = self.health_registry.clone();
-                let instance_id = self.cluster_runtime.instance_id().to_owned();
-                self.register_leader_tokio(spec, move || {
+                let cluster = self.cluster_runtime.clone();
+                let upkeep = spec.id == ServerWorkerId::RoutineRuntime;
+                let run = move || {
                     let routine_pg_pool = routine_pg_pool.clone();
                     let routine_health_registry = routine_health_registry.clone();
                     let routines_config = routines_config.clone();
-                    let instance_id = instance_id.clone();
+                    let cluster = cluster.clone();
                     async move {
                         super::super::routine_runtime::routine_runtime_loop(
                             routine_pg_pool,
                             routine_health_registry,
                             routines_config,
                             tick_secs,
-                            &instance_id,
+                            cluster,
+                            upkeep,
                         )
                         .await;
                     }
-                });
+                };
+                if upkeep {
+                    self.register_leader_tokio(spec, run);
+                } else {
+                    self.register_tokio(spec, run);
+                }
                 Ok(None)
             }
         }

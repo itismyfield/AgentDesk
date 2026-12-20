@@ -18,6 +18,7 @@ pub(super) async fn route_by_preference(
     ctx: &IntakeRouterContext<'_>,
     requirements: &ExecutionRequirements,
     preferred_node: Option<&str>,
+    placement: PlacementPurpose,
 ) -> IntakeRouterDecision {
     // A per-agent primary opts only this agent into bounded compatible fallback.
     // Agents without it retain the existing global/label routing policy.
@@ -163,6 +164,9 @@ pub(super) async fn route_by_preference(
                         "pick_intake_target cannot return no-preference after non-empty preference gate"
                     ),
                 };
+                if placement != PlacementPurpose::Input {
+                    return IntakeRouterDecision::RanLocal { reason };
+                }
                 return selected.local(pool, ctx, reason).await;
             }
         };
@@ -194,6 +198,7 @@ pub(super) async fn route_by_preference(
                 ObserveTargetKind::PreferredLabels
             },
             requirements,
+            placement,
         )
         .await;
         if capacity_aware
@@ -203,6 +208,9 @@ pub(super) async fn route_by_preference(
         {
             candidates.retain(|candidate| candidate.instance_id != target);
             continue;
+        }
+        if placement != PlacementPurpose::Input {
+            return decision;
         }
         return selected.record(pool, ctx, decision).await;
     }
@@ -305,6 +313,7 @@ pub(super) async fn route_node_override_without_owner(
         &agent_id,
         ObserveTargetKind::NodeOverride,
         requirements,
+        PlacementPurpose::Input,
     )
     .await;
     selected.record(pool, ctx, decision).await

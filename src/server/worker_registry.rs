@@ -63,6 +63,7 @@ enum ServerWorkerId {
     DelegationResultCards,
     WsBatchFlusher,
     RoutineRuntime,
+    RoutineExecution,
     SessionDiscovery,
     WatcherSupervisor,
     LocalMaintenance,
@@ -185,7 +186,7 @@ pub(crate) struct WorkerSpec {
     pub(crate) notes: &'static str,
 }
 
-pub(crate) const WORKER_SPECS: [WorkerSpec; 12] = [
+pub(crate) const WORKER_SPECS: [WorkerSpec; 13] = [
     WorkerSpec {
         id: ServerWorkerId::GithubSync,
         name: "github_sync_loop",
@@ -296,7 +297,7 @@ pub(crate) const WORKER_SPECS: [WorkerSpec; 12] = [
         name: "routine-runtime",
         kind: WorkerKind::TokioTask,
         target: "routine_runtime_loop",
-        responsibility: "Run scheduled JS routines independent of the policy-tick engine",
+        responsibility: "Seed and maintain scheduled routine state",
         owner: "server::worker_registry",
         start_stage: WorkerStartStage::AfterBootReconcile,
         start_order: 55,
@@ -306,6 +307,21 @@ pub(crate) const WORKER_SPECS: [WorkerSpec; 12] = [
         health_owner: "routine_runs row state and tracing logs",
         notes: "Skipped when routines.enabled=false or postgres pool unavailable; \
                 performs boot recovery of stale running runs before the tick loop starts",
+    },
+    WorkerSpec {
+        id: ServerWorkerId::RoutineExecution,
+        name: "routine-execution",
+        kind: WorkerKind::TokioTask,
+        target: "routine_runtime_loop",
+        responsibility: "Run scheduled routines assigned to this execution node",
+        owner: "server::worker_registry",
+        start_stage: WorkerStartStage::AfterBootReconcile,
+        start_order: 56,
+        restart_policy: WorkerRestartPolicy::SkipWhenDisabled,
+        shutdown_policy: WorkerShutdownPolicy::RuntimeShutdown,
+        execution_scope: WorkerExecutionScope::WorkerLocal,
+        health_owner: "routine_runs row state and tracing logs",
+        notes: "Skipped when routines.enabled=false or postgres pool unavailable",
     },
     WorkerSpec {
         id: ServerWorkerId::SessionDiscovery,

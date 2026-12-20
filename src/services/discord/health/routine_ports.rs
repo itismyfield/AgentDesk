@@ -18,6 +18,34 @@ pub(crate) fn routine_bot_http_port(
     registry.map(|registry| registry as &dyn RoutineBotHttpPort)
 }
 
+pub(crate) async fn routine_gateway_holder(
+    registry: &HealthRegistry,
+    pool: &PgPool,
+    provider: &ProviderKind,
+    channel: u64,
+) -> anyhow::Result<Option<String>> {
+    let bots = super::runtime_resolve::collect_provider_runtimes(registry, provider.as_str()).await;
+    let mut bot = None;
+    for (_, runtime) in &bots {
+        let settings = runtime.settings.read().await;
+        let candidate = settings.allowed_channel_ids.contains(&channel)
+            || (bots.len() == 1 && settings.allowed_channel_ids.is_empty());
+        if candidate && bot.replace(runtime).is_some() {
+            return Ok(None);
+        }
+    }
+    let Some(bot) = bot else { return Ok(None) };
+    use crate::services::discord::runtime_bootstrap::{
+        discord_gateway_lock_id, registered_gateway_holder,
+    };
+    Ok(registered_gateway_holder(
+        pool,
+        discord_gateway_lock_id(&bot.token_hash),
+        provider.as_str(),
+    )
+    .await?)
+}
+
 impl RoutineBotHttpPort for HealthRegistry {
     fn resolve<'a>(&'a self, bot: &'a str) -> BoxFuture<'a, RoutineBotHttpResult> {
         Box::pin(resolve_bot_http(self, bot))

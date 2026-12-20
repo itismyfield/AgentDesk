@@ -868,14 +868,32 @@ async fn routine_schedule_notifies_and_deadline_ignores_claimed_rows_pg() {
     assert!(store.claim_due_runs(1).await.unwrap().is_empty());
 
     sqlx::query("UPDATE routines SET next_due_at = NOW() WHERE id = $1")
-        .bind(row.id)
+        .bind(&row.id)
         .execute(&pool)
         .await
         .unwrap();
     tokio::time::timeout(Wait::from_secs(1), wakeup.changed())
         .await
         .unwrap();
-    assert_eq!(store.claim_due_runs(1).await.unwrap().len(), 1);
+    sqlx::query(
+        "INSERT INTO routines (id, status, name, script_ref, next_due_at)
+         SELECT 'foreign-' || n, 'enabled', 'foreign', 'foreign.js', NOW() - interval '10 minutes'
+         FROM generate_series(1, 65) AS n",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let local = &row.id;
+    let claimed = store
+        .claim_placed_due_runs(1, |(id, _, _)| async move { Ok(&id == local) })
+        .await
+        .unwrap();
+    assert_eq!(claimed.len(), 1);
+    assert_eq!(claimed[0].routine_id, row.id);
+    sqlx::query("UPDATE routines SET status = 'paused' WHERE id LIKE 'foreign-%'")
+        .execute(&pool)
+        .await
+        .unwrap();
     assert!(
         scheduler_deadlines(store.pool(), None, None)
             .await
@@ -884,6 +902,66 @@ async fn routine_schedule_notifies_and_deadline_ignores_claimed_rows_pg() {
             .is_none()
     );
     drop(wakeup);
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn wake_check_rejects_shell_text_and_manual_or_hook_activation_pg() {
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    sqlx::query(
+        "INSERT INTO agents (id, name, provider, discord_channel_cc)
+         VALUES ('watch-agent', 'Watch Agent', 'claude', '8484002')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let scripts = tempfile::tempdir().unwrap();
+    let state = conditional_state(pool.clone(), scripts.path());
+    let app = conditional_router(state);
+    let peer = "100.64.0.1:1";
+    let (status, _, _) = conditional_request(
+        &app,
+        "POST",
+        "/api/routines",
+        peer,
+        r#"{"agent_id":"watch-agent","wake_on_check":true,"command":"printf invalid"}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let (status, _, _) = conditional_request(
+        &app,
+        "POST",
+        "/api/routines",
+        peer,
+        r#"{"agent_id":"watch-agent","script_ref":"watch.js","wake_on_check":true,"hook":true}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let (status, _, created) = conditional_request(
+        &app, "POST", "/api/routines", peer,
+        r#"{"agent_id":"watch-agent","script_ref":"watch.js","wake_on_check":true,"one_shot":true,"expires_at":"2100-01-01T00:00:00Z"}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(created["routine"]["wake_on_check"], true);
+    assert_eq!(created["routine"]["one_shot"], true);
+    let id = created["routine"]["id"].as_str().unwrap();
+    let (status, _, _) = conditional_request(
+        &app,
+        "POST",
+        &format!("/api/routines/{id}/run-now"),
+        peer,
+        "{}",
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let runs: i64 = sqlx::query_scalar("SELECT count(*) FROM routine_runs")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(runs, 0);
     pool.close().await;
     db.drop().await;
 }

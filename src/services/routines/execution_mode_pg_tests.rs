@@ -952,3 +952,138 @@ async fn failed_agent_input_insert_does_not_consume_the_checkpoint_pg() {
     pool.close().await;
     db.drop().await;
 }
+
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn command_watch_consumes_only_the_first_committed_input_pg() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    insert_boot_agent(&pool).await;
+    let store = store(&pool);
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = dir.path().join("watch.js");
+    std::fs::write(
+        &manifest,
+        r#"agentdesk.routines.register({metadata: {check: {
+          wake_on_check: true, entrypoint: "probe", prompt: "Inspect the result."
+        }}});"#,
+    )
+    .unwrap();
+    let probe = dir.path().join("probe");
+    std::fs::write(
+        &probe,
+        "#!/bin/sh\ntest -f detected || exit 1\nprintf 'new result'\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&probe, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let loader = RoutineScriptLoader::new().unwrap();
+    let script_ref = loader.load_script(dir.path(), &manifest).unwrap();
+    let definition = ExecutionDefinition {
+        mode: RoutineExecutionMode::Channel,
+        runner: RunnerSpec::quickjs(&script_ref),
+    };
+    let mut scheduled = routine(&script_ref, "fresh", None);
+    scheduled.schedule = Some("@every 60s".into());
+    let attached = store
+        .attach_routine_with_choice(
+            scheduled,
+            Some(&definition),
+            3,
+            &Default::default(),
+            None,
+            crate::services::routines::store::RoutineLifecycle {
+                wake_on_check: true,
+                one_shot: true,
+                expires_at: Some(Utc::now() + Duration::hours(1)),
+            },
+        )
+        .await
+        .unwrap();
+    let bot = InputBotHttp {
+        thread_http: None,
+        mention: Some(410),
+    };
+    assert!(store.claim_run_now(&attached.id).await.unwrap().is_none());
+
+    let (_, skipped) = run_due_tick(&store, &loader, Some(&bot), None, 1, false)
+        .await
+        .unwrap();
+    assert_eq!(skipped[0].status, "skipped");
+    assert_eq!(
+        store
+            .get_routine(&attached.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        "enabled"
+    );
+    std::fs::write(dir.path().join("detected"), "").unwrap();
+    let make_due = || RoutinePatch {
+        next_due_at: Some(Some(Utc::now() - Duration::minutes(1))),
+        ..Default::default()
+    };
+    store
+        .patch_routine(&attached.id, make_due())
+        .await
+        .unwrap()
+        .unwrap();
+    sqlx::query(
+        "ALTER TABLE message_outbox ADD CONSTRAINT reject_test_wake CHECK (source <> 'routine-runtime')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (_, failed) = run_due_tick(&store, &loader, Some(&bot), None, 1, false)
+        .await
+        .unwrap();
+    assert_eq!(failed[0].status, "failed");
+    let rolled_back = store.get_routine(&attached.id).await.unwrap().unwrap();
+    assert_eq!(rolled_back.status, "enabled");
+    assert!(rolled_back.in_flight_run_id.is_none());
+    sqlx::query("ALTER TABLE message_outbox DROP CONSTRAINT reject_test_wake")
+        .execute(&pool)
+        .await
+        .unwrap();
+    store
+        .patch_routine(&attached.id, make_due())
+        .await
+        .unwrap()
+        .unwrap();
+    let (_, completed) = run_due_tick(&store, &loader, Some(&bot), None, 1, false)
+        .await
+        .unwrap();
+    assert_eq!(
+        completed[0].result_json.as_ref().unwrap()["reason"],
+        "input_enqueued"
+    );
+    let final_row = store.get_routine(&attached.id).await.unwrap().unwrap();
+    assert_eq!(final_row.pause_reason.as_deref(), Some("completed"));
+    assert_eq!(final_row.next_due_at, None);
+    assert!(
+        !store
+            .resume_routine(&attached.id, Some(make_due().next_due_at.unwrap()))
+            .await
+            .unwrap()
+    );
+    assert!(
+        store
+            .patch_routine(&attached.id, make_due())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let messages: Vec<String> =
+        sqlx::query_scalar("SELECT content FROM message_outbox WHERE source = 'routine-runtime'")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(messages.len(), 1);
+    assert!(messages[0].contains("Inspect the result."));
+    assert!(messages[0].contains("new result"));
+
+    pool.close().await;
+    db.drop().await;
+}

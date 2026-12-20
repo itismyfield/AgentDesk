@@ -13,7 +13,7 @@ impl RoutineStore {
             SELECT id, agent_id, script_ref, name, status, execution_strategy,
                    schedule, next_due_at, last_run_at, last_result, checkpoint,
                    discord_thread_id, timeout_secs, fallback_agent_id, max_retries,
-                   in_flight_run_id, pause_reason,
+                   in_flight_run_id, pause_reason, wake_on_check, one_shot, expires_at,
                    created_at, updated_at
             FROM routines
             WHERE ($1::text IS NULL OR agent_id = $1)
@@ -34,7 +34,7 @@ impl RoutineStore {
             SELECT id, agent_id, script_ref, name, status, execution_strategy,
                    schedule, next_due_at, last_run_at, last_result, checkpoint,
                    discord_thread_id, timeout_secs, fallback_agent_id, max_retries,
-                   in_flight_run_id, pause_reason,
+                   in_flight_run_id, pause_reason, wake_on_check, one_shot, expires_at,
                    created_at, updated_at
             FROM routines
             WHERE id = $1

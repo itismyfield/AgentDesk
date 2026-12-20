@@ -894,6 +894,10 @@ async fn start_reserved_headless_turn_admitted(
         &turn_host,
     );
     let registration = if http_input {
+        inflight_state.followup_reply_context = super::super::response_format::merge_reply_contexts(
+            reply_context.clone(),
+            build_headless_trigger_context(source, metadata.as_ref()),
+        );
         inflight_state.followup_preserve_on_cancel = true;
         live_bridge::register_or_requeue(shared, &provider, &inflight_state, &cancel_token).await
     } else {

@@ -19,38 +19,38 @@ pub(super) async fn routine_runtime_loop(
     health_registry: Option<Arc<HealthRegistry>>,
     routines_config: crate::config::RoutinesConfig,
     tick_interval_secs: u64,
-    instance_id: &str,
+    cluster: crate::services::cluster::node_registry::ClusterRuntime,
+    upkeep: bool,
 ) {
-    use crate::services::routines::{
-        DueTickOptions, RoutineAction, RoutineStore, after_startup_grace, run_due_tick,
-    };
+    use crate::services::routines::{RoutineStore, after_startup_grace, execute_due_runs};
     let boot = tokio::time::Instant::now();
     let Some(tick_interval_secs) = std::num::NonZeroU64::new(tick_interval_secs) else {
         tracing::warn!(target: TRACING_TARGET, "routine runtime not started: tick_interval_secs must be greater than zero");
         return;
     };
 
-    let _routine_action_validator: fn(serde_json::Value) -> anyhow::Result<RoutineAction> =
-        crate::services::routines::validate_routine_action;
-
     let routine_script_dirs = routines_config.script_dirs();
-    let initial_script_dirs = routine_script_dirs.clone();
-    let script_loader = match tokio::task::spawn_blocking(move || {
-        routine_script_audit::load_registry(&initial_script_dirs)
-    })
-    .await
-    {
-        Ok(Ok((loader, count))) => {
-            tracing::info!(target: TRACING_TARGET, count, "routine script registry initialized");
-            loader
-        }
-        Ok(Err(e)) => {
-            tracing::warn!(target: TRACING_TARGET, error = %e, "routine runtime not started: script registry initialization failed");
-            return;
-        }
-        Err(e) => {
-            tracing::warn!(target: TRACING_TARGET, error = %e, "routine runtime not started: script registry blocking task failed");
-            return;
+    let script_loader = if upkeep {
+        None
+    } else {
+        let initial_script_dirs = routine_script_dirs.clone();
+        match tokio::task::spawn_blocking(move || {
+            routine_script_audit::load_registry(&initial_script_dirs)
+        })
+        .await
+        {
+            Ok(Ok((loader, count))) => {
+                tracing::info!(target: TRACING_TARGET, count, "routine script registry initialized");
+                Some(loader)
+            }
+            Ok(Err(e)) => {
+                tracing::warn!(target: TRACING_TARGET, error = %e, "routine runtime not started: script registry initialization failed");
+                return;
+            }
+            Err(e) => {
+                tracing::warn!(target: TRACING_TARGET, error = %e, "routine runtime not started: script registry blocking task failed");
+                return;
+            }
         }
     };
 
@@ -59,29 +59,21 @@ pub(super) async fn routine_runtime_loop(
         routines_config.default_timezone.clone(),
         routines_config.max_checkpoint_bytes,
     );
+    if !upkeep
+        && cluster.is_clustered()
+        && crate::db::postgres::pressure_snapshot(store.pool()).background_budget() < 2
+    {
+        tracing::warn!(target: TRACING_TARGET, "routine execution needs two background PostgreSQL connections for placement");
+    }
     let mut wakeup = pg_wakeup::subscribe(store.pool(), Topic::RoutineDue);
     let mut config_updates = crate::config_live_reload::subscribe();
-    routine_script_audit::warn_once_unregistered(pg_pool.as_ref(), &routine_script_dirs).await;
+    if script_loader.is_some() {
+        routine_script_audit::warn_once_unregistered(pg_pool.as_ref(), &routine_script_dirs).await;
+    }
     let bot_http = health_registry
         .as_deref()
         .map(|registry| registry as &dyn RoutineBotHttpPort);
     let discord_logger = build_routine_discord_logger(pg_pool, health_registry.clone());
-    match store.recover_stale_running_runs().await {
-        Ok(recovered) if !recovered.is_empty() => {
-            for run in &recovered {
-                discord_logger.log_recovery(&store, run).await;
-            }
-            tracing::info!(
-                target: TRACING_TARGET,
-                recovered = recovered.len(),
-                "routine boot recovery: stale runs marked interrupted"
-            )
-        }
-        Ok(_) => {}
-        Err(e) => {
-            tracing::warn!(target: TRACING_TARGET, error = %e, "routine boot recovery failed")
-        }
-    }
     let tick = Duration::from_secs(tick_interval_secs.get());
     let mut next_script_check = tokio::time::Instant::now();
     let mut next_stale_scan = tokio::time::Instant::now();
@@ -91,28 +83,46 @@ pub(super) async fn routine_runtime_loop(
         let routines_config = crate::config_live_reload::current()
             .map(|cfg| cfg.routines.clone())
             .unwrap_or_else(|| routines_config.clone());
-        match store.recover_stale_running_runs().await {
-            Ok(recovered) if !recovered.is_empty() => {
-                for run in &recovered {
-                    discord_logger.log_recovery(&store, run).await;
-                }
-                tracing::info!(
-                    target: TRACING_TARGET,
-                    recovered = recovered.len(),
-                    "routine periodic recovery: expired-lease runs marked interrupted"
-                )
+        if upkeep {
+            if routines_config.max_due_per_tick > 0
+                && boot.elapsed() >= Duration::from_secs(routines_config.startup_grace_secs)
+                && let Err(error) = store.seed_due_schedules().await
+            {
+                tracing::warn!(target: TRACING_TARGET, %error, "routine schedule seeding failed");
             }
-            Ok(_) => {}
-            Err(e) => {
-                tracing::warn!(target: TRACING_TARGET, error = %e, "routine periodic recovery failed")
+            match store.recover_stale_running_runs().await {
+                Ok(recovered) if !recovered.is_empty() => {
+                    for run in &recovered {
+                        discord_logger.log_recovery(&store, run).await;
+                    }
+                    tracing::info!(
+                        target: TRACING_TARGET,
+                        recovered = recovered.len(),
+                        "routine periodic recovery: expired-lease runs marked interrupted"
+                    )
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    tracing::warn!(target: TRACING_TARGET, error = %e, "routine periodic recovery failed")
+                }
+            }
+            if let Err(error) = store.expire_inactive_routines().await {
+                tracing::warn!(target: TRACING_TARGET, %error, "routine expiry failed");
             }
         }
-        if routines_config.hot_reload && tokio::time::Instant::now() >= next_script_check {
-            next_script_check = reload_scripts(&script_loader, &routine_script_dirs, tick).await;
+        if let Some(loader) = &script_loader
+            && routines_config.hot_reload
+            && tokio::time::Instant::now() >= next_script_check
+        {
+            next_script_check = reload_scripts(loader, &routine_script_dirs, tick).await;
         }
         // Paused routines are never claimed, so alert on ones paused past the threshold
         // instead of letting them silently never run again. 0 (the default) disables it.
-        let stale_paused_alert_secs = routines_config.stale_paused_alert_secs;
+        let stale_paused_alert_secs = if upkeep {
+            routines_config.stale_paused_alert_secs
+        } else {
+            0
+        };
         if stale_paused_alert_secs > 0 && tokio::time::Instant::now() >= next_stale_scan {
             next_stale_scan = tokio::time::Instant::now()
                 + paused_alert_interval(routines_config.stale_paused_alert_ttl_secs, tick);
@@ -141,11 +151,15 @@ pub(super) async fn routine_runtime_loop(
         }
         // Opt-in auto-resume, only for `pause_reason = 'failure'` routines; 0 (the default)
         // disables it, e.g. 3600 resumes after a 1-hour backoff.
-        let auto_resume_secs = routines_config.failure_pause_auto_resume_secs;
+        let auto_resume_secs = if upkeep {
+            routines_config.failure_pause_auto_resume_secs
+        } else {
+            0
+        };
         let pause_on_terminal_failure = routines_config.failure_pause_auto_resume_secs > 0;
         // Failure alerts are not tied to the pause knob: 0 there still alerts at this streak.
         let max_consecutive_failures = routines_config.max_consecutive_failures;
-        if pause_on_terminal_failure {
+        if auto_resume_secs > 0 {
             let now = chrono::Utc::now();
             let cutoff = now - chrono::Duration::seconds(auto_resume_secs as i64);
             match store.list_failure_paused_routines(cutoff).await {
@@ -186,18 +200,42 @@ pub(super) async fn routine_runtime_loop(
                 }
             }
         }
-        if tokio::time::Instant::now() >= next_claim {
-            let due_tick = run_due_tick(
-                &store,
-                &script_loader,
-                bot_http,
-                Some(&discord_logger),
-                DueTickOptions {
-                    max_due_per_tick: routines_config.max_due_per_tick,
-                    instance_id: Some(instance_id),
-                },
-                pause_on_terminal_failure,
-            );
+        if let Some(loader) = &script_loader
+            && tokio::time::Instant::now() >= next_claim
+        {
+            let due_tick = async {
+                let (routine_store, node, registry) =
+                    (&store, &cluster, health_registry.as_deref());
+                if node.is_clustered() {
+                    let pressure = crate::db::postgres::pressure_snapshot(store.pool());
+                    if pressure
+                        .background_budget()
+                        .saturating_sub(pressure.in_flight())
+                        < 2
+                    {
+                        return Ok((0, Vec::new()));
+                    }
+                }
+                let claimed = store.claim_placed_due_runs(routines_config.max_due_per_tick, |candidate| async move {
+                    Ok(match is_local_routine(routine_store, node, registry, candidate).await {
+                        Ok(local) => local,
+                        Err(error) => {
+                            tracing::warn!(target: TRACING_TARGET, %error, "routine placement proof unavailable");
+                            false
+                        }
+                    })
+                }).await?;
+                Ok(execute_due_runs(
+                    &store,
+                    loader,
+                    bot_http,
+                    Some(&discord_logger),
+                    Some(cluster.instance_id()),
+                    pause_on_terminal_failure,
+                    claimed,
+                )
+                .await)
+            };
             match after_startup_grace(boot.elapsed(), routines_config.startup_grace_secs, due_tick)
                 .await
             {
@@ -233,7 +271,7 @@ pub(super) async fn routine_runtime_loop(
                     .saturating_sub(boot.elapsed());
                 if let Some(due) = deadlines
                     .due
-                    .filter(|_| routines_config.max_due_per_tick > 0)
+                    .filter(|_| !upkeep && routines_config.max_due_per_tick > 0)
                 {
                     let gate = grace_remaining
                         .max(next_claim.saturating_duration_since(tokio::time::Instant::now()));
@@ -242,7 +280,7 @@ pub(super) async fn routine_runtime_loop(
                 } else if !grace_remaining.is_zero() {
                     wait = wait.min(grace_remaining);
                 }
-                if let Some(due) = deadlines.lease {
+                if upkeep && let Some(due) = deadlines.lease {
                     wait = wait.min(deadline_delay(deadlines.observed_at, due, tick));
                 }
                 if let Some(due) = deadlines.auto_resume {
@@ -268,6 +306,16 @@ pub(super) async fn routine_runtime_loop(
         if stale_after.is_some() {
             wait = wait.min(next_stale_scan.saturating_duration_since(tokio::time::Instant::now()));
         }
+        if upkeep {
+            match store.next_routine_expiry().await {
+                Ok(Some(due)) => wait = wait.min(deadline_delay(chrono::Utc::now(), due, tick)),
+                Ok(None) => {}
+                Err(error) => {
+                    tracing::warn!(target: TRACING_TARGET, %error, "routine expiry deadline read failed");
+                    wait = wait.min(tick);
+                }
+            }
+        }
         let deadline = tokio::time::Instant::now() + wait;
         loop {
             tokio::select! {
@@ -280,12 +328,70 @@ pub(super) async fn routine_runtime_loop(
                     break;
                 }
                 () = tokio::time::sleep_until(deadline) => break,
-                () = tokio::time::sleep_until(next_script_check), if routines_config.hot_reload => {
-                    next_script_check = reload_scripts(&script_loader, &routine_script_dirs, tick).await;
+                () = tokio::time::sleep_until(next_script_check), if routines_config.hot_reload && script_loader.is_some() => {
+                    if let Some(loader) = &script_loader {
+                        next_script_check = reload_scripts(loader, &routine_script_dirs, tick).await;
+                    }
                 }
             }
         }
     }
+}
+
+async fn is_local_routine(
+    store: &crate::services::routines::RoutineStore,
+    cluster: &crate::services::cluster::node_registry::ClusterRuntime,
+    registry: Option<&HealthRegistry>,
+    (_, agent, mode): (String, Option<String>, Option<String>),
+) -> anyhow::Result<bool> {
+    use crate::services::routines::provider_choice::{
+        AgentProviderChannels, ProviderChoice, channel_snowflake,
+    };
+    if !cluster.is_clustered() {
+        return Ok(true);
+    }
+    let Some(agent) = agent.filter(|_| mode.as_deref() != Some("script")) else {
+        return Ok(cluster.leader_epoch().is_some());
+    };
+    let Some(registry) = registry else {
+        return Ok(false);
+    };
+    let channels = match AgentProviderChannels::load(store.pool(), &agent).await {
+        Ok(channels) => channels,
+        Err(error) => {
+            tracing::warn!(%error, "routine placement channel unavailable");
+            return Ok(false);
+        }
+    };
+    let Some((route, channel)) = channels
+        .route(&agent, &ProviderChoice::default())
+        .ok()
+        .and_then(|route| channel_snowflake(&route.channel).map(|channel| (route, channel)))
+    else {
+        return Ok(false);
+    };
+    let Some(gateway) = crate::services::discord::health::routine_ports::routine_gateway_holder(
+        registry,
+        store.pool(),
+        &route.provider,
+        channel,
+    )
+    .await?
+    else {
+        return Ok(false);
+    };
+    Ok(
+        crate::services::cluster::intake_router_hook::routine_execution_target(
+            store.pool(),
+            route.provider.as_str(),
+            &channel.to_string(),
+            &gateway,
+            mode.as_deref() != Some("channel"),
+        )
+        .await?
+        .as_deref()
+            == Some(cluster.instance_id()),
+    )
 }
 
 #[derive(sqlx::FromRow)]
@@ -308,17 +414,21 @@ pub(super) async fn scheduler_deadlines(
             SELECT NOW() AS observed_at,
                 (SELECT next_due_at FROM routines
                  WHERE status = 'enabled' AND next_due_at IS NOT NULL AND in_flight_run_id IS NULL
+                   AND (expires_at IS NULL OR expires_at > clock_timestamp())
                  ORDER BY next_due_at LIMIT 1) AS due,
                 (SELECT lease_expires_at FROM routine_runs
                  WHERE status = 'running' AND lease_expires_at IS NOT NULL
                  ORDER BY lease_expires_at LIMIT 1) AS lease,
                 (SELECT MIN(updated_at) + ($1::bigint * INTERVAL '1 second')
                  FROM routines WHERE $1 IS NOT NULL AND status = 'paused'
+                   AND COALESCE(pause_reason, '') NOT IN ('completed', 'expired')
                    AND updated_at >= $3::timestamptz - ($1::bigint * INTERVAL '1 second')) AS stale_alert,
                 EXISTS (SELECT 1 FROM routines WHERE $1 IS NOT NULL AND status = 'paused'
+                        AND COALESCE(pause_reason, '') NOT IN ('completed', 'expired')
                         AND updated_at < $3::timestamptz - ($1::bigint * INTERVAL '1 second')) AS stale_paused,
                 (SELECT MIN(updated_at) + ($2::bigint * INTERVAL '1 second')
                  FROM routines WHERE $2 IS NOT NULL AND status = 'paused' AND pause_reason = 'failure'
+                   AND (expires_at IS NULL OR expires_at > clock_timestamp())
                    AND (schedule IS NOT NULL OR next_due_at IS NOT NULL)) AS auto_resume
             "#,
     )
