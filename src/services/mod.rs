@@ -1,7 +1,6 @@
 pub(crate) use adk_engine::services::agent_channels;
 pub use adk_engine::services::agents;
 pub use adk_engine::services::api_friction;
-pub use adk_engine::services::codex_tmux_wrapper;
 pub use adk_engine::services::decision_gate;
 pub use adk_runtime::services::agent_protocol;
 pub use adk_runtime::services::agent_recovery;
@@ -96,7 +95,6 @@ pub use adk_engine::services::slo;
 pub(crate) use adk_engine::services::stale_turn_reconciler;
 #[cfg(test)]
 pub(crate) use adk_engine::services::tmux_turn_liveness;
-pub use adk_engine::services::tmux_wrapper;
 pub(crate) use adk_runtime::services::release_source;
 pub(crate) use adk_runtime::services::resident_loops;
 pub use adk_runtime::services::session_backend;

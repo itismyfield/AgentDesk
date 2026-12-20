@@ -1286,22 +1286,6 @@ Removed in #9278 along with the legacy dispatch delivery, auto-queue and kanban 
     callers are now child-internal), and the module-internal
     `normalize_transcript_fallback_offset` stays private; below the giant-file
     threshold).
-  - `src/services/codex_tmux_wrapper.rs` (giant review surface; +30 from #3557 Codex review: cap the idle recv_timeout by the remaining hard-ceiling budget (+boundary tests); Codex tmux wrapper JSON
-    event parser and relay bridge for native Codex session events — bugfix only
-    outside an extraction plan; +65 from #3275: capture per-call
-    `token_count.info.last_token_usage` and re-emit it as a Claude-compatible
-    nested `usage` on the success result frame so watcher-owned codex turns
-    persist token telemetry — never the session-cumulative
-    `info.total_token_usage`; +66 from #3557 (B): bound the post-first-event
-    `recv()` with an idle recv-timeout + absolute per-turn ceiling so a hung
-    Codex process that stops emitting JSON without exiting is killed and rejoins
-    the error path instead of looking "busy" to the watcher indefinitely — the
-    13125s outlier source; +18 from #3557 (B) codex r2: this path runs `codex
-    exec` over a pipe (no tmux pane to `capture-pane`), so the JSON stream is the
-    only liveness signal — raised the generous idle default 1800s -> 3600s so a
-    normal long SILENT tool run (e.g. a big build) is never mistaken for an idle
-    hang, with the 4h hard ceiling as the real backstop, and noted the limitation
-    in the idle-kill error message + a delayed-event test).
   - `src/services/tui_prompt_dedupe.rs` (sub-1000 production root after #4712 pure-move decomposition: runtime/session mappings and prompt anchors moved to `tui_prompt_dedupe/runtime_binding.rs`; direct observation, relay leases, and SSH markers moved to `observation.rs`; JSONL extraction, replay identity, and prompt matching moved to `extract.rs`; state expiry helpers moved to `state.rs`; all inline tests moved to `tests.rs`; parent re-exports preserve existing call paths; +7 from #4693: seal a local-only raw/envelope half collapsed by the Discord marker gate so its stable entry ID remains replay-immune after a watermark reset; +29 from #4567: classify start-anchored structured task notifications as status-only observations before generic external-input ownership, preserving task-card/status delivery while leaving the next human prompt immediately admissible; -41 from #4591 R4: remove
     observation-layer raw/envelope pairing while leaving local execution independent of Discord rendering; local stable entry
     IDs are recorded after note delivery or when a duplicate marker half is sealed,
@@ -2290,7 +2274,6 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/claude_tui/hook_relay/ordered_queue.rs`
 - `src/services/codex.rs`
 - `src/services/codex/herdr_turn.rs`
-- `src/services/codex_tmux_wrapper.rs`
 - `src/services/codex_tui/input.rs`
 - `src/services/discord/commands/control.rs`
 - `src/services/discord/commands/restart/herdr.rs`

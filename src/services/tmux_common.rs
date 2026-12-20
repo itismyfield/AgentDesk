@@ -19,8 +19,7 @@ pub use session_markers::{
 };
 
 use std::collections::HashSet;
-use std::fs::{File, OpenOptions};
-use std::io::Write;
+use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 
@@ -611,122 +610,8 @@ pub fn write_tmux_owner_marker(tmux_session_name: &str) -> Result<(), String> {
         .map_err(|e| format!("Failed to write tmux owner marker: {}", e))
 }
 
-/// Append-only JSONL writer that reopens the path when external rotation
-/// replaces the file behind the path with a different inode.
-#[derive(Debug)]
-pub struct RotatingJsonlWriter {
-    path: PathBuf,
-    file: File,
-}
-
-impl RotatingJsonlWriter {
-    pub fn open(path: impl Into<PathBuf>) -> std::io::Result<Self> {
-        let path = path.into();
-        let file = open_jsonl_append_file(&path)?;
-        Ok(Self { path, file })
-    }
-
-    pub fn write_line(&mut self, line: &str) -> std::io::Result<()> {
-        self.reopen_if_path_replaced()?;
-        writeln!(self.file, "{}", line)?;
-        self.file.flush()
-    }
-
-    pub fn sync_all(&mut self) -> std::io::Result<()> {
-        self.file.sync_all()
-    }
-    fn reopen_if_path_replaced(&mut self) -> std::io::Result<()> {
-        if path_points_to_different_file(&self.file, &self.path)? {
-            self.file = open_jsonl_append_file(&self.path)?;
-        }
-        Ok(())
-    }
-}
-
-fn open_jsonl_append_file(path: &Path) -> std::io::Result<File> {
-    OpenOptions::new().create(true).append(true).open(path)
-}
-
-/// #2442 — JSONL sentinel emitted by wrappers so the watcher /
-/// recovery_engine can graduate the 2s drain quiet-period and 2s
-/// ready-probe interval.
-///
-/// The wrapper writes one line per event directly to the session JSONL
-/// using the same append-then-flush path as normal stream-json output.
-/// Two flavors:
-///  - `terminal_end` — emitted by `scopeguard` at wrapper exit (any exit
-///    path the runtime can observe — clean exit, panic unwind). The
-///    consumer treats this as a deterministic drain marker so the 2s
-///    quiet-period in `recovery_engine.rs` can short-circuit. We still
-///    keep the 2s fallback for SIGKILL paths that bypass scopeguard.
-///  - `ready_for_input` — emitted by each wrapper immediately before/after
-///    handing stdin off to the provider when the provider has signalled
-///    readiness. The 2s probe-interval in `tmux.rs` short-circuits on
-///    arrival; if the wrapper never writes (e.g. SIGKILL mid-turn) the
-///    probe falls back to its existing cadence.
-///
-/// Both helpers are best-effort: a failure to write the sentinel never
-/// affects the wrapper's primary work. Errors are silently dropped — the
-/// 2s fallbacks on the consumer side keep behavior correct.
-#[derive(Clone, Copy, Debug)]
-pub enum WrapperSentinel<'a> {
-    /// Wrapper is exiting. `exit` carries the runtime-derived reason
-    /// string (`exit:N` / `signal:N` / `still_running`) for diagnostics.
-    TerminalEnd { exit: &'a str },
-    /// Provider has signalled readiness — wrapper is about to (or just
-    /// did) accept further stdin. `provider` identifies the wrapper kind.
-    ReadyForInput { provider: &'a str },
-}
-
-/// Public name of the JSONL `type` field for the terminal-end sentinel.
-/// Exposed as a constant so consumers (recovery_engine.rs) and producers
-/// (wrappers) can agree on the wire-level event name without string
-/// duplication.
-pub const WRAPPER_TERMINAL_END_EVENT: &str = "terminal_end";
 /// Public name of the JSONL `type` field for the ready-for-input sentinel.
 pub const WRAPPER_READY_FOR_INPUT_EVENT: &str = "ready_for_input";
-
-/// Emit a sentinel line into the session JSONL. Best-effort; errors are
-/// swallowed because the consumer-side fallbacks (2s drain quiet-period,
-/// 2s ready-probe interval) keep behavior correct even when the sentinel
-/// never lands.
-pub fn emit_wrapper_sentinel(output_file: &str, sentinel: WrapperSentinel<'_>) {
-    let line = match sentinel {
-        WrapperSentinel::TerminalEnd { exit } => serde_json::json!({
-            "type": WRAPPER_TERMINAL_END_EVENT,
-            "exit": exit,
-            "ts": chrono::Utc::now().to_rfc3339(),
-        }),
-        WrapperSentinel::ReadyForInput { provider } => serde_json::json!({
-            "type": WRAPPER_READY_FOR_INPUT_EVENT,
-            "provider": provider,
-            "ts": chrono::Utc::now().to_rfc3339(),
-        }),
-    };
-    let Ok(mut writer) = RotatingJsonlWriter::open(output_file) else {
-        return;
-    };
-    let _ = writer.write_line(&line.to_string());
-    let _ = writer.sync_all();
-}
-
-#[cfg(unix)]
-fn path_points_to_different_file(file: &File, path: &Path) -> std::io::Result<bool> {
-    use std::os::unix::fs::MetadataExt;
-
-    let file_meta = file.metadata()?;
-    let path_meta = match std::fs::metadata(path) {
-        Ok(meta) => meta,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(error) => return Err(error),
-    };
-    Ok(file_meta.dev() != path_meta.dev() || file_meta.ino() != path_meta.ino())
-}
-
-#[cfg(not(unix))]
-fn path_points_to_different_file(_file: &File, _path: &Path) -> std::io::Result<bool> {
-    Ok(false)
-}
 
 // ── Rolling head-truncate for session jsonl ─────────────────────────────
 //
@@ -888,7 +773,7 @@ fn truncate_jsonl_head_with_invalidation(
 fn open_rotation_target_without_waiting(path: &Path) -> std::io::Result<File> {
     use std::os::unix::fs::OpenOptionsExt;
 
-    OpenOptions::new()
+    std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK)
         .open(path)
@@ -984,17 +869,6 @@ fn rotation_staging_sibling(path: &Path) -> PathBuf {
 const ROTATION_STAGING_INFIX: &str = ".truncate.";
 const ROTATION_STAGING_SUFFIX: &str = ".tmp";
 
-/// Whether the file `path` names is no longer the one the open fd holds. Called at
-/// both ends of a rotation (#5452 PR-A): after the open, closing the window between
-/// an ownership verdict and the rewrite it authorises, and again immediately before
-/// the rename, closing the window that reopens while the staging file is written.
-/// `path` is the resolved path that verdict was reached on, so its last component
-/// was a real file and not a link; `symlink_metadata` now disagreeing with the
-/// open fd means the entry was replaced since. Refuse, having written nothing; an
-/// entry that is simply gone is not the judged file either. `symlink_metadata`, not
-/// `metadata`, because following the link would land on the same inode the open did
-/// and the two would agree — also why `path_points_to_different_file` is not reused.
-///
 /// Two windows are left, and both are the same missing primitive. The check before
 /// the rename is a separate syscall from the rename, which resolves `path` again
 /// and removes whatever entry it finds; an entry replaced in between is still the
@@ -1024,22 +898,6 @@ pub(crate) fn rotation_target_was_swapped(_file: &File, _path: &Path) -> std::io
     Ok(false)
 }
 
-/// Whether the rotation target's length has moved since `snapshot_size` was read
-/// off this same fd (#5452 R2). Called immediately before the rename, where it is
-/// an exact detector rather than a heuristic: this rewrite is the only thing that
-/// ever shortens a relay jsonl and the wrappers write through `RotatingJsonlWriter`,
-/// which only appends — so an unchanged length means no write completed inside the
-/// window, and a changed one means at least one did and its bytes exist nowhere but
-/// the inode the rename is about to unlink.
-///
-/// Compared with `!=` and not `>`. Growth is the only reachable direction today,
-/// which is exactly why equality costs nothing: it drops the dependency on that
-/// argument staying true. A record whose body and newline left as separate
-/// `write_all` calls needs no special case either — "not the snapshotted length"
-/// already covers a half-written record.
-///
-/// It answers about bytes only. An entry replaced by a different file of the same
-/// length is `rotation_target_was_swapped`'s question, and both are asked.
 fn rotation_target_size_changed(file: &File, snapshot_size: u64) -> std::io::Result<bool> {
     Ok(file.metadata()?.len() != snapshot_size)
 }
@@ -1204,15 +1062,6 @@ pub fn classify_watcher_jsonl_owner(output_path: &str, session_name: &str) -> Wa
     // root placed inside one loses its cap rather than gaining permission to rewrite
     // a provider's file.
     //
-    // Losing the cap has a running cost, so it is worth being exact about it rather
-    // than filing it as "refused, no harm done". This rotation is the only thing that
-    // ever shortens a relay jsonl — the wrappers write through `RotatingJsonlWriter`,
-    // which only appends — so a file refused here grows without bound for as long as
-    // the session lives, until `cleanup_session_temp_files` deletes it at teardown or
-    // recreate. Nothing polls it, nothing alarms on it, and the single WARN
-    // `rotate_owned_jsonl` emits per path per process is the only signal it will ever
-    // produce. Still the right way to be wrong: the alternative is rewriting the head
-    // of a file another process is holding coordinates into.
     let owned = [
         session_temp_path(session_name, "jsonl"),
         legacy_tmp_session_path(session_name, "jsonl"),
@@ -1330,6 +1179,8 @@ fn adk_path_holds_resolved_file(candidate: &Path, resolved: &Path) -> bool {
 #[cfg(test)]
 mod rotation_gate_tests {
     use super::*;
+    use std::fs::OpenOptions;
+    use std::io::Write;
 
     const CAP: u64 = 200;
     const KEEP: u64 = 100;
@@ -2080,46 +1931,6 @@ mod sentinel_tests {
         group
             .split(|c: char| !c.is_ascii_alphanumeric())
             .any(is_claude_tui_duration_token)
-    }
-
-    /// #2442 — round-trip the sentinel through the same code path the
-    /// wrappers use, then verify the consumer-side tail-peek picks it up.
-    #[test]
-    fn emit_wrapper_sentinel_writes_terminal_end_line() {
-        let tdir = tempfile::tempdir().unwrap();
-        let path = tdir.path().join("session.jsonl");
-        // Seed with normal output so the sentinel lands in the tail
-        // window after some legit content.
-        std::fs::write(&path, "{\"type\":\"assistant\",\"text\":\"hi\"}\n").unwrap();
-
-        emit_wrapper_sentinel(
-            path.to_str().unwrap(),
-            WrapperSentinel::TerminalEnd { exit: "exit:0" },
-        );
-
-        let content = std::fs::read_to_string(&path).unwrap();
-        assert!(
-            content.contains(&format!("\"type\":\"{}\"", WRAPPER_TERMINAL_END_EVENT)),
-            "terminal_end sentinel must be present in the jsonl, got:\n{content}",
-        );
-        assert!(content.contains("\"exit\":\"exit:0\""));
-    }
-
-    /// #2442 — ready_for_input variant emits the correct provider tag so
-    /// downstream consumers can attribute the readiness signal.
-    #[test]
-    fn emit_wrapper_sentinel_writes_ready_for_input_line() {
-        let tdir = tempfile::tempdir().unwrap();
-        let path = tdir.path().join("session.jsonl");
-
-        emit_wrapper_sentinel(
-            path.to_str().unwrap(),
-            WrapperSentinel::ReadyForInput { provider: "codex" },
-        );
-
-        let content = std::fs::read_to_string(&path).unwrap();
-        assert!(content.contains(&format!("\"type\":\"{}\"", WRAPPER_READY_FOR_INPUT_EVENT)));
-        assert!(content.contains("\"provider\":\"codex\""));
     }
 
     /// #5185: this test used to save `AGENTDESK_ROOT_DIR`/`HOSTNAME` into
