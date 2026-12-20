@@ -122,13 +122,9 @@ pub(in crate::services::discord) fn removed(path: &Path, pin: Option<InflightEpi
 }
 #[cfg(unix)]
 pub(in crate::services::discord) fn projection_token(row: &InflightTurnState) -> Option<&str> {
-    let (token, locator) = row
-        .session_key
-        .as_deref()?
-        .strip_prefix(row.provider.as_str())?
-        .strip_prefix('/')?
-        .split_once('/')?;
-    (!token.is_empty() && !locator.is_empty()).then_some(token)
+    let (provider, rest) = row.session_key.as_deref()?.split_once('/')?;
+    let (token, locator) = rest.split_once('/')?;
+    (provider == row.provider && !token.is_empty() && !locator.is_empty()).then_some(token)
 }
 
 #[cfg(unix)]
