@@ -1113,9 +1113,10 @@ mod fake_discord {
                         .any(|line| line.contains("owner front handoff") && line.contains(id))
                 })
                 .await;
-                t.until("joined reaction", || t.reactions(&follow).contains("➕"))
-                    .await;
-                assert_eq!(t.reactions(&follow).into_iter().collect::<Vec<_>>(), ["➕"]);
+                t.until("only joined reaction", || {
+                    t.reactions(&follow).into_iter().collect::<Vec<_>>() == ["➕"]
+                })
+                .await;
                 let follow_id = id.parse::<u64>().unwrap();
                 assert!(
                     !t.mock.queued.lock().unwrap().contains(&follow_id),
@@ -1170,8 +1171,9 @@ mod fake_discord {
                     t.until("completed before dialog", || t.summaries() == 1)
                         .await;
                 }
-                t.send("pending9379");
+                let pending = t.send("pending9379");
                 t.visible(notice).await;
+                t.queued(&pending).await;
                 t.assert_inputs(&["approved9379"]);
                 t.release();
                 t.visible("unblocked9379").await;

@@ -63,40 +63,45 @@ impl TurnViewReconciler {
     ) -> TurnViewDelivery {
         let target = TurnViewTarget::intake_user_message(channel, message);
         let lock = self.target_lock(target);
-        let _guard = lock.lock().await;
-        let generation = shared.restart.current_generation;
-        if state == TurnViewState::Joined
-            && self.recently_finalized_state(target, generation).is_some()
-        {
-            return TurnViewDelivery::Delivered;
-        }
-        let Some(identity) = self.resolve_identity(
-            shared,
-            target.kind,
-            TurnViewIdentity::IntakeShared,
-            CONSUMED,
-        ) else {
-            return TurnViewDelivery::Failed;
-        };
-        let desired = reaction_set::for_state(state)[0];
-        let reactions: &[char] = if state == TurnViewState::Joined {
-            &['📬', '⏳', '🔄', '➕']
-        } else {
-            &['✅', '📬', '⏳', '➕', '🔄']
-        };
-        for &emoji in reactions {
-            let delivery = self
-                .apply_reaction(shared, target, emoji, emoji == desired, &identity, CONSUMED)
-                .await;
-            if !delivery.delivered() {
-                return delivery;
+        let result = 'marker: {
+            let _guard = lock.lock().await;
+            let generation = shared.restart.current_generation;
+            if state == TurnViewState::Joined
+                && self.recently_finalized_state(target, generation).is_some()
+            {
+                break 'marker TurnViewDelivery::Delivered;
             }
-        }
-        let owner = TurnViewOwner::for_message(channel, message, generation);
-        let applied = Self::applied_target(owner, state, identity, None);
-        self.targets.insert(target, applied.clone());
-        self.finalize_target_locked(target, &applied, CONSUMED, &lock);
-        TurnViewDelivery::Delivered
+            let Some(identity) = self.resolve_identity(
+                shared,
+                target.kind,
+                TurnViewIdentity::IntakeShared,
+                CONSUMED,
+            ) else {
+                break 'marker TurnViewDelivery::Failed;
+            };
+            let desired = reaction_set::for_state(state)[0];
+            let reactions: &[char] = if state == TurnViewState::Joined {
+                &['➕', '📬', '⏳', '🔄']
+            } else {
+                &['✅', '📬', '⏳', '➕', '🔄']
+            };
+            for &emoji in reactions {
+                let delivery = self
+                    .apply_reaction(shared, target, emoji, emoji == desired, &identity, CONSUMED)
+                    .await;
+                if !delivery.delivered() {
+                    break 'marker delivery;
+                }
+            }
+            let owner = TurnViewOwner::for_message(channel, message, generation);
+            let applied = Self::applied_target(owner, state, identity, None);
+            self.targets.insert(target, applied.clone());
+            self.finalize_target_locked(target, &applied, CONSUMED, &lock);
+            TurnViewDelivery::Delivered
+        };
+        drop(lock);
+        self.prune_target_lock_if_idle(target);
+        result
     }
 
     #[allow(clippy::too_many_arguments)]

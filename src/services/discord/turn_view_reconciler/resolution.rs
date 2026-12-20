@@ -301,8 +301,10 @@ impl TurnViewReconciler {
         // cleanup can arrive after the original live view was evicted.
         if target.kind == TurnViewTargetKind::IntakeUserMessage {
             if let Some(current) = current.as_ref()
-                && current.applied == TurnViewState::Completed
                 && owner.generation <= current.owner.generation
+                && (current.applied == TurnViewState::Completed
+                    || current.applied == TurnViewState::Joined
+                        && desired == TurnViewState::Pending)
             {
                 self.finalize_target_locked(target, current, source, &target_lock);
                 display_result(target, desired, "already_finalized");
