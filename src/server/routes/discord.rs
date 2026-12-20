@@ -4,57 +4,125 @@ use axum::{
     http::StatusCode,
 };
 use poise::serenity_prelude::{Channel, ChannelId};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::num::NonZeroU64;
 use std::time::Duration;
+
+use axum::Json;
 
 use super::AppState;
 use super::respond::{Reply, ok};
 use crate::db::agents::load_all_agent_channel_bindings_pg;
 use crate::error::{AppError, AppResult, ErrorCode};
 
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Serialize)]
+pub struct DiscordBindingsResponse {
+    bindings: Vec<DiscordBinding>,
+}
+
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Serialize)]
+pub struct DiscordBinding {
+    #[serde(rename = "agentId")]
+    agent_id: String,
+    #[serde(rename = "channelId")]
+    channel_id: Option<String>,
+    #[serde(rename = "counterModelChannelId")]
+    counter_model_channel_id: Option<String>,
+    provider: Option<String>,
+    discord_channel_id: Option<String>,
+    discord_channel_alt: Option<String>,
+    discord_channel_cc: Option<String>,
+    discord_channel_cdx: Option<String>,
+    source: &'static str,
+}
+
+fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    d: D,
+) -> Result<Option<Option<T>>, D::Error> {
+    Option::deserialize(d).map(Some)
+}
+
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Serialize, Deserialize)]
+pub struct DiscordChannelInfo {
+    #[cfg_attr(test, ts(optional))]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    id: Option<Option<String>>,
+    #[cfg_attr(test, ts(optional))]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    guild_id: Option<Option<String>>,
+    #[cfg_attr(test, ts(optional))]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    name: Option<Option<String>>,
+    #[cfg_attr(test, ts(optional))]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    parent_id: Option<Option<String>>,
+    #[serde(rename = "type")]
+    #[cfg_attr(test, ts(optional))]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    channel_type: Option<Option<u64>>,
+    #[serde(flatten)]
+    #[cfg_attr(test, ts(skip))]
+    rest: serde_json::Map<String, Value>,
+}
+
 // ── Handlers ───────────────────────────────────────────────────
 
 /// GET /api/discord/bindings
 ///
 /// Reads agent channel bindings from Postgres.
-pub async fn list_bindings(State(state): State<AppState>) -> AppResult<Reply> {
-    match state.pg_pool_ref() {
-        Some(pool) => list_bindings_pg(pool).await,
-        None => Ok(ok(json!({"bindings": []}))),
-    }
-}
-
-async fn list_bindings_pg(pool: &sqlx::PgPool) -> AppResult<Reply> {
-    let map = load_all_agent_channel_bindings_pg(pool)
-        .await
-        .map_err(|error| AppError::internal(format!("pg query failed: {error}")))?;
-
-    let bindings: Vec<serde_json::Value> = map
-        .into_iter()
-        .filter(|(_, b)| {
-            b.discord_channel_id.is_some()
-                || b.discord_channel_alt.is_some()
-                || b.discord_channel_cc.is_some()
-                || b.discord_channel_cdx.is_some()
-        })
-        .map(|(agent_id, b)| {
-            json!({
-                "agentId": agent_id,
-                "channelId": b.primary_channel(),
-                "counterModelChannelId": b.counter_model_channel(),
-                "provider": b.provider,
-                "discord_channel_id": b.discord_channel_id,
-                "discord_channel_alt": b.discord_channel_alt,
-                "discord_channel_cc": b.discord_channel_cc,
-                "discord_channel_cdx": b.discord_channel_cdx,
-                "source": "config",
+pub async fn list_bindings(
+    State(state): State<AppState>,
+) -> AppResult<Json<DiscordBindingsResponse>> {
+    let mut bindings = Vec::new();
+    if let Some(pool) = state.pg_pool_ref() {
+        bindings = load_all_agent_channel_bindings_pg(pool)
+            .await
+            .map_err(|error| AppError::internal(format!("pg query failed: {error}")))?
+            .into_iter()
+            .filter(|(_, b)| {
+                b.discord_channel_id.is_some()
+                    || b.discord_channel_alt.is_some()
+                    || b.discord_channel_cc.is_some()
+                    || b.discord_channel_cdx.is_some()
             })
-        })
-        .collect();
-
-    Ok(ok(json!({"bindings": bindings})))
+            .map(|(agent_id, b)| DiscordBinding {
+                agent_id,
+                channel_id: b.primary_channel(),
+                counter_model_channel_id: b.counter_model_channel(),
+                provider: b.provider,
+                discord_channel_id: b.discord_channel_id,
+                discord_channel_alt: b.discord_channel_alt,
+                discord_channel_cc: b.discord_channel_cc,
+                discord_channel_cdx: b.discord_channel_cdx,
+                source: "config",
+            })
+            .collect();
+    }
+    Ok(Json(DiscordBindingsResponse { bindings }))
 }
 
 // ── Discord proxy APIs ──────────────────────────────────────────
@@ -473,7 +541,9 @@ fn snowflake_or_none(value: &String) -> Option<String> {
 /// GET /api/discord/channels/:id
 ///
 /// Proxy to Discord REST API — get channel/thread info.
-pub async fn channel_info(Path(channel_id_raw): Path<String>) -> AppResult<Reply> {
+pub async fn channel_info(
+    Path(channel_id_raw): Path<String>,
+) -> AppResult<Json<DiscordChannelInfo>> {
     let channel_id = parse_channel_id(&channel_id_raw)?;
     let base = discord_api_base_url();
     ensure_channel_read_allowed(&DiscordRead::live(&base), channel_id, &[]).await?;
@@ -486,8 +556,8 @@ pub async fn channel_info(Path(channel_id_raw): Path<String>) -> AppResult<Reply
         .send()
         .await
     {
-        Ok(resp) => match resp.json::<serde_json::Value>().await {
-            Ok(data) => Ok(ok(data)),
+        Ok(resp) => match resp.json::<DiscordChannelInfo>().await {
+            Ok(data) => Ok(Json(data)),
             Err(_) => Err(discord_error(
                 StatusCode::BAD_GATEWAY,
                 "discord response decode failed",
@@ -504,6 +574,17 @@ pub async fn channel_info(Path(channel_id_raw): Path<String>) -> AppResult<Reply
 mod tests {
     use super::*;
     use axum::Json;
+
+    #[test]
+    fn dashboard_channel_projection_preserves_absence_null_and_foreign_fields() {
+        for body in [
+            json!({"id":"42","guild_id":"7","type":11,"parent_id":null,"thread_metadata":{"archived":true}}),
+            json!({"code":10003,"message":"Unknown Channel"}),
+        ] {
+            let info: DiscordChannelInfo = serde_json::from_value(body.clone()).unwrap();
+            assert_eq!(serde_json::to_value(info).unwrap(), body);
+        }
+    }
 
     #[test]
     fn snowflake_or_none_rejects_injection_attempts() {

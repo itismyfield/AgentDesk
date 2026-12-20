@@ -334,11 +334,11 @@ async function send<T>(
  * For handlers that answer failures with a JSON body the caller renders as data
  * (onboarding). 401 still goes through the shared re-login flow and rejects.
  */
-export async function requestWithErrorBody<T>(url: string, opts?: RequestOptions): Promise<T> {
+export async function requestOnboardingCompleteWithErrorBody(opts: RequestOptions): Promise<Partial<DashboardResponses["OnboardingCompleteResponse"]>> {
   try {
-    return await requestUnchecked<T>(url, { ...opts, suppressErrorToast: true });
+    return await request("/api/onboarding/complete", { ...opts, suppressErrorToast: true }, "OnboardingCompleteResponse");
   } catch (error) {
-    if (error instanceof ApiRequestError && error.body !== undefined) return error.body as T;
+    if (error instanceof ApiRequestError && error.body !== undefined) return error.body as Partial<DashboardResponses["OnboardingCompleteResponse"]>;
     throw error;
   }
 }
