@@ -265,7 +265,7 @@ def background_turn(modal):
     def message(role, text, stop=None):
         if PROVIDER == "codex":
             append(source, {"timestamp": stamp(), "type": "response_item", "payload": {
-                "type": "message", "role": role, "content": [{"type": "input_text" if role == "user" else "output_text", "text": text}],
+                "id": str(uuid.uuid4()), "type": "message", "role": role, "content": [{"type": "input_text" if role == "user" else "output_text", "text": text}],
                 "internal_chat_message_metadata_passthrough": {"turn_id": turn}}})
             return
         body = {"role": role, "content": text}
