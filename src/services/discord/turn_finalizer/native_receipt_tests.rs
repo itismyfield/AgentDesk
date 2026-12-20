@@ -451,6 +451,18 @@ async fn native_receipt_includes_only_the_paste_consumed_in_the_primary_run_pg()
         .collect::<Vec<_>>();
     completed.sort_unstable();
     assert_eq!(completed, [(channel, channel + 1), (channel, channel + 2)]);
+    let queue = shared
+        .mailbox(turn.channel_id)
+        .v2_request(|slot| slot.as_ref().unwrap().json())
+        .await
+        .unwrap();
+    let retained: Vec<_> = queue["retained_inputs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["input"]["identity"]["primary"].as_u64().unwrap())
+        .collect();
+    assert_eq!(retained, [channel + 3]);
     pool.close().await;
     db.drop().await;
 }
