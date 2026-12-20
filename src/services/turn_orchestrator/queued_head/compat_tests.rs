@@ -410,3 +410,62 @@ fn ownerless_v2_queue_with_a_head_stays_unloaded_and_restorable() {
         assert!(v2::sources::restore(std::str::from_utf8(&raw).unwrap(), &namespace).is_ok());
     });
 }
+
+#[test]
+fn ownerless_v2_queue_clear_discards_retained_then_accepts_new_input() {
+    let _root = TestRuntimeRootGuard::new();
+    let channel = ChannelId::new(7_299_040);
+    let (agy, path, _) = seed_ownerless(channel, &fixture(channel.get(), 0));
+    run(async {
+        let handle = ChannelMailboxRegistry::default().handle(channel);
+        let cleared = handle.clear(agy.clone()).await;
+        assert!(
+            cleared.persistence.failed.is_empty(),
+            "{:?}",
+            cleared.persistence.failed
+        );
+        assert_eq!(cleared.discarded_message_ids, [MessageId::new(100)]);
+        if path.exists() {
+            let empty: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            assert_eq!(empty["items"], json!([]));
+            assert!(
+                empty["retained_inputs"]
+                    .as_array()
+                    .is_none_or(Vec::is_empty)
+            );
+        }
+        let input = pending_queue_item_to_intervention(
+            serde_json::from_value(item(channel.get(), 301)).unwrap(),
+            std::time::SystemTime::now(),
+            std::time::Instant::now(),
+        );
+        let queued = handle.enqueue(input, agy.clone()).await;
+        assert!(
+            queued.enqueued && queued.persistence_error.is_none(),
+            "{:?}",
+            queued.persistence_error
+        );
+        let boot = super::super::pending_queue_persistence::load_pending_queues_checked(
+            &agy.provider,
+            &agy.token_hash,
+        );
+        let restored = &boot.queues[&channel];
+        assert_eq!(restored.len(), 1);
+        assert_eq!(restored[0].message_id.get(), 301);
+    });
+}
+
+#[test]
+fn ownerless_v2_queue_clear_rejects_future_version_without_discarding() {
+    let _root = TestRuntimeRootGuard::new();
+    let channel = ChannelId::new(7_299_050);
+    let mut future = fixture(channel.get(), 0);
+    future["version"] = json!(99);
+    let (agy, path, before) = seed_ownerless(channel, &future);
+    run(async {
+        let handle = ChannelMailboxRegistry::default().handle(channel);
+        let cleared = handle.clear(agy).await;
+        assert_eq!(cleared.persistence.failed, ["queue_read_only"]);
+        assert_eq!(std::fs::read(path).unwrap(), before);
+    });
+}
