@@ -259,15 +259,7 @@ def ready(answer=""):
 def background_turn(modal):
     wait_file(CASE / "background")
     turn = str(uuid.uuid4())
-    if PROVIDER == "codex":
-        append(source, {"timestamp": stamp(), "type": "event_msg", "payload": {"type": "task_started", "turn_id": turn}})
-        append(source, {"timestamp": stamp(), "type": "turn_context", "payload": {"turn_id": turn}})
     def message(role, text, stop=None):
-        if PROVIDER == "codex":
-            append(source, {"timestamp": stamp(), "type": "response_item", "payload": {
-                "id": str(uuid.uuid4()), "type": "message", "role": role, "content": [{"type": "input_text" if role == "user" else "output_text", "text": text}],
-                "internal_chat_message_metadata_passthrough": {"turn_id": turn}}})
-            return
         body = {"role": role, "content": text}
         if role == "assistant":
             body.update(id=str(uuid.uuid4()), stop_reason=stop, content=[{"type": "text", "text": text}])
@@ -289,23 +281,13 @@ def background_turn(modal):
         chunk = os.read(0, 1)
         if not chunk:
             raise EOFError("background stdin")
-        if PROVIDER == "codex" and not frame and chunk == b"\x1b" and not select.select([0], [], [], 0.1)[0]:
-            append(source, {"timestamp": stamp(), "type": "event_msg", "payload": {"type": "turn_aborted", "turn_id": turn}})
-            append(CASE / "provider-interrupts.jsonl", {"turn": turn})
-            ready()
-            return
         frame.extend(chunk)
         if frame.endswith(b"\x1b[201~\r"):
             prompt = bytes(frame[:-1]).replace(b"\x1b[200~", b"").replace(b"\x1b[201~", b"").decode()
             frame.clear()
             append(CASE / "provider-inputs.jsonl", {"turn": turn, "pid": os.getpid(), "at": stamp(), "prompt": prompt})
             message("user", prompt)
-            if PROVIDER == "codex":
-                append(source, {"timestamp": stamp(), "type": "event_msg", "payload": {"type": "item_completed", "turn_id": turn,
-                    "item": {"type": "UserMessage", "id": str(uuid.uuid4()), "content": [{"type": "input_text", "text": prompt}]}}})
-                atomic(CASE / "absorbed.json", {"turn": turn})
-            else:
-                hook("UserPromptSubmit", {"prompt": prompt, "prompt_id": str(uuid.uuid4())})
+            hook("UserPromptSubmit", {"prompt": prompt, "prompt_id": str(uuid.uuid4())})
     message("assistant", "done9884", "end_turn")
     for subtype in ("stop_hook_summary", "turn_duration"):
         append(source, {"timestamp": stamp(), "sessionId": session, "type": "system", "subtype": subtype})

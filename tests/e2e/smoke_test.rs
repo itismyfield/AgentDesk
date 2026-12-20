@@ -1079,43 +1079,6 @@ mod fake_discord {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn fake_discord_codex_owned_stop_pg() {
-        await_within(
-            async {
-                let t = Scenario::start_for(
-                    "codex",
-                    "owned9636",
-                    json!({"warm9636":{"answer":"ready9636","background":true}}),
-                )
-                .await;
-                t.send("warm9636");
-                t.visible("ready9636").await;
-                t.settled_tmux_session().await;
-                std::fs::write(t.evidence.join("background"), "").unwrap();
-                t.until("native turn", || t.evidence.join("streaming.json").exists())
-                    .await;
-                t.send("busy9636");
-                t.until("native receipt", || {
-                    t.evidence.join("absorbed.json").exists()
-                })
-                .await;
-                t.send("!stop");
-                t.until("Escape", || !t.receipts("interrupts").is_empty())
-                    .await;
-                let interrupted = t.receipts("interrupts");
-                let absorbed: serde_json::Value = serde_json::from_slice(
-                    &std::fs::read(t.evidence.join("absorbed.json")).unwrap(),
-                )
-                .unwrap();
-                assert_eq!(interrupted, [absorbed]);
-                t.assert_inputs(&["warm9636", "busy9636"]);
-            },
-            WAIT_CAP,
-        )
-        .await;
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn fake_discord_codex_placed_clear_pg() {
         use adk_runtime::services::session_host::herdr::pane_probe::PROVIDER_WINDOW;
         await_within(

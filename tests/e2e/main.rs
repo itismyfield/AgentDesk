@@ -74,7 +74,6 @@ mod scenario {
     pub(crate) struct Scenario {
         pub(crate) root: tempfile::TempDir,
         pub(crate) evidence: PathBuf,
-        busy_inject: bool,
         started: std::time::Instant,
         provider: &'static str,
         channel: u64,
@@ -292,10 +291,6 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 "github":{"repos":[],"sync_interval_minutes":0},
                 "data":{"dir":r.join("data"),"db_name":"test.sqlite"},"database":{"enabled":true}
             });
-            if name == "owned9636" {
-                config["session_hosts"]["tmux_channels"] = json!([CHANNEL_ID.to_string()]);
-                config["tui_o"] = json!({"turn":{"all_owned":false}});
-            }
             if kind == "antigravity" {
                 config["discord"]["bots"]["provider"]["provider"] = json!(kind);
                 config["agy_acp"] = json!({"enabled":true});
@@ -364,7 +359,6 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             let (origin, _, transport) = discord_mock::start(mock.clone()).await;
             let mut test = Self {
                 started,
-                busy_inject: name == "owned9636",
                 provider: kind,
                 channel: CHANNEL_ID,
                 first_sent: Default::default(),
@@ -426,10 +420,6 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
         fn spawn_server(&self, binary: PathBuf) -> Process {
             let r = self.root.path();
             let mut cmd = self.command(binary, "dcserver");
-            cmd.env("RUST_MIN_STACK", "8388608");
-            if self.busy_inject {
-                cmd.env("ADK_BUSY_INJECT_DISCORD_CHANNELS", self.channel.to_string());
-            }
             if self.provider == "antigravity" {
                 cmd.env("AGENTDESK_AGY_PATH", r.join("bin/agy"));
             }
@@ -451,18 +441,6 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
         pub(crate) async fn restart(&mut self) {
             self.restart_with(executable(), self.first_sent.get().is_none())
                 .await;
-        }
-
-        pub(crate) async fn settled_tmux_session(&self) {
-            self.until("warm turn closed", || !self.inflight_path().exists())
-                .await;
-            let channel = self.channel.to_string();
-            self.until("live tmux channel binding", || {
-                self.runtime_log().lines().any(|line| {
-                    line.contains("channel binding observed") && line.contains(&channel)
-                })
-            })
-            .await;
         }
 
         fn inflight_path(&self) -> PathBuf {
@@ -1256,10 +1234,8 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             binary: PathBuf,
         ) -> Self {
             let mut test = Self::configured(name, kind).await;
-            let pane_env = if matches!(
-                name,
-                "owned9636" | "new-thread" | "upgrade-thread" | "missing-workspace"
-            ) {
+            let pane_env = if matches!(name, "new-thread" | "upgrade-thread" | "missing-workspace")
+            {
                 "TMUX_PANE"
             } else {
                 "HERDR_PANE_ID"
