@@ -134,7 +134,14 @@ async fn interrupt_observed_session_on(
     }
     let token = Arc::new(CancelToken::from_persisted_turn_nonce(None));
     token.bind_unmanaged_session_name(name.as_str());
-    interrupt_on(target, provider, &token, reason, Some(observed_open)).await
+    interrupt_on(
+        target,
+        provider,
+        &token,
+        reason,
+        owned_source.map(|_| observed_open),
+    )
+    .await
 }
 
 async fn interrupt_on(
@@ -168,6 +175,7 @@ async fn interrupt_on(
         return interrupt_claude_turn_session_preserving(token, tmux_session, reason).await;
     }
 
+    let owned = open.is_some();
     let sent_keys = if plan.keys.is_empty() {
         true
     } else {
@@ -218,7 +226,7 @@ async fn interrupt_on(
         }
     };
 
-    if !sent_keys {
+    if !sent_keys || owned {
         return ProviderTurnInterruptOutcome {
             tmux_session,
             sent_keys,
