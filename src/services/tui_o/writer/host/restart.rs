@@ -6,10 +6,27 @@ use super::*;
 use crate::services::tui_o::shadow::SourceId;
 use crate::services::tui_o::writer::resume;
 
+impl Readiness {
+    pub async fn clear_blocked(&self, channel: u64) -> Result<(), String> {
+        let sender = locked(&self.live)
+            .get(&channel)
+            .and_then(|live| live.clear_blocked.clone());
+        let Some(sender) = sender else { return Ok(()) };
+        let (reply, result) = oneshot::channel();
+        sender
+            .try_send(reply)
+            .map_err(|_| "blocked writer unavailable")?;
+        result
+            .await
+            .map_err(|_| "writer stopped before readiness")?
+    }
+}
+
 impl<I: HostIo> Hosted<'_, I> {
     pub(super) async fn serve(self, mut store: ChannelStore) {
         let channel = self.channel;
         let mut retried = false;
+        let mut cleared = None;
         let mut observed = missing::Observation::default();
         loop {
             let known: Vec<_> = store
@@ -50,7 +67,7 @@ impl<I: HostIo> Hosted<'_, I> {
                         break;
                     }
                 };
-            let run = self.run(store, u32::from(retried), absent);
+            let run = self.run(store, u32::from(retried), absent, cleared.take());
             let Some((cause, ready)) = Box::pin(run).await else {
                 break;
             };
@@ -58,6 +75,17 @@ impl<I: HostIo> Hosted<'_, I> {
             tracing::error!(channel, ?alarm, "[tui_o] writer actor stopped");
             if retried {
                 self.alarms.resume_pending(channel, false);
+            }
+
+            if matches!(alarm, WriterAlarm::Blocked { .. }) {
+                let Some((recovered, reply)) = self.await_clear(&cause).await else {
+                    break;
+                };
+                store = recovered;
+                cleared = Some(reply);
+                retried = false;
+                observed = missing::Observation::default();
+                continue;
             }
 
             let missing = match alarm {
@@ -191,11 +219,44 @@ impl<I: HostIo> Hosted<'_, I> {
         }
     }
 
-    async fn quarantine(&self) {
+    async fn await_clear(&self, cause: &StopCause) -> Option<(ChannelStore, ClearReply)> {
+        let (sender, mut requests) = mpsc::channel(1);
+        locked(&self.claim.readiness.live)
+            .get_mut(&self.channel)?
+            .clear_blocked = Some(sender);
+        self.mark_unavailable();
+        while let Some(Some(reply)) = unless_stopped(&self.stopping, requests.recv()).await {
+            let result = self
+                .replay(cause)
+                .ok_or_else(|| "blocked ledger recovery failed".to_owned())
+                .and_then(|mut store| {
+                    if !owned_now(self.gate) {
+                        return Err("writer ownership lost".into());
+                    }
+                    store
+                        .clear_rejected()
+                        .map_err(|error| format!("{error:?}"))?;
+                    Ok(store)
+                });
+            match result {
+                Ok(store) => return Some((store, reply)),
+                Err(error) => {
+                    let _ = reply.send(Err(error));
+                }
+            }
+        }
+        None
+    }
+
+    fn mark_unavailable(&self) {
         self.allow_fresh(None, None);
         if !*self.stopping.borrow() {
             self.io.writer_unavailable(self.channel);
         }
+    }
+
+    async fn quarantine(&self) {
+        self.mark_unavailable();
         // Keep refresh from claiming a second writer even when new evidence arrives.
         stopped(self.stopping.clone()).await;
     }

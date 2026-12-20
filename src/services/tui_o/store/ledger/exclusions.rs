@@ -32,11 +32,24 @@ impl Exclusions {
             .insert(key.native_key, reason);
     }
 
-    pub(super) fn get(&self, key: &UnitKey) -> Option<&str> {
+    pub(super) fn get(&self, key: UnitKeyRef<'_>) -> Option<&str> {
         self.groups
             .get(&(key.channel_id, key.provider, key.kind))?
-            .get(key.native_key.as_str())
+            .get(key.native_key)
             .map(ExclusionReason::as_str)
+    }
+
+    fn cleared_turn(&self, mark: UnitKeyRef<'_>) -> bool {
+        let Some(native_key) = mark.native_key.strip_suffix("#turn") else {
+            return false;
+        };
+        [UnitKind::Body, UnitKind::Tool].into_iter().any(|kind| {
+            self.get(UnitKeyRef {
+                native_key,
+                kind,
+                ..mark
+            }) == Some(super::CLEAR_REJECTED)
+        })
     }
 
     fn iter(&self) -> impl Iterator<Item = (UnitKeyRef<'_>, &str)> {
@@ -125,6 +138,7 @@ impl LedgerState {
         self.excluded
             .iter()
             .filter(|(_, reason)| *reason == "turn_summary_open")
+            .filter(|(key, _)| !self.excluded.cleared_turn(*key))
             .map(|(key, _)| key.native_key.to_owned())
             .collect()
     }

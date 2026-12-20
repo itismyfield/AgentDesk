@@ -267,6 +267,28 @@ pub struct LedgerState {
     tool_cards: tool_cards::Cards,
 }
 
+const CLEAR_REJECTED: &str = "clear_rejected";
+
+impl super::ChannelStore {
+    pub(crate) fn clear_rejected(&mut self) -> Result<(), StoreError> {
+        if let Some(detail) = self.ledger().violation() {
+            return Err(damage(detail.to_owned()));
+        }
+        while let Some((serial, _)) = self.ledger().blocked() {
+            let piece = self
+                .ledger()
+                .piece(serial)
+                .ok_or_else(|| damage("missing rejected piece"))?;
+            self.append_ledger(LedgerEntry::Excluded {
+                unit_key: piece.unit_key.clone(),
+                reason: CLEAR_REJECTED.into(),
+                settled_coord: None,
+            })?;
+        }
+        Ok(())
+    }
+}
+
 impl LedgerState {
     pub(in crate::services::tui_o::store) fn settled_replay(
         &self,
@@ -379,7 +401,7 @@ impl LedgerState {
     }
 
     pub fn excluded(&self, unit_key: &UnitKey) -> Option<&str> {
-        self.excluded.get(unit_key)
+        self.excluded.get(unit_key.into())
     }
 
     pub fn approval(&self, rejected_serial: u64) -> Option<&ResumeApproval> {
@@ -391,6 +413,9 @@ impl LedgerState {
             return PieceDisposition::Fresh;
         };
         match piece.outcome {
+            Some(PieceOutcome::Rejected(_)) if self.excluded(key) == Some(CLEAR_REJECTED) => {
+                PieceDisposition::Settled
+            }
             Some(PieceOutcome::Rejected(status)) => {
                 if self
                     .approval(serial)
@@ -437,6 +462,7 @@ impl LedgerState {
             return false;
         };
         self.violation.is_none()
+            && self.excluded(&piece.unit_key) != Some(CLEAR_REJECTED)
             && self.open_serial.is_none()
             && matches!(piece.outcome, Some(PieceOutcome::Rejected(400 | 403 | 404)))
             && !matches!(piece.local_retry, Some(LocalRetryMark::Attempt { .. }))
@@ -670,8 +696,7 @@ impl LedgerState {
                     self.tool_cards.settle_membership(&unit_key);
                     tool_cards::excluded(self, &unit_key);
                 }
-                if reason == exclusion_reason::TOOL_CALL_CARD
-                    && self.excluded.get(&unit_key).is_none()
+                if reason == exclusion_reason::TOOL_CALL_CARD && self.excluded(&unit_key).is_none()
                 {
                     self.tool_cards.observe_member(&unit_key);
                 }
