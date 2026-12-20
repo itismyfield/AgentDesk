@@ -6,6 +6,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+import urllib.error
 import uuid
 from unittest import mock
 
@@ -41,8 +42,9 @@ class StopServer(AcpServer):
         if name not in ("stop_command", "input_while_busy"):
             body = "\n".join(judge.long_lines("r1")) if name == "L" else text.rsplit(" ", 1)[-1]
             unfinished = name == "stop_followup" and self.failure == "followup"
+            changed = name == "restart_followup" and self.failure == "different_conversation"
             acp_delivery(self.root, "r1", name, stage=None if unfinished else "Complete",
-                         terminal={"Done": {"conversation": self.session, "body": body}})
+                         terminal={"Done": {"conversation": str(uuid.uuid4()) if changed else self.session, "body": body}})
             return reply
         self.execution, self.log_id = uuid.uuid4(), uuid.uuid4()
         message = int(self.inputs[-1][0])
@@ -182,9 +184,11 @@ class StopServer(AcpServer):
         if self.failure == "pending_card":
             self.row["live"]["cards"] = [{"receipt": None, "pending": {"attempt": "HandedOff"}}]
         self.answer = int(self.steer_id) + 1
-        self.row.update(ended="Complete", recorded={"terminal": terminal},
+        self.row.update(ended="Complete", recorded={"terminal": terminal, "steered": [int(self.steer_id)]},
                         receipts=[{"message": self.answer, "bot": int(BOT)}],
                         footer={"message": self.answer + 1, "bot": int(BOT)})
+        if self.failure == "missing_steering":
+            self.row["recorded"]["steered"] = []
         if self.failure == "missing_receipt":
             self.row["receipts"] = []
         self.path.write_text(json.dumps(self.row))
@@ -208,6 +212,8 @@ class StopServer(AcpServer):
         return mock.Mock(channel_messages=self.posts)
 
     def posts(self, channel, after):
+        if self.delivered[-1][2].endswith("-restart_followup"):
+            return super().channel_messages(channel, after)
         if after != self.anchor:
             raise AssertionError("lost original observation boundary")
         if self.failure == "read_error":
@@ -228,11 +234,13 @@ class StopServer(AcpServer):
 
     def local(self, url, deadline):
         row = super().local(url, deadline)
-        if self.delivered and self.delivered[-1][2].endswith("-input_while_busy"):
+        if self.delivered and self.delivered[-1][2].endswith(("-input_while_busy", "-restart_followup")):
             if "health/detail" not in url:
                 row["test_instance"]["pid"] = 74 if self.restarted else 73
                 if self.failure == "wrong_health":
                     row["test_instance"]["pid"] = 75
+                return row
+            if self.delivered[-1][2].endswith("-restart_followup"):
                 return row
             mailbox = row["mailboxes"][0]
             if self.restarted:
@@ -310,7 +318,7 @@ class StopCommand(CellFixture):
         binary.parent.mkdir(parents=True)
         binary.write_bytes(b"bin")
 
-    def drive(self, server, cell="agy-acp"):
+    def drive(self, server, cell="agy-acp", *, http=False):
         def live(*args, **kwargs):
             return instance.live_run(*args, **kwargs, popen=server.up, clock=server.clock, sleep=server.sleep)
 
@@ -318,7 +326,7 @@ class StopCommand(CellFixture):
             source = server if cell == "agy-acp" else Cell(good)
             factory = server.client if cell == "agy-acp" else lambda *_: source
             return scenario.execute(*args, **kwargs, rest_factory=factory, local=source.local, clock=source.clock,
-                                    sleep=source.sleep, wall=server.wall, run_id="r1", send=server.deliver)
+                                    sleep=source.sleep, wall=server.wall, run_id="r1", send=None if http else server.deliver)
 
         with (mock.patch.object(Path, "home", return_value=server.home),
               mock.patch.object(scenario, "admit", side_effect=server.admit)):
@@ -327,11 +335,47 @@ class StopCommand(CellFixture):
                                 budget_s=90 if server.failure in ("budget", "out_of_time") else 480)
         return report, json.loads(Path(report["evidence_paths"][0]).read_text())
 
+    def test_startup_writer_and_exact_conflict_retry_only_before_first_input(self):
+        for message, expected in (("unique provider runtime unavailable", "PASS"), ("unrelated conflict", "FAIL")):
+            with self.subTest(message=message), tempfile.TemporaryDirectory(dir=self.root) as temp:
+                server = StopServer(temp)
+                server.detail = {}
+                def ready(seconds):
+                    server.now += seconds
+                    server.detail = READY_DETAIL
+
+                server.sleep = ready
+                def deliver(request, **_kwargs):
+                    args = json.loads(request.data)
+                    self.assertEqual(args["channel_id"], CHANNEL)
+                    reply = server.deliver(None, "antigravity", args["text"], args["author_discord_user_id"],
+                                           args["origin_id"], None)
+                    return io.BytesIO(json.dumps(reply).encode())
+
+                conflict = urllib.error.HTTPError(MANIFEST["api"]["self_url"], 409, "", {},
+                                                  io.BytesIO(json.dumps({"error": message}).encode()))
+                responses = iter([conflict])
+                def post(request, **options):
+                    if error := next(responses, None):
+                        raise error
+                    return deliver(request, **options)
+
+                context = contextlib.nullcontext(mock.Mock(open=post))
+                with mock.patch.object(scenario.identity, "_transport", return_value=context):
+                    report, result = self.drive(server, http=True)
+                self.assertEqual(report["status"], expected)
+                if expected == "PASS":
+                    self.assertTrue(result["restart_resume"]["observed"])
+                    self.assertIn("restart_followup", result["inputs"])
+                else:
+                    self.assertEqual(result["inputs"], {})
+                    self.assertIn("send_unconfirmed", result["reasons"]["T1"])
+
     def test_e66_stop_contract_is_acp_only(self):
         spec = scenario.load_spec(driver.SPEC)
         self.assertNotIn("pending", spec)
         self.assertEqual([step["name"] for step in spec["turns"]],
-                         ["T1", "L", "T2", "stop_command", "stop_followup", "input_while_busy", "restart_resume"])
+                         ["T1", "L", "T2", "stop_command", "stop_followup", "input_while_busy", "restart_resume", "restart_followup"])
         server = StopServer(self.root)
         server.profile = MANIFEST["profile"]
         with mock.patch.object(scenario, "inflight_session", lambda root, channel, input_id: ("s1", f"t{input_id}")):
@@ -369,7 +413,7 @@ class StopCommand(CellFixture):
                 if reason:
                     self.assertIn(reason, result["reasons"]["stop_command"])
                 else:
-                    self.assertEqual(result["transmissions"], 8)
+                    self.assertIn("restart_followup", result["inputs"])
                     self.assertEqual(result["stop_command"]["message_id"], server.stop_id)
                     self.assertTrue(result["stop_command"]["consumed"])
                     self.assertIn("stop_followup", result["inputs"])
@@ -390,6 +434,8 @@ class StopCommand(CellFixture):
             "steer_unconfirmed": "steering_send_unconfirmed",
         }
         restart_failures = {
+            "different_conversation": "restart_followup_not_continued",
+            "missing_steering": "steering_custody_mismatch",
             "broken_pipe": "restart_send_unconfirmed", "refused": "restart_unobserved",
             "foreign_pid": "restart_origin_mismatch", "same_pid": "restart_pid_unchanged",
             "new_nonce": "restart_nonce_mismatch", "new_binary": "restart_binary_mismatch",
@@ -413,10 +459,8 @@ class StopCommand(CellFixture):
                 self.assertEqual(report["status"], "FAIL" if reason else "PASS")
                 self.assertIn("--agy-acp-restart-once", server.argv)
                 self.assertEqual(server.frames[0], {"kind": "admission"})
-                steered = mode not in ("foreign_input", "ended_before_send", "early_footer")
-                self.assertEqual((report["transmissions"], len(server.delivered), server.send_announce.call_count),
-                                 (7 + steered, 6, 1 + steered))
-                self.assertEqual(server.delivered[-1], ("antigravity", "42", "agy-e2e-r1-input_while_busy"))
+                self.assertEqual("restart_followup" in result["inputs"], reason is None or mode in ("wrong_health", "different_conversation"))
+                self.assertEqual(len(set(server.delivered)), len(server.delivered))
                 self.assertEqual(result["inputs"][busy], str(server.key["id"]))
                 self.assertEqual(result[busy]["message_id"], server.steer_id)
                 self.assertEqual(len(server.frames), 1 if mode in steering_failures else 2)

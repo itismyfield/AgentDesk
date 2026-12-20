@@ -9,7 +9,7 @@ notes: |
   agy-headless는 Test-Announce 평문 입력, agy-acp의 프롬프트는 프로필 human_user 명의의 /turn/deliver 사람 입력(Antigravity writer 준비 확인 뒤)이며
   본문은 Test-Antigravity 귀속, agy-acp는 턴마다 agy-delivery 완료 기록을 증거로 요구한다. 판정은 scripts/e2e/agy_cell/judge.py.
   agy-acp는 T2 뒤 별도 활성 턴에 Test-Announce의 !stop을 보내 취소·메일박스 idle·후속 짧은 턴 완료를 E-66/stop_command로 판정한다.
-  후속 턴 뒤에는 새 활성 턴에 Test-Announce 평문을 한 번 보낸다. 동일 턴의 steering 기록과 소유 재시작 뒤 답 1회·완료를 각각 판정한다.
+  후속 턴 뒤에는 새 활성 턴에 Test-Announce 평문을 한 번 보낸다. 동일 턴의 steering 기록과 소유 재시작 뒤 답 1회·완료와 같은 대화의 후속 입력을 확인한다.
 admission_s: 120
 preflight_s: 30
 judge_s: 30
@@ -48,3 +48,8 @@ turns:
   - name: restart_resume
     kind: restart_resume
     timeout_s: 120
+  - name: restart_followup
+    kind: short
+    prompt: "도구 없이 이 문자열만 답해: AGY66-{run}-AFTER-RESTART"
+    marker: "AGY66-{run}-AFTER-RESTART"
+    timeout_s: 60

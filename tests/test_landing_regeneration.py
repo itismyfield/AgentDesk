@@ -920,6 +920,10 @@ class LandingRequiredCI(unittest.TestCase):
             script.write_text(
                 "import sys\nfrom pathlib import Path\n"
                 "assert Path(sys.argv[4], '.git').is_file()\n"
+                "output = Path(sys.argv[sys.argv.index('--artifact-dir') + 1])\n"
+                "output.mkdir(parents=True, exist_ok=True)\n"
+                "with (output / 'manifest.json').open('x') as manifest:\n"
+                "    manifest.write('{}')\n"
                 "Path(sys.argv[4], 'FEATURES.md').write_text('regenerated\\n')\n"
             )
             from tests.test_ci_script_checks_registry import runner_root, run_runner

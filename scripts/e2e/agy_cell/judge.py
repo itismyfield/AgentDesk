@@ -234,6 +234,11 @@ def verdict(turns, health_nonce_before, health_nonce_after):
         if found:
             reasons[name] = found
     for index, (name, turn) in enumerate(turns):
+        if isinstance(turn, BusyTurn) and turn.terminal():
+            followup = turns[index + 1] if index + 1 < len(turns) else (None, None)
+            if (followup[0] != "restart_followup" or "restart_followup" in reasons
+                    or not followup[1].terminal() or followup[1].session != turn.acp["conversation"]):
+                reasons.setdefault("restart_resume", []).append("restart_followup_not_continued")
         if not isinstance(turn, StopTurn):
             continue
         if index + 1 >= len(turns) or turns[index + 1][0] != "stop_followup" or not turns[index + 1][1].identity:

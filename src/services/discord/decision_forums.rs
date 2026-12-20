@@ -21,8 +21,6 @@ pub(crate) struct ResolvedForum {
 pub(crate) enum ForumError {
     #[error("forum_override_invalid: configured forum {0} is not a forum in this category")]
     OverrideInvalid(String),
-    #[error("forum_name_mismatch: this category's Decision forum is named {0:?}")]
-    NameMismatch(String),
     #[error("forum_ambiguous: {0} forums named {1:?} in this category")]
     Ambiguous(usize, String),
     #[error(
@@ -76,9 +74,8 @@ async fn resolve_locked(
     topic: Option<&str>,
 ) -> Result<ResolvedForum, ForumError> {
     let row = store::load(pool, guild.get(), category.get()).await?;
-    let mut unknown = false;
+    let mut pending_name = None;
     if let Some(row) = row {
-        let same_name = row.forum_name == name;
         match row.state {
             ForumState::Ready(id) => {
                 // A cache hit is re-checked: a deleted, moved or unreadable forum is not reused.
@@ -86,20 +83,16 @@ async fn resolve_locked(
                     Ok(id) => forum_in(http, guild, category, id).await?,
                     Err(_) => None,
                 };
-                match cached {
-                    Some(forum) if same_name => return Ok(resolved(&forum, false)),
-                    Some(_) => return Err(ForumError::NameMismatch(row.forum_name)),
-                    None => {}
+                if let Some(forum) = cached {
+                    return Ok(resolved(&forum, false));
                 }
             }
-            ForumState::CreateMayHaveSent if !same_name => {
-                return Err(ForumError::NameMismatch(row.forum_name));
-            }
-            ForumState::CreateMayHaveSent => unknown = true,
+            ForumState::CreateMayHaveSent => pending_name = Some(row.forum_name),
             ForumState::Failed(_) => {}
         }
     }
 
+    let name = pending_name.as_deref().unwrap_or(name);
     let found: Vec<_> = http
         .get_channels(guild)
         .await?
@@ -119,7 +112,7 @@ async fn resolve_locked(
         [] => {}
         many => return Err(ForumError::Ambiguous(many.len(), name.to_string())),
     }
-    if unknown {
+    if pending_name.is_some() {
         return Err(ForumError::CreateUnknown);
     }
     if !sees_every_channel(http, guild).await? {
