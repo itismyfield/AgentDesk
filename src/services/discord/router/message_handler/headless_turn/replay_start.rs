@@ -51,13 +51,29 @@ impl Request<'_> {
         Ok(build_headless_trigger_context(self.source, self.metadata))
     }
 
+    fn steering_context(&self) -> Option<String> {
+        let mut metadata = self.metadata.cloned();
+        if let Some(serde_json::Value::Object(fields)) = metadata.as_mut() {
+            fields.remove("human_input");
+        }
+        let metadata = metadata.filter(|value| value.as_object().is_none_or(|f| !f.is_empty()));
+        build_headless_trigger_context(self.source, metadata.as_ref())
+    }
+
     pub(super) async fn offer_busy(
         &self,
     ) -> Result<Option<HeadlessTurnStartOutcome>, HeadlessTurnStartError> {
         #[cfg(unix)]
-        {
+        if crate::services::discord::router::intake_gate::busy_inject::acp_steer::steerable(
+            self.shared,
+            self.channel.get(),
+        ) {
             use crate::services::agy_acp::recorded_steering::SteeringOffer;
             use crate::services::discord::router::intake_gate::busy_inject::acp_steer;
+            self.queued_context()?;
+            if self.steering_context().is_some() {
+                return self.enqueue().await.map(Some);
+            }
             let offered = acp_steer::offer_body(
                 self.shared,
                 self.channel.get(),
