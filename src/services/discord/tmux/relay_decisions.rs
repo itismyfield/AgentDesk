@@ -268,7 +268,7 @@ pub(super) fn watcher_should_yield_to_inflight_state(
     let readopted_user_turn = state.readopted_from_inflight
         && !state.rebind_origin
         && state.request_owner_user_id != 0
-        && state.request_owner_user_id != crate::services::discord::tui_direct_pending_start::TUI_DIRECT_SYNTHETIC_OWNER_USER_ID
+        && !state.has_synthetic_owner()
         && state.user_msg_id != 0;
     state.terminal_delivery_committed || (state.restart_mode.is_none() && !readopted_user_turn)
 }

@@ -47,33 +47,35 @@ pub async fn recover_pending(
 }
 
 #[cfg(unix)]
-pub(in crate::services::discord) async fn cancel_restarted(
-    shared: &crate::services::discord::SharedData,
-    channel: u64,
-) -> Result<Option<bool>, String> {
-    let Some(turn) = observe_turn(shared, channel).await? else {
-        return Ok(None);
-    };
-    if !turn.restarted {
-        return Ok(Some(false));
+impl crate::services::discord::SharedData {
+    pub(in crate::services::discord) async fn cancel_restarted_agy(
+        &self,
+        channel: u64,
+    ) -> Result<Option<bool>, String> {
+        let Some(turn) = observe_turn(self, channel).await? else {
+            return Ok(None);
+        };
+        if !turn.restarted {
+            return Ok(Some(false));
+        }
+        let (Some(pool), Some(node), Some(root)) = (
+            self.pg_pool.as_ref(),
+            crate::config::session_hosts::local_node(),
+            crate::config::runtime_root(),
+        ) else {
+            return Err("agy recorded cancellation owner unavailable".into());
+        };
+        adk_runtime::services::session_forwarding::acp_cancel::cancel_recovered_local(
+            pool,
+            (&self.token_hash, &node, &root),
+            turn.lease.key.destination,
+            (turn.execution, turn.lease.key.nonce),
+            crate::services::queue::cancel_recorded_acp_mailbox,
+        )
+        .await
+        .map(Some)
+        .map_err(|error| error.to_string())
     }
-    let (Some(pool), Some(node), Some(root)) = (
-        shared.pg_pool.as_ref(),
-        crate::config::session_hosts::local_node(),
-        crate::config::runtime_root(),
-    ) else {
-        return Err("agy recorded cancellation owner unavailable".into());
-    };
-    adk_runtime::services::session_forwarding::acp_cancel::cancel_recovered_local(
-        pool,
-        (&shared.token_hash, &node, &root),
-        turn.lease.key.destination,
-        (turn.execution, turn.lease.key.nonce),
-        crate::services::queue::cancel_recorded_acp_mailbox,
-    )
-    .await
-    .map(Some)
-    .map_err(|error| error.to_string())
 }
 
 #[cfg(unix)]

@@ -207,20 +207,14 @@ pub async fn mailbox_take_next_automatic_intervention(
     let channel_id = target.channel;
     #[cfg(unix)]
     {
-        use super::recovery_engine::herdr_server_replaced;
-        let Ok(exact_live) = super::herdr_terminate::root_replaced::preclaim::before_idle(
+        let Ok(held) = super::herdr_terminate::root_replaced::preclaim::hold_queued_input(
             shared, provider, channel_id,
         )
         .await
         else {
             return MailboxTakeNextSoftOutcome::default();
         };
-        if !exact_live
-            && herdr_server_replaced::holds_input(shared, provider, channel_id)
-                .await
-                .is_some()
-        {
-            herdr_server_replaced::request(shared, provider, channel_id);
+        if held {
             super::arm_slow_idle_queue_backstop_if_queue_nonempty(
                 shared,
                 provider,

@@ -50,8 +50,7 @@ fn local_tui(channel: u64, tmux: &str) -> bool {
 
 pub fn readiness(channel: u64, tmux: &str) -> Option<InflightObs> {
     if !local_tui(channel, tmux)
-        || (!crate::services::tui_o::cutover::owns_output(channel)
-            && !matches!(row::load_read_only(channel), Ok(None)))
+        || (!row::writer_owned(channel) && !matches!(row::load_read_only(channel), Ok(None)))
     {
         return None;
     }
@@ -104,7 +103,7 @@ impl InflightObs {
         if self.channel != channel || self.tmux != tmux || !local_tui(channel, tmux) {
             return false;
         }
-        let owned = crate::services::tui_o::cutover::owns_output(channel);
+        let owned = row::writer_owned(channel);
         match &self.kind {
             ObservationKind::NoPriorRow => {
                 owned || matches!(row::load_read_only(channel), Ok(None))

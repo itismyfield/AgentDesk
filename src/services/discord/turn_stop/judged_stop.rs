@@ -401,12 +401,7 @@ async fn begin_judged_stop(
     }
     #[cfg(unix)]
     if reason.is_some() && matches!(judgement, Ok(None)) && *provider == ProviderKind::Antigravity {
-        match crate::services::discord::outbound::o_writer_io::agy::recovery::cancel_restarted(
-            shared,
-            channel.get(),
-        )
-        .await
-        {
+        match shared.cancel_restarted_agy(channel.get()).await {
             Ok(Some(sent)) => return CommandStop::Observed(sent),
             Ok(None) => {}
             Err(error) => {

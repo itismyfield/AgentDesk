@@ -93,7 +93,7 @@ impl Replacement {
         if cancel_requested(Some(token)) {
             return Err("Codex pane replacement cancelled".into());
         }
-        let legacy = if crate::services::tui_o::cutover::owns_output(channel) {
+        let legacy = if super::row::writer_owned(channel) {
             if token.tmux_session_name().as_deref() != Some(tmux) {
                 return Err("Codex pane replacement no longer owns its session".into());
             }

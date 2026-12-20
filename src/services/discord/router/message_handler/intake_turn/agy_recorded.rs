@@ -954,7 +954,11 @@ mod tests {
                 &leases,
                 &projection,
                 (
-                    |channel| crate::services::discord::outbound::o_writer_io::agy::recovery::observe_turn(&shared, channel),
+                    |channel| {
+                        crate::services::discord::outbound::o_writer_io::agy::recovery::observe_turn(
+                            &shared, channel,
+                        )
+                    },
                     |channel| shared.has_active_recorded_mailbox(channel),
                 ),
                 |destination| {
