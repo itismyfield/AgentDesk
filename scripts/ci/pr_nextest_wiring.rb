@@ -32,7 +32,7 @@ module PrNextestWiring
   FULL_SCRIPT_SELECTOR = "${{ needs.changes.outputs.sweep_proof == 'true' && 'full-sweep' || needs.changes.result }}"
   PR_NEXTEST_SETUP_SHA = "7f1d9df62b3a116b827731aea18a8a807315e28972c99e70c1cc23c318a9bcab"
   CACHE_LOOKUP_SHA = "5cd76e03285ff8992afc4f6977748b55cd8ba875e01e741af5c543ed780fb3d5"
-  MAIN_REUSE_JOB_SHA = "fd2811464df9c29535a06b2444d7569726d33a728b385f46f7c501223033d9a4"
+  MAIN_REUSE_JOB_SHA = "ab94d594342a61b1b11c0db740910eb0061cfbcccb33d1fa6e9dff01a85ea4f0"
 
   EXTERNAL_ACTION = /\A([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(?:\/[^@\s]+)*)@[0-9a-fA-F]{40}\z/
   LOCAL_ACTION = /\A(?:\.\/|docker:\/\/).+\z/
@@ -160,8 +160,8 @@ module PrNextestWiring
   end
 
   MAIN_JOB_SHA = {
-    "rust_build" => "3e2bb4de51e9b9144ea981630dfc69dffc5a87d38c3b7f2f0731d62b7a9c3c16",
-    "rust_tests" => "f9b475c50d7e770ed55bd20af23f0acb1dba2e0e2c73544e5ef9df358dd1c253",
+    "rust_build" => "4174907a03979060ca6458f2dbed01b8a8ec36c7effade281d55408edc545513",
+    "rust_tests" => "a57572202880c5060d8d56f43415994849d84221c1fe8f9ee72cd4eb55d455c0",
     "test_evidence" => "009428203ce04bb7158ec4497024ebeb5c27f3fb01006ad0538dc147d4dcd71f",
   }.freeze
   NIGHTLY_JOB_SHA = {
