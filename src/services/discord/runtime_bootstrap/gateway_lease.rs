@@ -370,7 +370,7 @@ async fn restart_requested_within(period: Duration) -> bool {
     }
 }
 
-pub(crate) fn discord_gateway_lock_id(token_hash: &str) -> i64 {
+pub(super) fn discord_gateway_lock_id(token_hash: &str) -> i64 {
     // `discord_token_hash()` returns "discord_<16hex>". Strip the literal prefix
     // so the first 16 chars we sample are actual hex; otherwise the `is_ascii_hexdigit`
     // check fails on non-hex letters in the prefix and every bot collapses onto the

@@ -4,11 +4,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::{Result as AnyResult, anyhow, bail};
+use anyhow::{Result as AnyResult, bail};
 use serde_json::{Value, json};
 
 use super::RoutineAction;
-use super::loader::LoadedRoutineScript;
+use super::loader::{DETECTION_HEADER, LoadedRoutineScript, WAKE_PROMPT_LIMIT, wake_prompt};
 use crate::services::process::{
     GroupOutput, GroupStop, capture_group_output, configure_child_process_group,
 };
@@ -16,28 +16,6 @@ use crate::utils::format::safe_prefix;
 
 const CHECK_TIMEOUT: Duration = Duration::from_secs(15);
 const CHECK_OUTPUT_LIMIT: usize = 4096;
-const WAKE_PROMPT_LIMIT: usize = 1975;
-const DETECTION_HEADER: &str = "\n[감지 내용]\n";
-
-pub(super) fn declares_wake(metadata: &Value) -> bool {
-    metadata["check"]["wake_on_check"] == true
-}
-
-pub(super) fn wake_prompt(metadata: &Value) -> AnyResult<&str> {
-    let check = &metadata["check"];
-    let prompt = check["prompt"]
-        .as_str()
-        .filter(|value| !value.trim().is_empty())
-        .ok_or_else(|| anyhow!("wake check requires a prompt"))?;
-    if check["entrypoint"].as_str().is_none_or(str::is_empty)
-        || prompt.encode_utf16().count() + DETECTION_HEADER.encode_utf16().count()
-            >= WAKE_PROMPT_LIMIT
-    {
-        bail!("wake check requires an entrypoint and a prompt that leaves room for output");
-    }
-    Ok(prompt)
-}
-
 pub(super) fn wake_action(script: &LoadedRoutineScript) -> AnyResult<RoutineAction> {
     let result = run_check(script);
     if result["status"] != "exited" {

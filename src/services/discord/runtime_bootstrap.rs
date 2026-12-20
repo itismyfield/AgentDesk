@@ -63,10 +63,7 @@ use self::gateway_handback_breaker::GatewayHandbackBreaker;
 use self::gateway_lease::{
     GatewayLeaseOutcome, run_bot_acquire_gateway_lease, run_bot_spawn_gateway_lease_keepalive,
 };
-pub(crate) use self::gateway_lease::{
-    GatewayReleaseError, discord_gateway_lock_id, request_gateway_release,
-};
-pub(crate) use self::gateway_lease_recovery::registered_gateway_holder;
+pub(crate) use self::gateway_lease::{GatewayReleaseError, request_gateway_release};
 use self::gateway_lease_recovery::spawn_standby_gateway_retry;
 use self::gateway_runtime::run_bot_start_gateway_runtime;
 use self::intake::run_bot_maybe_spawn_intake_worker;
@@ -111,6 +108,24 @@ pub(crate) struct RunBotContext {
     /// #3805 P2: two-message panel rollout gate (default OFF). Scaffolding —
     /// threaded from config into shared UI state, not read by any path in PR-A.
     pub(crate) two_message_panel_enabled: bool,
+}
+
+pub(crate) async fn registered_gateway_holder(
+    pool: &sqlx::PgPool,
+    token_hash: &str,
+    provider: &str,
+) -> Result<Option<String>, sqlx::Error> {
+    use gateway_lease_recovery::{gateway_holder_rows, gateway_lease_application_name_for};
+    let lock_id = gateway_lease::discord_gateway_lock_id(token_hash);
+    let mut matching = gateway_holder_rows(pool, lock_id, None)
+        .await?
+        .into_iter()
+        .filter_map(|(application, instance, pid)| {
+            let (instance, pid) = (instance?, u32::try_from(pid?).ok()?);
+            (application == gateway_lease_application_name_for(&instance, pid, provider))
+                .then_some(instance)
+        });
+    Ok(matching.next().filter(|_| matching.next().is_none()))
 }
 
 pub(super) fn discord_gateway_intents() -> serenity::GatewayIntents {

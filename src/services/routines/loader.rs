@@ -752,6 +752,28 @@ struct CapturedRoutineRegistration<'js> {
     metadata: Value,
 }
 
+pub(super) const WAKE_PROMPT_LIMIT: usize = 1975;
+pub(super) const DETECTION_HEADER: &str = "\n[감지 내용]\n";
+
+pub(super) fn declares_wake(metadata: &Value) -> bool {
+    metadata["check"]["wake_on_check"] == true
+}
+
+pub(super) fn wake_prompt(metadata: &Value) -> Result<&str> {
+    let check = &metadata["check"];
+    let prompt = check["prompt"]
+        .as_str()
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| anyhow!("wake check requires a prompt"))?;
+    if check["entrypoint"].as_str().is_none_or(str::is_empty)
+        || prompt.encode_utf16().count() + DETECTION_HEADER.encode_utf16().count()
+            >= WAKE_PROMPT_LIMIT
+    {
+        anyhow::bail!("wake check requires an entrypoint and a prompt that leaves room for output");
+    }
+    Ok(prompt)
+}
+
 fn capture_registered_routine<'js>(
     ctx: rquickjs::Ctx<'js>,
     source: &str,
@@ -823,8 +845,8 @@ fn capture_registered_routine<'js>(
     let tick_value: rquickjs::Value = routine_obj
         .get("tick")
         .map_err(|e| anyhow!("routine script {script_ref} missing tick(ctx): {e}"))?;
-    let tick = if super::trigger::declares_wake(&metadata) {
-        super::trigger::wake_prompt(&metadata)?;
+    let tick = if declares_wake(&metadata) {
+        wake_prompt(&metadata)?;
         if !tick_value.is_null() && !tick_value.is_undefined() {
             return Err(anyhow!("wake check declarations must not define tick(ctx)"));
         }

@@ -81,23 +81,7 @@ pub(super) async fn preferred_gateway_holds_lease(
     Ok(name == gateway_lease_application_name_for(instance_id, pid, provider.as_str()))
 }
 
-pub(crate) async fn registered_gateway_holder(
-    pool: &sqlx::PgPool,
-    lock_id: i64,
-    provider: &str,
-) -> Result<Option<String>, sqlx::Error> {
-    let mut matching = gateway_holder_rows(pool, lock_id, None)
-        .await?
-        .into_iter()
-        .filter_map(|(application, instance, pid)| {
-            let (instance, pid) = (instance?, u32::try_from(pid?).ok()?);
-            (application == gateway_lease_application_name_for(&instance, pid, provider))
-                .then_some(instance)
-        });
-    Ok(matching.next().filter(|_| matching.next().is_none()))
-}
-
-async fn gateway_holder_rows(
+pub(super) async fn gateway_holder_rows(
     pool: &sqlx::PgPool,
     lock_id: i64,
     expected: Option<&str>,

@@ -368,11 +368,19 @@ async fn is_local_routine(
     else {
         return Ok(false);
     };
-    let Some(gateway) = crate::services::discord::health::routine_ports::routine_gateway_holder(
+    let Some(bot_hash) = crate::services::discord::health::routine_ports::routine_bot_hash(
         registry,
-        store.pool(),
         &route.provider,
         channel,
+    )
+    .await
+    else {
+        return Ok(false);
+    };
+    let Some(gateway) = crate::services::discord::registered_gateway_holder(
+        store.pool(),
+        &bot_hash,
+        route.provider.as_str(),
     )
     .await?
     else {

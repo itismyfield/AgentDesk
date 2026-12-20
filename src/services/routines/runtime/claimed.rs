@@ -25,10 +25,9 @@ pub async fn execute_claimed_script_run(
             "unsupported routine runner or delivery target"
         ))
     };
-    if script
-        .as_ref()
-        .is_ok_and(|script| trigger::declares_wake(&script.metadata) != wake)
-    {
+    if script.as_ref().is_ok_and(|script| {
+        crate::services::routines::loader::declares_wake(&script.metadata) != wake
+    }) {
         script = Err(anyhow::anyhow!(
             "wake check declaration and routine definition do not match"
         ));
