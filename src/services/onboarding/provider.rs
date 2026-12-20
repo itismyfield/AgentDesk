@@ -110,12 +110,12 @@ pub async fn check_provider(
         StatusCode::OK,
         Json(OnboardingProviderCheckResponse::Checked {
             installed: true,
-            logged_in: logged_in,
-            version: version,
+            logged_in,
+            version,
             path: resolution.resolved_path,
             canonical_path: resolution.canonical_path,
             source: resolution.source,
-            failure_kind: failure_kind,
+            failure_kind,
             attempts: resolution.attempts,
         }),
     )
