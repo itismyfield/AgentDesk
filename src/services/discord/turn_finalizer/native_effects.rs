@@ -600,8 +600,6 @@ impl<'a> NativeEffectPorts<'a> {
                             &session,
                         )
                         .await?;
-                    self.settle_original(claim.channel(), original.clone(), false)
-                        .await?;
                 }
                 Ok(Confirm::Done)
             }

@@ -1444,52 +1444,6 @@ mod fake_discord {
         await_within(native_delivery_retires_held_input("codex"), WAIT_CAP).await;
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn fake_discord_agy_delivery_retires_only_the_completed_retained_input_pg() {
-        use crate::discord_mock::{CHANNEL_ID, USER_ID};
-        use std::fs;
-
-        await_within(async {
-            let t = Scenario::start_for(
-                "antigravity",
-                "agy-clear",
-                json!({"prompt9901":{"wait_release":true,"answer":"answer9901"}}),
-            ).await;
-            let input = t.send("prompt9901");
-            t.blocked().await;
-            let id = input["d"]["id"].as_str().unwrap().parse::<u64>().unwrap();
-            let hash = adk_runtime::utils::discord::discord_token_hash("fake-claude");
-            let dir = t.root.path().join("runtime/discord_pending_queue/antigravity").join(hash);
-            fs::create_dir_all(&dir).unwrap();
-            let path = dir.join(format!("{CHANNEL_ID}.json"));
-            let retained = |message: u64, text: &str| json!({
-                "input":{
-                    "identity":{"primary":message,"queued_generation":1,
-                        "sources":[{"message_id":message,"queued_generation":1}]},
-                    "original":{"channel_id":CHANNEL_ID,"author_id":USER_ID,"text":text,
-                        "message_id":message,"queued_generation":1,"source_message_ids":[message]},
-                    "phase":"unknown","attempt":null,"payload":null,"confirmation_deadline_ms":null
-                },
-                "reason":{"kind":"unconfirmed"},"notice":{"kind":"unconfirmed","enqueued":false}
-            });
-            let other = id - 1;
-            let snapshot = json!({"version":2,"items":[],"head_injection":null,
-                "retained_inputs":[retained(id,"prompt9901"),retained(other,"still pending")],
-                "terminal_identities":[]});
-            serde_json::to_writer(fs::File::create_new(&path).unwrap(), &snapshot).unwrap();
-            t.release();
-            t.visible("answer9901").await;
-            t.until("agy delivery committed", || {
-                t.agy_journal(&input).is_some_and(|state| state["ended"] == "Complete")
-            }).await;
-            let saved: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
-            let remaining: Vec<_> = saved["retained_inputs"].as_array().unwrap().iter()
-                .map(|entry| entry["input"]["original"]["message_id"].as_u64().unwrap()).collect();
-            assert_eq!(remaining, [other]);
-            assert_eq!(t.count("answer9901"), 1);
-        }, WAIT_CAP).await;
-    }
-
     async fn completed_agy_turn() -> Scenario {
         let t = Scenario::start_for(
             "antigravity",

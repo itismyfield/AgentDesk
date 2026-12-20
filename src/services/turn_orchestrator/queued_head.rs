@@ -246,11 +246,7 @@ impl HeadLedger {
                         && primary["turn_nonce"].as_str() == Some(nonce)
                 })
         };
-        (identity.is_none()
-            && owner.snapshot.terminal_identities.iter().any(|terminal| {
-                terminal.identity.primary == message.get() && terminal.native_attempt.is_some()
-            }))
-            || owner.snapshot.head_injection.iter().any(owns)
+        owner.snapshot.head_injection.iter().any(owns)
             || owner
                 .snapshot
                 .retained_inputs
