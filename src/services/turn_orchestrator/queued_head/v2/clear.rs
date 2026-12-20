@@ -467,9 +467,10 @@ impl Owner {
             }
         }
         for (identity, members) in &expected.unattempted {
-            next.retained_inputs
-                .iter_mut()
-                .find(|entry| {
+            let at = next
+                .retained_inputs
+                .iter()
+                .position(|entry| {
                     matches!(entry.disposition, Some(RetainedDisposition::KnownNotSent))
                         && entry.input.attempt.is_none()
                         && entry.input.identity == *identity
@@ -479,9 +480,13 @@ impl Owner {
                             .map(sources::identity)
                             .eq(members.iter().cloned())
                 })
-                .ok_or("native clear unattempted original changed")?
-                .notice
-                .mark_cleared();
+                .ok_or("native clear unattempted original changed")?;
+            let gone = next.retained_inputs.remove(at).input.original;
+            let body = source_admission::digest(&source_admission::canonical(&gone));
+            next.admission_binds.retain(|bind| {
+                !matches!(bind.at, BindAt::Opaque) || !bind.receipt.ends_with(&format!(":{body}"))
+            });
+            next.handoff_input_left(&sources::identity(&gone));
         }
         next.handoff_fronts_left();
         next.prune_readiness_holds();
