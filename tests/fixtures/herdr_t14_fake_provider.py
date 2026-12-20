@@ -108,6 +108,9 @@ if PROVIDER == "antigravity":
                                   "params": {"sessionId": session, "update": update}}), flush=True)
                 atomic(CASE / step["hold_tool"], {"session": session, "prompt": pending})
                 continue
+            if step.get("wait_release"):
+                atomic(CASE / "blocked.json", {"session": session})
+                wait_file(CASE / "release")
             answer = step["answer"]
             update = {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": answer}}
             print(json.dumps({"jsonrpc": "2.0", "method": "session/update",
