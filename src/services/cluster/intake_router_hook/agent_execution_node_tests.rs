@@ -31,6 +31,13 @@ async fn ready_primary_without_slots_starts_there_but_unbounded_others_never_abs
     set_primary(&pool, "win").await;
     let mut ctx = ctx_for_channel(IntakeRoutingMode::Enforce, "8662");
     ctx.policy_channel_id = "8661";
+    let planned = || routine_placement::resolve_channel(&pool, "claude", "8661", "leader-1", true);
+    assert_eq!(planned().await.unwrap().as_deref(), Some("win"));
+    let planned_writes: i64 = sqlx::query_scalar("SELECT count(*) FROM intake_outbox")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(planned_writes, 0);
     assert!(matches!(try_route_intake(&pool, &ctx).await,
         IntakeRouterDecision::Forwarded { target_instance_id, .. } if target_instance_id == "win"));
 
@@ -50,6 +57,7 @@ async fn ready_primary_without_slots_starts_there_but_unbounded_others_never_abs
         .await
         .unwrap();
     ctx.channel_id = "8664";
+    assert_eq!(planned().await.unwrap(), None);
     assert!(matches!(
         try_route_intake(&pool, &ctx).await,
         IntakeRouterDecision::Blocked {

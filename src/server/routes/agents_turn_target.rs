@@ -248,9 +248,7 @@ pub(super) async fn check_http_start(
     agent: &str,
     raw: Option<&str>,
 ) -> Option<(StatusCode, Json<serde_json::Value>)> {
-    if let Some(response) =
-        super::agents_turn_deliver::agy_input::start_redirect(target, source, metadata)
-    {
+    if let Some(response) = super::agents_turn_deliver::agy_input::start_redirect(target, source) {
         return Some(response);
     }
     let thread = target.thread.as_mut()?;

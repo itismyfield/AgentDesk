@@ -32,6 +32,7 @@ impl RoutineStore {
               AND EXISTS (
                   SELECT 1 FROM routines r WHERE r.id = routine_runs.routine_id
                   AND r.in_flight_run_id = routine_runs.id
+                  AND (NOT $3 OR r.expires_at IS NULL OR r.expires_at > clock_timestamp())
               )
             "#,
         )

@@ -42,13 +42,38 @@ pub(super) struct Prepared<'a> {
 }
 
 impl Request<'_> {
+    fn queued_context(&self) -> Result<Option<String>, HeadlessTurnStartError> {
+        if metadata_silent_flag(self.metadata) || metadata_delivery_bot(self.metadata).is_some() {
+            return Err(HeadlessTurnStartError::Internal(
+                "queued input cannot preserve delivery options".into(),
+            ));
+        }
+        Ok(build_headless_trigger_context(self.source, self.metadata))
+    }
+
+    fn steering_context(&self) -> Option<String> {
+        let mut metadata = self.metadata.cloned();
+        if let Some(serde_json::Value::Object(fields)) = metadata.as_mut() {
+            fields.remove("human_input");
+        }
+        let metadata = metadata.filter(|value| value.as_object().is_none_or(|f| !f.is_empty()));
+        build_headless_trigger_context(self.source, metadata.as_ref())
+    }
+
     pub(super) async fn offer_busy(
         &self,
     ) -> Result<Option<HeadlessTurnStartOutcome>, HeadlessTurnStartError> {
         #[cfg(unix)]
-        {
+        if crate::services::discord::router::intake_gate::busy_inject::acp_steer::steerable(
+            self.shared,
+            self.channel.get(),
+        ) {
             use crate::services::agy_acp::recorded_steering::SteeringOffer;
             use crate::services::discord::router::intake_gate::busy_inject::acp_steer;
+            self.queued_context()?;
+            if self.steering_context().is_some() {
+                return self.enqueue().await.map(Some);
+            }
             let offered = acp_steer::offer_body(
                 self.shared,
                 self.channel.get(),
@@ -92,7 +117,7 @@ impl Request<'_> {
             decision_drain::turn_input(self.text),
             self.metadata,
             Some("http_start"),
-            None,
+            self.queued_context()?,
         );
         let outcome =
             mailbox_enqueue_intervention(self.shared, self.provider, self.channel, entry).await;

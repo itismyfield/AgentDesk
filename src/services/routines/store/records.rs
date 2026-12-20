@@ -26,6 +26,9 @@ pub struct RoutineRecord {
     /// - `Some("manual")` → set by `pause_routine` (operator-initiated).
     /// - `None` → pre-existing row (unknown cause; treated conservatively as manual).
     pub pause_reason: Option<String>,
+    pub wake_on_check: bool,
+    pub one_shot: bool,
+    pub expires_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -104,4 +107,18 @@ pub struct RoutineMetrics {
     pub runs_interrupted: i64,
     pub runs_error: i64,
     pub avg_latency_ms: Option<f64>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct RoutineLifecycle {
+    pub wake_on_check: bool,
+    pub one_shot: bool,
+    pub expires_at: Option<DateTime<Utc>>,
+}
+
+#[derive(PartialEq, Eq)]
+pub(in crate::services::routines) enum CloseOutcome {
+    Closed,
+    Expired,
+    Unchanged,
 }

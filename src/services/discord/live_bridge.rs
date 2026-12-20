@@ -272,6 +272,7 @@ pub async fn defer_unstarted_turn(
     reason: &'static str,
 ) -> bool {
     let channel = ChannelId::new(state.channel_id);
+    let requeue = requeue && !state.silent_turn && state.delivery_bot.is_none();
     // A busy-turn injection must see the claim or the requeued prompt, never the gap between.
     let transition = if requeue {
         fence_handback(shared, channel).await
