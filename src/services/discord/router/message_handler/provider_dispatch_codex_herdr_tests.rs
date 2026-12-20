@@ -120,6 +120,22 @@ impl CodexHerdrPorts for Ports<'_> {
         Some(self.launcher.clone())
     }
 
+    fn save_settings_resume(
+        &self,
+        record: &HostedExecution,
+        native: String,
+    ) -> Result<String, String> {
+        self.boot.save_settings_resume(record, native)
+    }
+
+    fn cancel_settings_resume(&self, operation: String) -> Result<(), String> {
+        self.boot.cancel_settings_resume(operation)
+    }
+
+    fn effort_resume(&self) -> Result<Option<herdr_turn::restart_intent::EffortResume>, String> {
+        self.boot.effort_resume()
+    }
+
     fn unplaced_lease(
         &self,
         owner: &HostedOwner,
@@ -379,10 +395,14 @@ impl Fixture {
 
     /// SessionStart(startup) of `session`, relayed with the launch context at `context`.
     fn session_start(&self, context: &Path, session: &str, path: &Path) -> u16 {
+        self.session_hook(context, session, path, "startup")
+    }
+
+    fn session_hook(&self, context: &Path, session: &str, path: &Path, source: &str) -> u16 {
         let envelope = HookBindingEnvelope::capture_from_env("codex", |name| {
             (name == "AGENTDESK_BINDING_CONTEXT").then(|| context.as_os_str().to_owned())
         });
-        let payload = json!({"session_id": session, "source": "startup",
+        let payload = json!({"session_id": session, "source": source,
             "hook_event_name": "SessionStart", "cwd": self.cwd, "transcript_path": path});
         let uri = format!("/hooks/codex/SessionStart?session_id={session}");
         self.started.store(true, Ordering::SeqCst);
@@ -480,7 +500,8 @@ impl Fixture {
                 } else { None };
                 let _strict = strict_pin.clone().map(|pin| crate::services::tui_o::exact_submission::install(pool.clone(), pin));
                 let child_scope = ports.launcher.parent.map(|parent| followup::child_scope(parent, rig));
-                let child = if child_scope.is_some() && matches!(row, HostedRecord::Legacy) {
+                let child = if child_scope.is_some() && (matches!(row, HostedRecord::Legacy)
+                    || matches!(row, HostedRecord::Known(record) if record.state == HostedState::Retired)) {
                     let key = format!("codex/{TOKEN}/{NODE}:{}", turn.owner.logical_key);
                     use crate::db::dispatched_sessions::hosted_execution::{HostedLookup, HostedLookupKey, load_hosted_execution_pg};
                     let HostedLookup::Found(observed) = rt.block_on(load_hosted_execution_pg(pool, HostedLookupKey::SessionKey(&key))) else {
