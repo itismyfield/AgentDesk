@@ -31,9 +31,6 @@ impl DialogWait {
         session: &str,
         cancel: Option<&CancelToken>,
     ) -> Result<bool, String> {
-        if self.readiness == PromptReadinessKind::ProvenWarmFollowup {
-            return Ok(false);
-        }
         if self.not_before.is_some_and(|at| Instant::now() < at) {
             return Ok(true);
         }
