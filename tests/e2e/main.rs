@@ -281,6 +281,9 @@ mod scenario {
                 config["discord"]["bots"]["provider"]["provider"] = json!(kind);
                 config["agy_acp"] = json!({"enabled":true});
             }
+            if name == "clear" {
+                config["runtime"]["herdr_terminate_enabled"] = json!(true);
+            }
             if name == "missing-workspace" {
                 config["agents"][0]["channels"][kind]["workspace"] = json!(r.join("offline"));
             }
