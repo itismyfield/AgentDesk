@@ -2104,23 +2104,64 @@ class FastCheckCiWiringTests(unittest.TestCase):
                 self.assert_hardening_fixture_rejected(reason, workflow.rstrip() + "\n" + prefix + steps)
 
     def test_hardening_requires_main_hosted_sccache_fallback(self) -> None:
-        main = MAIN_WORKFLOW.read_text(encoding="utf-8")
-        pr = PR_WORKFLOW.read_text(encoding="utf-8")
-        local = "        uses: ./.github/actions/sccache-or-nothing\n"
-        steps = yaml.safe_load((REPO_ROOT / SCCACHE_ACTION).read_text(encoding="utf-8"))["runs"]["steps"]
-        direct = f'        uses: {action_pin(steps, "mozilla-actions/sccache-action")}\n'
-        for job_id, name in (("lint", "Setup sccache"), ("test_non_lib", "Setup sccache"),
-                             ("scripts", "Setup sccache for lib inventory")):
-            job = job_block(main, job_id)
-            step = step_block(job, name)
-            self.assertIn(local, step)
-            for changed, message in ((step.replace(local, direct, 1), "must install sccache through"),
-                                     ("", f"job {job_id} must retain exactly one")):
-                with self.subTest(job=job_id, expected=message):
-                    mutated = main.replace(job, job.replace(step, changed, 1), 1)
-                    result = self.run_hardening_fixture(pr, {"ci-main.yml": mutated})
-                    self.assertNotEqual(result.returncode, 0)
-                    self.assertIn(message, result.stderr)
+        jobs = yaml.safe_load(MAIN_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+        pr_steps = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["test_non_lib"]["steps"]
+        self.assertEqual(pr_steps, jobs["test_non_lib"]["steps"])
+        retry_name = "Retry checkout"
+        retry_if = "steps.checkout.outcome != 'success'"
+        checkout_error = "must retain the exact bounded checkout and fail-closed retry"
+        for job_id, job in jobs.items():
+            steps = job.get("steps", [])
+            if job_id == "reuse_pr_sweep" or not any(pinned_action(s.get("uses"), "actions/checkout") for s in steps):
+                continue
+            with self.subTest(job=job_id):
+                checkout, retry = steps[:2]
+                self.assertTrue(pinned_action(checkout["uses"], "actions/checkout"))
+                self.assertEqual(checkout["id"], "checkout")
+                self.assertIs(checkout["continue-on-error"], True)
+                self.assertIs(checkout["with"]["persist-credentials"], False)
+                self.assertEqual(checkout["timeout-minutes"], 3 if checkout["with"].get("fetch-depth") == 0 else 2)
+                self.assertEqual(retry, {"name": retry_name, "uses": checkout["uses"], "with": checkout["with"],
+                                         "if": retry_if, "timeout-minutes": 3})
+                for outcome in ("success", "failure"):
+                    self.assertEqual(eval_step_if(retry["if"], {"steps.checkout.outcome": outcome}), outcome == "failure")
+
+        local = "./.github/actions/sccache-or-nothing"
+        inner_setup, clear = yaml.safe_load((REPO_ROOT / SCCACHE_ACTION).read_text())["runs"]["steps"]
+        disabled = {"inputs.enabled": "false", "steps.sccache.outcome": "skipped"}
+        self.assertFalse(eval_step_if(inner_setup["if"], disabled))
+        self.assertTrue(eval_step_if(clear["if"], disabled))
+        self.assert_hosted_sccache_reset(clear["run"])
+        for job_id in ("rust_build", "lint", "test_non_lib", "scripts"):
+            name = "Setup sccache for lib inventory" if job_id == "scripts" else "Setup sccache"
+            steps = jobs[job_id]["steps"]
+            index = next(i for i, step in enumerate(steps) if step.get("name") == name)
+            setup, fallback = steps[index:index + 2]
+            with self.subTest(job=job_id):
+                self.assertEqual((setup["uses"], setup["id"], setup["timeout-minutes"]), (local, "sccache", 3))
+                self.assertEqual(setup.get("if"), "runner.environment == 'github-hosted'" if job_id == "rust_build" else None)
+                self.assertIs(setup["continue-on-error"], True)
+                self.assertEqual(fallback, {"name": "Build uncached after setup timeout", "uses": local,
+                                            "if": "steps.sccache.outcome == 'failure'", "with": {"enabled": "false"}})
+            if job_id != "rust_build":
+                self.assert_hardening_workflow_edits_rejected(MAIN_WORKFLOW, (
+                    (job_id, name, f"        uses: {local}\n", f"        uses: {inner_setup['uses']}\n", "must install sccache through"),
+                    (job_id, name, None, "", "must retain exactly one"),
+                ))
+        self.assert_hardening_workflow_edits_rejected(MAIN_WORKFLOW, (
+            ("rust_build", "Setup sccache", "        timeout-minutes: 3\n", "", "must retain exactly one"),
+            ("reuse_pr_sweep", None, "        timeout-minutes: 2\n", "", "main must retain the exact PR sweep verifier"),
+            ("rust_tests", "Install ripgrep", "        timeout-minutes: 2\n", "", "main rust_tests must retain the full sweep job"),
+        ))
+        self.assert_hardening_workflow_edits_rejected(PR_WORKFLOW, (
+            ("test_non_lib", "Build uncached after setup timeout", None, "", "must retain exactly one"),
+        ))
+        for path, job_id, minutes in ((MAIN_WORKFLOW, "scripts_guards", 3), (PR_WORKFLOW, "test_non_lib", 2)):
+            self.assert_hardening_workflow_edits_rejected(path, (
+                (job_id, None, f"        timeout-minutes: {minutes}\n", "", checkout_error),
+                (job_id, retry_name, "        timeout-minutes: 3\n",
+                 "        timeout-minutes: 3\n        continue-on-error: true\n", checkout_error),
+            ))
 
     def test_ci_sccache_server_outlives_the_uncached_lib_test_rustc(self) -> None:
         # The lib-test rustc runs 20+ minutes after the last cached request; hardening pins only the PR env.
@@ -2556,6 +2597,7 @@ puts PrNextestWiring.job_fingerprint(YAML.load_file(workflow).fetch("jobs").fetc
         main_lint = "Main lint and non-lib tests"
         test_non_lib = "test_non_lib"
         cases = (
+            (None, None, "ci-main-${{ github.ref }}-${{ github.sha }}", "ci-main-${{ github.ref }}", "main must retain its per-SHA concurrency"),
             (None, None, "  cancel-in-progress: false\n", "  cancel-in-progress: true\n", "main must retain its per-SHA concurrency"),
             (test_non_lib, None, None, "", "job test_non_lib is missing"),
             ("lint", None, f"    name: {main_lint}\n", "    name: Renamed lint\n", f'job lint must be named "{main_lint}"'),
