@@ -85,6 +85,7 @@ pub(in crate::services::discord::router::message_handler) async fn restore_cache
                     provider,
                     state.tmux,
                     Some(key),
+                    state.selector_generation,
                 )
                 .await
             {

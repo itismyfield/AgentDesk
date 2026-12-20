@@ -1071,8 +1071,12 @@ mod fake_discord {
                     json!({"warm9636":{"answer":"ready9636","background":true}}),
                 )
                 .await;
-                let event = t.send("warm9636");
-                t.completed(&event).await;
+                t.send("warm9636");
+                t.until("warm turn delivered", || {
+                    std::fs::read_to_string(t.root.path().join("logs/dcserver.stdout.log"))
+                        .is_ok_and(|log| log.contains("Response sent"))
+                })
+                .await;
                 std::fs::write(t.evidence.join("background"), "").unwrap();
                 t.until("native turn", || t.evidence.join("streaming.json").exists())
                     .await;

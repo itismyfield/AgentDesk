@@ -93,10 +93,11 @@ pub(in crate::services::discord) fn status_events_from_tool_use_with_id_for_foot
     }
     if is_task_tool(name) {
         let value = tool_input_value(input);
-        let background = value
-            .get("run_in_background")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
+        let background = normalize_tool_key(name) == "spawnagent"
+            || value
+                .get("run_in_background")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
         events.push(StatusEvent::SubagentStart {
             subagent_type: value
                 .get("subagent_type")
@@ -148,6 +149,15 @@ pub fn status_events_from_tool_result_with_id(
     is_error: bool,
     tool_use_id: Option<&str>,
 ) -> Vec<StatusEvent> {
+    status_events_from_result(tool_name, is_error, tool_use_id, "")
+}
+
+pub fn status_events_from_result(
+    tool_name: Option<&str>,
+    is_error: bool,
+    tool_use_id: Option<&str>,
+    content: &str,
+) -> Vec<StatusEvent> {
     let mut events = vec![StatusEvent::ToolEnd { success: !is_error }];
     if tool_name.is_some_and(is_task_tool) {
         events.push(StatusEvent::SubagentEnd {
@@ -164,7 +174,7 @@ pub fn status_events_from_tool_result_with_id(
     }
     events.push(super::tool_activity::observation(
         tool_name,
-        None,
+        super::tool_activity::agent_facts(content).as_deref(),
         tool_use_id,
         Some(!is_error),
     ));

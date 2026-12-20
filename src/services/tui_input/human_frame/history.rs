@@ -532,13 +532,54 @@ pub fn discord_owner_attempt(
         .any(|entry| entry.id == id))
 }
 
+pub fn codex_received_in(
+    session: &str,
+    native_session: &str,
+    transcript: &Path,
+    turn: &str,
+) -> Result<bool, String> {
+    use std::io::{BufRead, Seek, SeekFrom};
+    let entries =
+        v2::reader::discord_stop_entries(&path()?, (session, native_session, transcript), "codex")?;
+    let Some(mut offset) = entries.iter().map(|e| e.offset).min() else {
+        return Ok(false);
+    };
+    let mut file = std::fs::File::open(transcript).map_err(|e| e.to_string())?;
+    file.seek(SeekFrom::Start(offset))
+        .map_err(|e| e.to_string())?;
+    let mut reader = std::io::BufReader::new(file);
+    let mut line = Vec::new();
+    while reader
+        .read_until(b'\n', &mut line)
+        .map_err(|e| e.to_string())?
+        > 0
+    {
+        if line.ends_with(b"\n")
+            && let Ok(record) = serde_json::from_slice(&line)
+            && let Some((text, _, Some(received))) = append::complete(&record)
+            && received == turn
+            && entries
+                .iter()
+                .any(|e| e.offset <= offset && e.hash == hash(&text))
+        {
+            return Ok(true);
+        }
+        offset += line.len() as u64;
+        line.clear();
+    }
+    Ok(false)
+}
+
 fn discord_stop_entries(
     session: &str,
     native_session: &str,
     transcript: &Path,
 ) -> Result<Vec<Entry>, String> {
-    let mut accepted =
-        v2::reader::discord_stop_entries(&path()?, (session, native_session, transcript))?;
+    let mut accepted = v2::reader::discord_stop_entries(
+        &path()?,
+        (session, native_session, transcript),
+        "claude",
+    )?;
     accepted.sort_by_key(|entry| entry.offset);
     Ok(accepted)
 }

@@ -70,7 +70,17 @@ impl ToolActivityRing {
         self.total == 0
     }
 
+    #[cfg(test)]
     pub(super) fn apply(&mut self, event: &StatusEvent, cwd: Option<&str>) {
+        self.apply_with_slots(event, cwd, &mut []);
+    }
+
+    pub(super) fn apply_with_slots(
+        &mut self,
+        event: &StatusEvent,
+        cwd: Option<&str>,
+        slots: &mut [super::status_panel::SubagentSlot],
+    ) {
         match event {
             StatusEvent::ToolActivity {
                 name,
@@ -83,7 +93,13 @@ impl ToolActivityRing {
                 if let Some(success) = success {
                     self.finish(tool_use_id.as_deref(), *success, false, source);
                     if let Some(facts) = input.as_deref() {
-                        self.apply_agent_facts(tool_use_id.as_deref(), *success, facts, source);
+                        self.apply_agent_facts(
+                            tool_use_id.as_deref(),
+                            *success,
+                            facts,
+                            source,
+                            slots,
+                        );
                     }
                 } else if let Some(name) = name {
                     if let Some(existing) = tool_use_id
@@ -252,6 +268,7 @@ impl ToolActivityRing {
         success: bool,
         facts: &str,
         source: Option<i64>,
+        slots: &mut [super::status_panel::SubagentSlot],
     ) {
         let Some(id) = id else { return };
         let Ok(facts) = serde_json::from_str::<Value>(facts) else {
@@ -262,7 +279,16 @@ impl ToolActivityRing {
         };
         let outcomes: Vec<(String, bool)> = match row.agent_call {
             Some(AgentCall::Spawn) if row.launched => {
-                row.agent = facts["agent_id"].as_str().map(str::to_owned);
+                row.agent = facts["agent_id"]
+                    .as_str()
+                    .filter(|id| !id.is_empty())
+                    .map(str::to_owned);
+                if let Some(slot) = slots
+                    .iter_mut()
+                    .find(|s| s.tool_use_id.as_deref() == Some(id) && s.finished.is_none())
+                {
+                    slot.agent_id.clone_from(&row.agent);
+                }
                 return;
             }
             Some(AgentCall::Wait) => facts["status"]
@@ -285,6 +311,12 @@ impl ToolActivityRing {
             _ => return,
         };
         for (agent, ok) in outcomes {
+            for slot in slots
+                .iter_mut()
+                .filter(|s| s.agent_id.as_ref() == Some(&agent) && s.finished.is_none())
+            {
+                slot.finished = Some(ok);
+            }
             for row in self.rows.iter_mut().filter(|r| {
                 r.agent_call == Some(AgentCall::Spawn)
                     && r.result.is_none()
@@ -438,7 +470,7 @@ pub(super) fn json_result_observations(
                 || code_mode_script_failed(block);
             events.push(observation(
                 None,
-                agent_facts(block).as_deref(),
+                block["content"].as_str().and_then(agent_facts).as_deref(),
                 block.get("tool_use_id").and_then(Value::as_str),
                 Some(!failed),
             ));
@@ -464,8 +496,8 @@ fn code_mode_script_failed(block: &Value) -> bool {
 }
 
 /// Reduces a Codex collaboration result to agent ids and status names; agent messages are dropped.
-fn agent_facts(block: &Value) -> Option<String> {
-    let output = serde_json::from_str::<Value>(block.get("content")?.as_str()?).ok()?;
+pub(super) fn agent_facts(content: &str) -> Option<String> {
+    let output = serde_json::from_str::<Value>(content).ok()?;
     let status_name = |status: &Value| {
         status
             .as_str()

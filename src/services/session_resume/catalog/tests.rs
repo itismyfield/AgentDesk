@@ -191,12 +191,12 @@ async fn codex_direct_resume_rechecks_the_transcript_at_the_seven_day_boundary()
     };
     assert!(resume().await.is_ok());
     let offered = || {
-        choices(
+        provider_choices(
+            &crate::services::provider::ProviderKind::Codex,
+            42,
             f.current.to_str().unwrap(),
             None,
             &HashSet::new(),
-            Some(&backup),
-            &[],
             PRIOR,
             Instant::now() + Duration::from_secs(2),
         )

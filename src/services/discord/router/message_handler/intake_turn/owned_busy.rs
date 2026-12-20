@@ -454,6 +454,25 @@ impl OwnerTurn {
                     Some(session),
                 )
             })
+            .or_else(|| {
+                let crate::services::agent_protocol::RuntimeHandoffKind::CodexTui =
+                    crate::services::tui_o::cutover::intake_route::provider_kind(
+                        provider.as_str(),
+                    )?
+                else {
+                    return None;
+                };
+                let (path, id) =
+                    super::super::provider_isolation::live_tui_provider_session_recovery(
+                        provider,
+                        channel.get(),
+                        session.as_deref(),
+                    )?;
+                native
+                    .as_ref()
+                    .is_none_or(|expected| expected == &id)
+                    .then_some(path)
+            })
             .zip(session);
         match live {
             Some((transcript, session)) => {

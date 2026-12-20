@@ -269,7 +269,7 @@ async fn codex_lost_selector_recovers_only_the_live_parent() {
     let provider = ProviderKind::Codex;
     let rig = IntakeRig::build(id, false, provider.clone(), None, Some(false), None, None).await;
     let name = provider.build_tmux_session_name(&format!("a1-rollback-{id}"));
-    let recover = || restore(&rig.shared, rig.channel, &provider, Some(&name), None);
+    let recover = || restore(&rig.shared, rig.channel, &provider, Some(&name), None, None);
     let mut core = rig.shared.core.lock().await;
     let session = core.sessions.get_mut(&rig.channel).unwrap();
     let sid = session.session_id.take().unwrap();

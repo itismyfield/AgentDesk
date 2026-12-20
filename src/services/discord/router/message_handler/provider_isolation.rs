@@ -402,51 +402,55 @@ pub(super) fn observed_runtime_kind_for_managed_tmux(
     if resolve_session_temp_path(tmux_session_name, "input").is_some() {
         return Some(RuntimeHandoffKind::LegacyTmuxWrapper);
     }
-    match provider {
-        ProviderKind::Claude => Some(RuntimeHandoffKind::ClaudeTui),
-        ProviderKind::Codex => Some(RuntimeHandoffKind::CodexTui),
-        _ => None,
-    }
-}
-
-#[cfg(unix)]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct LiveTuiProviderSessionRecovery {
-    session_id: String,
-    output_path: String,
+    crate::services::tui_o::cutover::intake_route::provider_kind(provider.as_str())
 }
 
 #[cfg(unix)]
 pub(super) fn live_tui_provider_session_recovery(
     provider: &ProviderKind,
-    tmux_session_name: Option<&str>,
-) -> Option<LiveTuiProviderSessionRecovery> {
-    if !matches!(provider, ProviderKind::Claude) {
+    channel: u64,
+    tmux: Option<&str>,
+) -> Option<(std::path::PathBuf, String)> {
+    use crate::services::tui_prompt_dedupe::{
+        binding_context as context, runtime_binding_for_tmux_session,
+    };
+    let name = tmux?.trim();
+    let kind = crate::services::tui_o::cutover::intake_route::provider_kind(provider.as_str())?;
+    if name.is_empty() || !crate::services::tmux_diagnostics::tmux_session_has_live_pane(name) {
         return None;
     }
-    let tmux_session_name = tmux_session_name
-        .map(str::trim)
-        .filter(|value| !value.is_empty())?;
-    if !crate::services::tmux_diagnostics::tmux_session_has_live_pane(tmux_session_name) {
+    let binding = runtime_binding_for_tmux_session(name)?;
+    let id = binding.session_id?.trim().to_owned();
+    let path = std::path::PathBuf::from(binding.output_path);
+    if binding.runtime_kind != kind || id.is_empty() || !path.is_file() {
         return None;
     }
-    let binding =
-        crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(tmux_session_name)?;
-    if binding.runtime_kind != RuntimeHandoffKind::ClaudeTui {
-        return None;
+    if let RuntimeHandoffKind::CodexTui = kind {
+        let context::SpawnNonceMarker::Known(nonce) = context::observe_spawn_nonce_marker(name)
+        else {
+            return None;
+        };
+        let launch = context::execution_context(provider.as_str(), &nonce).ok()?;
+        let meta = crate::services::codex_tui::rollout_index::read_rollout_session_meta(&path)?;
+        if !meta.is_tui_compatible()
+            || meta.id.as_ref() != Some(&id)
+            || launch.channel_id != Some(channel)
+            || launch.tmux_session != name
+            || launch.owner_runtime_root
+                != crate::services::session_host::current_tmux_owner_marker()
+            || launch
+                .expected_native_session_id
+                .as_ref()
+                .is_some_and(|expected| expected != &id)
+            || launch
+                .provider_root
+                .is_some_and(|root| !path.starts_with(root))
+            || crate::services::session_host::execution_closing(&nonce)
+        {
+            return None;
+        }
     }
-    let session_id = binding
-        .session_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())?;
-    if !std::path::Path::new(&binding.output_path).exists() {
-        return None;
-    }
-    Some(LiveTuiProviderSessionRecovery {
-        session_id: session_id.to_string(),
-        output_path: binding.output_path,
-    })
+    Some((path, id))
 }
 
 #[cfg(unix)]
@@ -456,12 +460,17 @@ pub(super) async fn restore_live_tui_provider_session_from_binding(
     provider: &ProviderKind,
     tmux_session_name: Option<&str>,
     adk_session_key: Option<&str>,
+    generation: Option<u64>,
 ) -> Option<(String, bool)> {
-    let recovery = live_tui_provider_session_recovery(provider, tmux_session_name)?;
+    let (path, id) =
+        live_tui_provider_session_recovery(provider, channel_id.get(), tmux_session_name)?;
     let memento_context_loaded = {
         let mut data = shared.core.lock().await;
         if let Some(session) = data.sessions.get_mut(&channel_id) {
-            session.restore_provider_session(Some(recovery.session_id.clone()));
+            if generation.is_some_and(|g| g != session.selector_generation) {
+                return None;
+            }
+            session.restore_provider_session(Some(id.clone()));
             session.memento_context_loaded
         } else {
             false
@@ -470,8 +479,8 @@ pub(super) async fn restore_live_tui_provider_session_from_binding(
     if let Some(session_key) = adk_session_key {
         super::super::super::adk_session::save_provider_session_id(
             session_key,
-            &recovery.session_id,
-            Some(&recovery.session_id),
+            &id,
+            Some(&id),
             provider,
             channel_id,
             shared.api_port,
@@ -483,9 +492,9 @@ pub(super) async fn restore_live_tui_provider_session_from_binding(
         "  [{ts}] ↻ Recovered provider session_id from live TUI runtime binding for channel {}: tmux={} transcript={}",
         channel_id.get(),
         tmux_session_name.unwrap_or("(none)"),
-        recovery.output_path
+        path.display()
     );
-    Some((recovery.session_id, memento_context_loaded))
+    Some((id, memento_context_loaded))
 }
 
 #[cfg(not(unix))]
@@ -495,6 +504,7 @@ pub(super) async fn restore_live_tui_provider_session_from_binding(
     _provider: &ProviderKind,
     _tmux_session_name: Option<&str>,
     _adk_session_key: Option<&str>,
+    _generation: Option<u64>,
 ) -> Option<(String, bool)> {
     None
 }

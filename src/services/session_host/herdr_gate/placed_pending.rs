@@ -66,10 +66,7 @@ impl PlacedPendingTarget {
         stored: &HostedExecution,
         evidence: Result<ExistingMutationEvidence, Unverified>,
     ) -> Option<Self> {
-        if !matches!(stored.owner.provider.as_str(), "claude" | "antigravity")
-            || stored.state != HostedState::Pending
-            || stored.expected.is_some()
-        {
+        if stored.state != HostedState::Pending || stored.expected.is_some() {
             return None;
         }
         Some(Self {

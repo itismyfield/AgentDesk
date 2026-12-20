@@ -415,11 +415,11 @@ async fn begin_judged_stop(
     #[cfg(not(unix))]
     let _ = reason;
     if matches!(judgement, Ok(None))
-        && *provider == ProviderKind::Claude
+        && let Some(shadow) = super::session_stop::stop_provider(provider)
         && !crate::services::tui_o::turn_mode::transcript_turns(channel.get())
         && let Some(reason) = reason
     {
-        return super::owned_input_stop::interrupt(shared, channel, reason).await;
+        return super::owned_input_stop::interrupt(shared, channel, reason, provider, shadow).await;
     }
     if matches!(judgement, Ok(None))
         && crate::services::tui_o::turn_mode::transcript_turns(channel.get())

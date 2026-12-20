@@ -293,7 +293,7 @@ fn judge_with(
     accept(channel)
 }
 
-fn provider_kind(provider: &str) -> Option<RuntimeHandoffKind> {
+pub fn provider_kind(provider: &str) -> Option<RuntimeHandoffKind> {
     match provider.trim().to_ascii_lowercase().as_str() {
         "claude" => Some(RuntimeHandoffKind::ClaudeTui),
         "codex" => Some(RuntimeHandoffKind::CodexTui),

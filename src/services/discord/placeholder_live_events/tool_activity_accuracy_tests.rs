@@ -148,10 +148,11 @@ fn accuracy_codex_spawn_wait_rollout_keeps_launch_ack_out_of_running_count() {
                 Some(id),
             )
         } else {
-            status_events_from_tool_result_with_id(
+            super::super::status_events_from_result(
                 calls.get(id).map(String::as_str),
                 false,
                 Some(id),
+                payload["output"].as_str().unwrap(),
             )
         };
         for event in &events {
@@ -178,23 +179,21 @@ fn accuracy_codex_spawn_wait_rollout_keeps_launch_ack_out_of_running_count() {
             }
         }
     }
+    let footer = live
+        .render_completion_footer(channel, &provider, "⠸")
+        .block
+        .unwrap();
+    assert!(
+        footer.contains("Subagents") && footer.contains('✓') && !footer.contains("PRIVATE_"),
+        "{footer}"
+    );
+    assert!(
+        !live
+            .render_status_panel(channel, &provider, 1_700_000_000)
+            .contains("Subagents")
+    );
     let out = ring.render(6);
-    assert!(
-        out.contains("↗ Task") && out.contains("시작됨") && out.contains("실행 0"),
-        "{out}"
-    );
-    assert!(
-        !out.contains("▶ Task") && !out.contains("✓ Task") && !out.contains("PRIVATE_"),
-        "{out}"
-    );
-    ring.apply(
-        &StatusEvent::TurnCompleted {
-            background: false,
-            background_agent_pending: false,
-        },
-        None,
-    );
-    assert!(ring.render(6).contains("↗ Task"));
+    assert!(out.contains("✓ Task") && !out.contains("PRIVATE_"), "{out}");
     start(&mut ring, "Read", "active-read");
     for index in 0..7 {
         let id = format!("spawn-{index}-later");
