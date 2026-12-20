@@ -1152,6 +1152,49 @@ mod fake_discord {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_direct_injection_joins_with_only_plus_pg() {
+        await_within(
+            async {
+                let t = Scenario::start(
+                    "join9284",
+                    json!({
+                        "open9284":{"stream":"working9284","absorb_next":true},
+                        "follow9284":{"stream":"joined9284","answer":"merged9284"}
+                    }),
+                )
+                .await;
+                let first = t.send("open9284");
+                t.visible("working9284").await;
+                let follow = t.send("follow9284");
+                t.visible("joined9284").await;
+                let id = follow["d"]["id"].as_str().unwrap();
+                t.until("follow-up handoff", || {
+                    t.runtime_log()
+                        .lines()
+                        .any(|line| line.contains("owner front handoff") && line.contains(id))
+                })
+                .await;
+                t.until("only joined reaction", || {
+                    t.reactions(&follow).into_iter().collect::<Vec<_>>() == ["➕"]
+                })
+                .await;
+                let follow_id = id.parse::<u64>().unwrap();
+                assert!(
+                    !t.mock.queued.lock().unwrap().contains(&follow_id),
+                    "direct injection must never receive 📬"
+                );
+                t.release();
+                t.visible("merged9284").await;
+                t.completed(&first).await;
+                t.assert_inputs(&["open9284", "follow9284"]);
+                t.assert_injection_delay(&follow, "follow9284");
+            },
+            WAIT_CAP,
+        )
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn fake_discord_approval_dialog_holds_followup_pg() {
         approval_dialog_holds_followup("claude").await;
     }
@@ -1189,8 +1232,9 @@ mod fake_discord {
                     t.until("completed before dialog", || t.summaries() == 1)
                         .await;
                 }
-                t.send("pending9379");
+                let pending = t.send("pending9379");
                 t.visible(notice).await;
+                t.queued(&pending).await;
                 t.assert_inputs(&["approved9379"]);
                 t.release();
                 t.visible("unblocked9379").await;

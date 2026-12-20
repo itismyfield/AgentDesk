@@ -424,6 +424,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 cmd.env("AGENTDESK_AGY_PATH", r.join("bin/agy"));
             }
             cmd.arg("dcserver")
+                .env("RUST_MIN_STACK", "8388608")
                 .env("AGENTDESK_CODEX_PATH", r.join("bin/codex"))
                 .env("AGENTDESK_CLAUDE_PATH", r.join("bin/claude"))
                 .env("AGENTDESK_INSTANCE_ID", "single-node")
@@ -481,7 +482,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             before
         }
 
-        fn runtime_log(&self) -> String {
+        pub(crate) fn runtime_log(&self) -> String {
             fs::read_to_string(self.root.path().join("logs/dcserver.stdout.log")).unwrap()
         }
 
@@ -927,33 +928,51 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             }
         }
 
-        fn reacted(&self, event: &Value, emoji: &str) -> bool {
+        pub(crate) fn reactions(&self, event: &Value) -> std::collections::BTreeSet<String> {
             let id = event["d"]["id"].as_str().unwrap();
-            let suffix = format!("/messages/{id}/reactions/{emoji}/@me");
-            fs::read_to_string(self.evidence.join("fake-discord-events.jsonl"))
-                .unwrap()
+            let prefix = format!("/messages/{id}/reactions/");
+            let mut visible = std::collections::BTreeSet::new();
+            let events =
+                fs::read_to_string(self.evidence.join("fake-discord-events.jsonl")).unwrap();
+            for row in events
                 .lines()
-                .rev()
-                .filter_map(|l| serde_json::from_str::<Value>(l).ok())
-                .find(|row| {
-                    row["event"]["uri"]
-                        .as_str()
-                        .is_some_and(|uri| uri.ends_with(&suffix))
-                })
-                .is_some_and(|row| row["event"]["method"] == "PUT")
+                .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            {
+                let event = &row["event"];
+                let Some(encoded) = event["uri"]
+                    .as_str()
+                    .and_then(|uri| uri.split_once(&prefix))
+                    .and_then(|(_, tail)| tail.strip_suffix("/@me"))
+                else {
+                    continue;
+                };
+                let emoji = url::form_urlencoded::parse(encoded.as_bytes())
+                    .next()
+                    .unwrap()
+                    .0
+                    .into_owned();
+                if event["method"] == "PUT" {
+                    visible.insert(emoji);
+                } else if event["method"] == "DELETE" {
+                    visible.remove(&emoji);
+                }
+            }
+            visible
         }
 
         pub(crate) async fn completed(&self, event: &Value) {
-            self.until("completion reaction", || self.reacted(event, "%E2%9C%85"))
-                .await;
+            self.until("completion reaction", || {
+                self.reactions(event).contains("✅")
+            })
+            .await;
         }
 
         pub(crate) async fn upgrade_completed(&self, event: &Value, before: &str) {
             poll_within(
                 async || {
                     self.assert_handled();
-                    let done = self.reacted(event, "%E2%9C%85");
-                    let busy = self.reacted(event, "%E2%8F%B3");
+                    let done = self.reactions(event).contains("✅");
+                    let busy = self.reactions(event).contains("⏳");
                     let inflight = self.inflight_path().try_exists().unwrap();
                     if !done || busy || inflight {
                         return Err(format!("done={done} busy={busy} inflight={inflight}"));

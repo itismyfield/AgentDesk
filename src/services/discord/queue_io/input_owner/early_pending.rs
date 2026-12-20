@@ -6,7 +6,6 @@ use crate::services::discord::turn_view_reconciler::{
     TurnViewIdentity, TurnViewOwner, TurnViewState, TurnViewTarget,
 };
 use crate::services::discord::{Intervention, SharedData};
-use crate::services::turn_orchestrator::{ChannelMailboxHandle, PendingQueueItem};
 
 pub(super) fn eligible(input: &Intervention) -> bool {
     crate::services::discord::reaction_lifecycle::is_real_discord_message_id(input.message_id)
@@ -64,7 +63,7 @@ pub async fn after_handoff<E>(
             shared,
             target,
             || async {
-                match owner_holds(&mailbox, message).await {
+                match mailbox.v2_has_queued_input(message).await {
                     Ok(true) => Some(TurnViewState::Queued),
                     Ok(false) => Some(TurnViewState::None),
                     Err(_) => None,
@@ -91,7 +90,7 @@ pub(crate) async fn clear_left(
             || async {
                 let left = match shared.mailbox_peek(channel) {
                     Some(mailbox) => {
-                        matches!(owner_holds(&mailbox, message.get()).await, Ok(false))
+                        matches!(mailbox.v2_has_queued_input(message.get()).await, Ok(false))
                     }
                     None => true,
                 };
@@ -142,22 +141,4 @@ pub async fn sweep_boot_outside_recovery(shared: &SharedData, recovering: &HashS
             .await;
         }
     }
-}
-
-async fn owner_holds(handle: &ChannelMailboxHandle, message: u64) -> Result<bool, String> {
-    handle
-        .v2_request(move |slot| {
-            let holds = |item: &PendingQueueItem| {
-                item.message_id == message || item.source_message_ids.contains(&message)
-            };
-            Ok(slot.as_ref().is_some_and(|owner| {
-                owner.snapshot.items.iter().any(holds)
-                    || owner
-                        .snapshot
-                        .head_injection
-                        .as_ref()
-                        .is_some_and(|head| head.members().any(holds))
-            }))
-        })
-        .await
 }

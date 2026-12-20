@@ -198,6 +198,55 @@ async fn note_sequence(states: &[TurnViewState]) -> TurnViewReconciler {
 }
 
 #[tokio::test]
+async fn native_direct_injection_stays_pending_until_join_and_never_shows_mailbox() {
+    use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
+    use crate::services::tui_o::cutover::test_override::force_channels;
+
+    let _root = scoped_runtime_root();
+    let shared = crate::services::discord::make_shared_data_for_tests();
+    let view = &shared.turn_view_reconciler;
+    let target = target();
+    let (channel, message) = (target.channel_id, target.message_id);
+    let _owned = force_channels(&[(channel.get(), ClaudeTui)]);
+    let visible = || snapshot_reactions(view, target);
+    let only = |emoji| vec![expected(emoji, target.kind.identity_label())];
+    let injected = || {
+        view.note_confirmed_injection(
+            &shared,
+            &shared.provider,
+            target,
+            TurnViewIdentity::IntakeShared,
+        )
+    };
+    let owner = TurnViewOwner::for_message(channel, message, shared.restart.current_generation);
+    assert!(
+        view.note_turn_started(
+            &shared,
+            target,
+            owner,
+            TurnViewIdentity::IntakeShared,
+            "intake"
+        )
+        .await
+    );
+    assert_eq!(visible(), only('⏳'));
+    injected().await;
+    assert_eq!(visible(), only('⏳'));
+    view.confirm_joined(&shared, channel.get(), message.get())
+        .await;
+    assert_eq!(visible(), only('➕'));
+    injected().await;
+    assert_eq!(visible(), only('➕'));
+    assert!(!view.ops().iter().any(|op| op.add && op.emoji == '📬'));
+    assert!(
+        view.confirm_consumed(&shared, channel, message)
+            .await
+            .delivered()
+    );
+    assert_eq!(visible(), only('✅'));
+}
+
+#[tokio::test]
 async fn queued_started_completed_uses_one_identity_and_leaves_checkmark() {
     use TurnViewState::{Completed, Pending, Queued};
     let _root = scoped_runtime_root();
@@ -433,7 +482,10 @@ async fn intake_reaction_ack_is_the_actual_first_http_success_for_one_original()
         assert!(reconciler.confirm_consumed(&shared, target.channel_id, target.message_id).await.delivered());
         let after_done = effects.load(Ordering::SeqCst);
         reconciler.confirm_joined(&shared, target.channel_id.get(), target.message_id.get()).await;
-        reconciler.native_marker(&shared, target, '📬').await;
+        let _owned = crate::services::tui_o::cutover::test_override::force_channels(&[
+            (target.channel_id.get(), crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui),
+        ]);
+        reconciler.note_confirmed_injection(&shared, &shared.provider, target, TurnViewIdentity::IntakeShared).await;
         let current = TurnViewOwner::for_message(target.channel_id, target.message_id, shared.restart.current_generation);
         assert!(reconciler.note_state(
             &shared, target, current, TurnViewIdentity::IntakeShared, TurnViewState::Pending, "late_start",

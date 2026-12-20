@@ -15,6 +15,7 @@ async fn inject(shared: &Arc<SharedData>, channel: u64, message: u64) {
             shared,
             target(channel, message),
             TurnViewIdentity::Test("inject"),
+            true,
         )
         .await;
 }
