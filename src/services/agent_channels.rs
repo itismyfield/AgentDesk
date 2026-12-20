@@ -60,6 +60,7 @@ mod tests {
             discord_channel_cc: Some(" cc ".to_string()),
             discord_channel_cdx: Some(" cdx ".to_string()),
             discord_channel_alt: Some(" alt ".to_string()),
+            ..Default::default()
         };
         install_default("claude");
         assert_eq!(bindings.primary_channel().as_deref(), Some("cc"));
