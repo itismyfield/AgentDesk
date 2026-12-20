@@ -125,3 +125,51 @@ stateDiagram-v2
 모델은 완료 뒤 최근 진행 기록이 남은 상태, 동기·비동기 Agent, 임대가 지난 열린 도구를 표본으로 다룬다. 두 Herdr 회귀 시험은 실제 transcript와 훅을 통해 이 표본을 검증한다. 모델은 transcript 파서의 동작을 추상화한다.
 
 재실행은 `TLA2TOOLS=/path/to/tla2tools-1.7.4.jar python3 scripts/ci/statecharts_tlc.py --base 2736c9f49e --head HEAD --jobs 2`로 한다. 도표는 여러 화면과 전경 변화를 같은 전이로 묶는다. 모델은 Esc 전송 결정까지 다룬다.
+
+## #8705 wrapper/FIFO 은퇴 뒤 코드 대응
+
+TLA와 13개 cfg 기대값은 변경하지 않는다. 역사적 화면 휴리스틱의
+재현과 현재 foreground 판정은 별개다. 현재 Claude의 세션 보존 stop은
+wrapper에 control line을 쓰지 않는다. 같은 실행의 전경과 보호 입력을
+확인한 뒤 호스트 키를 보낸다. 다음 표에서 `activity/`는
+`src/services/claude_tui/activity/`, `turn_stop/`과 `commands/`는
+`src/services/discord/` 아래다.
+
+| 모델 전이 (ClaudeStop.tla) | 현재 코드 대응 또는 모델의 한계 |
+|---|---|
+| `HistoryInit`, `Init` (:8–11), `Seen` (:13) | 역사적 초기·불변 변수 설정이다. 현재 관측 시작점은 `activity/source.rs:30`, `activity/mod.rs:514`의 소스와 활동 읽기다. |
+| `Submit` (:17), `Start` (:20), `Reply` (:23) | 제공자 입력·생성·출력의 추상 전이. `activity/hooks.rs:77`에서 훅을 관측하고 `activity/transcript.rs:45`에서 transcript를 읽는다. |
+| `ToolReturns` (:25), `Metadata` (:28) | 도구 종료와 tail 유형 변화. `activity/tools.rs:31,77`의 훅·프레임 합성과 `activity/transcript.rs:45`의 프레임 판독. |
+| `Outgrow` (:31) | 역사적 꼬리 읽기 한도 추상화. 현재 판독 실패·불확실성은 `activity/transcript.rs:45`, `activity/mod.rs:514`의 관측으로 들어온다. 미판독 자체는 Esc 허가가 아니다. |
+| `Finish`, `FinishLate` (:34–37) | `activity/mod.rs:52`의 종료 처리와 `activity/transcript.rs:45`의 완료 기록. 화면 갱신과 이 기록은 별도 관측이다. |
+| `Stop`, `Next` (:67–72) | 이전 화면 정책의 최종 판정을 보존한 모형. 역사적 화면 분류기는 `turn_stop/claude_stop_pane.rs:72`에 남지만 현재 전달의 권한은 아래 foreground 경계에 있다. |
+| `ForegroundInit` (:98), `BeginStop` (:116) | 현재 소스를 읽는 `activity/source.rs:30`, `activity/mod.rs:514`; tmux 초기 `turn_stop/claude_stop_foreground.rs:91`, Herdr `turn_stop/codex_stop_delivery.rs:701`. |
+| `LoseForeground` (:123) | `activity/hooks.rs:77`, `activity/transcript.rs:45`, `activity/tools.rs:112,153`의 종료·임대·열린 호출 판정. |
+| `ShowProtectedInput`, `HideProtectedInput` (:129–134) | `turn_stop/claude_stop_foreground.rs:51`, `turn_stop/claude_stop_pane.rs:51`의 capture 실패, 초안 및 모달 veto. |
+| `ReplaceExecution` (:139) | `activity/mod.rs:280,301`의 소스·턴 대조, `turn_stop/claude_stop_delivery.rs:12,41`의 토큰/세대와 composer 경계. |
+| `DecideEscape`, `StopDecided`, `ForegroundNext` (:144–154) | tmux `turn_stop/claude_stop_foreground.rs:76,104,122` 재검증·키, Herdr `turn_stop/codex_stop_delivery.rs:701`의 pin 검증·전송. 완료 뒤 후속 정리는 모델 밖이다. |
+
+| 운영 진입점 | 판정·전달 경계 |
+|---|---|
+| Discord `/stop` | `commands/control.rs:724` 소유자 라우팅 → `commands/stop.rs:101` → `turn_stop/judged_stop.rs:303`; 응답 뒤 Native/Session/Stop 분기는 `commands/stop.rs:53–95`. |
+| Discord `!stop` | `commands/text_commands.rs:99` → `commands/text_commands/native_stop.rs:4` → `commands/text_commands.rs:14` → `turn_stop/judged_stop.rs:293,388`. |
+| HTTP agent stop | `src/server/routes/domains/runtime.rs:149` → `src/server/routes/agents_stop.rs:4,41–65,103`; Herdr는 `commands/stop.rs:137` → `turn_stop/judged_stop.rs:321`; 일반 경로는 `src/services/turn_lifecycle.rs:71,333`의 큐 보존 stop. |
+| HTTP queue cancel / Discord `/cancel-queued` | `src/server/routes/domains/runtime.rs:116` → `src/server/routes/queued_inputs_api.rs:172` → `src/services/discord/health/waiting_inputs.rs:152`; Discord `commands/control.rs:822,844,856`. 대기 입력만 대상으로 하며 전경 stop이나 키 전달의 우회로가 아니다. |
+| 토큰 없는 관측·세션 stop | `turn_stop/judged_stop.rs:417–433` → `turn_stop/owned_input_stop.rs:18–65` 또는 `turn_stop/session_stop.rs:27,66`, `turn_stop/mod.rs:94–145` → `turn_stop/claude_stop_delivery.rs:151,169,186`. 소유 소스와 현재 실행을 대조하며 확정되지 않은 관측은 전달 성공이 아니다. |
+| Native/토큰 소유 | `turn_stop/judged_stop.rs:192,211,236` → `turn_stop/native_stop.rs:353–382` 또는 `turn_stop/mod.rs:183` → `turn_stop/claude_stop_delivery.rs:134,142,186`. |
+| Herdr holder / late delivery | `turn_stop/codex_stop_delivery.rs:378,388,459,493,568,576,701,808–838`; `src/services/session_host/herdr_host.rs:171`과 `herdr_gate.rs:666`의 pinned 키 전달. |
+| 후속 작업 | `commands/stop.rs:203–240` 및 `commands/text_commands.rs:25`. 확인된 publish 뒤 정리, 보존된 대기 입력 재개; stop 키 재전송 경로가 아니다. |
+
+tmux에서 처음 확인한 foreground가 사라지거나 composer 잠금 뒤
+소스/턴이 바뀌면 `turn_stop/claude_stop_foreground.rs:104–128`에서
+전송을 거절한다. 토큰 없는 stop은 열린 턴 재관측 실패도 거절한다
+(`turn_stop/claude_stop_delivery.rs:321–335`). 전송 오류나 불확실한
+호스트 응답은 성공이 아니며 SIGINT로 승격하지 않는다(:342–394).
+Herdr는 pin 획득 뒤 소스·턴·holder·cancel switch 중 하나가 바뀌면
+pin을 버리고 전송하지 않는다 (`turn_stop/codex_stop_delivery.rs:808–825`).
+큐 취소는 별도 경로라 이 거절을 우회할 수 없다.
+
+검증은 기존 13개 TLC 기대값과 함께 하는 편이 안전하다. 호스트 통합
+시험에서는 같은 실행에 Esc가 한 번만 전달되고, 실행 교체·초안·모달·
+캡처 실패에서는 전달되지 않으며, 큐 취소가 활성 입력이나 보존된
+follow-up을 건드리지 않는지 별도로 확인해야 한다.
