@@ -9,8 +9,6 @@ use crate::services::tui_input::bounded_tmux::BoundedTmuxError;
 pub enum InputSource {
     Inherited,
     Control,
-    #[cfg(unix)]
-    LegacyWrapper,
 }
 
 #[derive(Clone, Copy)]
@@ -29,11 +27,6 @@ pub(super) enum Target<'a> {
     #[cfg(any(test, feature = "test-support"))]
     Recording(fn(SubmitPayload<'_>) -> Result<Output, String>),
     Herdr(&'a HerdrTarget),
-    #[cfg(unix)]
-    Wrapper {
-        path: &'a str,
-        nonblocking_open: bool,
-    },
 }
 
 /// Only adapters construct tmux authorities; they consume the original identity and owner
@@ -144,14 +137,6 @@ pub enum SubmitPayload<'a> {
         input: PinnedInput<'a>,
         pin: &'a crate::services::tui_input::submission_tmux::guarded::PaneIdentity,
     },
-    #[cfg(unix)]
-    WrapperFrame(WrapperFrame<'a>),
-}
-
-#[cfg(unix)]
-pub enum WrapperFrame<'a> {
-    Encoded(&'a str),
-    Line(&'a dyn std::fmt::Display),
 }
 
 pub enum KeyOutcome {
@@ -165,8 +150,6 @@ enum Evidence {
     Bounded(Result<Output, BoundedTmuxError>),
     Herdr(Result<HostMutation, HostError>),
     Key(KeyOutcome),
-    #[cfg(unix)]
-    Wrapper(Result<(), String>),
 }
 
 pub struct SubmitOutcome {
@@ -256,14 +239,6 @@ impl SubmitOutcome {
         }
     }
 
-    #[cfg(unix)]
-    pub(super) fn wrapper(mutation: HostMutation, result: Result<(), String>) -> Self {
-        Self {
-            mutation,
-            evidence: Evidence::Wrapper(result),
-        }
-    }
-
     pub fn into_output(self) -> Result<Output, String> {
         match self.evidence {
             Evidence::Output(output) => output,
@@ -285,14 +260,6 @@ impl SubmitOutcome {
         match self.evidence {
             Evidence::Key(key) => key,
             _ => KeyOutcome::Failed,
-        }
-    }
-
-    #[cfg(unix)]
-    pub fn into_wrapper(self) -> Result<(), String> {
-        match self.evidence {
-            Evidence::Wrapper(result) => result,
-            _ => Err("host submit evidence is not a wrapper frame".into()),
         }
     }
 }

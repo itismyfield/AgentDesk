@@ -23,7 +23,6 @@ src/services/claude_tui/input/submission_tests.rs
 src/services/claude_tui/tui_relay.rs
 src/services/codex.rs
 src/services/codex/startup_update_tests.rs
-src/services/codex_tmux_wrapper/reconnect_tests.rs
 src/services/codex_tui/host_input.rs
 src/services/codex_tui/rollout_tail.rs
 src/services/codex_tui/rollout_tail/following_source_tests.rs

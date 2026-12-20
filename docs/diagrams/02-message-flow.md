@@ -24,7 +24,7 @@ box "Turn Lifecycle" #FFF8F0
 end box
 box "Provider Execution" #F0FFF0
   participant "Provider\n(claude/codex)" as Provider
-  participant "ProcessBackend\nor TmuxBackend" as Backend
+  participant "Interactive host\nor direct process" as Backend
   participant "CLI Process\n(claude/codex)" as CLI
 end box
 participant "Tmux\nWatcher" as TmuxWatcher
@@ -144,21 +144,14 @@ MsgHandler -> MsgHandler : Create mpsc channel (tx, rx)
 MsgHandler -> Provider : spawn_blocking {\n  execute_command_streaming() }
 activate Provider
 
-alt Claude + tmux available
-  Provider -> Backend : execute_streaming_local_tmux()
-  activate Backend
-  Backend -> Backend : Write prompt to file
-  Backend -> CLI : tmux new-session / send-keys\n(claude -p --stream-json ...)
-  activate CLI
-  Backend -> Provider : TmuxReady {output_path,\n input_fifo, session_name}
-  Provider -> MsgHandler : tx.send(TmuxReady)
-else Claude + no tmux (ProcessBackend)
-  Provider -> Backend : execute_streaming_local_process()
-  activate Backend
-  Backend -> CLI : spawn child process\n(agentdesk --tmux-wrapper ...)
-  activate CLI
-  Backend -> Provider : ProcessReady {output_path}
-  Provider -> MsgHandler : tx.send(ProcessReady)
+alt Interactive TUI / Herdr
+  Provider -> Backend : Launch or attach to a verified host
+  Backend -> CLI : Start provider directly and submit through host
+  Backend -> Provider : Native transcript and session identity
+else Explicit headless
+  Provider -> Backend : Start provider process directly
+  Backend -> CLI : Run provider with structured output
+  Backend -> Provider : Structured stream events
 end
 
 == 9. Turn Bridge (Streaming Response Loop) ==
