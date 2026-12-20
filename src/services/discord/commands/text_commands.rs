@@ -122,7 +122,10 @@ pub(in crate::services::discord) async fn handle_text_command(
                     "discord_command_failed"
                 );
                 let _ = msg
-                    .reply(&ctx.http, super::control::SESSION_CLEAR_FAILED_RESPONSE)
+                    .reply(
+                        &ctx.http,
+                        super::control::clear_audit::SESSION_CLEAR_FAILED_RESPONSE,
+                    )
                     .await;
             }
             Ok(true)

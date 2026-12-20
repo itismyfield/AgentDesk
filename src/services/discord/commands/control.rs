@@ -920,9 +920,6 @@ pub(in crate::services::discord) async fn cmd_cancel_queued(
     Ok(())
 }
 
-pub(super) const SESSION_CLEAR_FAILED_RESPONSE: &str =
-    "세션을 초기화하지 못했어요. 잠시 후 /clear를 다시 실행해 주세요.";
-
 /// /clear — Clear AI conversation history
 #[poise::command(slash_command, rename = "clear")]
 pub(in crate::services::discord) async fn cmd_clear(ctx: Context<'_>) -> Result<(), Error> {
@@ -955,7 +952,7 @@ pub(in crate::services::discord) async fn cmd_clear(ctx: Context<'_>) -> Result<
             Ok(report) => report,
             Err(error) => {
                 tracing::error!(channel_id = ctx.channel_id().get(), %error, "clear failed");
-                ctx.say(SESSION_CLEAR_FAILED_RESPONSE).await?;
+                ctx.say(clear_audit::SESSION_CLEAR_FAILED_RESPONSE).await?;
                 return Ok(());
             }
         };
