@@ -880,7 +880,7 @@ Usage: `agentdesk decision ask [OPTIONS]`
 
 | Argument | Value | Default | Description |
 |---|---|---|---|
-| `--json-file <JSON_FILE>` (required) | `String` |  | Path of the request JSON, or `-` for stdin |
+| `--json-file <JSON_FILE>` (required) | `String` |  | Request JSON path or - for stdin. images: up to 4 {file, caption?, place?}. file is a local static PNG/JPEG path relative to the working directory, max 2 MiB and 16 megapixels each. caption is alt text (1–1024 UTF-16 units). place: context, option:<key>, or omit for end. |
 
 ### `agentdesk decision get`
 
