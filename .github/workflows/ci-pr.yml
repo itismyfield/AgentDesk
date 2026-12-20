@@ -2164,6 +2164,7 @@ jobs:
               - 'src/services/discord/tmux_watcher_registry_restore_tests.rs'
               - 'src/services/discord/destructive_cancel_gate.rs'
               - 'src/services/discord/tui_direct_pending_start.rs'
+              - 'src/services/discord/tui_direct_pending_start/foreign_recovery.rs'
               - 'src/services/discord/tui_direct_pending_start/tests.rs'
               - 'scripts/run_relay_authority_mutations.sh'
               - 'scripts/relay_mutation_wiring_digest.py'

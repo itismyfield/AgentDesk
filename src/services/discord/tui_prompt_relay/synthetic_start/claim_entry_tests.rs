@@ -1,15 +1,14 @@
 //! The stale-owner reclaim, reached through the claim entry rather than the
 //! helper: a finished owner must not keep a new TUI-direct turn out.
 
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use ::serenity::model::id::MessageId;
 use poise::serenity_prelude::ChannelId;
 
 use crate::services::discord::inflight;
-use crate::services::discord::mailbox_try_start_turn_kinded;
-use crate::services::provider::{CancelToken, ProviderKind};
+use crate::services::provider::ProviderKind;
+use crate::services::tui_prompt_dedupe::ExternalInputRelayLease;
 use crate::services::turn_orchestrator::ActiveTurnKind;
 
 use super::super::stale_reclaim;
@@ -173,40 +172,25 @@ async fn stale_synthetic_owner_finalized_row_reclaims_for_new_turn() {
     let shared = crate::services::discord::make_shared_data_for_tests();
     let channel_id = ChannelId::new(4_018_203);
     let tmux = "AgentDesk-claude-4018-finalized";
+    super::super::tests::install_covering_watcher(&shared, channel_id, tmux, "");
     let stale_id = MessageId::new(4_018_303);
     let next_id = MessageId::new(4_018_403);
     let stale_token = seed_synthetic_mailbox_owner(&shared, channel_id, stale_id).await;
     let state = synthetic_state(channel_id, stale_id, tmux, true);
     inflight::save_inflight_state(&state).expect("save finalized synthetic inflight");
 
-    let reclaimed = release_reclaimable_stale_synthetic_mailbox_owner_if_current(
-        &shared,
-        &provider,
-        channel_id,
-        tmux,
-        stale_id,
-        Some(synthetic_owner()),
-        ActiveTurnKind::Background,
-        young_owner_started_at(),
-        stale_token.turn_nonce().map(str::to_owned),
-        next_id,
+    let mut lease = ExternalInputRelayLease::unassigned(Some(channel_id.get()));
+    lease.session_key = Some("session-4018-next".into());
+    lease.turn_id = Some("external:claude:4018-next".into());
+    let claim = super::super::claim_tui_direct_synthetic_turn(
+        &shared, &provider, channel_id, tmux, "continue", next_id, &lease,
     )
     .await;
-    assert!(
-        reclaimed,
-        "finalized synthetic inflight row remains positively stale without age gate"
-    );
+    assert!(claim.claimed);
     assert!(stale_token.cancelled.load(Ordering::Relaxed));
-    assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 0);
-
-    let next_claimed = mailbox_try_start_turn_kinded(
-        &shared,
-        channel_id,
-        Arc::new(CancelToken::new()),
-        synthetic_owner(),
-        next_id,
-        ActiveTurnKind::Background,
-    )
-    .await;
-    assert!(next_claimed, "new synthetic turn must claim after reclaim");
+    let snapshot = crate::services::discord::mailbox_snapshot(&shared, channel_id).await;
+    assert_eq!(snapshot.active_user_message_id, Some(next_id));
+    assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 1);
+    let current = inflight::load_inflight_state(&provider, channel_id.get()).unwrap();
+    assert_eq!(current.user_msg_id, next_id.get());
 }

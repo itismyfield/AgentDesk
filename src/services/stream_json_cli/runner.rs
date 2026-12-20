@@ -28,7 +28,20 @@ mod agy_recording;
 /// output) before its CLI process exited.  Callers use this to discard a
 /// persisted provider resume token: retrying that token would otherwise put
 /// the next turn into the same silent state.
-pub use super::stream_error::NO_OUTPUT_ERROR_MARKER;
+pub const NO_OUTPUT_ERROR_MARKER: &str = "stream-json-no-output";
+
+pub(crate) fn matches_stream_error(message: &str, stderr: &str, rules: &[(&str, bool)]) -> bool {
+    let mut lower = format!("{message}\n{stderr}");
+    lower.make_ascii_lowercase();
+    rules
+        .iter()
+        .find_map(|&(phrase, outcome)| lower.contains(phrase).then_some(outcome))
+        .unwrap_or(false)
+}
+
+pub(crate) fn has_no_output_marker(message: &str, stderr: &str) -> bool {
+    matches_stream_error(message, stderr, &[(NO_OUTPUT_ERROR_MARKER, true)])
+}
 
 pub struct PreparedCommand {
     pub executable: PathBuf,
@@ -317,7 +330,7 @@ fn stop_error(error: io::Error) -> String {
 }
 
 fn mark_no_output_error(saw_progress: bool, error: String) -> String {
-    if saw_progress || error.to_ascii_lowercase().contains(NO_OUTPUT_ERROR_MARKER) {
+    if saw_progress || has_no_output_marker(&error, "") {
         error
     } else {
         format!("[{NO_OUTPUT_ERROR_MARKER}] {error}")

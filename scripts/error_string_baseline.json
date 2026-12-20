@@ -53,15 +53,8 @@
   "src/services/discord/placeholder_controller.rs": {
     "contains": 7
   },
-  "src/services/discord/recovery_engine/producer_resume.rs": {
-    "==": 1,
-    "starts_with": 1
-  },
   "src/services/discord/turn_bridge/recovery_text.rs": {
     "contains": 2
-  },
-  "src/services/discord/turn_bridge/stale_resume.rs": {
-    "contains": 1
   },
   "src/services/discord/turn_bridge/status_panel.rs": {
     "contains": 2

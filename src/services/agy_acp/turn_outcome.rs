@@ -271,7 +271,7 @@ pub(super) fn prompt_failure(
 }
 
 pub fn inline_media_budget_exceeded(message: &str, stderr: &str) -> bool {
-    crate::services::stream_json_cli::stream_error::matches_stream_error(
+    crate::services::stream_json_cli::runner::matches_stream_error(
         message,
         stderr,
         &[
