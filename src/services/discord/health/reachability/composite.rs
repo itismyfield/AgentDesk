@@ -21,6 +21,7 @@ use super::ledger::{
     read_ledger_snapshot_at,
 };
 use super::ledger_ttl::{EXPIRED_REASON, expired_without_a_producer};
+use super::observation::REACHABILITY_OBSERVATION_INTERVAL_SECS;
 use super::verdict::{
     NotAliveObligationState, ReachabilityUnknownReason, ReachabilityVerdict,
     TransportUnknownEvidence,
