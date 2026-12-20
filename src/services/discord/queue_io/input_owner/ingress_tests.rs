@@ -43,7 +43,7 @@ fn request(channel: u64, message: u64) -> IntakeRequest {
 async fn adopt(shared: &SharedData, channel: u64) -> (ChannelMailboxHandle, std::path::PathBuf) {
     let path = crate::services::discord::runtime_store::discord_pending_queue_root()
         .unwrap()
-        .join("claude")
+        .join(shared.provider.as_str())
         .join(&shared.token_hash)
         .join(format!("{channel}.json"));
     let handle = shared.mailbox(ChannelId::new(channel));
@@ -259,4 +259,34 @@ async fn original_bot_and_human_rights_survive_the_real_queue_entry() {
             !bot
         );
     }
+}
+
+#[tokio::test]
+async fn antigravity_intake_does_not_use_an_installed_owner() {
+    let _root = TestRuntimeRootGuard::new();
+    seed_generation();
+    let mut shared = make_shared_data_for_tests();
+    std::sync::Arc::get_mut(&mut shared).unwrap().provider = ProviderKind::Antigravity;
+    let mut req = request(727_461, 727_461_001);
+    let (handle, _) = adopt(&shared, req.channel_id.get()).await;
+    let before = snapshot(&handle).await;
+    let provider = &shared.provider;
+    assert_eq!(
+        crate::services::discord::queue_io::input_owner::ingress::adopt(
+            &shared,
+            provider,
+            req.channel_id,
+        )
+        .await,
+        Ok(false)
+    );
+    for kind in [TurnKind::BackgroundTrigger, TurnKind::Foreground] {
+        req.turn_kind = kind;
+        assert!(
+            intake(&shared, provider, &req, vec![], IntakeSource::Live)
+                .await
+                .is_none()
+        );
+    }
+    assert_eq!(snapshot(&handle).await, before);
 }
