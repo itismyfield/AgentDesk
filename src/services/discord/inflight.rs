@@ -18,7 +18,7 @@ pub(in crate::services::discord) mod herdr_turn_evidence_tests;
 pub(in crate::services::discord) use herdr_turn_evidence::current_bound_nonce;
 pub use herdr_turn_evidence::{herdr_fresh_idle_signal, herdr_turn_held, install_turn_start_sink};
 mod host_locator;
-pub(in crate::services::discord) use host_locator::PersistedHostLocator;
+pub use host_locator::PersistedHostLocator;
 mod host_recovery_guard;
 pub use host_recovery_guard::{
     KeyedTeardown, clear_channel_session, keyed_is_legacy_tmux, keyed_teardown, teardown_for_lookup,

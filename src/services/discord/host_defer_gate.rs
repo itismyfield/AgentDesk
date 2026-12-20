@@ -25,6 +25,9 @@ use crate::db::dispatched_sessions::hosted_execution::{
 use crate::services::provider::ProviderKind;
 use crate::services::session_host::host_decision::{HostDecision, host_decision};
 
+#[cfg(unix)]
+mod orphan;
+
 /// The caller the guard's refusal log names for a channel-keyed check.
 const CALLER: &str = "router_idle_host_check";
 
@@ -299,53 +302,6 @@ impl TmuxMirrorEpoch {
 
     pub fn probe<T>(&self, name: &str, probe: impl FnOnce() -> T) -> Option<T> {
         with_tmux_source_authority(name, |authority| self.is_current(authority).then(probe))
-    }
-
-    pub fn evict_confirmed_orphan(
-        &self,
-        shared: &SharedData,
-        provider: &ProviderKind,
-        name: &str,
-        binding: Option<&crate::services::tui_prompt_dedupe::TuiRuntimeBinding>,
-        channels: (Option<u64>, u64),
-        restored_owner: Option<ChannelId>,
-    ) -> Option<()> {
-        use crate::services::tui_prompt_dedupe as dedupe;
-        let (mirror_channel, loss_channel) = channels;
-        with_tmux_source_authority(name, |authority| {
-            if !self.marker_allows_eviction
-                || !self.is_current(authority)
-                || shared.tmux_watchers.has_live_watcher_handle(name)
-                || shared.tmux_watchers.owner_channel_for_tmux_session(name) != restored_owner
-            {
-                return None;
-            }
-            let removed = dedupe::evict_tmux_mirror_if_current_under_source_authority(
-                authority,
-                binding,
-                mirror_channel,
-            )?;
-            shared
-                .tmux_watchers
-                .clear_restored_owner_for_tmux_session(name);
-            if provider == &ProviderKind::Claude && binding.is_some() {
-                dedupe::forget_hook_adopted_claude_session_id(name);
-            }
-            let permanent_loss_count = super::idle_relay_drift::record_confirmed_dead_orphan_loss(
-                provider,
-                name,
-                loss_channel,
-            );
-            if removed {
-                tracing::warn!(
-                    tmux_session_name = name,
-                    provider = provider.as_str(),
-                    permanent_loss_count,
-                    "evicted stale dedupe mirror for dead/orphaned TUI session"
-                );
-            }
-            Some(())
-        })
     }
 }
 
