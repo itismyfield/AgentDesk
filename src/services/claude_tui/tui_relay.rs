@@ -222,7 +222,6 @@ fn handle_send_with_backend(req: SendRequest) -> SendReply {
     // deadlock). The hold is narrowed to just the paste + Enter mutation.
     let mutation = with_relay_composer(
         &session_name,
-        req.submit && !req.text.is_empty(),
         || -> Result<(bool, Option<DateTime<Utc>>), SendReply> {
             if !req.text.is_empty() {
                 let buffer_name = allocate_buffer_name();
@@ -549,58 +548,17 @@ fn bad_request_json(message: &str) -> (StatusCode, Json<Value>) {
     (StatusCode::BAD_REQUEST, Json(error_json(message)))
 }
 
-fn with_relay_composer<R, F>(
-    session_name: &str,
-    new_submission: bool,
-    mutate: F,
-) -> Result<R, SendReply>
+fn with_relay_composer<R, F>(session_name: &str, mutate: F) -> Result<R, SendReply>
 where
     F: FnOnce() -> Result<R, SendReply>,
 {
     use crate::services::provider::{ProviderKind, session_source::tmux_session_provider};
 
-    let capture = || host_input::observe_draft(session_name);
-    let refusal = |reason| (StatusCode::CONFLICT, Json(error_json(reason)));
-    let legacy = |inspect: bool, mutate: F| {
-        crate::services::claude_tui::composer_lock::with_composer_mutation_lock(
-            session_name,
-            || {
-                crate::services::claude_tui::composer_lock::admit_composer_write(
-                    session_name,
-                    capture,
-                )
-                .map_err(|_| refusal("draft_recovery_hold"))?;
-                if new_submission && inspect {
-                    let capture = capture();
-                    if let Some(reason) = crate::services::claude_tui::input::composer_refusal(
-                        session_name,
-                        capture.as_deref(),
-                    ) {
-                        return Err(refusal(reason));
-                    }
-                }
-                mutate()
-            },
-        )
-    };
     match tmux_session_provider(session_name) {
         Some(ProviderKind::Codex) => {
-            crate::services::codex_tui::input::with_composer_mutation_lock(session_name, || {
-                if new_submission {
-                    match capture()
-                        .as_deref()
-                        .map(crate::services::codex_tui::input::submission_readiness_from_ansi_pane)
-                    {
-                        Some((true, false, _)) => {}
-                        Some((_, true, _)) => return Err(refusal("draft_recovery_hold")),
-                        _ => return Err(refusal("codex_composer_unconfirmed")),
-                    }
-                }
-                mutate()
-            })
+            crate::services::codex_tui::input::with_composer_mutation_lock(session_name, mutate)
         }
-        Some(ProviderKind::Claude) | None => legacy(true, mutate),
-        _ => legacy(false, mutate),
+        _ => super::composer_lock::with_composer_mutation_lock(session_name, mutate),
     }
 }
 
@@ -660,7 +618,7 @@ mod tests {
     }
 
     #[test]
-    fn codex_send_preserves_existing_draft_and_retries_only_after_it_is_gone() {
+    fn codex_send_submits_with_existing_text() {
         let mut req = send_request("next request", true);
         req.session_name = format!(
             "{}-codex-relay-draft",
@@ -671,17 +629,6 @@ mod tests {
             captures: [Some(pane("person's draft")), None, Some(pane(""))].into(),
             ..Default::default()
         });
-
-        for reason in ["draft_recovery_hold", "codex_composer_unconfirmed"] {
-            let (status, body) = handle_send_with_backend(SendRequest {
-                session_name: req.session_name.clone(),
-                text: req.text.clone(),
-                submit: req.submit,
-            });
-            assert_eq!(status, StatusCode::CONFLICT);
-            assert_eq!(body.0["error"], reason);
-            assert_eq!(spy.0.borrow().sends, 0);
-        }
 
         let (status, body) = handle_send_with_backend(req);
         assert_eq!(status, StatusCode::OK);

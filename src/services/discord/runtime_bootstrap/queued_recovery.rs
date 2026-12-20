@@ -425,19 +425,11 @@ async fn restore_and_hold(
         stale_cards_to_delete.extend(uninstalled);
     }
 
-    // Inputs held by a person's draft get their pane protection and release watch back.
-    let live_queue_ids = collect_live_queue_message_ids(shared).await;
-    super::followup::rewatch_draft_holds(shared, provider, &live_queue_ids);
-
     // P1-2: Warn about legacy queue files that cannot be restored
     warn_legacy_pending_queue_files(provider);
 
     (stale_cards_to_delete, held.into_values().collect())
 }
-
-#[cfg(all(test, unix))]
-#[path = "queued_recovery_draft_tests.rs"]
-mod draft_tests;
 
 #[cfg(all(test, unix))]
 #[path = "queued_recovery_consent_tests.rs"]

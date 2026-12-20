@@ -20,7 +20,6 @@ pub enum Cause {
     PaneUnavailable,
     TranscriptUnavailable,
     ComposerUnread,
-    DraftUnproven,
     NotBusy,
     NotSteerable,
     CopyMode,
@@ -58,7 +57,6 @@ pub enum Cause {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
     BeforeKey(Cause),
-    BeforeContent,
     Unknown,
 }
 
@@ -68,7 +66,7 @@ impl Refusal {
     }
 
     pub fn surely_unsent(self) -> bool {
-        matches!(self, Self::BeforeKey(_) | Self::BeforeContent)
+        matches!(self, Self::BeforeKey(_))
     }
 }
 
@@ -189,13 +187,6 @@ impl Failure {
         Self {
             proof: Refusal::BeforeKey(detail.cause),
             wire: format!("NotSent({detail:?})"),
-        }
-    }
-
-    pub fn failed(detail: String) -> Self {
-        Self {
-            proof: Refusal::BeforeContent,
-            wire: format!("Failed({detail:?})"),
         }
     }
 

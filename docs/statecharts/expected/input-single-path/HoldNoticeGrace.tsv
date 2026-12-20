@@ -1,3 +1,0 @@
-input-single-path/HoldNoticeGraceAfter.cfg	HoldNoticeGrace	-	-
-input-single-path/HoldNoticeGraceBefore.cfg	HoldNoticeGrace	NoNoticeWithinGrace	-
-input-single-path/HoldNoticeGraceMutNoQueuedCheck.cfg	HoldNoticeGrace	NoNoticeAfterDelivery	-

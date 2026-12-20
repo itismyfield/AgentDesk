@@ -9,10 +9,6 @@ pub(crate) use crate::services::claude_tui::host_input::{
 use crate::services::claude_tui::host_input::{
     PROMPT_INPUT_BEFORE_ENTER_SETTLE, PlanAction, Step, ensure_named_success, execute,
 };
-#[cfg(unix)]
-use crate::services::platform::tmux;
-#[cfg(unix)]
-use crate::services::process::ProcessIdentity;
 use crate::services::provider::{CancelToken, cancel_requested};
 #[cfg(unix)]
 use crate::services::session_host::HerdrTarget;
@@ -332,88 +328,6 @@ pub(crate) fn legacy_pane_alive(session_name: &str) -> bool {
     )
 }
 
-/// Kill barrier for a stranded draft: pin the pane PID, kill its tree and the
-/// session, then wait for pane, process and group death. Only tmux is killed.
-#[cfg(unix)]
-pub(crate) fn kill_legacy_pane(target: &InputTarget, reason_text: &str) -> Result<(), String> {
-    let InputTarget::Tmux(session) = target else {
-        return Err(format!(
-            "Codex TUI warm follow-up refused to kill a non-tmux target: {target:?}"
-        ));
-    };
-    kill_and_confirm_stopped(session, reason_text)
-}
-
-#[cfg(unix)]
-fn kill_and_confirm_stopped(tmux_session_name: &str, reason_text: &str) -> Result<(), String> {
-    use crate::services::session_host::{HostSessionRef, InteractiveSessionHost};
-    let pane_pid = observe!(
-        |spy| spy.record("pane_pid").pane_pid,
-        TmuxHost
-            .execution_pid(HostSessionRef::tmux(tmux_session_name))
-            .ok()
-            .flatten()
-    )
-    .ok_or_else(|| "Codex TUI warm follow-up could not pin the pane PID before kill".to_string())?;
-    let pane_identity = ProcessIdentity::capture(pane_pid);
-    let process_tree_kill_started = observe!(
-        |spy| {
-            spy.record("kill_tree");
-            true
-        },
-        crate::services::process::kill_pid_tree_if_identity_matches(pane_pid, pane_identity)
-    );
-    let kill_succeeded = observe!(
-        |spy| {
-            spy.record(&format!("kill_session:{reason_text}"));
-            true
-        },
-        TmuxHost.kill(tmux_session_name, reason_text)
-    );
-    if !process_tree_kill_started || !kill_succeeded {
-        tracing::warn!(
-            tmux_session_name,
-            pane_pid,
-            process_tree_kill_started,
-            kill_succeeded,
-            "Codex TUI warm follow-up kill command was incomplete; requiring independent pane, PID, and process-group death proof"
-        );
-    }
-    let deadline = std::time::Instant::now() + Duration::from_secs(3);
-    loop {
-        if observe!(
-            |spy| {
-                spy.record("stopped");
-                true
-            },
-            pane_stopped(tmux_session_name, pane_pid, pane_identity)
-        ) {
-            return Ok(());
-        }
-        if std::time::Instant::now() >= deadline {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(25));
-    }
-    Err("Codex TUI warm follow-up could not prove pane, process, and process-group termination after fallback kill barrier".to_string())
-}
-
-#[cfg(unix)]
-fn pane_stopped(session: &str, pid: u32, identity: ProcessIdentity) -> bool {
-    use crate::services::process::{ProcessGroupProbe, ProcessIdentityProbe};
-    let pane_stopped = matches!(
-        crate::services::tmux_diagnostics::tmux_session_pane_liveness(session),
-        tmux::PaneLiveness::DeadOrAbsent
-    );
-    let process_stopped = matches!(identity.probe(pid), ProcessIdentityProbe::GoneOrReused);
-    let process_group_stopped = matches!(
-        crate::services::process::process_group_probe(pid),
-        ProcessGroupProbe::Gone
-    );
-    pane_stopped && process_stopped && process_group_stopped
-}
-
-/// Recording transport and gate the Codex TUI tests install in place of tmux.
 #[cfg(any(test, feature = "test-support"))]
 pub mod spy {
     use std::cell::RefCell;
@@ -442,7 +356,6 @@ pub mod spy {
         /// Geometry read once a payload send happened, as when the pane resizes mid-submit.
         pub pane_size_after_send: Option<Option<(usize, usize)>>,
         pub cancel_after_size: Option<Arc<CancelToken>>,
-        pub pane_pid: Option<u32>,
         pub sends: usize,
         pub assert_composer_lock: Option<String>,
         pub on_enter: Option<Box<dyn FnMut()>>,
@@ -462,7 +375,6 @@ pub mod spy {
                 pane_size: Some((80, 24)),
                 pane_size_after_send: None,
                 cancel_after_size: None,
-                pane_pid: None,
                 sends: 0,
                 assert_composer_lock: None,
                 on_enter: None,
@@ -896,7 +808,7 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn non_tmux_targets_get_no_keys_and_no_kill() {
+    fn non_tmux_targets_get_no_keys() {
         let plan = [
             TuiInputAction::Literal("x".to_string()),
             TuiInputAction::Enter,
@@ -907,46 +819,6 @@ pub(super) mod tests {
             let run = run_plan(&target, &LegacyTmuxGate, &plan, None, Protocol::Codex);
             assert_eq!(run.run, InputRun::Refused(refusal));
             assert!(guard.calls().is_empty(), "{refusal:?}: no key");
-
-            #[cfg(unix)]
-            {
-                let guard = SpyGuard::install(SpyState {
-                    pane_pid: Some(4242),
-                    ..SpyState::default()
-                });
-                assert!(kill_legacy_pane(&target, "p6b").is_err());
-                assert!(
-                    guard.calls().is_empty(),
-                    "{refusal:?}: no pane_pid, no kill"
-                );
-            }
-        }
-
-        // Positive control: a confirmed tmux session keeps the legacy kill order.
-        #[cfg(unix)]
-        {
-            let tmux = resolved(known(HostKind::Tmux));
-            assert_eq!(tmux, InputTarget::Tmux("AgentDesk-codex-p6b".to_string()));
-            let guard = SpyGuard::install(SpyState {
-                pane_pid: Some(4242),
-                ..SpyState::default()
-            });
-            assert_eq!(kill_legacy_pane(&tmux, "stale draft"), Ok(()));
-            let order = [
-                "pane_pid",
-                "kill_tree",
-                "kill_session:stale draft",
-                "stopped",
-            ];
-            assert_eq!(guard.calls(), calls(&order));
-            drop(guard);
-
-            let guard = SpyGuard::install(SpyState::default());
-            assert_eq!(
-                kill_legacy_pane(&tmux, "stale draft"),
-                Err("Codex TUI warm follow-up could not pin the pane PID before kill".to_string())
-            );
-            assert_eq!(guard.calls(), calls(&["pane_pid"]));
         }
     }
 }

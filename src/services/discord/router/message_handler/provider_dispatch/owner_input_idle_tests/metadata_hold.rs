@@ -85,11 +85,6 @@ fn tmux_metadata_only_readiness_hold_refuses_once_without_another_wake_pg() {
         crate::services::tui_turn_state::TuiTurnState::Unknown
     );
     assert!(readiness::observe(&rig.name, Some(&transcript)).is_none());
-    assert!(
-        crate::services::claude_tui::host_input::observe_draft(&rig.name)
-            .as_deref()
-            .is_some_and(readiness::empty_draft)
-    );
     let elsewhere = tempfile::tempdir().unwrap();
     let (db, pool) = rig.runtime.block_on(async {
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;

@@ -657,23 +657,21 @@ async fn delivered(
         .unwrap()
 }
 
-// A launch older than the restart, held by a person's draft, is woken by the
-// restart-aware watch once the draft clears, and submits the original exactly once.
 #[test]
-fn a_restored_front_held_by_a_draft_wakes_once_the_draft_clears() {
-    held_front_wakes_once_cleared(None, true);
+fn a_restored_front_held_by_a_dialog_wakes_once_the_dialog_clears() {
+    held_front_wakes_once_cleared(true);
 }
 
 // With no readiness proof the dialog is not read and the front holds keyless; it wakes once a
 // finished turn proves the source and the dialog is gone.
 #[test]
 fn a_dialog_over_an_unproven_front_holds_and_wakes_once_proven_and_dismissed() {
-    held_front_wakes_once_cleared(Some(DIALOG), false);
+    held_front_wakes_once_cleared(false);
 }
 
 const DIALOG: &str = " Bash command · from the adk-lane agent\n Recapture shots\n │ node capture.mjs\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n Esc to cancel · Tab to amend · ctrl+x ctrl+k twice to stop background agen…";
 
-fn held_front_wakes_once_cleared(dialog: Option<&str>, proven: bool) {
+fn held_front_wakes_once_cleared(proven: bool) {
     use crate::services::discord::owner_drive_for_test as drive;
     let root = tempfile::tempdir().unwrap();
     let _root = crate::config::set_agentdesk_root_for_test(root.path());
@@ -681,7 +679,7 @@ fn held_front_wakes_once_cleared(dialog: Option<&str>, proven: bool) {
     let rig = HerdrRig::start();
     let _registry = rig.registry_on_this_thread();
     let logical = format!("i8161-draft-{}", uuid::Uuid::new_v4().simple());
-    let channel = 816_110 + u64::from(dialog.is_some()) + u64::from(!proven);
+    let channel = 816_110 + u64::from(!proven);
     let native = uuid::Uuid::new_v4().to_string();
     let projects = root.path().join("projects");
     let path = projects.join("workspace").join(format!("{native}.jsonl"));
@@ -766,11 +764,8 @@ fn held_front_wakes_once_cleared(dialog: Option<&str>, proven: bool) {
         "source":"recent_unwrapped","text":format!("✻ Baked for 2s\n\n{border}\n❯ {draft}\n{border}\n  🤖 Opus(H) │ 7% │ MCP: 2\n  ⏵⏵ bypass permissions on (shift+tab to cycle)"),
         "revision":1,"truncated":false}})
     };
-    let held_screen = match dialog {
-        Some(text) => json!({"type":"pane_read","read":{"pane_id":PANE,
-            "source":"recent_unwrapped","text":text,"revision":1,"truncated":false}}),
-        None => screen("a person's draft"),
-    };
+    let held_screen = json!({"type":"pane_read","read":{"pane_id":PANE,
+        "source":"recent_unwrapped","text":DIALOG,"revision":1,"truncated":false}});
     rig.answer("pane.read", held_screen);
     let attached = |target: HerdrTarget| {
         Attached::for_test(
@@ -800,7 +795,7 @@ fn held_front_wakes_once_cleared(dialog: Option<&str>, proven: bool) {
         .block_on(effect::run(&mailbox, Arc::new(|| 10_000), leaf))
         .unwrap();
     assert!(matches!(held, effect::Completion::NotSent(_)), "{held:?}");
-    if dialog.is_some() {
+    if !proven {
         // No proof means no screen read, so the hold does not name the dialog; it takes no key.
         let refusal = format!("{held:?}");
         assert!(
@@ -888,7 +883,7 @@ fn held_front_wakes_once_cleared(dialog: Option<&str>, proven: bool) {
     assert_eq!(
         observed.verdict,
         held_watch::Verdict::Wake,
-        "the restart-aware watch wakes the front once the draft clears"
+        "the restart-aware watch wakes the front once the dialog clears"
     );
     let result = runtime.block_on(async {
         tokio::time::timeout(Duration::from_secs(5), completion)
