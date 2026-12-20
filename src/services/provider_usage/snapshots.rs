@@ -58,13 +58,18 @@ pub fn clear_agent_provider_snapshot() {
     lock.write().unwrap_or_else(|p| p.into_inner()).clear();
 }
 
-pub async fn refresh_snapshots_from_db(pg_pool: &sqlx::PgPool, now: i64) {
-    let payloads =
-        crate::services::analytics::build_rate_limit_provider_payloads_pg(pg_pool, now).await;
+pub async fn refresh_provider_pressure_from_db(pg_pool: &sqlx::PgPool) {
+    static REFRESH_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _guard = REFRESH_LOCK.lock().await;
+    let payloads = crate::services::analytics::build_rate_limit_pressure_payloads_pg(pg_pool).await;
     let pressure = pressure_snapshot_from_payloads(&payloads);
     set_provider_pressure_snapshot(pressure);
+}
 
+pub async fn refresh_snapshots_from_db(pg_pool: &sqlx::PgPool, now: i64) {
+    refresh_provider_pressure_from_db(pg_pool).await;
     refresh_agent_provider_snapshot_from_db(pg_pool).await;
+    mark_snapshots_refreshed(now);
 }
 
 pub async fn refresh_agent_provider_snapshot_from_db(pg_pool: &sqlx::PgPool) {
@@ -95,7 +100,6 @@ pub async fn refresh_snapshots_if_stale(pg_pool: &sqlx::PgPool, now: i64) -> boo
         return false;
     }
     refresh_snapshots_from_db(pg_pool, now).await;
-    mark_snapshots_refreshed(now);
     true
 }
 

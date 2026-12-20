@@ -10,8 +10,10 @@ if [[ ${GFP_EVENT_NAME:-} == pull_request ]]; then
   fi
   git worktree add --detach "$worktree" "$GFP_HEAD_SHA"
   trap 'git worktree remove --force "$worktree"' EXIT
+  mkdir -p target/landing-regen
+  artifact_dir=$(mktemp -d target/landing-regen/attempt.XXXXXX)
   "$PYTHON" scripts/landing/regen_after_merge.py --check --pr-head \
-    --worktree "$worktree" --artifact-dir target/landing-regen
+    --worktree "$worktree" --artifact-dir "$artifact_dir"
 )
 fi
 fi

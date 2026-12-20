@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.agentdesk.tracker-usage-ingest</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/absolute/path/to/python3</string>
+        <string>/absolute/path/to/AgentDesk/scripts/tracker_usage_ingest.py</string>
+        <string>--plist</string>
+        <string>/Users/USERNAME/Library/Containers/com.jocoding.aiLimitsTracker/Data/Library/Preferences/com.jocoding.aiLimitsTracker.plist</string>
+        <string>--mapping</string>
+        <string>/absolute/private/path/to/tracker-account-map.json</string>
+        <string>--token-file</string>
+        <string>/absolute/private/path/to/agentdesk-api-token</string>
+        <string>--server</string>
+        <string>https://agentdesk.example.invalid</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>StartInterval</key>
+    <integer>120</integer>
+</dict>
+</plist>

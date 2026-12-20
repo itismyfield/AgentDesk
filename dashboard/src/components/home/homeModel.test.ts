@@ -250,6 +250,22 @@ describe("home routines and usage", () => {
     expect(autoPauseRule(null)).toBeNull();
   });
 
+  it("identifies each account when one provider has multiple usage profiles", () => {
+    const bucket = { name: "5h", limit: 100, used: 35, remaining: 65, reset: 0 };
+    const rows = buildUsageRows([
+      { provider: "claude", profile_id: "main", buckets: [bucket], stale: false },
+      { provider: "claude", profile_id: "default", buckets: [{ ...bucket, used: 91, remaining: 9 }], stale: false },
+      { provider: "claude", profile_id: "work", buckets: [{ ...bucket, used: 12, remaining: 88 }], stale: true },
+      { provider: "codex", profile_id: "default", buckets: [bucket], stale: false },
+    ], false);
+    expect(rows.map(({ group, label, pct, stale }) => [group, label, pct, stale])).toEqual([
+      ["Claude · main", "5h", 35, false],
+      ["Claude · default", "5h", 91, false],
+      ["Claude · work", "5h", 12, true],
+      ["Codex", "5h", 35, false],
+    ]);
+  });
+
   it("always keeps a danger scale for 100% red tone and names the pause on the row only for a rule at 100% or more", () => {
     const [high, full] = buildUsageRows([{ provider: "claude", buckets: [{ name: "7d", limit: 100, used: 92, remaining: 8, reset: 0 }, { name: "5h", limit: 100, used: 100, remaining: 0, reset: 0 }], stale: false }], true);
     expect([{ enabled: true, pct: 90 }, { enabled: true, pct: 70 }, { enabled: true, pct: 100 }, { enabled: false, pct: 90 }, null].map(pauseMeterScale))
