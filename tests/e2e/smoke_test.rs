@@ -1158,6 +1158,11 @@ mod fake_discord {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_idle_channel_http_start_claude_pg() {
+        await_within(Scenario::idle_channel_http_start(), WAIT_CAP).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn fake_discord_herdr_parent_new_thread_codex_pg() {
         await_within(Scenario::thread_smoke("codex", "new-thread"), WAIT_CAP).await;
     }
