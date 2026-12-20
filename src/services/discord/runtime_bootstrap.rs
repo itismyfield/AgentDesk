@@ -110,22 +110,15 @@ pub(crate) struct RunBotContext {
     pub(crate) two_message_panel_enabled: bool,
 }
 
-pub(crate) async fn registered_gateway_holder(
+#[cfg(all(test, unix))]
+pub(crate) async fn routine_gateway_for_test(
     pool: &sqlx::PgPool,
     token_hash: &str,
-    provider: &str,
-) -> Result<Option<String>, sqlx::Error> {
-    use gateway_lease_recovery::{gateway_holder_rows, gateway_lease_application_name_for};
-    let lock_id = gateway_lease::discord_gateway_lock_id(token_hash);
-    let mut matching = gateway_holder_rows(pool, lock_id, None)
-        .await?
-        .into_iter()
-        .filter_map(|(application, instance, pid)| {
-            let (instance, pid) = (instance?, u32::try_from(pid?).ok()?);
-            (application == gateway_lease_application_name_for(&instance, pid, provider))
-                .then_some(instance)
-        });
-    Ok(matching.next().filter(|_| matching.next().is_none()))
+) -> crate::db::postgres::AdvisoryLockLease {
+    gateway_lease::try_acquire_discord_gateway_lease(pool, token_hash, &ProviderKind::Claude)
+        .await
+        .unwrap()
+        .unwrap()
 }
 
 pub(super) fn discord_gateway_intents() -> serenity::GatewayIntents {

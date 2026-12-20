@@ -110,13 +110,15 @@ icu_properties = "=2.1.2"
 
 # From RCC — crypto/encoding
 base64 = "0.22"
+png = "0.18"
+jpeg-decoder = { version = "0.3", default-features = false }
 blake3 = "1"
 
 # From RCC — concurrency
 dashmap = "6"
 
 # From RCC — HTTP client
-reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "stream", "form", "query"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "stream", "form", "query", "multipart"] }
 
 # From RCC — crypto
 sha2 = "0.10"

@@ -153,7 +153,7 @@ pub(crate) async fn close(
         };
     }
     sqlx::query(
-        "UPDATE decision_requests SET closed_at = NOW(), conclusion = $2 WHERE request_id = $1",
+        "UPDATE decision_requests SET closed_at = NOW(), uploads = '{}', conclusion = $2 WHERE request_id = $1",
     )
     .bind(id)
     .bind(conclusion)

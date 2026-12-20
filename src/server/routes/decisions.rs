@@ -27,8 +27,15 @@ pub async fn ask(
     _caller: HumanInputCaller,
     State(state): State<AppState>,
     headers: HeaderMap,
-    Json(body): Json<Ask>,
+    body: Result<Json<Ask>, axum::extract::rejection::JsonRejection>,
 ) -> Reply {
+    let body = match body {
+        Ok(Json(body)) => body,
+        Err(error) if error.status() == StatusCode::PAYLOAD_TOO_LARGE => {
+            return fail(StatusCode::UNPROCESSABLE_ENTITY, decisions::images::RULE);
+        }
+        Err(error) => return fail(error.status(), error.body_text()),
+    };
     let Some(pool) = state.pg_pool_ref() else {
         return fail(StatusCode::SERVICE_UNAVAILABLE, POOL_UNAVAILABLE);
     };
@@ -74,7 +81,7 @@ pub async fn ask(
             };
             (status, Json(json!(answer)))
         }
-        Err(AskError::Invalid(rule @ "decision_post_too_long")) => {
+        Err(AskError::Invalid(rule @ ("decision_post_too_long" | decisions::images::RULE))) => {
             fail(StatusCode::UNPROCESSABLE_ENTITY, rule)
         }
         Err(AskError::Invalid(rule)) => fail(StatusCode::BAD_REQUEST, rule),
