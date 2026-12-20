@@ -100,22 +100,6 @@ async fn interrupt_session_on(
     interrupt_observed_session_on(target, provider, reason, observed_open, None).await
 }
 
-async fn interrupt_owned_input_on(
-    target: &StopTarget,
-    reason: &str,
-    observed_open: Arc<dyn Fn() -> bool + Send + Sync>,
-    source: crate::services::tui_o::shadow::SourceBinding,
-) -> ProviderTurnInterruptOutcome {
-    interrupt_observed_session_on(
-        target,
-        &ProviderKind::Claude,
-        reason,
-        observed_open,
-        Some(source),
-    )
-    .await
-}
-
 async fn interrupt_observed_session_on(
     target: &StopTarget,
     provider: &ProviderKind,
@@ -150,7 +134,14 @@ async fn interrupt_observed_session_on(
     }
     let token = Arc::new(CancelToken::from_persisted_turn_nonce(None));
     token.bind_unmanaged_session_name(name.as_str());
-    interrupt_on(target, provider, &token, reason).await
+    interrupt_on(
+        target,
+        provider,
+        &token,
+        reason,
+        owned_source.map(|_| observed_open),
+    )
+    .await
 }
 
 async fn interrupt_on(
@@ -158,6 +149,7 @@ async fn interrupt_on(
     provider: &ProviderKind,
     token: &Arc<CancelToken>,
     reason: &str,
+    open: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
 ) -> ProviderTurnInterruptOutcome {
     let tracked_child_pid = token.child_pid_value();
     let tmux_session_name = match target {
@@ -183,12 +175,16 @@ async fn interrupt_on(
         return interrupt_claude_turn_session_preserving(token, tmux_session, reason).await;
     }
 
+    let owned = open.is_some();
     let sent_keys = if plan.keys.is_empty() {
         true
     } else {
         let session_for_send = tmux_session_name.to_string();
         let keys = plan.keys.to_vec();
         let send_result = tokio::task::spawn_blocking(move || {
+            if open.is_some_and(|check| !check()) {
+                return Err("observed turn changed".to_string());
+            }
             session_host::TmuxHost.interrupt_keys(&session_for_send, &keys)
         })
         .await;
@@ -230,7 +226,7 @@ async fn interrupt_on(
         }
     };
 
-    if !sent_keys {
+    if !sent_keys || owned {
         return ProviderTurnInterruptOutcome {
             tmux_session,
             sent_keys,
@@ -453,7 +449,7 @@ pub async fn stop_active_turn_on(
     cleanup_policy: TmuxCleanupPolicy,
     reason: &str,
 ) -> StopOutcome {
-    let interrupt_outcome = interrupt_on(target, provider, token, reason).await;
+    let interrupt_outcome = interrupt_on(target, provider, token, reason, None).await;
     let cleanup = cancel_active_token_on(Some(target), token, cleanup_policy, reason);
     let outcome = &interrupt_outcome;
     hard_stop_unresponsive_provider_cli_turn(

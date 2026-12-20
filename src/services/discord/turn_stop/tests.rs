@@ -5,7 +5,7 @@ async fn interrupt_provider_cli_turn(
     token: &Arc<CancelToken>,
     reason: &str,
 ) -> ProviderTurnInterruptOutcome {
-    interrupt_on(&StopTarget::for_token(token), provider, token, reason).await
+    interrupt_on(&StopTarget::for_token(token), provider, token, reason, None).await
 }
 
 #[cfg(unix)]

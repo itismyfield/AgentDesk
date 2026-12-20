@@ -73,12 +73,6 @@ pub(super) fn subagent_slot_is_in_progress(slot: &SubagentSlot) -> bool {
 /// `None` when nothing should render. Only in-progress slots are shown (completed
 /// / failed rows are hidden so they can never mask active work), newest first,
 /// capped at `STATUS_PANEL_SUBAGENT_LIMIT` over the FILTERED set. Returns `None`
-/// when no in-progress subagent survives so the caller emits no dangling
-/// `Subagents` header. The Codex-provider suppression stays with the caller (Codex
-/// never renders subagents). Colocated here (mirroring
-/// `task_panel::render_live_tasks_section`) so subagent-slot rendering lives with
-/// the subagent-slot render helper.
-///
 /// No #3404 live terminal-slot compaction runs here (nor in the Tasks section
 /// after #4093 후속). `compact_live_panel_terminal_lines` classified a line as
 /// terminal by TEXT (`ends_with('✓'|'✗')`); once this section is filtered to
