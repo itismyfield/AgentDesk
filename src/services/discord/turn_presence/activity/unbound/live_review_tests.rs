@@ -52,7 +52,6 @@ async fn publish(stamp: &Stamp, watch: &Mutex<Watch>) -> Option<()> {
 #[derive(Clone, Copy, Debug)]
 enum Changed {
     Marker,
-    Inflight,
     Fallback,
     Exact,
     Canonical,
@@ -90,15 +89,6 @@ async fn changed_publication(kind: Changed, id: u64) {
             let path = marker_path(&rig.name(), "host_kind");
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, "process").unwrap();
-        }
-        Changed::Inflight => {
-            let path = inflight::inflight_state_path(
-                &inflight::inflight_runtime_root().unwrap(),
-                &ProviderKind::Claude,
-                id,
-            );
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, "corrupt").unwrap();
         }
         Changed::Fallback => {
             let mut config = rig.config.clone();
@@ -157,10 +147,6 @@ async fn changed_publication(kind: Changed, id: u64) {
 #[tokio::test(flavor = "current_thread")]
 async fn s1e_publication_marker_change_pg() {
     changed_publication(Changed::Marker, 69_182_001).await;
-}
-#[tokio::test(flavor = "current_thread")]
-async fn s1e_publication_inflight_change_pg() {
-    changed_publication(Changed::Inflight, 69_182_002).await;
 }
 #[tokio::test(flavor = "current_thread")]
 async fn s1e_publication_fallback_change_pg() {

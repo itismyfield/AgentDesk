@@ -8,7 +8,6 @@ use crate::db::dispatched_sessions::hosted_execution::{
 };
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::discord::commands::control::codex_clear_relaunch_tests::settled_owner_observation;
-use crate::services::discord::inflight::InflightTurnState;
 use crate::services::discord::turn_presence::activity::tests::BindingRoot;
 use crate::services::discord::turn_presence::activity::unbound::live::{
     Stamp, marker_path, read, registrations,
@@ -216,7 +215,6 @@ async fn s1_restored_stale_binding_uses_canonical_target_and_keeps_old_candidate
                 .any(|candidate| &candidate.name == name)
         );
     }
-    assert!(!candidates.inflight);
     assert!(
         fixture.probes.calls() > 0,
         "fake inventory was not consumed"
@@ -329,33 +327,6 @@ impl RecoveryFixture {
             .execute(self.pool())
             .await
             .unwrap();
-    }
-    fn inflight_path(&self) -> PathBuf {
-        inflight::inflight_state_path(
-            &inflight::inflight_runtime_root().unwrap(),
-            &ProviderKind::Claude,
-            self.channel.get(),
-        )
-    }
-    fn inflight(&self, nonce: &str) {
-        let mut row = InflightTurnState::new(
-            ProviderKind::Claude,
-            self.channel.get(),
-            None,
-            200,
-            901,
-            902,
-            "persisted pending input".into(),
-            None,
-            Some(self.canonical_name.clone()),
-            None,
-            None,
-            0,
-        );
-        row.turn_nonce = Some(nonce.into());
-        let path = self.inflight_path();
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, serde_json::to_vec(&row).unwrap()).unwrap();
     }
     async fn queue_sentinel(&self) {
         use crate::services::turn_orchestrator::{
@@ -759,16 +730,8 @@ async fn s1_historical_and_canonical_host_runtime_nonce_traces_are_required_pg()
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn s1_inflight_unreadable_log_or_inventory_never_proves_absence_pg() {
+async fn s1_unreadable_log_or_inventory_never_proves_absence_pg() {
     let fixture = RecoveryFixture::connect_and_migrate_fixture(69_185_151).await;
-    fixture.positive().await;
-    fixture.inflight("existing-turn-nonce");
-    fixture.hold("session_identity_unresolved").await;
-    std::fs::remove_file(fixture.inflight_path()).unwrap();
-    fixture.positive().await;
-    std::fs::create_dir(fixture.inflight_path()).unwrap();
-    fixture.hold("session_probe_failed").await;
-    std::fs::remove_dir(fixture.inflight_path()).unwrap();
     fixture.positive().await;
     std::fs::write(fixture.binding_path(), "corrupt-binding\n").unwrap();
     fixture.hold("session_probe_failed").await;
@@ -918,15 +881,9 @@ async fn s1_saved_idle_rejects_same_seq_binding_nonce_payload_and_seq_changes_pg
 
 #[tokio::test(flavor = "current_thread")]
 async fn s1_saved_idle_rejects_historical_and_recovered_candidate_trace_changes_pg() {
-    for (offset, case) in [
-        "canonical-nonce",
-        "historical-nonce",
-        "host",
-        "runtime",
-        "inflight",
-    ]
-    .into_iter()
-    .enumerate()
+    for (offset, case) in ["canonical-nonce", "historical-nonce", "host", "runtime"]
+        .into_iter()
+        .enumerate()
     {
         let fixture =
             RecoveryFixture::connect_and_migrate_fixture(69_185_180 + offset as u64).await;
@@ -952,47 +909,10 @@ async fn s1_saved_idle_rejects_historical_and_recovered_candidate_trace_changes_
             "runtime" => {
                 fixture.marker(&fixture.old_name, TMUX_RUNTIME_KIND_TEMP_EXT, b"claude_tui");
             }
-            "inflight" => fixture.inflight("new-inflight-nonce"),
             _ => unreachable!(),
         }
         fixture.reject_without_effects(&stamp, &watch).await;
-        if case == "inflight" {
-            fixture.hold("session_identity_unresolved").await;
-        } else {
-            fixture.positive().await;
-        }
+        fixture.positive().await;
         eprintln!("S1_FILE_PUBLICATION case={case} old_callbacks=0");
     }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn s1_saved_inflight_hold_also_rejects_nonce_only_rewrite_pg() {
-    let fixture = RecoveryFixture::connect_and_migrate_fixture(69_185_190).await;
-    fixture.queue_sentinel().await;
-    fixture.marker(
-        &fixture.canonical_name,
-        "spawn_nonce",
-        b"stable-spawn-nonce",
-    );
-    fixture.inflight("before-inflight-nonce");
-    let (answer, stamp, watch) = fixture.read().await;
-    assert_eq!(
-        answer,
-        observed(Activity::Unknown, "session_identity_unresolved")
-    );
-    let calls = AtomicUsize::new(0);
-    assert!(
-        stamp
-            .publish(&watch, || calls.fetch_add(1, Ordering::SeqCst))
-            .await
-            .is_some()
-    );
-    assert_eq!(calls.load(Ordering::SeqCst), 1);
-    let path = fixture.inflight_path();
-    let mut row: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    row["turn_nonce"] = serde_json::json!("after-inflight-nonce");
-    std::fs::write(&path, serde_json::to_vec(&row).unwrap()).unwrap();
-    fixture.reject_without_effects(&stamp, &watch).await;
-    fixture.hold("session_identity_unresolved").await;
 }

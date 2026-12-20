@@ -32,9 +32,6 @@
   "scripts/crate_split/vis_replay.py": {
     "<module>: import subprocess": 1
   },
-  "scripts/e2e/run_tui_relay.py": {
-    "<module>: import hashlib": 1
-  },
   "scripts/e2e/tui_relay/assertions.py": {
     "<module>: from .status_chrome import no_status_chrome": 1,
     "<module>: from .status_chrome import turn_summary_after_body": 1

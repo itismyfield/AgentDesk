@@ -747,8 +747,9 @@ pub(super) async fn handle_text_message(
         let recorded_selected = recorded_candidate.is_some();
         #[cfg(not(unix))]
         let recorded_selected = false;
-        let placeholderless = recorded_selected || crate::services::tui_o::turn_mode::transcript_turns(channel_id.get());
-        let placeholder_msg_id = if let Some(existing_notice) = reusable_busy_notice.filter(|_| !recorded_selected) {
+        let writer_owned = super::writer_turn::owns(&provider, channel_id);
+        let placeholderless = recorded_selected || writer_owned || crate::services::tui_o::turn_mode::transcript_turns(channel_id.get());
+        let placeholder_msg_id = if let Some(existing_notice) = reusable_busy_notice.filter(|_| !placeholderless) {
             Some(existing_notice)
         } else if placeholderless {
             if let Some(existing) = queued_placeholder_handoff {
@@ -1564,55 +1565,80 @@ pub(super) async fn handle_text_message(
             ((&selected_strategy, &cancel_token), &turn_host, &provider, tmux_session_name.as_deref()),
         )
         .await;
-        use crate::services::discord::inflight::{StartEntry, stamp_process_driver_start};
-        stamp_process_driver_start(&mut inflight_state, &turn_host, StartEntry::DiscordIntake);
-        let submission = crate::services::discord::inflight::install_managed_submission_boundary(
-            &mut inflight_state,
-            &turn_host,
-        );
-        let original_registration = match crate::services::discord::live_bridge::register_or_requeue(
-            shared,
-            &provider,
-            &inflight_state,
-            &cancel_token,
-        )
-        .await
-        {
-            Ok(registration) => registration,
-            Err(requeued) => {
-                discard_refused("bridge_registration").await;
-                return if requeued {
-                    Ok(IntakeExecution::Executed)
-                } else {
-                    Err("original bridge start deferred; retry enqueue refused".into())
-                };
+        let mut inflight_saved = false;
+        let (submission, original_registration) = if writer_owned || recorded_selected {
+            (None, None)
+        } else {
+            use crate::services::discord::inflight::{StartEntry, stamp_process_driver_start};
+            stamp_process_driver_start(&mut inflight_state, &turn_host, StartEntry::DiscordIntake);
+            let submission = crate::services::discord::inflight::install_managed_submission_boundary(
+                &mut inflight_state,
+                &turn_host,
+            );
+            let original_registration = match crate::services::discord::live_bridge::register_or_requeue(
+                shared,
+                &provider,
+                &inflight_state,
+                &cancel_token,
+            )
+            .await
+            {
+                Ok(registration) => registration,
+                Err(requeued) => {
+                    discard_refused("bridge_registration").await;
+                    return if requeued {
+                        Ok(IntakeExecution::Executed)
+                    } else {
+                        Err("original bridge start deferred; retry enqueue refused".into())
+                    };
+                }
+            };
+            let admitted = {
+                let create = context::track_inflight_create(&mut inflight_saved, |state| save_intake_inflight(codex_seed.as_ref(), state));
+                super::foreign_row::admit(shared, &provider, &mut inflight_state, &cancel_token, create).await
+            };
+            if !matches!(admitted, Ok(true)) {
+                drop(original_registration);
+                discard_refused("foreign_row").await;
+                return admitted.map(|_| IntakeExecution::Executed).map_err(Into::into);
             }
+            inflight_offset = inflight_state.last_offset;
+            let watcher_output_path = prelaunch_watcher_output_path(
+                watcher_tmux_name.as_deref(),
+                inflight_state.output_path.as_deref(),
+                prelaunch_runtime_kind,
+            );
+
+            if attach_intake_turn_watcher(
+                shared,
+                channel_id,
+                watcher_tmux_name.as_deref(),
+                watcher_output_path.is_some(),
+                &mut inflight_state,
+            )
+            .is_none()
+            {
+                let _ = attach_paused_turn_watcher_for_inflight(
+                    shared,
+                    http.clone(),
+                    &provider,
+                    channel_id,
+                    watcher_tmux_name,
+                    watcher_output_path,
+                    inflight_offset,
+                    "turn_start_message",
+                    final_thread_parent.map(|(parent_channel_id, _)| parent_channel_id),
+                    &mut inflight_state,
+                )
+                .await;
+            }
+
+            (submission, original_registration)
         };
         inflight_create_log::record_turn_start_origin(shared, &provider, channel_id, &inflight_state).await;
-        let mut inflight_saved = false;
-        let admitted = if recorded_selected {
-            Ok(true)
-        } else {
-            let create = context::track_inflight_create(&mut inflight_saved, |state| save_intake_inflight(codex_seed.as_ref(), state));
-            super::foreign_row::admit(shared, &provider, &mut inflight_state, &cancel_token, create).await
-        };
-        if !matches!(admitted, Ok(true)) {
-            // The recovery read guard is released before the delete waits on Discord.
-            drop(original_registration);
-            discard_refused("foreign_row").await;
-            return admitted.map(|_| IntakeExecution::Executed).map_err(Into::into);
-        }
-        // A replaced Codex source is saved as the wrapper end; the watcher follows the saved row.
-        inflight_offset = inflight_state.last_offset;
-        let watcher_output_path = prelaunch_watcher_output_path(
-            watcher_tmux_name.as_deref(),
-            inflight_state.output_path.as_deref(),
-            prelaunch_runtime_kind,
-        );
-
         // Create channel for streaming
         let (tx, rx) = mpsc::channel();
-        let (completion_tx, completion_rx) = if wait_for_completion {
+        let (completion_tx, completion_rx) = if wait_for_completion && !writer_owned {
             let (tx, rx) = tokio::sync::oneshot::channel();
             (Some(tx), Some(rx))
         } else {
@@ -1622,33 +1648,6 @@ pub(super) async fn handle_text_message(
         let session_id_clone = session_id.clone();
         let current_path_clone = current_path.clone();
         let cancel_token_clone = cancel_token.clone();
-        // Pause the tmux-session owner watcher before writing to the provider
-        // FIFO. In thread follow-ups, the watcher may be owned by the parent
-        // channel rather than the requested thread channel.
-        if attach_intake_turn_watcher(
-            shared,
-            channel_id,
-            watcher_tmux_name.as_deref(),
-            watcher_output_path.is_some(),
-            &mut inflight_state,
-        )
-        .is_none()
-        {
-            let _ = attach_paused_turn_watcher_for_inflight(
-                shared,
-                http.clone(),
-                &provider,
-                channel_id,
-                watcher_tmux_name,
-                watcher_output_path,
-                inflight_offset,
-                "turn_start_message",
-                final_thread_parent.map(|(parent_channel_id, _)| parent_channel_id),
-                &mut inflight_state,
-            )
-            .await;
-        }
-
         // Auto-sync worktree before sending message to session
         {
             let script = super::super::super::runtime_store::agentdesk_root()
@@ -1746,7 +1745,8 @@ pub(super) async fn handle_text_message(
         }
         #[cfg(unix)]
         let native_context = crate::services::discord::turn_finalizer::native_effects::execution_context(&inflight_state);
-        tokio::task::spawn_blocking(move || {
+        let writer = writer_owned.then(|| super::writer_turn::WriterTurn::new(owner.is_some(), selector_generation));
+        let producer = tokio::task::spawn_blocking(move || {
             let mut first_admission = first_admission;
             let _original_registration = producer_registration;
             let _upload_lifetime = materialized_uploads;
@@ -1800,7 +1800,8 @@ pub(super) async fn handle_text_message(
                 },
             );
 
-            if matches!(&result, Ok(Ok(()))) && let Some(admission) = &mut first_admission { admission.completed(); }
+            let succeeded = matches!(&result, Ok(Ok(())));
+            if succeeded && let Some(admission) = &mut first_admission { admission.completed(); }
             match result {
                 Ok(Ok(())) => prompt_capture.success(),
                 Ok(Err(e)) => {
@@ -1811,10 +1812,18 @@ pub(super) async fn handle_text_message(
                 }
                 Err(info) => drop(tx.send(producer_panic("streaming", info))),
             }
+            succeeded
         });
 
-        // #3813 Phase 1a: provider input is about to be handed to the turn bridge.
         intake_latency.mark_input_written();
+        if let Some(writer) = writer {
+            intake_latency.log(channel_id.get(), provider_label, "submitted");
+            let completion = writer.finish(shared.clone(), cancel_token.clone(), inflight_state, rx, producer, wait_for_completion);
+            if wait_for_completion {
+                completion.await.map_err(|error| error.to_string())??;
+            }
+            return Ok(IntakeExecution::Executed);
+        }
         spawn_turn_bridge(
             shared.clone(),
             cancel_token.clone(),

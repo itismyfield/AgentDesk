@@ -5,9 +5,8 @@ use super::{
     release_pg_singleton_lock, stale_sweep_port, try_acquire_pg_singleton_lock,
 };
 use crate::services::{
-    discord::health::health_port::AxisBSite,
-    discord::zombie_foreground_release::inflight_episode_lookup_for_tmux_name,
-    dispatched_sessions::IdleCleanupScan, session_forwarding::ForwardCallerContext,
+    discord::health::health_port::AxisBSite, dispatched_sessions::IdleCleanupScan,
+    session_forwarding::ForwardCallerContext,
 };
 use slo::{run_leader_epoch_slo_api_friction_kickstart, should_run_slo_api_friction_aggregation};
 
@@ -166,7 +165,6 @@ impl MaintenanceEpoch<'_> {
             pool,
             stale_sweep_port(self.health_registry.as_deref()),
             AxisBSite::PolicyTickStaleSweep,
-            inflight_episode_lookup_for_tmux_name,
         )
         .await
         {

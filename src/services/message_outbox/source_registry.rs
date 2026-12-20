@@ -106,7 +106,6 @@ mod tests {
     const NEW_LOOPBACK_LABELS: &[&str] = &[
         "github_sync",
         "catch_up_too_old",
-        "boot_custody_notice",
         "queue_overflow_notice",
         "retained_input_notice",
         "imessage_input_notice",

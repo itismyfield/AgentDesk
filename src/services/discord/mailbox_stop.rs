@@ -11,8 +11,7 @@ pub async fn mailbox_cancel_active_turn(
     let session = shared
         .tmux_watchers
         .channel_binding(&channel_id)
-        .map(|binding| binding.tmux_session_name)
-        .or_else(|| infer_inflight_tmux_session_for_channel(channel_id));
+        .map(|binding| binding.tmux_session_name);
     // Issue #2374 — the reason-write and the `cancelled` flip are now
     // performed atomically by the mailbox actor (see
     // `ChannelMailboxMsg::CancelActiveTurnWithReason`). The previous

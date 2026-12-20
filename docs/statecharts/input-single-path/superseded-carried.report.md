@@ -1,4 +1,5 @@
 # Superseded carried row and owner observer rebind (#7896 B)
+<!-- doc-path-refs: removed src/services/discord/health/recovery/carried_turn_close.rs src/services/discord/recovery_engine/restore_inflight.rs src/services/discord/recovery_engine/runtime.rs -->
 
 Code SHA: `b5e0f2115f` plus this repair. Models: `InputOwnershipConsumedWaiting.tla` (extended) and `ManagedObserverRebind.tla` (new).
 

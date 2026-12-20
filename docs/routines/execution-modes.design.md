@@ -307,7 +307,7 @@ F의 실제 격리 RED는 `sleep 600 & sleep 600`을 timeout2초로 실행해 �
 
 후속 gate 결과는 `Off(no_key|disabled) / NoAnswer(class) / Answer{answer,confidence,p_yes}` 세 상태다. Off는 CLI spawn·네트워크 호출0, 기존 agent 흐름 그대로이며 실패/fallback class나 run별 경고가 아니다. 키 없음은 기동 때 ‘판정 API 꺼짐(키 없음)’1줄만 남기고 run outcome에는 `prejudge=off(no_key)`를 투영한다. 키 가용성 시점/캐시/timeout은 #8127 정본을 쓰며 호출마다 CLI로 금고/agent-op을 조회하지 않는다. NoAnswer(rc2/3·timeout 등)는 답을 쓰지 않고 원래 규칙으로 진행한다. Answer의 정상 no+confidence 충족만 기존 skip으로 종결해 reason=prejudge_no_work·provider 세션0, yes는 agent1이다. 공통 정본 외에 routine run마다 fallback class를 쌓지 않는다. 이 레그의 실제 판정 API·키 조회0이다.
 
-적용은 후속의 validated QuickJS Agent arm(`runtime.rs:787-829`) 하나로 due/manual이 공유한다. headless/thread/channel에만 opt-in하고 script mode·complete/skip/pause에는 호출하지 않는다. 질문 틀은 ‘이번 실행에 에이전트가 할 새 작업이나 보고할 유의미한 변화가 있습니까? 자료가 불완전하거나 수집이 실패했으면 예로 답하세요.’다. 숫자·결정적 규칙·감사/조사 자체가 일인 업무·이미 agent가 내린 판단·삭제/배포/권한 결정에는 쓰지 않는다.
+적용은 후속의 validated QuickJS Agent arm(`runtime.rs`) 하나로 due/manual이 공유한다. headless/thread/channel에만 opt-in하고 script mode·complete/skip/pause에는 호출하지 않는다. 질문 틀은 ‘이번 실행에 에이전트가 할 새 작업이나 보고할 유의미한 변화가 있습니까? 자료가 불완전하거나 수집이 실패했으면 예로 답하세요.’다. 숫자·결정적 규칙·감사/조사 자체가 일인 업무·이미 agent가 내린 판단·삭제/배포/권한 결정에는 쓰지 않는다.
 
 입력은 script의 안전한 수집 사실·변화·완전성 요약 prejudge_input만 쓰고 prompt 전체/환경/키/가족 프로필/기억 원문을 보내지 않는다. P2-G 후속 계약은 UTF-8 자료8KiB 이하이며 초과·없음·불완전·수집 실패면 호출0·agent1이다(임의 truncate로 no를 만들지 않음). 정의/API/UI opt-in·입력 hash/byte·typed outcome/skip 사유는 후속에만 추가하며 A/G에는 넣지 않는다. checkpoint/next_due·실제 agent 시작 이후 timeout을 보존하고 deferral/recovery에서 같은 run을 다시 판정하지 않는다. 비용/지연은 #8127 관측과8KiB 경계로 확인하며 자체 전체 호출 상한을 약속하지 않는다.
 

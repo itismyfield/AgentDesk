@@ -1,4 +1,5 @@
 # Herdr handoff nonce judgment after a tmux switch
+<!-- doc-path-refs: removed herdr_row_end.rs src/services/discord/recovery_engine/herdr_row_end.rs src/services/discord/recovery_engine/herdr_row_end_live.rs -->
 
 Baseline: `94194fc65b`. Companion to [HerdrHandoffLaunch](herdr-handoff-launch.report.md):
 that model abstracts the launch outcome as `AlwaysFails`; this one models what decides it.

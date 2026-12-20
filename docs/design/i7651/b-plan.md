@@ -1,4 +1,20 @@
 # #7651 B 설계
+<!-- doc-path-refs: removed herdr_row_end.rs src/services/discord/health/recovery/carried_turn_close.rs src/services/discord/health/recovery/inflight_repair.rs -->
+<!-- doc-path-refs: removed src/services/discord/health/recovery/stall_watchdog_task.rs src/services/discord/health/recovery/watchdog_pass.rs src/services/discord/health/relay_auto_heal.rs -->
+<!-- doc-path-refs: removed src/services/discord/health/relay_auto_heal/producer_resume_pass.rs src/services/discord/health/watcher_respawn.rs -->
+<!-- doc-path-refs: removed src/services/discord/health/watcher_respawn/live_bridge_guard.rs src/services/discord/recovery_engine/completion_delivery.rs -->
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/completion_delivery/commit.rs src/services/discord/recovery_engine/herdr_admitted_restart.rs -->
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/herdr_row_end.rs src/services/discord/recovery_engine/herdr_row_end/outcome.rs -->
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/herdr_row_end/owner.rs src/services/discord/recovery_engine/idle_captured_response.rs -->
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/manual_rebind/mod.rs src/services/discord/recovery_engine/producer_resume.rs -->
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/restart_notice.rs src/services/discord/recovery_engine/restore_inflight.rs -->
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/restore_inflight/downtime.rs src/services/discord/recovery_engine/restore_inflight/kickoff_identity.rs -->
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/restore_inflight/output_paths.rs src/services/discord/recovery_engine/restore_inflight/replay_decision.rs -->
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/restore_inflight/replay_hold.rs src/services/discord/recovery_engine/routing_orphan.rs -->
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/terminal_text_idempotency.rs src/services/discord/recovery_engine/terminal_watcher.rs -->
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/unadopted_answer.rs src/services/discord/recovery_paths/anchor_repost_gate.rs -->
+<!-- doc-path-refs: removed src/services/discord/recovery_paths/controller_cutover.rs src/services/discord/recovery_paths/restart.rs src/services/discord/recovery_paths/shared.rs -->
+<!-- doc-path-refs: removed src/services/discord/router/intake_gate/stale_turn.rs src/services/discord/turn_presence/activity/unbound/inflight_bound.rs -->
 <!-- doc-path-refs: removed src/services/discord/relay_recovery.rs src/services/discord/relay_recovery/apply.rs src/services/discord/relay_recovery/decision.rs src/services/discord/relay_recovery/idle_tmux.rs src/services/discord/relay_recovery_auto_heal_apply.rs src/services/discord/relay_recovery_leaked_row_sweep.rs src/services/discord/relay_recovery_reattach_apply.rs -->
 
 기준은 main `92970bd7920f1052133f028684d839760da2f4d5`와 11-21 06:57 판정이다. Claude·Codex TUI의 구경로 게시, watcher 복구, inflight legacy 재생을 제거한다. sweep·정산·wake와 source discovery는 기존 위치 그대로 사용한다. 사용자에게 필요한 추가 동작은 재시작으로 끊긴 턴의 채널 안내 한 번과 대기 원본의 인계다. R1~R7을 착지 조건에 넣지 않는다. **구경로와의 동등성 증명은 DoD가 아니다.**
@@ -299,7 +315,7 @@ Rust 경로는 별도 표기한 경우를 제외하고 `src/services/discord/` �
 
 | 전이 | 실행 위치와 효과 |
 |---|---|
-| RestartInit, DowntimePrepare | `inflight/model/state_ops.rs:18`, `restart_report/request.rs:45–121`에서 요청 세대와 턴을 대조해 시도 ID를 준비한다. 기존 시도와 세대는 유지한다. |
+| RestartInit, DowntimePrepare | `inflight/model/state_ops.rs:18`, `restart_report/request.rs`에서 요청 세대와 턴을 대조해 시도 ID를 준비한다. 기존 시도와 세대는 유지한다. |
 | DowntimeCommit, DowntimeCancel, DowntimeBeta | `runtime_bootstrap/deferred_restart.rs:140–167` → `runtime_bootstrap/gateway_lease_recovery.rs:366–379`에서 요청 정보와 마지막 배리어 제공자를 구분해 게시한다. rename 실패 뒤에는 `scripts/_defaults.sh:1628`에서 취소하고 새 요청은 같은 커밋 경로를 탄다. |
 | DowntimeReject, Reboot | `restart_report/request.rs:29`, `restart_report.rs:265`, `downtime.rs:7`에서 해당 nonce의 증표를 읽어 요청 제공자·채널·턴·세대를 확인한다. 취소·누락·판독 실패 시 정산하지 않는다. |
 | DowntimeOwner | `recovery_engine/routing_orphan.rs:45,72`, `recovery_engine/restore_inflight.rs:270`에서 형제를 제외하고 소유 채널명을 재사용한다. Orphan은 기존 정리로 보낸다. |
@@ -342,7 +358,7 @@ D19 W32 합류 전 main의 `I7651RestartAfter.cfg`는 깊이 27에서 고유 상
 | IdlePartialTick | `recovery_engine/idle_captured_response.rs:98,103,168,190`에서 미고정 본문을 거절한다. `inflight/save_store/identity_gate/runtime_stamp.rs:57`과 `recovery_engine/idle_captured_response.rs:25`가 고정 범위를 확인한다. |
 | ConfirmIdleReceipt | `recovery_engine/terminal_text_idempotency.rs:27,59`와 `inflight/save_store/identity_gate/runtime_stamp/captured_terminal_admission.rs:412`에서 저장된 영수증의 출처와 범위를 확인한다. |
 | SettleIdleReceipt | `recovery_engine/idle_captured_response.rs:327,339,353,395,492`에서 actor와 저장 세대를 대조하고, 같은 행의 정산 및 정리 성공을 한 전이로 나타낸다. |
-| Queue, CBSweepNext, CBNativeEnds | [producer_resume_pass.rs · L84](https://github.com/itismyfield/AgentDesk/blob/92970bd7920f1052133f028684d839760da2f4d5/src/services/discord/health/relay_auto_heal/producer_resume_pass.rs#L84), `relay_recovery_leaked_row_sweep.rs:61,71`, `tui_direct_pending_start/foreign_recovery.rs:491`의 독립 회수와 종료 증거 확인. |
+| Queue, CBSweepNext, CBNativeEnds | [producer_resume_pass.rs · L84](https://github.com/itismyfield/AgentDesk/blob/92970bd7920f1052133f028684d839760da2f4d5/src/services/discord/health/relay_auto_heal/producer_resume_pass.rs#L84), `relay_recovery_leaked_row_sweep.rs:61,71`, `tui_direct_pending_start/foreign_recovery.rs`의 독립 회수와 종료 증거 확인. |
 | CBSweepRecover, CBSweepClear, CBCloseRow, CBLifecycleClears, CBCloseBarrier | `tui_direct_pending_start/foreign_recovery.rs:178,197,63`의 finalizer 또는 수명 종료 정리와 `relay_recovery_leaked_row_sweep.rs:64`의 대기열 깨우기. |
 | CBLook, CBNothingLeft, CBPaste, CBSettle | `queue_io/input_owner/drive.rs:446,458,575`에서 원본을 찾고 넘긴다. `queue_io/input_owner/effect.rs:107,183`에서 실행 결과로 정산한다. |
 | DropInput | `runtime_bootstrap/queued_recovery.rs:87`의 원본 보존을 깨뜨리는 모델 전용 반례다. |

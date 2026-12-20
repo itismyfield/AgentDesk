@@ -428,7 +428,7 @@ mod scenario {
             self.restart_with(executable()).await;
         }
 
-        fn inflight_path(&self) -> PathBuf {
+        pub(crate) fn inflight_path(&self) -> PathBuf {
             self.root
                 .path()
                 .join("runtime/discord_inflight")
@@ -436,7 +436,7 @@ mod scenario {
                 .join(format!("{}.json", self.channel))
         }
 
-        pub(crate) async fn drain_and_upgrade(&mut self) -> String {
+        pub(crate) async fn drain(&mut self) -> String {
             let mut server = self.server.take().unwrap();
             assert!(
                 Command::new("kill")
@@ -453,6 +453,11 @@ mod scenario {
                 })
             })
             .await;
+            self.runtime_log()
+        }
+
+        pub(crate) async fn drain_and_upgrade(&mut self) -> String {
+            let before = self.drain().await;
             let row: Value =
                 serde_json::from_slice(&fs::read(self.inflight_path()).unwrap()).unwrap();
             assert_eq!(row["restart_mode"], "drain_restart");
@@ -463,7 +468,6 @@ mod scenario {
                 row["hosted_execution_nonce"].is_string(),
                 row["native_stop_user_pin"].is_object()
             );
-            let before = self.runtime_log();
             self.restart().await;
             before
         }

@@ -10,7 +10,7 @@ use crate::services::provider::ProviderKind;
 
 /// Installs the read-only Codex row load before any command can reach an absence check.
 pub fn install_codex_absence_reader() {
-    row::install(read_codex_row);
+    row::install(read_codex_row, crate::services::tui_o::cutover::owns_output);
 }
 
 fn read_codex_row(channel: u64) -> Result<Option<CodexRow>, String> {

@@ -148,7 +148,6 @@ impl Snapshot {
             (HostedLookup::Found(row), HostedLookup::Found(_))
                 if self.exact == self.canonical
                     && row.record == HostedRecord::Legacy
-                    && matches!(self.files.row, Ok(None))
                     && crate::config::session_hosts::has_herdr_endpoint(self.channel.get()) =>
             {
                 name.filter(|name| {
@@ -192,8 +191,7 @@ impl Snapshot {
             let local =
                 registered && local_registration(&self.config, id, registration, &self.provider);
             return if (local || child)
-                && candidates.is_some_and(|c| c.names.is_empty() && !c.inflight)
-                && matches!(self.files.row, Ok(None))
+                && candidates.is_some_and(|c| c.names.is_empty())
                 && self.exact == HostedLookup::Missing
                 && self.canonical == HostedLookup::Missing
             {
@@ -267,7 +265,6 @@ impl Snapshot {
                 trace.process.is_some(),
             )),
             marker: trace.marker.clone(),
-            inflight: &self.files.row,
         })
     }
 }

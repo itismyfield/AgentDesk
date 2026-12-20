@@ -317,7 +317,7 @@ fn stop_error(error: io::Error) -> String {
 }
 
 fn mark_no_output_error(saw_progress: bool, error: String) -> String {
-    if saw_progress || error.to_ascii_lowercase().contains(NO_OUTPUT_ERROR_MARKER) {
+    if saw_progress || super::stream_error::has_no_output_marker(&error, "") {
         error
     } else {
         format!("[{NO_OUTPUT_ERROR_MARKER}] {error}")

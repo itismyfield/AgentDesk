@@ -6,7 +6,6 @@ fn env_runtime_fixtures_finish_in_parallel() {
 
     // The PG classifier reads each exact child ID from a single-line literal.
     let fixtures = [
-        "services::discord::tui_prompt_relay::tests::synthetic_terminal_ordering_tests::synthetic_terminal_duplicate_finalizer_preserves_same_nonce_recovery_actor",
         "services::discord::tui_prompt_relay::synthetic_start::stale_reclaim::claim_entry_tests::witnessless_reclaim_records_the_i20_violation_and_a_witnessed_one_does_not",
         "services::discord::dl_turn_bridge_test_host::codex_replacement_tests::thread_wrapper_ready_keeps_the_parent_watcher_and_child_delivery_separate",
     ];

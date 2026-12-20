@@ -265,7 +265,13 @@ fn read_opener_timestamp(
 
 /// The run's own session becomes the channel's stored and cached provider selector, as a bridge
 /// turn end leaves it; a channel cleared since the turn began stays empty.
-async fn record_selector(shared: &Arc<SharedData>, row: &InflightTurnState, session: &str) {
+pub async fn record_selector(
+    shared: &Arc<SharedData>,
+    row: &InflightTurnState,
+    session: &str,
+    generation: Option<u64>,
+    started: chrono::DateTime<chrono::Utc>,
+) {
     // A pane that already left this session keeps the one it runs now.
     let rotated = row
         .tmux_session_name
@@ -276,18 +282,20 @@ async fn record_selector(shared: &Arc<SharedData>, row: &InflightTurnState, sess
         .map(|rotation| rotation.new_session_id);
     let session = rotated.as_deref().unwrap_or(session);
     let channel = ChannelId::new(row.channel_id);
-    let live = shared
+    let current = |live: &crate::services::discord::DiscordSession| {
+        !live.cleared && generation.is_none_or(|expected| live.selector_generation == expected)
+    };
+    if shared
         .core
         .lock()
         .await
         .sessions
         .get(&channel)
-        .map(|live| live.cleared);
-    if live == Some(true) {
+        .is_some_and(|live| !current(live))
+    {
         return;
     }
     if let (Some(pool), Some(key)) = (shared.pg_pool.as_ref(), row.session_key.as_deref()) {
-        let started = *MessageId::new(row.user_msg_id).created_at();
         let store = crate::db::dispatched_sessions::rotation_selector::store_provider_selector_pg;
         match store(pool, key, session, &row.channel_id.to_string(), started)
             .instrument(crate::logging::pg_census::path(
@@ -303,7 +311,7 @@ async fn record_selector(shared: &Arc<SharedData>, row: &InflightTurnState, sess
         }
     }
     let mut data = shared.core.lock().await;
-    if let Some(live) = data.sessions.get_mut(&channel).filter(|live| !live.cleared) {
+    if let Some(live) = data.sessions.get_mut(&channel).filter(|live| current(live)) {
         live.restore_provider_session(Some(session.to_string()));
     }
 }
@@ -317,23 +325,22 @@ fn transcript_entry<'a>(
     agent_id: Option<&'a str>,
 ) -> PersistSessionTranscript<'a> {
     PersistSessionTranscript {
-            turn_id,
-            session_key: row.session_key.as_deref(),
-            channel_id: Some(channel_text),
-            agent_id,
-            provider: Some(&row.provider),
-            dispatch_id: row.dispatch_id.as_deref(),
-            user_message: &row.user_text,
-            assistant_message: body,
-            events,
-            duration_ms: crate::services::discord::recovery_engine::analytics_transcript::recovered_turn_duration_ms(Some(
-                row.started_at.as_str(),
-            )),
-            turn_started_at_millis:
-                crate::db::session_transcripts::discord_message_started_at_millis(Some(
-                    MessageId::new(row.user_msg_id),
-                )),
-        }
+        turn_id,
+        session_key: row.session_key.as_deref(),
+        channel_id: Some(channel_text),
+        agent_id,
+        provider: Some(&row.provider),
+        dispatch_id: row.dispatch_id.as_deref(),
+        user_message: &row.user_text,
+        assistant_message: body,
+        events,
+        duration_ms: crate::services::discord::metrics::recovered_turn_duration_ms(Some(
+            row.started_at.as_str(),
+        )),
+        turn_started_at_millis: crate::db::session_transcripts::discord_message_started_at_millis(
+            Some(MessageId::new(row.user_msg_id)),
+        ),
+    }
 }
 
 #[derive(Default, serde::Serialize)]
@@ -551,6 +558,7 @@ async fn complete_metadata(
         return;
     }
     if owns_channel {
+        let started = *MessageId::new(row.user_msg_id).created_at();
         if let Some((owner, attempt)) = exact {
             let store = owner.lock().await;
             if !store.settlement().clear_fence().is_some_and(|clear| {
@@ -560,10 +568,10 @@ async fn complete_metadata(
                     .as_ref()
                     .is_some_and(|episode| &episode.attempt == attempt)
             }) {
-                record_selector(shared, row, session).await;
+                record_selector(shared, row, session, None, started).await;
             }
         } else {
-            record_selector(shared, row, session).await;
+            record_selector(shared, row, session, None, started).await;
         }
     }
 }

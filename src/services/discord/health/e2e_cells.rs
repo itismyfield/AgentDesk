@@ -232,7 +232,6 @@ mod tests {
                     relay_attached: false,
                     turn_open: true,
                     turn_age_secs: Some(900),
-                    inflight_present: false,
                 },
             );
             let node = serde_json::to_value(build_health_snapshot(&registry).await).unwrap();

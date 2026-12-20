@@ -859,11 +859,10 @@ class CellResetTest(unittest.TestCase):
     channels: {codex: {id: '333'}}
 """, encoding="utf-8")
         self.identities = {"claude": None, "codex": None}
-        self.inflight = {"222": True, "333": True}
         self.queue_holds_input = {"222": False, "333": False}
         self.absent_mailboxes = set()
         self.persisted_queues = {"claude": {}, "codex": {}}
-        self.sessions = []
+        self.sessions = [{"channel_id": ch, "status": "turn_active"} for ch in ("222", "333")]
         self.cleared = set()
         self.calls = []
         self.lock_observations = []
@@ -897,7 +896,7 @@ class CellResetTest(unittest.TestCase):
                         {"provider": provider, "channel_id": channel,
                          "agent_turn_status": "active" if fixture.identities[provider] else "idle",
                          "has_cancel_token": fixture.identities[provider] is not None,
-                         "inflight_state_present": fixture.inflight[channel], "queue_depth": 0,
+                         "queue_depth": 0,
                          "queue_holds_input": fixture.queue_holds_input[channel]}
                         for provider, channel in (("claude", "222"), ("codex", "333"))
                         if channel not in fixture.absent_mailboxes
@@ -921,7 +920,6 @@ class CellResetTest(unittest.TestCase):
                     cell = {"222": "claude-tui", "333": "codex-tui", "999": "claude-tui"}[body["channel_id"]]
                     fixture.lock_observations.append(("clear", driver.lease.lease_path_for(cell).exists()))
                     fixture.cleared.add(body["channel_id"])
-                    fixture.inflight[body["channel_id"]] = False
                     fixture.sessions = [s for s in fixture.sessions if str(s.get("channel_id")) != body["channel_id"]]
                     self.reply({"message_id": "500"})
                 else:
@@ -1007,22 +1005,15 @@ class CellResetTest(unittest.TestCase):
 
     def test_idle_cell_preserves_warm_session_without_mutations(self):
         self.identities["claude"] = None
-        self.inflight["222"] = False
+        self.sessions = []
         self.reset()
         self.assertEqual(self.mutations(), [])
         self.assertEqual(self.cleared, set())
         self.assertIn("reset not needed", self.output.getvalue())
         self.assertEqual(self.preflight(), 0)
 
-    def test_idle_mailbox_with_inflight_residue_only_clears_session(self):
-        self.identities["claude"] = None
-        self.reset()
-        self.assertEqual([c[1] for c in self.mutations()], ["/api/discord/send"])
-        self.assertEqual(self.preflight(), 0)
-
     def test_session_only_residue_triggers_one_clear(self):
         self.identities["claude"] = None
-        self.inflight["222"] = False
         self.sessions = [{"channel_id": "222", "status": "turn_active"}]
         self.reset()
         self.assertEqual([c[1] for c in self.mutations()], ["/api/discord/send"])
@@ -1241,7 +1232,7 @@ exit "$rc"
         self.assertEqual((self.root / "injected").read_text().splitlines(), ["E-1", "E-35", "E-50"])
         self.assertIn("COVERAGE=E-50=pass E-51=FAIL", result.stdout)
         self.assertTrue(self.identities["codex"])
-        self.assertTrue(self.inflight["333"])
+        self.assertTrue(any(row["channel_id"] == "333" for row in self.sessions))
 
     def test_claude_reset_failure_does_not_block_codex_scenario(self):
         self.identities["claude"] = True
@@ -1273,7 +1264,7 @@ exit "$rc"
                 self.writers.append({"provider": "codex", "channel_id": "333", "accepts": False, "hold_reason": "held"})
             out = self.deploy_round_trip(run_all=True).stdout
             self.assertEqual([line for line in out.splitlines() if line.startswith("NOTIFY: ")], alerts, out)
-            self.assertIn(f"E-51=pass" if ready else f"not proven idle ({reason}) consecutive={streak}", out)
+            self.assertIn("E-51=pass" if ready else f"not proven idle ({reason}) consecutive={streak}", out)
 
     def test_skip_blocked_by_e1_fail_is_not_counted(self):
         self.identities["claude"] = True

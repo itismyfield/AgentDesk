@@ -6,9 +6,9 @@ use poise::serenity_prelude::{ChannelId, MessageId, UserId};
 
 use super::cancel_backstop_test_support as release_support;
 use super::{ZombieForegroundVerdict, release_zombie_foreground_turn};
+use crate::services::discord;
 use crate::services::discord::mailbox_finish::MailboxLookup;
 use crate::services::discord::turn_finalizer::test_support::missing_tmux_fixture;
-use crate::services::discord::{self as discord, inflight};
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::turn_orchestrator::{
     Intervention, InterventionMode, SourceMessageQueuedGeneration, SourceMessageTextSegment,
@@ -115,38 +115,6 @@ async fn stale_cancel_probe_preserves_successor(cancelled_successor: bool) {
     );
     discord::increment_global_active(&shared, "cancel backstop fixture B");
 
-    let inflight_root = inflight::inflight_runtime_root().expect("isolated inflight root");
-    assert!(inflight_root.starts_with(temp.path()));
-    let row_path = inflight::inflight_state_path(&inflight_root, &provider, channel.get());
-    let row_before = if cancelled_successor {
-        let row = inflight::InflightTurnState::new(
-            provider.clone(),
-            channel.get(),
-            Some("adk-cc".to_string()),
-            8,
-            80,
-            81,
-            "successor B owns this inflight row".to_string(),
-            Some("successor-session".to_string()),
-            Some("AgentDesk-claude-cancel-backstop-next".to_string()),
-            Some(
-                temp.path()
-                    .join("successor.jsonl")
-                    .to_string_lossy()
-                    .into_owned(),
-            ),
-            None,
-            0,
-        );
-        inflight::save_inflight_state(&row).expect("persist successor B inflight row");
-        Some(std::fs::read(&row_path).expect("read successor B row bytes"))
-    } else {
-        assert!(
-            !row_path.exists(),
-            "uncancelled successor needs no inflight fixture"
-        );
-        None
-    };
     let before = actor.snapshot().await;
     assert!(
         before
@@ -183,7 +151,6 @@ async fn stale_cancel_probe_preserves_successor(cancelled_successor: bool) {
     assert_eq!(after.active_turn_nonce, before.active_turn_nonce);
     assert_eq!(after.active_turn_kind, before.active_turn_kind);
     assert_eq!(format!("{:?}", after.intervention_queue), queue_before);
-    assert_eq!(std::fs::read(&row_path).ok(), row_before);
     assert_eq!(
         shared.restart.global_active.load(Ordering::Relaxed),
         active_before
@@ -204,7 +171,7 @@ async fn stale_cancel_probe_preserves_uncancelled_successor() {
 }
 
 #[tokio::test]
-async fn stale_cancel_probe_preserves_cancelled_successor_with_inflight() {
+async fn stale_cancel_probe_preserves_cancelled_successor() {
     stale_cancel_probe_preserves_successor(true).await;
 }
 

@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+#[cfg(any(test, feature = "test-support"))]
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex, OnceLock, Weak};
@@ -50,14 +51,12 @@ pub struct OriginalRegistration {
     waited_for_recovery: bool,
 }
 
-#[derive(Clone)]
 pub struct RecoveryRegistration {
-    slot: Option<Arc<Slot>>,
-    _permit: Option<Arc<OwnedRwLockWriteGuard<()>>>,
+    _slot: Option<Arc<Slot>>,
+    _permit: Option<OwnedRwLockWriteGuard<()>>,
 }
 
 tokio::task_local! {
-    static RECOVERY: RecoveryRegistration;
     static SCOPED_GUARDS: GuardConfig;
 }
 
@@ -232,13 +231,6 @@ async fn register_for_turn(
                 .as_ref()
                 .is_some_and(|current| Arc::ptr_eq(current, cancel))
                 && snapshot.active_user_message_id.map(|id| id.get()) == Some(state.user_msg_id)
-                && (crate::services::tui_o::cutover::owns_output(state.channel_id)
-                    || super::inflight::load_inflight_state(provider, state.channel_id).is_none_or(
-                        |current| {
-                            current.user_msg_id == state.user_msg_id
-                                && current.turn_nonce == state.turn_nonce
-                        },
-                    ))
             {
                 Ok(Some(original))
             } else {
@@ -333,46 +325,13 @@ pub async fn defer_unstarted_turn(
 }
 
 pub fn try_recovery(provider: &ProviderKind, channel_id: u64) -> Result<RecoveryRegistration, ()> {
-    admit_recovery(
-        provider,
-        channel_id,
-        matches!(provider, ProviderKind::Codex) && registers(provider),
-    )
-}
-
-/// Watcher respawn yields to every registered original, Claude included.
-pub fn try_respawn_recovery(
-    provider: &ProviderKind,
-    channel_id: u64,
-) -> Result<RecoveryRegistration, ()> {
-    admit_recovery(provider, channel_id, registers(provider))
-}
-
-/// The calling task's recovery admission, for blocking work that must finish inside it.
-pub(super) fn held_recovery() -> Option<RecoveryRegistration> {
-    RECOVERY.try_with(Clone::clone).ok()
-}
-
-fn admit_recovery(
-    provider: &ProviderKind,
-    channel_id: u64,
-    gated: bool,
-) -> Result<RecoveryRegistration, ()> {
-    if !gated {
+    if !matches!(provider, ProviderKind::Codex) || !registers(provider) {
         return Ok(RecoveryRegistration {
-            slot: None,
+            _slot: None,
             _permit: None,
         });
     }
     let slot = slot(provider, channel_id);
-    if let Ok(Some(registration)) = RECOVERY.try_with(|held| {
-        held.slot
-            .as_ref()
-            .filter(|held_slot| Arc::ptr_eq(held_slot, &slot))
-            .map(|_| held.clone())
-    }) {
-        return Ok(registration);
-    }
     let permit = slot.gate.clone().try_write_owned().map_err(|_| {
         let now = tokio::time::Instant::now().into_std();
         let mut deferred = slot.deferred.lock().unwrap_or_else(|e| e.into_inner());
@@ -393,27 +352,14 @@ fn admit_recovery(
     })?;
     slot.clear_deferred();
     Ok(RecoveryRegistration {
-        slot: Some(slot),
-        _permit: Some(Arc::new(permit)),
+        _slot: Some(slot),
+        _permit: Some(permit),
     })
 }
 
 impl RecoveryRegistration {
     pub fn is_guarded(&self) -> bool {
-        self.slot.is_some()
-    }
-
-    // Allocate before entering the scope so nested recovery futures do not grow caller stacks.
-    pub fn run<T>(&self, future: impl Future<Output = T>) -> impl Future<Output = T> {
-        let future = Box::pin(future);
-        let registration = self.clone();
-        async move {
-            if registration.slot.is_none() {
-                future.await
-            } else {
-                RECOVERY.scope(registration, future).await
-            }
-        }
+        self._permit.is_some()
     }
 }
 

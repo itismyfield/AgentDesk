@@ -1,6 +1,5 @@
-use crate::services::discord::inflight::{self, InflightEpisodePin, InflightTurnIdentity};
+use crate::services::provider::CancelToken;
 use crate::services::provider::native_stop::NativeUserPin;
-use crate::services::provider::{CancelToken, ProviderKind};
 use std::io::{BufRead, Seek};
 use std::path::Path;
 use std::sync::{Arc, Weak};
@@ -21,14 +20,12 @@ struct PinnedTurn {
     token: Weak<CancelToken>,
     channel: u64,
     pin: NativeUserPin,
-    birth: Result<Option<InflightEpisodePin>, String>,
 }
 
 impl PartialEq for PinnedTurn {
     fn eq(&self, other: &Self) -> bool {
         self.channel == other.channel
             && self.pin == other.pin
-            && self.birth == other.birth
             && Weak::ptr_eq(&self.token, &other.token)
     }
 }
@@ -44,90 +41,17 @@ impl std::fmt::Debug for PinnedTurn {
     }
 }
 
-type BirthRow = (InflightTurnIdentity, Option<String>);
-
-fn capture_birth(
-    channel: u64,
-    expected: &Result<Option<BirthRow>, String>,
-) -> Result<Option<InflightEpisodePin>, String> {
-    let row = inflight::load_inflight_state_read_only_result(&ProviderKind::Claude, channel)?;
-    let current = row.as_ref().map(|row| {
-        (
-            InflightTurnIdentity::from_state(row),
-            row.turn_nonce.clone(),
-        )
-    });
-    if expected.as_ref().map_err(Clone::clone)? != &current {
-        return Err("native birth changed during stop admission".into());
-    }
-    Ok(row.as_ref().map(InflightEpisodePin::from_state))
-}
-
 struct ChildAuthority<'a> {
     token: &'a CancelToken,
-    restored: bool,
-    persisted: Option<Vec<String>>,
 }
 
 impl ChildAuthority<'_> {
     fn registered(&self, id: &str) -> bool {
-        if self.restored {
-            self.persisted
-                .as_ref()
-                .is_some_and(|ids| ids.iter().any(|kept| kept == id))
-        } else {
-            self.token.native_stop.is_busy_child(id)
-        }
+        self.token.native_stop.is_busy_child(id)
     }
 
     fn ledger(&self) -> bool {
-        !self.restored
-    }
-}
-
-impl PinnedTurn {
-    fn authority<'a>(&self, token: &'a CancelToken) -> Result<ChildAuthority<'a>, String> {
-        let current =
-            inflight::load_inflight_state_read_only_result(&ProviderKind::Claude, self.channel)?;
-        let (root, persisted) = match (&self.birth, current) {
-            (Ok(None), None) => (false, None),
-            (Ok(Some(birth)), Some(row))
-                if birth.is_same_episode_as(&InflightEpisodePin::from_state(&row))
-                    && row.provider == "claude"
-                    && row.channel_id == self.channel
-                    && row.turn_nonce.as_deref() == token.turn_nonce()
-                    && row
-                        .tmux_session_name
-                        .as_deref()
-                        .is_none_or(|session| session == self.pin.tmux_session)
-                    && row
-                        .output_path
-                        .as_deref()
-                        .is_none_or(|path| path == self.pin.output_path)
-                    && row
-                        .session_id
-                        .as_deref()
-                        .is_none_or(|sid| sid == self.pin.session_id) =>
-            {
-                row.native_stop_child_proof(&self.pin)
-                    .map_err(str::to_owned)?
-            }
-            _ => return Err("native birth no longer matches the stopped turn".into()),
-        };
-        let restored = token.native_stop.receipt_sink().has_restored_input();
-        if !root {
-            if restored {
-                return Err("restored native root has no current birth proof".into());
-            }
-            if !crate::services::claude_tui::input::revalidate_native_pin(&self.pin) {
-                return Err("native root has no current live source proof".into());
-            }
-        }
-        Ok(ChildAuthority {
-            token,
-            restored,
-            persisted,
-        })
+        !self.token.native_stop.receipt_sink().has_restored_input()
     }
 }
 
@@ -147,12 +71,7 @@ impl ClaudeStopTurnIdentity {
         latest_claude_user_turn_identity(Path::new(output_path))
     }
 
-    pub(super) fn pinned(
-        pin: &NativeUserPin,
-        token: &Arc<CancelToken>,
-        channel: u64,
-        expected: &Result<Option<BirthRow>, String>,
-    ) -> Self {
+    pub(super) fn pinned(pin: &NativeUserPin, token: &Arc<CancelToken>, channel: u64) -> Self {
         Self {
             output_path: pin.output_path.clone(),
             file_identity: pin.source_file,
@@ -164,7 +83,6 @@ impl ClaudeStopTurnIdentity {
                 token: Arc::downgrade(token),
                 channel,
                 pin: pin.clone(),
-                birth: capture_birth(channel, expected),
             }),
         }
     }
@@ -183,9 +101,11 @@ impl ClaudeStopTurnIdentity {
         let Some(token) = pinned.token.upgrade() else {
             return false;
         };
-        let Ok(authority) = pinned.authority(&token) else {
+        let sink = token.native_stop.receipt_sink();
+        if sink.stop_pin().as_ref() != Some(&pinned.pin) {
             return false;
-        };
+        }
+        let authority = ChildAuthority { token: &token };
         let Ok(metadata) = std::fs::metadata(&self.output_path) else {
             return false;
         };
@@ -199,9 +119,7 @@ impl ClaudeStopTurnIdentity {
             Some(&authority),
         )
         .is_ok_and(|(_, clean)| clean)
-            && pinned.authority(&token).is_ok_and(|now| {
-                now.restored == authority.restored && now.persisted == authority.persisted
-            })
+            && sink.stop_pin().as_ref() == Some(&pinned.pin)
     }
 }
 
