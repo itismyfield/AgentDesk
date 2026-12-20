@@ -415,7 +415,7 @@ mod scenario {
             self.restart_with(executable()).await;
         }
 
-        fn inflight_path(&self) -> PathBuf {
+        pub(crate) fn inflight_path(&self) -> PathBuf {
             self.root
                 .path()
                 .join("runtime/discord_inflight")
@@ -423,7 +423,7 @@ mod scenario {
                 .join(format!("{}.json", self.channel))
         }
 
-        pub(crate) async fn wake_watch(&self, event: u64, prompt: &str) -> Result<String, String> {
+        pub(crate) async fn wake_watch(&self, event: u64, prompt: &str) -> String {
             let base = self.health_url.strip_suffix("/api/health").unwrap();
             let response = reqwest::Client::builder()
                 .no_proxy()
@@ -436,12 +436,15 @@ mod scenario {
                 .unwrap();
             let status = response.status();
             let body = response.json::<Value>().await.unwrap();
-            eprintln!("wake-watch event={event} status={status} response={body}");
+            assert!(
+                status.is_success() && body["ok"] == true,
+                "wake-watch event={event} {status} {body}"
+            );
             body["turn_id"]
                 .as_str()
-                .filter(|id| !id.is_empty() && status.is_success() && body["ok"] == true)
-                .map(str::to_owned)
-                .ok_or_else(|| format!("wake-watch event={event} {status} {body}"))
+                .filter(|id| !id.is_empty())
+                .expect("wake-watch turn ID")
+                .to_owned()
         }
 
         pub(crate) async fn drain(&mut self) -> String {
@@ -530,8 +533,8 @@ mod scenario {
                     if doctor["available"] != true {
                         return Err(doctor.to_string());
                     }
-                    let writers = &health["tui_o_writer_readiness"];
                     if self.first_sent.get().is_none() {
+                        let writers = &health["tui_o_writer_readiness"];
                         let channel = self.channel.to_string();
                         if !writers.as_array().is_some_and(|rows| {
                             rows.iter().any(|row| {
@@ -542,8 +545,6 @@ mod scenario {
                         }) {
                             return Err(format!("waiting for {channel} intake: {writers}"));
                         }
-                    } else {
-                        eprintln!("restart intake: {writers}");
                     }
                     Ok(())
                 },

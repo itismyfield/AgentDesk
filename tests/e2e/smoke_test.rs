@@ -937,6 +937,7 @@ mod fake_discord {
                 .await;
                 let first = t.send("first8705");
                 t.visible("working8705").await;
+                assert!(!t.inflight_path().try_exists().unwrap());
                 let pid = t.receipts("inputs")[0]["pid"].clone();
                 let before = t.drain().await;
                 t.restart().await;
@@ -952,25 +953,27 @@ mod fake_discord {
                             && input["prompt"].as_str().unwrap().contains(marker)
                     })
                 };
-                let (wake, retry) =
-                    tokio::join!(t.wake_watch(1, "wake8705"), t.wake_watch(1, "wake8705"));
                 let user = t.send("user8705");
                 t.until("user input on original turn", || joined("user8705"))
                     .await;
                 t.assert_injection_delay(&user, "user8705");
-                let wake = wake.unwrap();
-                assert_eq!(wake, retry.unwrap());
-                assert!(joined("wake8705"));
-                assert_ne!(wake, t.wake_watch(2, "again8705").await.unwrap());
+                let (wake, retry) =
+                    tokio::join!(t.wake_watch(1, "wake8705"), t.wake_watch(1, "wake8705"));
+                assert_eq!(wake, retry);
+                t.until("first wake on original turn", || joined("wake8705"))
+                    .await;
+                assert_ne!(wake, t.wake_watch(2, "again8705").await);
                 t.until("second wake on original turn", || joined("again8705"))
                     .await;
+                assert!(!t.inflight_path().try_exists().unwrap());
                 t.release();
                 t.visible("finished8705").await;
                 t.upgrade_completed(&first, &before).await;
                 t.completed(&user).await;
-                t.assert_inputs(&["first8705", "wake8705", "user8705", "again8705"]);
+                t.assert_inputs(&["first8705", "user8705", "wake8705", "again8705"]);
                 assert_eq!(t.count("finished8705"), 1);
                 assert_eq!(t.count("successor_owned"), 0);
+                assert_eq!(t.count("이 턴 출력 일부가 전달되지 않았을 수 있음"), 0);
             },
             WAIT_CAP,
         )
