@@ -26,6 +26,16 @@ pub struct DiscordMessage {
     components: [Value; 1],
 }
 
+impl DiscordMessage {
+    pub fn container(components: Vec<Value>, allowed_mentions: Value) -> Self {
+        Self {
+            flags: 1 << 15,
+            allowed_mentions,
+            components: [json!({"type": 17, "components": components})],
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct RenderedSurface {
     pub message: DiscordMessage,
@@ -97,11 +107,7 @@ pub(super) fn message(
         components.push(payload);
     }
     Ok(RenderedSurface {
-        message: DiscordMessage {
-            flags: 1 << 15,
-            allowed_mentions: json!({"parse": []}),
-            components: [json!({"type": 17, "components": components})],
-        },
+        message: DiscordMessage::container(components, json!({"parse": []})),
         controls,
     })
 }

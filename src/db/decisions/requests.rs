@@ -13,6 +13,13 @@ pub struct OptionRow {
     pub recommendation_percent: Option<i16>,
 }
 
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct Image {
+    pub filename: String,
+    pub caption: Option<String>,
+    pub place: Option<String>,
+}
+
 /// What an ask stores. The capability is only ever its hash here.
 pub struct NewRequest<'a> {
     pub agent_id: &'a str,
@@ -24,6 +31,8 @@ pub struct NewRequest<'a> {
     pub capability_sha256: &'a str,
     pub title: &'a str,
     pub context: &'a str,
+    pub images: &'a [Image],
+    pub uploads: &'a [Vec<u8>],
     pub options: &'a [OptionRow],
     pub record_only: bool,
 }
@@ -48,8 +57,8 @@ pub async fn create_once(pool: &PgPool, new: &NewRequest<'_>) -> Result<Stored, 
     let inserted = sqlx::query(
         "INSERT INTO decision_requests (request_id, requester_agent_id, logical_channel_id,
              target_channel_id, request_ref, idempotency_key, payload_sha256, capability_sha256,
-             title, context, record_only)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+             title, context, record_only, images, uploads)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
          ON CONFLICT (requester_agent_id, logical_channel_id, idempotency_key) DO NOTHING",
     )
     .bind(request_id)
@@ -63,6 +72,8 @@ pub async fn create_once(pool: &PgPool, new: &NewRequest<'_>) -> Result<Stored, 
     .bind(new.title)
     .bind(new.context)
     .bind(new.record_only)
+    .bind(sqlx::types::Json(new.images))
+    .bind(new.uploads)
     .execute(&mut *tx)
     .await?;
     if inserted.rows_affected() == 0 {
@@ -196,8 +207,10 @@ pub async fn settle_publication(
         PublicationOutcome::Rejected(error) => ("post_failed", None, None, Some(error)),
     };
     let updated = sqlx::query(
-        "UPDATE decision_publications SET state = $2, forum_thread_id = $3,
-             forum_message_id = $4, error = $5 WHERE request_id = $1 AND state = 'posting'",
+        "WITH receipt AS (UPDATE decision_publications SET state = $2, forum_thread_id = $3,
+             forum_message_id = $4, error = $5 WHERE request_id = $1 AND state = 'posting'
+         RETURNING request_id)
+         UPDATE decision_requests SET uploads = '{}' WHERE request_id IN (SELECT request_id FROM receipt)",
     )
     .bind(request_id)
     .bind(state)
@@ -246,6 +259,11 @@ pub struct RequestRow {
     #[sqlx(skip)]
     pub options: Vec<OptionRow>,
     #[serde(skip)]
+    #[sqlx(json)]
+    pub images: Vec<Image>,
+    #[serde(skip)]
+    pub uploads: Vec<Vec<u8>>,
+    #[serde(skip)]
     pub provider_bot_id: Option<String>,
     #[serde(skip)]
     pub provider_application_id: Option<String>,
@@ -285,7 +303,7 @@ async fn read(
 ) -> Result<Option<RequestRow>, sqlx::Error> {
     let request: Option<RequestRow> = sqlx::query_as(
         "SELECT r.request_id, r.requester_agent_id AS agent_id, r.logical_channel_id,
-                r.target_channel_id, r.request_ref, r.title, r.context, r.record_only, r.created_at,
+                r.target_channel_id, r.request_ref, r.title, r.context, r.images, r.uploads, r.record_only, r.created_at,
                 r.closed_at, r.conclusion, COALESCE(p.state, 'pending') AS publication, p.forum_id,
                 p.forum_thread_id, p.forum_message_id, p.error AS publication_error,
                 p.provider_bot_id, p.provider_application_id, p.rendered, p.scan_cursor,
