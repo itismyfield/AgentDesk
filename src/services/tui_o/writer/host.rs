@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 
-use tokio::sync::watch;
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
 use super::activation::ActivationFacts;
@@ -34,6 +34,7 @@ mod missing;
 pub use missing::MissingEligibility;
 mod recover;
 mod restart;
+type ClearReply = oneshot::Sender<Result<(), String>>;
 mod transition;
 pub use super::actor::native_input::RepostTurn;
 use super::actor::native_input::{hold, stopped, unless_stopped};
@@ -195,6 +196,7 @@ struct Live {
     stopping: watch::Receiver<bool>,
     submission: Option<actor::codex_submission::Port>,
     transition: Option<super::transition_port::TransitionPort>,
+    clear_blocked: Option<mpsc::Sender<ClearReply>>,
     halted_fresh: bool,
     claude_missing: Option<Arc<missing::ClaudeMissing>>,
 }
@@ -292,6 +294,7 @@ impl Readiness {
             stopping,
             submission: None,
             transition: None,
+            clear_blocked: None,
             halted_fresh: false,
             claude_missing: None,
         };
@@ -811,6 +814,7 @@ impl<I: HostIo> Hosted<'_, I> {
         store: ChannelStore,
         attempt: u32,
         producer_absent: bool,
+        mut cleared: Option<ClearReply>,
     ) -> Option<(StopCause, bool)> {
         let boot = self.boot.attempt(attempt);
         let (channel, gate) = (self.channel, self.gate);
@@ -874,7 +878,12 @@ impl<I: HostIo> Hosted<'_, I> {
             }
         };
         let watched = (gate.subscribe(), resumed, self.stopping.clone());
-        let input_ready = || self.io.input_ready(channel, self.provider);
+        let input_ready = || {
+            if let Some(reply) = cleared.take() {
+                let _ = reply.send(Ok(()));
+            }
+            self.io.input_ready(channel, self.provider);
+        };
         let ended = publish(
             channel,
             self.claim,
@@ -911,7 +920,7 @@ async fn publish(
     (mut gate, mut resumed, stop): Published,
     (mut actor, stop_actor): (JoinHandle<Option<StopCause>>, &watch::Sender<bool>),
     on_resumed: impl FnOnce(),
-    input_ready: impl Fn(),
+    mut input_ready: impl FnMut(),
     alarms: &impl AlarmSink,
 ) -> Option<StopCause> {
     let readiness = &claim.readiness;

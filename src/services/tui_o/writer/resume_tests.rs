@@ -323,3 +323,29 @@ async fn source_proof_wait_exhausts_without_synthesizing_a_proof() {
     assert_eq!(observed, [Alarm::RetryCapReached]);
     assert_eq!(since.elapsed(), Duration::from_secs(900));
 }
+
+#[tokio::test(start_paused = true)]
+async fn i9935_failed_clear_append_keeps_the_writer_blocked_until_clear_succeeds() {
+    let scene = Scene::hosted().await;
+    scene
+        .harness
+        .port
+        .replies
+        .lock()
+        .unwrap()
+        .push_back(Reply::Refused(400));
+    scene.say("m1", "refused");
+    scene.halt().await;
+    polls(3).await;
+    let ledger = Scene::dir_of(&scene.harness).join("ledger.jsonl");
+    let full = fault::plant(&ledger, At::Append(Keep::Nothing), StorageFull, None);
+    assert!(scene.ready.clear_blocked(CHANNEL).await.is_err());
+    assert!(!scene.ready.accepts(CHANNEL));
+    drop(full);
+    scene.ready.clear_blocked(CHANNEL).await.unwrap();
+    assert!(scene.ready.accepts(CHANNEL));
+    scene.say("m2", "fresh");
+    polls(3).await;
+    assert_eq!(scene.posts(), ["refused", "fresh"]);
+    scene.restart_posts_nothing().await;
+}
