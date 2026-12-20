@@ -1299,6 +1299,69 @@ mod fake_discord {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_agy_active_clear_accepts_next_input_and_reports_idle_stop_pg() {
+        await_within(
+            async {
+                let t = Scenario::start_for(
+                    "antigravity",
+                    "agy-clear",
+                    json!({
+                        "first9802":{"hold_tool":"stoppable9802"},
+                        "second9802":{"hold_tool":"clearable9802"},
+                        "after9802":{"answer":"accepted9802"}
+                    }),
+                )
+                .await;
+                let journal = |event: &Value| {
+                    let file = t
+                        .root
+                        .path()
+                        .join("o_store")
+                        .join(event["d"]["channel_id"].as_str().unwrap())
+                        .join("agy-delivery")
+                        .join(format!("{}.json", event["d"]["id"].as_str().unwrap()));
+                    std::fs::read(file)
+                        .ok()
+                        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+                };
+                let first = t.send("first9802");
+                t.until("active stoppable tool", || {
+                    t.evidence.join("stoppable9802").is_file()
+                })
+                .await;
+                t.agy_slash(1, "중지하고 있어요...").await;
+                t.visible("Antigravity 실행 실패").await;
+                t.until("cancelled turn released", || {
+                    journal(&first).is_some_and(|state| {
+                        state["ended"] == "Complete" && state["recorded"]["terminal"] == "Failed"
+                    })
+                })
+                .await;
+                let second = t.send("second9802");
+                t.until("active clearable tool", || {
+                    t.evidence.join("clearable9802").is_file()
+                })
+                .await;
+                t.agy_slash(2, "세션을 초기화했어요.").await;
+                t.until("cleared turn has no open custody", || {
+                    journal(&second).is_some_and(|state| {
+                        matches!(state["ended"].as_str(), Some("Cleared" | "Complete"))
+                    })
+                })
+                .await;
+                t.agy_slash(3, "중지할 활성 턴이 없어요.").await;
+                t.send("after9802");
+                t.visible("accepted9802").await;
+                t.assert_inputs(&["first9802", "second9802", "after9802"]);
+                assert_eq!(t.count("accepted9802"), 1);
+                assert_eq!(t.count("15분 이상 응답 없음"), 0);
+            },
+            WAIT_CAP,
+        )
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn fake_discord_herdr_parent_confirmed_refusal_notifies_once_without_retry_pg() {
         await_within(Scenario::refused_thread(), WAIT_CAP).await;
     }

@@ -6,7 +6,7 @@ pub use recorded::{
 };
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, btree_map};
+use std::collections::{BTreeMap, BTreeSet, btree_map};
 
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
@@ -161,9 +161,19 @@ pub struct TurnOutput {
     pub usage: Option<ContextUsage>,
     pub responses: BTreeMap<u64, (StopReason, Option<TokenUsage>)>,
     pub model: Option<SelectedModel>,
+    pub(super) progress: u64,
+    pub(super) open_tools: BTreeSet<String>,
 }
 
 impl TurnOutput {
+    pub(super) fn progress(&self) -> u64 {
+        self.progress
+    }
+
+    pub(super) fn has_open_tool(&self) -> bool {
+        !self.open_tools.is_empty()
+    }
+
     pub fn render_activity(&self, finished: bool) -> Vec<RenderedActivity> {
         let end = if finished {
             self.activity.len()
@@ -250,26 +260,46 @@ impl TurnOutput {
 
     fn update(&mut self, update: SessionUpdate<'_>) {
         match update {
-            SessionUpdate::Text(text) => self.body.push_str(&text),
+            SessionUpdate::Text(text) if !text.is_empty() => {
+                self.body.push_str(&text);
+                self.progress += 1;
+            }
             SessionUpdate::Thought(text) if !text.is_empty() => {
                 self.activity
                     .push((self.body.len(), Activity::Thought(text)));
+                self.progress += 1;
             }
             SessionUpdate::Tool(data) => {
                 let call = ToolCall::from_update(data);
                 if call.id.is_empty() {
                     return;
                 }
+                let new_call = data["sessionUpdate"] == "tool_call";
+                let tool_progress = match call.status {
+                    Some("completed" | "failed" | "cancelled" | "canceled") => {
+                        self.open_tools.remove(call.id)
+                    }
+                    status if new_call || matches!(status, Some("pending" | "in_progress")) => {
+                        self.open_tools.insert(call.id.to_owned())
+                    }
+                    _ => false,
+                };
                 let tool = match self.tools.entry(call.id.to_owned()) {
                     btree_map::Entry::Occupied(entry) => entry.into_mut(),
-                    btree_map::Entry::Vacant(entry) if data["sessionUpdate"] == "tool_call" => {
+                    btree_map::Entry::Vacant(entry) if new_call => {
                         self.activity
                             .push((self.body.len(), Activity::Tool(entry.key().clone())));
                         entry.insert(Tool::default())
                     }
-                    _ => return,
+                    _ => {
+                        if tool_progress {
+                            self.progress += 1;
+                        }
+                        return;
+                    }
                 };
                 tool.merge(call, data);
+                self.progress += 1;
             }
             SessionUpdate::Usage(data) => {
                 if let Ok(usage) = ContextUsage::deserialize(data)

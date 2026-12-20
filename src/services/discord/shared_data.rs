@@ -213,6 +213,42 @@ impl SharedData {
         self.mailboxes.peek(channel_id)
     }
 
+    #[cfg(unix)]
+    pub(super) async fn active_recorded_mailbox(
+        &self,
+        channel: u64,
+    ) -> Result<Option<crate::services::turn_orchestrator::ChannelMailboxSnapshot>, String> {
+        let id = ChannelId::from(
+            std::num::NonZeroU64::new(channel).ok_or("agy destination is missing")?,
+        );
+        let mailbox = self.mailbox_peek(id);
+        let snapshot = match &mailbox {
+            Some(mailbox) => Some(
+                tokio::time::timeout(std::time::Duration::from_secs(2), mailbox.try_snapshot())
+                    .await
+                    .map_err(|_| "agy mailbox observation timed out")?
+                    .map_err(|_| "agy mailbox is unreachable")?,
+            ),
+            None => None,
+        };
+        match (mailbox, self.mailbox_peek(id)) {
+            (None, None) => Ok(None),
+            (Some(before), Some(current)) if before.same_actor(&current) => {
+                Ok(snapshot.filter(|snapshot| {
+                    snapshot.cancel_token.is_some()
+                        || snapshot.active_turn_nonce.is_some()
+                        || snapshot.active_user_message_id.is_some()
+                }))
+            }
+            _ => Err("agy recorded mailbox changed during recovery".into()),
+        }
+    }
+
+    #[cfg(unix)]
+    pub async fn has_active_recorded_mailbox(&self, channel: u64) -> Result<bool, String> {
+        Ok(self.active_recorded_mailbox(channel).await?.is_some())
+    }
+
     pub(super) async fn hydrate_pending_queue_from_disk(
         &self,
         channel_id: ChannelId,
